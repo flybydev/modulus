@@ -133,7 +133,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 
 ```bash
 uv venv && uv pip install -e '.[dev]'     # or: python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
-scripts/check.sh                          # lint and full test suite, in parallel (~2.5 min, offline): run this before reporting
+scripts/check.sh                          # lint and full test suite, in parallel (~2.5 min, offline): run this before reporting, outside a flow
 .venv/bin/python -m pytest -q -m "not slow"  # skip slow subprocess/UI tests while iterating
 cd examples/memory && modulus verify      # check a project without running it
 ```
@@ -147,6 +147,9 @@ env -u REX_BLOCK -u REX_SERVER -u ANTHROPIC_API_KEY CI=1 HOME="$ci_home" \
 rm -rf "$ci_home"
 ```
 
+- Inside a flow (you're on a flow branch with an origin branch, as `modulus run code` works), don't run `check.sh` or the
+  whole suite before reporting: run the tests your change can affect (`run_tests` with `changed=true` or `paths`), ruff
+  and pyright. The flow runs the whole suite once, on the merged result, and sends back what fails.
 - Tests run in parallel (`check.sh` uses pytest-xdist's `-n auto`), so each test keeps to its own temporary
   folders and environment, takes a free port rather than a fixed one, and waits for background work with a
   deadline rather than assuming it has finished: a busy machine makes a race show up.

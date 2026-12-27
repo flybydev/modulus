@@ -170,7 +170,7 @@
       }
     },
     {
-      "description": "Hand a well-defined change to a cheaper agent that edits files in its own git worktree: renames, adding a test you've described, applying the same change in several places, mechanical updates. Several delegate calls in one turn run in parallel and their changes are applied back to the workspace automatically. Each result ends with a `[delegate result]` JSON line: status (applied, no_changes or conflict), files_changed, diff_stat, tests (the worker's last test run, or null) and conflicts (with the patch, when it couldn't be applied). The lead's check runs the full test suite afterwards, so workers shouldn't count on running ignored-folder tools like .venv. Say exactly what to change and where.",
+      "description": "Hand a well-defined change to a cheaper agent that edits files in its own git worktree: renames, adding a test you've described, applying the same change in several places, mechanical updates. Several delegate calls in one turn run in parallel and their changes are applied back to the workspace automatically. Each result ends with a `[delegate result]` JSON line: status (applied, no_changes or conflict), files_changed, diff_stat, tests (the worker's last test run, or null) and conflicts (with the patch, when it couldn't be applied). The flow runs the full test suite before the change lands, so workers shouldn't count on running ignored-folder tools like .venv. Say exactly what to change and where.",
       "name": "delegate",
       "parameters": {
         "additionalProperties": false,
@@ -879,7 +879,7 @@
       }
     },
     {
-      "description": "Run the workspace's tests (the project's test command) and report what passed and failed, compared with before the current change. Skip for documentation-only edits unless asked. To iterate on a small change run only part of the suite (pytest): `changed=true` runs the tests of the files changed so far, `paths` runs the given test files or folders, `keyword` is a -k filter. Without arguments it runs everything: do that once before finishing a code change. To show that a new test fails without your change, pass its file in `paths` with `before_change=true`: it runs as it is now on the code from before the change, and the workspace isn't touched.",
+      "description": "Run the workspace's tests (the project's test command) and report what passed and failed, compared with before the current change. Skip for documentation-only edits unless asked. To iterate on a small change run only part of the suite (pytest): `changed=true` runs the tests of the files changed so far, `paths` runs the given test files or folders, `keyword` is a -k filter. Without arguments it runs everything: do that once before finishing a code change, unless you work on a flow branch that gets merged (there's an origin branch), where the flow runs everything at the merge. To show that a new test fails without your change, pass its file in `paths` with `before_change=true`: it runs as it is now on the code from before the change, and the workspace isn't touched.",
       "name": "run_tests",
       "parameters": {
         "additionalProperties": false,

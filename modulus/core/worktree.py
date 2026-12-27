@@ -115,28 +115,35 @@ def _git_merge_lock(repo_root: str):
         _MERGE_THREAD_LOCK.release()
 
 
-def _check_merged_result(origin_workspace: str, head: str, branch: str, verify) -> str | None:
+def _check_merged_result(origin_workspace: str, head: str, branch: str, verify, verify_rest=None) -> str | None:
     """
-    Why `branch` merged onto `head` is broken, or None. Runs only when the origin branch moved since
-    `branch` forked, in a throwaway worktree so the user's checkout is never touched while it runs.
-    A merge that conflicts is left to the real merge to report.
+    Why `branch` merged onto `head` is broken, or None: `verify` says when the origin branch moved since `branch`
+    forked, and `verify_rest`, if given, when it didn't. Runs in a throwaway worktree so the user's checkout is
+    never touched while it runs. A merge that conflicts is left to the real merge to report.
     """
     from modulus.core.resources.agent import Stopped
 
     def git(*args, cwd=origin_workspace):
         return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True)
 
-    if git("merge-base", head, branch).stdout.strip() == head:
+    unmoved = git("merge-base", head, branch).stdout.strip() == head
+    if unmoved:
+        verify = verify_rest
+    if verify is None:
         return None
     scratch = tempfile.mkdtemp(prefix="modulus-merge-check-")
     path = str(Path(scratch) / "tree")
     try:
-        if git("worktree", "add", "--detach", path, head).returncode != 0:
-            return None
-        merged = git("-c", "user.name=modulus", "-c", "user.email=modulus@localhost",
-                     "merge", "--no-edit", branch, cwd=path)
+        added = git("worktree", "add", "--detach", path, head)
+        if added.returncode != 0:
+            # With `verify_rest`, nobody ran everything on this change yet: it can't land unchecked
+            return f"couldn't make a worktree to check it in: {added.stderr.strip()}" if verify_rest else None
+        # A merge commit even where git could fast-forward: its first parent is the origin branch, for `verify` to
+        # compare. Without the person's hooks: they're for the merge that lands
+        merged = git("-c", "user.name=modulus", "-c", "user.email=modulus@localhost", "-c", f"core.hooksPath={os.devnull}",
+                     "merge", "--no-ff", "--no-edit", branch, cwd=path)
         if merged.returncode != 0:
-            return None
+            return f"couldn't merge it to check it: {(merged.stderr or merged.stdout).strip()}" if unmoved else None
         changed = git("diff", "--name-only", head, "HEAD", cwd=path).stdout.split("\n")
         try:
             return verify(path, [c for c in changed if c])
@@ -144,6 +151,36 @@ def _check_merged_result(origin_workspace: str, head: str, branch: str, verify) 
             raise
         except Exception as exc:
             return f"the check of the merged result couldn't run: {exc}"
+    finally:
+        git("worktree", "remove", "--force", path)
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _check_applied_result(origin_workspace: str, base: str, target: str, verify) -> str | None:
+    """
+    Why the change from `base` (with the person's uncommitted files) to `target` is broken, or None: `verify`, in a
+    throwaway worktree of `target` as a commit on `base`, so that it compares with the person's files as they were.
+    """
+    from modulus.core.resources.agent import Stopped
+
+    def git(*args, cwd=origin_workspace):
+        return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True)
+
+    scratch = tempfile.mkdtemp(prefix="modulus-apply-check-")
+    path = str(Path(scratch) / "tree")
+    try:
+        made = git("-c", "user.name=modulus", "-c", "user.email=modulus@localhost", "commit-tree",
+                   f"{target}^{{tree}}", "-p", base, "-m", "The change to check")
+        added = git("worktree", "add", "--detach", path, made.stdout.strip()) if made.returncode == 0 else made
+        if added.returncode != 0:
+            return f"couldn't make a worktree to check it in: {added.stderr.strip()}"
+        changed = git("diff", "--name-only", base, target).stdout.split("\n")
+        try:
+            return verify(path, [c for c in changed if c])
+        except Stopped:
+            raise
+        except Exception as exc:
+            return f"the check couldn't run: {exc}"
     finally:
         git("worktree", "remove", "--force", path)
         shutil.rmtree(scratch, ignore_errors=True)
@@ -177,6 +214,11 @@ def _replay_after(origin_workspace: str, head: str, branch: str, base: str,
         tip = git("rev-parse", "HEAD", cwd=path).stdout.strip()
         if verify is not None:
             changed = [c for c in git("diff", "--name-only", head, tip, cwd=path).stdout.split("\n") if c]
+            if len(commits) > 1:
+                # `verify` compares with the first parent: the origin branch, not the change's own earlier commits
+                made = git("-c", "user.name=modulus", "-c", "user.email=modulus@localhost", "commit-tree",
+                           f"{tip}^{{tree}}", "-p", head, "-p", tip, "-m", "The change to check", cwd=path)
+                git("checkout", "-q", "--detach", made.stdout.strip() or tip, cwd=path)
             try:
                 problem = verify(path, changed)
             except Stopped:
@@ -403,6 +445,7 @@ def merge_flow_branch(
     base: str | None = None,
     stopped: Callable[[], bool] | None = None,
     on_landed: Callable[[str], None] | None = None,
+    verify_rest: Callable[[str, list[str]], str | None] | None = None,
 ) -> tuple[bool, str]:
     """
     Safely merge an isolated flow branch back into `origin_branch` in `origin_workspace`.
@@ -414,6 +457,9 @@ def merge_flow_branch(
     deletes `branch` after a successful merge. When `verify(origin_workspace, changed_files)` is given
     and the origin branch moved since `branch` forked from it, it runs on the merged result in a
     scratch worktree first; if it returns a problem, nothing is merged and `branch` is kept.
+    `verify_rest`, for a caller whose own check left something to the merge, does the same for a change that would land
+    without `verify` having passed: the origin branch did not move, or the change is applied uncommitted (see below).
+    Without it such a change lands as it was checked.
 
     With `base` (the branch started from a snapshot of the person's uncommitted files, see _flow_worktree), only
     the work after it lands. Replayed onto the origin branch without the snapshot, and passing `verify` there, it
@@ -474,6 +520,13 @@ def merge_flow_branch(
                 files = subprocess.run(["git", "-C", origin_workspace, "diff", "--name-only", base, target],
                                        capture_output=True, text=True).stdout.split()
                 end_if_stopped()
+                if verify_rest is not None:
+                    problem = _check_applied_result(origin_workspace, base, target, verify_rest)
+                    if problem:
+                        return (False, f"The change, with your uncommitted files (it needs them: {why}), fails its "
+                                       f"check: {problem}\nNothing was applied. Kept branch {branch}: fix the "
+                                       f"problem, and report again.")
+                    end_if_stopped()
                 # Git applies all of it or nothing: past this point it lands, whatever the time
                 with clocks_paused():
                     error = _apply_to_working_tree(origin_workspace, target, base)
@@ -488,8 +541,18 @@ def merge_flow_branch(
                 return (True, f"Applied the change to your working tree, uncommitted ({names}): {why}. Commit it "
                               f"with your own uncommitted work when you're ready.")
             target = tip
-        elif verify is not None and pre_merge_head:
-            problem = _check_merged_result(origin_workspace, pre_merge_head, branch, verify)
+        elif (verify is not None or verify_rest is not None) and pre_merge_head:
+            problem = _check_merged_result(origin_workspace, pre_merge_head, branch, verify, verify_rest)
+            moved = subprocess.run(
+                ["git", "-C", origin_workspace, "merge-base", "--is-ancestor", pre_merge_head, branch],
+                capture_output=True,
+            ).returncode != 0
+            if problem and not moved:
+                return (
+                    False,
+                    f"{branch} merged into {origin_branch} fails: {problem}\n{origin_branch} was not touched. "
+                    f"Kept branch {branch}: fix the problem, and report again.",
+                )
             if problem:
                 return (
                     False,

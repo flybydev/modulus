@@ -290,6 +290,13 @@ def code_flow(tmp_path, repo, monkeypatch, _template_home):
     return script, agents
 
 
+def _answer(result) -> str:
+    """The answer of a request that worked in the folder itself, which must say after it which tests ran."""
+    answer, _, checked = result.output.partition("\n\nChecked: ")
+    assert "pytest" in checked and ("passed" in checked or "failed" in checked), result.output
+    return answer
+
+
 def test_questions_are_answered_without_the_lead(code_flow):
     script, agents = code_flow
     flow = script(code_triage=['{"route": "ask", "confidence": 0.95, "reason": "question"}'],
@@ -308,7 +315,7 @@ def test_a_quick_change_that_breaks_the_tests_goes_to_the_lead(code_flow, repo):
         code=[tool_call("write_file", path="tests/test_mul.py", content="def test_mul():\n    assert 2 + 2 == 4\n"),
                "Fixed the new test in tests/test_mul.py"])
     result = flow.run("@quick make add add", session_id="s")
-    assert result.output == "Fixed the new test in tests/test_mul.py"
+    assert _answer(result) == "Fixed the new test in tests/test_mul.py"
     handed_over = agents["code"].llm.messages[0][-1].content
     assert "The quick agent's change" in handed_over and "tests/test_mul.py::test_mul" in handed_over
 
@@ -319,7 +326,7 @@ def test_the_lead_is_sent_back_while_its_change_breaks_tests(code_flow, repo):
                          "Added a test",
                          tool_call("write_file", path="tests/test_x.py", content="def test_x():\n    assert True\n"),
                          "Fixed the test"])
-    assert flow.run("@task add a test", session_id="s").output == "Fixed the test"
+    assert _answer(flow.run("@task add a test", session_id="s")) == "Fixed the test"
     assert "tests/test_x.py::test_x" in agents["code"].llm.messages[2][-1].content
 
 
@@ -332,7 +339,7 @@ def test_a_large_change_is_reviewed_and_sent_back_when_the_reviewer_finds_proble
                tool_call("edit_file", path="pkg/more.py", old="return 0\n", new="return 100\n"), "Fixed f0"],
         code_review=['{"verdict": "revise", "problems": [{"where": "pkg/more.py:2", "problem": "f0 must return 100, not 0", "fix": "return 100"}], "checked": "the diff"}',
                       '{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'])
-    assert flow.run("@task add twenty functions", session_id="s").output == "Fixed f0"
+    assert _answer(flow.run("@task add twenty functions", session_id="s")) == "Fixed f0"
     first_review = agents["code_review"].llm.messages[0][-1].content
     # The reviewer gets the change itself, new file included, not just a command to see it
     assert "git diff" in first_review and "new file: pkg/more.py" in first_review and "def f11():" in first_review
@@ -345,7 +352,7 @@ def test_test_files_dont_count_toward_the_review(code_flow, repo):
     script, agents = code_flow
     tests = "".join(f"def test_{n}():\n    assert {n} == {n}\n\n\n" for n in range(30))
     flow = script(code=[tool_call("write_file", path="tests/test_more.py", content=tests), "Added tests"], code_review=[])
-    assert flow.run("@task add tests", session_id="s").output == "Added tests"
+    assert _answer(flow.run("@task add tests", session_id="s")) == "Added tests"
     assert agents["code_review"].llm.messages == []
 
 
@@ -359,7 +366,7 @@ def test_deleting_an_assert_sends_change_to_review(code_flow, repo):
         ],
         code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'],
     )
-    assert flow.run("@task fix calc", session_id="s").output == "Removed assertion"
+    assert _answer(flow.run("@task fix calc", session_id="s")) == "Removed assertion"
     assert len(agents["code_review"].llm.messages) == 1
     review_prompt = agents["code_review"].llm.messages[0][-1].content
     assert "test_changes" in review_prompt and "tests/test_calc.py:5" in review_prompt
@@ -380,7 +387,9 @@ def test_adding_a_skip_marker_sends_change_to_review(code_flow, repo):
         ],
         code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'],
     )
-    assert flow.run("@task fix calc", session_id="s").output == "Skipped test"
+    # Its only test is skipped now, and the answer doesn't call that passed
+    output = flow.run("@task fix calc", session_id="s").output
+    assert output.startswith("Skipped test\n\nChecked: ") and "1 skipped" in output and "passed" not in output
     assert len(agents["code_review"].llm.messages) == 1
     review_prompt = agents["code_review"].llm.messages[0][-1].content
     assert "test_changes" in review_prompt and "pytest.mark.skip" in review_prompt
@@ -399,7 +408,7 @@ def test_renaming_test_file_sends_change_to_review(code_flow, repo):
         code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'],
     )
     with asking(lambda q, c: "yes"):
-        assert flow.run("@task clean up tests", session_id="s").output == "Renamed test file"
+        assert _answer(flow.run("@task clean up tests", session_id="s")) == "Renamed test file"
     assert len(agents["code_review"].llm.messages) == 1
     review_prompt = agents["code_review"].llm.messages[0][-1].content
     assert "test_changes" in review_prompt and "renamed test file" in review_prompt
@@ -420,7 +429,7 @@ def test_shrinking_parametrize_sends_change_to_review(code_flow, repo):
         ],
         code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'],
     )
-    assert flow.run("@task adjust param test", session_id="s").output == "Shrunk parametrize"
+    assert _answer(flow.run("@task adjust param test", session_id="s")) == "Shrunk parametrize"
     assert len(agents["code_review"].llm.messages) == 1
     review_prompt = agents["code_review"].llm.messages[0][-1].content
     assert "test_changes" in review_prompt and "shrunk @pytest.mark.parametrize" in review_prompt
@@ -441,7 +450,7 @@ def test_quick_weakening_a_test_escalates_to_lead(code_flow, repo):
         ],
         code_review=[],
     )
-    assert flow.run("@quick fix add", session_id="s").output == "Restored test and fixed add"
+    assert _answer(flow.run("@quick fix add", session_id="s")) == "Restored test and fixed add"
     handed_over = agents["code"].llm.messages[0][-1].content
     assert "weakened tests" in handed_over and "tests/test_calc.py:5" in handed_over
 
@@ -486,7 +495,7 @@ def test_static_check_new_finding_sends_lead_back_and_ignores_moved_baseline_fin
             "Removed unused import",
         ],
     )
-    assert flow.run("@task fix add", session_id="s").output == "Removed unused import"
+    assert _answer(flow.run("@task fix add", session_id="s")) == "Removed unused import"
     feedback = agents["code"].llm.messages[3][-1].content
     assert "pkg/calc.py | F401 | `new` imported but unused" in feedback
     assert "pkg/calc.py | F401 | `old` imported but unused" not in feedback
@@ -503,7 +512,7 @@ def test_static_check_missing_tool_is_skipped_with_note(code_flow, repo, monkeyp
         ],
     )
     result = flow.run("@task fix add", session_id="s")
-    assert result.output == "Fixed add"
+    assert _answer(result) == "Fixed add"
     check_step = next(s for s in result.trace if s["step"] == "check")
     assert "nonexistent_linter_xyz not installed (skipped)" in check_step["output"]
 
@@ -549,7 +558,7 @@ def test_adding_a_test_and_changing_code_goes_to_done(code_flow, repo):
         ],
         code_review=[],
     )
-    assert flow.run("@task fix add", session_id="s").output == "Fixed add and added a test"
+    assert _answer(flow.run("@task fix add", session_id="s")) == "Fixed add and added a test"
     assert agents["code_review"].llm.messages == []
 
 
@@ -2226,7 +2235,7 @@ def test_a_quick_change_is_checked_by_its_modules_tests_alone_when_they_pass(rep
     (repo / "pkg/other.py").write_text("def two():\n    return 4 // 2\n")
     assert "the whole suite wasn't run" in json.loads(code("check")("", lead))["summary"]
 
-    # A big change runs the whole suite
+    # A big change runs the whole suite here, in the folder itself: no merge follows that would
     code("baseline")("rewrite other", lead)
     body = "".join(f"def f{i}():\n    return {i}\n\n\n" for i in range(20))
     (repo / "pkg/other.py").write_text(body + "def two():\n    return 2\n")

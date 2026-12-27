@@ -5,7 +5,8 @@
 """
 The code flow merges a change into the origin branch only after it passed the checks and (when it
 needs one) the review, in its own step, never from inside an agent. Whatever lands on the origin
-branch was checked in exactly that tree, and on the merged result when the origin branch moved.
+branch was checked in exactly that tree, and on the merged result when the origin branch moved. The whole test suite
+runs once per change, at the merge, or at the check where no merge follows.
 
 These are acceptance tests for the merge gate: the flow runs with worktree isolation against a real
 git repository, with scripted models.
@@ -665,8 +666,8 @@ def _test_runs(monkeypatch) -> list[tuple[str, str]]:
     from code_tools import git_flow
     runs: list[tuple[str, str]] = []
     real = git_flow._run_tests_in
-    monkeypatch.setattr(git_flow, "_run_tests_in", lambda folder, command, label=None:
-                        runs.append((label or "", command)) or real(folder, command, label))
+    monkeypatch.setattr(git_flow, "_run_tests_in", lambda folder, command, label=None, **limit:
+                        runs.append((label or "", command)) or real(folder, command, label, **limit))
     return runs
 
 
@@ -715,6 +716,280 @@ def test_only_the_tests_the_merge_breaks_are_named_when_it_is_refused(gated, rep
     told = "\n".join(str(m[-1].content) for m in agents["code"].llm.messages[2:])
     assert "on the merged tree and not on the origin branch: tests/test_guard.py::test_no_more_module\\n" in told   # JSON
     assert "test_calc" not in told
+
+
+# ----------------------------
+# One run of the whole suite per change
+# ----------------------------
+
+APPROVED = '{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'
+# More than SMALL_CHANGE_LINES lines in more than SMALL_CHANGE_FILES files, each with a test
+LARGE = {f"pkg/m{n}.py": BIG for n in range(4)} | {
+    f"tests/test_m{n}.py": f"from pkg.m{n} import f1\n\n\ndef test_m{n}():\n    assert f1() == 1\n" for n in range(4)}
+# Breaks with LARGE, and imports none of it: only a run of the whole suite finds that
+GUARD = ("from pathlib import Path\n\n\ndef test_no_m0():\n"
+         "    assert not (Path(__file__).parent.parent / 'pkg' / 'm0.py').exists()\n")
+
+
+@pytest.fixture
+def healthy(repo):
+    """The sample repository with its failing test fixed, and caches ignored as a project does."""
+    _commit_on_origin(repo, ".gitignore", "__pycache__/\n", "Ignore caches")
+    _commit_on_origin(repo, "pkg/calc.py", "def add(a, b):\n    return a + b\n", "Fix add")
+    return repo
+
+
+def _full_runs(runs) -> list[str]:
+    """Where the whole suite ran, in order: "check" or "merge". Runs of some tests name their files."""
+    return ["merge" if "merged result" in label else "check" for label, command in runs
+            if " tests/" not in command.replace("--ignore=tests/", "")]
+
+
+def _change(script, files, then=None, **replies):
+    """The flow for a change that writes `files`, with `then()` run before the lead reports."""
+    def write():
+        _write_in_worktree(files)
+        if then is not None:
+            then()
+        return "Made the change"
+    return script(**{"code": [write, "I can't fix that", "I can't fix that", "I can't fix that"],
+                     "code_review": [APPROVED, APPROVED], "code_commit": ["Make the change"] * 4, **replies})
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_large_change_runs_its_own_tests_at_the_check_and_the_whole_suite_once_at_the_merge(gated, healthy,
+                                                                                              monkeypatch, moved):
+    script, _ = gated
+    runs = _test_runs(monkeypatch)
+    then = (lambda: _commit_on_origin(healthy, "NOTES.md", "notes\n", "Add notes")) if moved else None
+    result = _change(script, LARGE, then).run("@task add modules", session_id="s")
+    assert _on_origin(healthy, "pkg/m0.py") == BIG, result.output
+    assert _full_runs(runs) == ["merge"], runs
+    related = runs[0][1]
+    assert all(f"tests/test_m{n}.py" in related for n in range(4)) and "test_calc" not in related
+    # The answer says both, and which was which
+    checked, merged = (result.output.split(mark, 1)[1].splitlines()[0] for mark in ("Checked: ", "Checked at the merge"))
+    assert "4 passed" in checked and "tests/test_m0.py" in checked and "5 passed" in merged
+
+
+def test_a_failure_only_the_whole_suite_finds_goes_back_to_the_lead_from_the_merge(gated, healthy, monkeypatch):
+    script, agents = gated
+    _commit_on_origin(healthy, "tests/test_guard.py", GUARD, "Add a guard test")
+    before = _git(healthy, "rev-parse", "HEAD")
+    runs, at_second_round = _test_runs(monkeypatch), []
+
+    def fix():
+        at_second_round.append(_git(healthy, "rev-parse", "HEAD"))
+        (Path(WORKSPACE_OVERRIDE.get()) / "pkg" / "m0.py").unlink()
+        (Path(WORKSPACE_OVERRIDE.get()) / "tests" / "test_m0.py").unlink()
+        return "Left m0 out"
+    flow = _change(script, LARGE, code=[lambda: _write_in_worktree(LARGE), fix])
+    result = flow.run("@task add modules", session_id="s")
+    told = str(agents["code"].llm.messages[1][-1].content)
+    assert "tests/test_guard.py::test_no_m0" in told and "moved since" not in told
+    assert at_second_round == [before], "the change landed before the whole suite passed"
+    assert _on_origin(healthy, "pkg/m1.py") == BIG and _on_origin(healthy, "pkg/m0.py") is None, result.output
+    assert _full_runs(runs) == ["merge", "merge"], runs        # the one that failed, and the one that landed
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_test_scope_full_runs_the_whole_suite_at_the_check(gated, healthy, monkeypatch, moved):
+    from modulus.core import settings
+
+    settings.set_var("TEST_SCOPE", "full")
+    script, _ = gated
+    runs = _test_runs(monkeypatch)
+    then = (lambda: _commit_on_origin(healthy, "NOTES.md", "notes\n", "Add notes")) if moved else None
+    result = _change(script, LARGE, then).run("@task add modules", session_id="s")
+    assert _on_origin(healthy, "pkg/m0.py") == BIG, result.output
+    # That run was on the very files that land, unless the origin branch moved
+    assert _full_runs(runs) == (["check", "merge"] if moved else ["check"]), runs
+
+
+def test_a_full_run_at_the_check_does_not_count_for_a_commit_without_some_of_its_files(gated, healthy, monkeypatch):
+    from modulus.core import settings
+
+    settings.set_var("TEST_SCOPE", "full")
+    script, agents = gated
+    runs = _test_runs(monkeypatch)
+    # The test passes only with .token there, which is left out of the commit
+    files = {**LARGE, ".token": "abc\n", "tests/test_token.py": "from pathlib import Path\n\n\ndef test_token():\n"
+             "    assert (Path(__file__).parent.parent / '.token').exists()\n"}
+    _change(script, files).run("@task add modules", session_id="s")
+    assert _full_runs(runs)[:2] == ["check", "merge"], runs
+    assert _on_origin(healthy, "tests/test_token.py") is None
+    assert "tests/test_token.py::test_token" in str(agents["code"].llm.messages[1][-1].content)
+
+
+@pytest.mark.parametrize("case", ["not to commit", "merge approval"])
+def test_where_no_merge_follows_the_check_runs_the_whole_suite(gated, healthy, monkeypatch, case):
+    script, _ = gated
+    request = "@task add modules"
+    if case == "merge approval":
+        _merge_approval(monkeypatch, "ask")         # with no one to ask, it stays on its branch
+    else:
+        request += ", don't commit"
+    runs = _test_runs(monkeypatch)
+    result = _change(script, LARGE).run(request, session_id="s")
+    assert _on_origin(healthy, "pkg/m0.py") is None
+    assert _full_runs(runs) == ["check"], runs
+    checked = result.output.split("Checked: ", 1)[1].splitlines()[0]
+    assert "passed" in checked and "left to the merge" not in checked and "wasn't run" not in checked
+    assert "hasn't passed" not in result.output
+
+
+def test_where_no_merge_follows_the_check_finds_what_only_the_whole_suite_does(gated, healthy, monkeypatch):
+    script, agents = gated
+    _commit_on_origin(healthy, "tests/test_guard.py", GUARD, "Add a guard test")
+    _change(script, LARGE).run("@task add modules, don't commit", session_id="s")
+    assert not (healthy / "pkg" / "m0.py").exists()
+    assert "tests/test_guard.py::test_no_m0" in str(agents["code"].llm.messages[1][-1].content)
+
+
+def test_merge_approval_turned_on_after_the_check_runs_the_whole_suite_before_asking(gated, healthy, monkeypatch):
+    from modulus.core import settings
+
+    script, _ = gated
+    runs, runs_when_asked = _test_runs(monkeypatch), []
+
+    def review():
+        settings.set_var("MERGE_APPROVAL", "ask")       # /merge ask, while the reviewer reads
+        return APPROVED
+
+    def person(question, choices):
+        runs_when_asked.append(_full_runs(runs))
+        return "keep it on its branch"
+    with asking(person):
+        result = _change(script, LARGE, code_review=[review]).run("@task add modules", session_id="s")
+    assert runs_when_asked == [["check"]], result.output
+    assert _on_origin(healthy, "pkg/m0.py") is None
+
+
+@pytest.mark.parametrize("files", [
+    {"pkg/alone.py": "def g():\n    return 1\n"},                                        # small, and no test at all
+    {"pkg/alone.py": "x = 1\n", "pkg/m1.py": BIG[:20], "tests/test_m1.py": "import pkg.m1\n\n\ndef test_m1():\n    pass\n"},
+])
+def test_a_change_its_tests_do_not_cover_gets_the_whole_suite_at_the_merge(gated, healthy, monkeypatch, files):
+    script, _ = gated
+    runs = _test_runs(monkeypatch)
+    result = _change(script, files).run("@task add alone", session_id="s")
+    assert _on_origin(healthy, "pkg/alone.py") == files["pkg/alone.py"], result.output
+    assert _full_runs(runs) == ["merge"] and "left to the merge" in result.output, runs
+    if len(files) == 1:
+        assert len(runs) == 1 and "no tests found for the changed files" in result.output
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_small_change_its_tests_cover_lands_on_them_unless_the_origin_branch_moved(gated, healthy, monkeypatch, moved):
+    script, _ = gated
+    runs = _test_runs(monkeypatch)
+    then = (lambda: _commit_on_origin(healthy, "NOTES.md", "notes\n", "Add notes")) if moved else None
+    content = "def add(a, b):\n    return b + a\n"
+    result = _change(script, {"pkg/calc.py": content}, then).run("@task swap them", session_id="s")
+    assert _on_origin(healthy, "pkg/calc.py") == content, result.output
+    assert _full_runs(runs) == (["merge"] if moved else []), runs
+    assert "the whole suite wasn't run by the check" in result.output
+    assert ("Checked at the merge" in result.output) is moved
+
+
+@pytest.mark.parametrize("broken_before", [False, True])
+def test_a_test_command_without_test_names_runs_once_at_the_merge(gated, healthy, monkeypatch, broken_before):
+    script, agents = gated
+    # Passes while pkg/m0.py isn't there, or never: then it isn't the change's doing
+    monkeypatch.setenv("CODE_TEST_COMMAND", "false" if broken_before else "test ! -e pkg/m0.py")
+    runs = _test_runs(monkeypatch)
+    _change(script, LARGE).run("@task add modules", session_id="s")
+    assert runs[0][0] == " (on the merged result)"
+    assert (_on_origin(healthy, "pkg/m0.py") == BIG) is broken_before
+    if not broken_before:
+        assert "fail on the merged tree" in str(agents["code"].llm.messages[1][-1].content)
+
+
+def test_when_every_failure_counts_an_old_one_still_stops_the_merge(gated, repo):
+    from modulus.core import settings
+
+    settings.set_var("TEST_BASELINE", "false")          # tests/test_calc.py fails already
+    script, _ = gated
+    _change(script, {"pkg/alone.py": "x = 1\n"}).run("@task add alone", session_id="s")
+    assert _on_origin(repo, "pkg/alone.py") is None
+
+
+def test_new_failing_tests_do_not_run_the_whole_suite_on_the_files_from_before(gated, healthy, monkeypatch):
+    script, agents = gated
+    runs = _test_runs(monkeypatch)
+    _change(script, {**LARGE, "tests/test_x.py": FAILING_TEST}).run("@task add modules", session_id="s")
+    assert "tests/test_x.py::test_broken" in str(agents["code"].llm.messages[1][-1].content)
+    assert _full_runs(runs) == [], runs
+
+
+def test_related_tests_that_take_too_long_leave_the_change_to_the_merge(gated, healthy, monkeypatch):
+    from code_tools import git_flow
+
+    monkeypatch.setattr(git_flow, "RELATED_TIMEOUT", 1)
+    slow = "import time\n\nfrom pathlib import Path\n\n\ndef test_m0():\n    time.sleep(3)\n"
+    script, _ = gated
+    result = _change(script, {**LARGE, "tests/test_m0.py": slow}).run("@task add modules", session_id="s")
+    assert _on_origin(healthy, "pkg/m0.py") == BIG, result.output
+    assert "didn't run to the end" in result.output and "Checked at the merge" in result.output
+
+
+@pytest.mark.parametrize("breaks", [False, True])
+def test_a_change_applied_to_the_working_tree_gets_the_whole_suite_with_the_persons_files(gated, healthy, monkeypatch,
+                                                                                         breaks):
+    script, agents = gated
+    if breaks:
+        _commit_on_origin(healthy, "tests/test_guard.py", GUARD, "Add a guard test")
+    (healthy / "pkg" / "mine.py").write_text("x = 1\n")            # the person's, uncommitted
+    runs = _test_runs(monkeypatch)
+    result = _change(script, {**LARGE, "pkg/mine.py": "x = 2\n"}).run("@task add modules", session_id="s")
+    assert _full_runs(runs)[0] == "merge", runs
+    if breaks:
+        assert (healthy / "pkg" / "mine.py").read_text() == "x = 1\n" and not (healthy / "pkg" / "m0.py").exists()
+        assert "tests/test_guard.py::test_no_m0" in str(agents["code"].llm.messages[1][-1].content)
+    else:
+        assert (healthy / "pkg" / "mine.py").read_text() == "x = 2\n", result.output
+        assert _full_runs(runs) == ["merge"] and "Checked at the merge" in result.output, runs
+        assert _flow_branches(healthy) == []
+
+
+def test_the_merge_has_time_for_a_run_without_the_persons_files_and_one_with_them(gated, healthy, monkeypatch):
+    from code_tools import git_flow
+
+    script, _ = gated
+    (healthy / "pkg" / "mine.py").write_text("x = 1\n")            # the person's, uncommitted
+    runs = _test_runs(monkeypatch)
+
+    class EachRunTakesItsWholeLimit(git_flow.PausableClock):
+        def elapsed(self):
+            return len(_full_runs(runs)) * git_flow.TEST_TIMEOUT
+    monkeypatch.setattr(git_flow, "PausableClock", EachRunTakesItsWholeLimit)
+    needs_it = "def test_uses():\n    from pkg.mine import x\n    assert x == 1\n"
+    result = _change(script, {**LARGE, "tests/test_uses.py": needs_it}).run("@task add modules", session_id="s")
+    assert _full_runs(runs) == ["merge", "merge"], runs
+    assert "not merged" not in result.output and "Checked at the merge" in result.output, result.output
+    assert (healthy / "tests" / "test_uses.py").read_text() == needs_it
+    assert _on_origin(healthy, "tests/test_uses.py") is None
+
+
+def test_work_whose_whole_run_did_not_finish_gets_one_before_a_later_request_merges_it(gated, healthy, tmp_path,
+                                                                                       monkeypatch):
+    from code_tools import git_flow
+
+    script, _ = gated
+    store, runs = RunStore(tmp_path, "code"), _test_runs(monkeypatch)
+
+    class RunsOutInTheWholeRun(git_flow.PausableClock):
+        def elapsed(self):
+            return float("inf") if _full_runs(runs) else super().elapsed()
+    with monkeypatch.context() as patched:
+        patched.setattr(git_flow, "PausableClock", RunsOutInTheWholeRun)
+        first = _request(_change(script, LARGE), store, "r1", "@task add modules")
+    [branch] = _flow_branches(healthy)
+    assert _not_merged(branch) in first.output and _on_origin(healthy, "pkg/m0.py") is None
+    # The origin branch hasn't moved and this request changes nothing: neither stands in for the run
+    again = _request(_change(script, {}), store, "r2", "@task merge it")
+    assert _on_origin(healthy, "pkg/m0.py") == BIG, again.output
+    assert _full_runs(runs) == ["merge", "merge"] and "Checked at the merge" in again.output, runs
 
 
 # ----------------------------

@@ -111,6 +111,34 @@ def test_fast_forward_skips_the_check(repo, tmp_path):
     assert (repo / "b.txt").exists()
 
 
+@pytest.mark.parametrize("snapshot", [False, True])
+def test_what_the_check_left_is_verified_against_the_origin_branch_without_its_hooks(repo, tmp_path, snapshot):
+    """However many commits the change has, its first one must not pass for the origin branch's own state."""
+    from modulus.core.worktree import SNAPSHOT_MESSAGE, merge_flow_branch
+
+    wt, base = _worktree(repo, tmp_path), None
+    if snapshot:
+        (repo / "ideas.txt").write_text("my notes\n")
+        _commit(wt, SNAPSHOT_MESSAGE, ideas="my notes\n")
+        base = _git(wt, "rev-parse", "HEAD")
+    _commit(wt, "first", first="1\n")
+    _commit(wt, "second", second="2\n")
+    ran = tmp_path / "hook-ran"
+    hook = repo / ".git" / "hooks" / "post-merge"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(f"#!/bin/sh\ntouch '{ran}'\n")
+    hook.chmod(0o755)
+    head, seen = _git(repo, "rev-parse", "HEAD"), []
+
+    def verify(folder, changed):
+        seen.append((_git(folder, "rev-parse", "HEAD^1"), sorted(changed), ran.exists()))
+    ok, msg = merge_flow_branch(str(repo), _git(repo, "branch", "--show-current"), "flow", worktree=str(wt),
+                                verify=verify, verify_rest=verify, base=base)
+    assert ok, msg
+    assert seen == [(head, ["first.txt", "second.txt"], False)]
+    assert _git(repo, "log", "--format=%s", "-2").split() == ["second", "first"]     # no merge commit of the check's
+
+
 def test_a_merge_stopped_while_git_writes_the_files_leaves_none_of_them(repo, tmp_path):
     from modulus.core.resources.agent import Stopped
     from modulus.core.worktree import merge_flow_branch

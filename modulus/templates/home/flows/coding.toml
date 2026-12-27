@@ -93,7 +93,7 @@ on_error = "merge_quick"
 [node.merge_quick]
 type = "function"
 function = "functions/code.merge"
-timeout = 900
+timeout = 2100      # as merge's below
 next = [
     { to = "check_quick", if = { json = "verdict", value = "recheck" } },
     { to = "lead", if = { json = "verdict", value = "fix" } },
@@ -114,7 +114,8 @@ keep_context = true
 escalate_after = 2
 next = ["check"]
 
-# After the lead's change: new test failures send it back (up to max_rounds), and a change of
+# After the lead's change, the tests it can affect run (the whole suite runs at the merge, or here when no merge
+# follows: TEST_SCOPE in modulus.toml). New test failures send it back (up to max_rounds), and a change of
 # REVIEW_LINES lines or more, tests and docs not counted, goes to the reviewer first (REVIEW_ROUNDS times at most);
 # a change to docs only skips the tests and the review
 [node.check]
@@ -154,10 +155,13 @@ agent = "code_commit"
 next = ["merge"]
 on_error = "merge"
 
+# Runs the whole suite on the merged result before the change lands, unless the check settled that: failures go back to
+# the lead. The time is for two runs of up to 15 minutes: a change that turns out to need your uncommitted files is run
+# without them first, and then with them
 [node.merge]
 type = "function"
 function = "functions/code.merge"
-timeout = 900
+timeout = 2100
 next = [
     { to = "check", if = { json = "verdict", value = "recheck" } },
     { to = "lead", if = { json = "verdict", value = "fix" } },

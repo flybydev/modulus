@@ -12,8 +12,9 @@ them when they pass (TEST_SCOPE "auto").
 
 The graph can't see everything, so it says what it couldn't cover: a changed module no test reaches (loaded by
 path, or untested), a conftest.py (it changes how every test beside it runs), or more test files than a quick
-run should hold. Any of those sends the change to the whole suite. Imports are read with `ast` (nothing runs),
-and parsed files are remembered by modification time, so a check costs a directory listing after the first.
+run should hold. Any of those sends the change to the whole suite, at the merge when one follows. Imports are read
+with `ast` (nothing runs), and parsed files are remembered by modification time, so a check costs a directory listing
+after the first.
 """
 
 import ast

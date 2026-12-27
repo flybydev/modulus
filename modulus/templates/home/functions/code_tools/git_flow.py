@@ -400,13 +400,13 @@ PYTEST_NOT_FOUND = re.compile(r"^ERROR: not found: (.+?)\s*$", re.MULTILINE)
 PYTEST_SUMMARY = re.compile(r"^=*\s*(.*\d+ (?:passed|failed|error|errors|skipped|deselected).*?)\s*=*$", re.MULTILINE)
 
 
-def _cached_targeted_run(cmd: str, state: str, drop_flaky: bool = False) -> dict:
-    """Run a targeted test command or reuse the cached result for this exact tree state."""
+def _cached_targeted_run(cmd: str, state: str, drop_flaky: bool = False, limit: int | None = None) -> dict:
+    """Run a targeted test command (for `limit` seconds) or reuse the cached result for this exact tree state."""
     root = workspace()
     key = (root, state, cmd)
     if state and key in _targeted_results:
         return _targeted_results[key]
-    result = _run_tests_in(root, cmd)
+    result = _run_tests_in(root, cmd, limit=limit) if limit else _run_tests_in(root, cmd)
     if drop_flaky:
         result = _drop_flaky(result)
     if state:
@@ -622,7 +622,7 @@ def related_tests(changed: list[str]) -> list[str]:
     return related_selection(changed)[0]
 
 
-def _run_tests_in(folder: Path, command: str, label: str | None = None) -> dict:
+def _run_tests_in(folder: Path, command: str, label: str | None = None, limit: int = TEST_TIMEOUT) -> dict:
     report = _progress()
     if report is not None:
         report(f"running the tests: {command}" + (label if label is not None else (
@@ -637,14 +637,16 @@ def _run_tests_in(folder: Path, command: str, label: str | None = None) -> dict:
     test_env = {"PYTHONPATH": os.pathsep.join(py_paths)}
     try:
         code, output = run_process(
-            command, folder, TEST_TIMEOUT, _stopping(), env=test_env,
+            command, folder, limit, _stopping(), env=test_env,
         )
         output = output.rstrip()
+        unnamed = "passed" if code == 0 else f"failed (exit code {code})"
     except TimeoutError:
-        output, code = f"the tests didn't finish in {TEST_TIMEOUT}s", 124
+        output, code = f"the tests didn't finish in {limit}s", 124
+        unnamed = output
     failing = sorted(set(failures(output)))
     summaries = PYTEST_SUMMARY.findall(output)
-    summary = summaries[-1] if summaries else ("passed" if code == 0 else f"failed (exit code {code})")
+    summary = summaries[-1] if summaries else unnamed
     return {"command": command, "ok": code == 0, "code": code, "failing": failing, "summary": summary,
             "test_count": _pytest_test_count(summary), "output": _clip_middle(output, 6000),
             "stopped_early": bool(PYTEST_STOPPED_EARLY.search(output)), "not_found": PYTEST_NOT_FOUND.findall(output)}
@@ -677,10 +679,11 @@ def _drop_flaky(result: dict) -> dict:
     return result
 
 
-def _on_snapshot(command: str, current: list[str] | None = None) -> dict | None:
+@contextmanager
+def _snapshot_tree(current: list[str] | None = None) -> Iterator[Path | None]:
     """
-    Run a test command on the baseline's snapshot in a temporary git worktree (None if it can't be made), with the
-    `current` files (relative to the workspace) as they are now.
+    The baseline's snapshot in a temporary git worktree (None if it can't be made), with the `current` files (relative
+    to the workspace) as they are now.
     """
     import tempfile
 
@@ -689,7 +692,8 @@ def _on_snapshot(command: str, current: list[str] | None = None) -> dict | None:
     folder = Path(tempfile.mkdtemp(prefix="modulus-baseline-"))
     try:
         if _run(["git", "worktree", "add", "--detach", "--quiet", str(folder), before["snapshot"]], 120)[0] != 0:
-            return None
+            yield None
+            return
         # The worktree holds the whole repository: a workspace that's a folder inside it is that folder there too
         base = folder / _run(["git", "rev-parse", "--show-prefix"], 10)[1].strip()
         base.mkdir(parents=True, exist_ok=True)
@@ -699,19 +703,26 @@ def _on_snapshot(command: str, current: list[str] | None = None) -> dict | None:
             if source.is_file():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, target)
-        return _run_tests_in(base, command)
+        yield base
     finally:
         _run(["git", "worktree", "remove", "--force", str(folder)], 60)
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def _before(failing: list[str] | None = None) -> dict:
+def _on_snapshot(command: str, current: list[str] | None = None) -> dict | None:
+    """Run a test command on the baseline's snapshot (see _snapshot_tree): None if it can't be made."""
+    with _snapshot_tree(current) as base:
+        return _run_tests_in(base, command) if base is not None else None
+
+
+def _before(failing: list[str] | None = None, related: bool = False) -> dict:
     """
     The tests' results before the change, worked out only when they're needed (something fails now):
     run on the baseline's snapshot in a temporary git worktree, so the change in the workspace stays as
     it is. Results already known for that state of the files are reused. Given the pytest tests that fail
     now (a few), only those run there: whether they failed before is all a check needs, in seconds rather
-    than a second run of the whole suite.
+    than a second run of the whole suite. With `related`, the failing tests come from a run of only the change's own
+    tests, and this never runs the whole suite either: a test that isn't there before the change didn't fail there.
     """
     root = workspace()
     before = _baseline.get(root, {})
@@ -724,6 +735,18 @@ def _before(failing: list[str] | None = None) -> dict:
     if cached is not None and cached["command"] == command:
         result = cached
     else:
+        if related and failing and "pytest" in command:
+            known = before.setdefault("failed_before", {})
+            unknown = [name for name in failing if name not in known]
+            if unknown:
+                with _snapshot_tree() as base:
+                    if base is None:
+                        return before
+                    old = _failing_again(base, command, unknown, " (the failing tests, on the files from before the "
+                                                                 "change)")[0]
+                known.update({name: name in old for name in unknown})
+            was = [name for name in failing if known[name]]
+            return {**before, "command": command, "failing": was, "ok": not was}
         if failing and "pytest" in command and len(failing) <= FLAKY_RERUN:
             known = before.setdefault("failed_before", {})
             unknown = [name for name in failing if name not in known]
@@ -852,7 +875,8 @@ def _tests_before_change(paths: list[str], keyword: str) -> str:
           "compared with before the current change. Skip for documentation-only edits unless asked. "
           "To iterate on a small change run only part of the suite (pytest): `changed=true` runs the tests of "
           "the files changed so far, `paths` runs the given test files or folders, `keyword` is a -k filter. "
-          "Without arguments it runs everything: do that once before finishing a code change. "
+          "Without arguments it runs everything: do that once before finishing a code change, unless you work on a "
+          "flow branch that gets merged (there's an origin branch), where the flow runs everything at the merge. "
           "To show that a new test fails without your change, pass its file in `paths` with `before_change=true`: "
           "it runs as it is now on the code from before the change, and the workspace isn't touched.")
 def run_tests(paths: Annotated[list[str] | None, "Test files or folders to run (pytest only)"] = None,
@@ -1339,48 +1363,99 @@ def _review_diff(diff_command: str, new_files: list[str]) -> str:
     return text
 
 
-def _quick_check(changed: list[str], trusted: bool = False) -> dict | None:
+# A change's related tests when the whole suite is left to the merge: more than RELATED_SERIAL files of them run on
+# RELATED_WORKERS cores (where the project has pytest-xdist), not on all of them as a whole suite does, since they don't
+# wait their turn on the machine. They stop after RELATED_TIMEOUT seconds, well inside the check step's own limit: a first
+# look that takes that long isn't worth more, and the merge's run decides
+RELATED_SERIAL = 3
+RELATED_WORKERS = 4
+RELATED_TIMEOUT = 600
+
+
+def _full_run_at_merge(ctx, changed: list[str]) -> bool:
+    """
+    Whether the merge can run the whole suite on this request's change (TEST_SCOPE "auto"), so its check needn't. Not
+    when no merge follows: it works in the folder itself, it was asked not to commit (`changed`: the change's files),
+    or the person decides about the merge (MERGE_APPROVAL = "ask"), who needs to know now whether the tests pass and
+    may keep it on its branch.
+    """
+    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE
+
+    origin = ORIGIN_BRANCH.get()
+    if (_var("TEST_SCOPE") or "auto").strip().lower() != "auto" or not origin or not ORIGIN_WORKSPACE.get():
+        return False
+    if (_var("MERGE_APPROVAL") or "off").lower() == "ask" or not _is_git():
+        return False
+    if _run(["git", "branch", "--show-current"], 10)[1].strip() == origin:
+        return False
+    request = str(getattr(ctx, "request", "") or "")
+    return not (ASKS_NOT_TO_COMMIT.search(request) and _asks_not_to_commit(request, changed))
+
+
+def _quick_check(changed: list[str], trusted: bool = False, at_merge: bool = False) -> dict | None:
     """
     The changed modules' own tests first, when the suite is pytest and hasn't run on these files yet: a
     change that breaks them is sent back in seconds instead of after the whole suite. Returns their
     result when they show new failures, else None (the whole suite runs as usual). With `trusted` (the
     quick route: a small, clearly specified change), passing tests settle it: a whole suite can take
-    minutes for a change that took seconds.
+    minutes for a change that took seconds. With `at_merge` the merge runs the whole suite, so what these tests
+    don't settle is left to it ("due" in the result) rather than run here as well.
     """
     command = test_command()
     state = _tree_state()
-    if not command or "pytest" not in command or not state or (workspace(), state) in _results:
+    if not command or not state or (workspace(), state) in _results:
         return None
+
+    def left_to_merge(summary: str, result: dict | None = None) -> dict:
+        return {"ok": True, "failing": [], "output": "", **(result or {}), "command": command, "due": True,
+                "summary": f"{summary}; the whole suite is left to the merge"}
+
+    if "pytest" not in command:
+        return left_to_merge("no tests run by the check (picking a change's own needs pytest)") if at_merge else None
     paths = [line[3:].split(" -> ")[-1].strip().strip('"') for line in changed if len(line) > 3]
+    # What the agent committed on the branch isn't in git's status
+    paths += [name for name in changed_files_since_baseline() or [] if name not in paths]
     files, gap = related_selection(paths)
     if not files:
-        return None
+        return left_to_merge("no tests found for the changed files") if at_merge else None
     # Passing tests settle only a change they fully cover; else they're a first look and the whole suite decides
     trusted = trusted and (gap is None or (_var("TEST_SCOPE") or "").strip().lower() == "related")
-    if not trusted and len(files) >= impact.RELATED_MAX:
+    if not trusted and not at_merge and len(files) >= impact.RELATED_MAX:
         # A module most of the suite imports: its tests take nearly as long as the whole suite, which runs anyway
         return None
     quick_cmd = f"{command} {' '.join(shlex.quote(f) for f in files)}"
-    quick = _cached_targeted_run(quick_cmd, state, drop_flaky=True)
+    if at_merge and len(files) > RELATED_SERIAL and _parallel(command):
+        quick_cmd += f" -n {RELATED_WORKERS}"
+    # A copy: the summary is added to below
+    quick = {**_cached_targeted_run(quick_cmd, state, drop_flaky=True, limit=RELATED_TIMEOUT if at_merge else None)}
+    which = f"the changed modules' tests: {', '.join(files)}"
     if quick["ok"]:
+        if not trusted and at_merge:
+            return left_to_merge(f"{quick['summary']} ({which})", quick)
         if not trusted:
             _passed_related[(workspace(), state)] = (files, quick.get("test_count"))
             return None
-        quick["summary"] = (f"{quick['summary']} (the changed modules' tests: {', '.join(files)}; the whole suite "
-                            f"wasn't run for this change, by its size or TEST_SCOPE: `{command}` runs it)")
+        quick["summary"] = (f"{quick['summary']} ({which}; the whole suite wasn't run by the check, going by the "
+                            f"change's size or TEST_SCOPE: `{command}` runs it)")
         quick["command"] = command
         return quick
     if quick["failing"]:
-        before = _before(quick["failing"])
+        before = _before(quick["failing"], related=True)
         if not set(quick["failing"]) - set(before.get("failing", [])) - _known():
-            return None       # they failed before the change too: the whole suite decides
-    quick["summary"] = f"{quick['summary']} (the changed modules' tests: {', '.join(files)})"
+            # They failed before the change too: the whole suite decides
+            return left_to_merge(f"{quick['summary']} ({which})", quick) if at_merge else None
+    elif at_merge:
+        # No test failed by name: they ran out of time, or pytest couldn't start. The merge's run tells whether that's
+        # the change's doing, by comparing with the origin branch
+        return left_to_merge(f"{which} didn't run to the end ({quick['summary']})")
+    quick["summary"] = f"{quick['summary']} ({which})"
     quick["command"] = command
     return quick
 
 
 # TEST_SCOPE "auto": a change of at most this many lines of code (tests and docs not counted), in at most
-# SMALL_CHANGE_FILES files, is settled by its modules' own tests when they pass; a bigger one runs the whole suite
+# SMALL_CHANGE_FILES files, is settled by its modules' own tests when they pass and reach every changed module: it lands
+# without a run of the whole suite unless the origin branch moved. Any other change gets one
 SMALL_CHANGE_LINES = 40
 SMALL_CHANGE_FILES = 3
 
@@ -1411,7 +1486,8 @@ def _code_change_size() -> tuple[int, int]:
 def _related_tests_settle(quick_route: bool) -> bool:
     """
     Whether a change's own tests, when they pass, are enough (TEST_SCOPE): "full" never, "related" always,
-    "auto" (the default) for the quick route and for any small change. The whole suite runs otherwise.
+    "auto" (the default) for the quick route and for any small change. The whole suite runs otherwise, at the merge
+    when it can (see _full_run_at_merge).
     """
     scope = (_var("TEST_SCOPE") or "auto").strip().lower()
     if scope == "full":
@@ -1443,21 +1519,40 @@ def _record_evidence(reported: str) -> None:
     if isinstance(data, dict) and data.get("passed"):
         what = data.get("summary") or ""
         base = _baseline.setdefault(workspace(), {})
+        if what.startswith("no files changed"):
+            base.pop("evidence", None)
+            return
         base["evidence"] = f"`{data['command']}`: {what}" if data.get("command") else what
         # A result from before a later change isn't shown as this change's (see _evidence)
         base["evidence_state"] = base.get("checked_state")
 
 
-def _evidence(since: str) -> str:
-    """
-    What a change provably did, for the end of the answer: the last check's command and result, and each changed
-    file with its added and removed lines, from git rather than from what the agent said it did.
-    """
-    lines = []
+def _checked_lines() -> list[str]:
+    """Which tests ran on the change, for the answer: the last check's command and result, and the merge's full run."""
     base = _baseline.get(workspace(), {})
+    lines = []
     checked = base.get("evidence")
     if checked and base.get("evidence_state") == base.get("checked_state"):
         lines.append(f"Checked: {checked}")
+    if base.get("merge_run"):
+        lines.append(base["merge_run"])
+    elif base.get("full_run_due"):
+        lines.append("The whole suite hasn't passed on this change: it was left to the merge.")
+    return lines
+
+
+def _with_checks(answer: str) -> str:
+    """The answer for a change that isn't merged, with which tests ran on it (nothing for documentation only)."""
+    ran = [line for line in _checked_lines() if not line.startswith("Checked: only documentation changed")]
+    return "\n\n".join(part for part in (answer, *ran) if part)
+
+
+def _evidence(since: str) -> str:
+    """
+    What a change provably did, for the end of the answer: which tests ran and their result, and each changed
+    file with its added and removed lines, from git rather than from what the agent said it did.
+    """
+    lines = _checked_lines()
     stats = _run(["git", "diff", "--numstat", f"{since}..HEAD"], 30)[1].splitlines()
     files = []
     for row in stats:
@@ -1469,6 +1564,48 @@ def _evidence(since: str) -> str:
         more = f" and {len(files) - 12} more" if len(files) > 12 else ""
         lines.append(f"Changed: {', '.join(files[:12])}{more}")
     return "\n".join(lines)
+
+
+def _files_tree() -> str:
+    """
+    The git tree of the workspace's files as they are, new ones included and caches not: what a commit of all of them
+    would hold. Made with an index of its own. "" when it can't be told.
+    """
+    import subprocess
+    import tempfile
+
+    root = workspace()
+    index = root / _run(["git", "rev-parse", "--git-path", "index"], 10)[1].strip()
+    with tempfile.TemporaryDirectory(prefix="modulus-index-") as folder:
+        own = Path(folder) / "index"
+        if index.is_file():
+            shutil.copy2(index, own)
+
+        def git(*args: str, names: str = "") -> subprocess.CompletedProcess[str]:
+            return subprocess.run(["git", *args], cwd=root, env={**os.environ, "GIT_INDEX_FILE": str(own)}, input=names,
+                                  capture_output=True, text=True)
+        new = [name for name in _untracked() if not CACHE_FILES.search(name)]
+        if git("add", "-u").returncode != 0:
+            return ""
+        if new and git("--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul",
+                       names="\0".join(new)).returncode != 0:
+            return ""
+        made = git("write-tree")
+        return made.stdout.strip() if made.returncode == 0 else ""
+
+
+def _new_failures(result: dict, related: bool = False) -> tuple[bool, list[str]]:
+    """Whether a test run is a pass for the change, and the tests failing in it that didn't before (see _before)."""
+    if result["ok"]:
+        return True, []
+    if (_var("TEST_BASELINE") or "true").lower() == "false":
+        # Nothing to compare with: every failure counts
+        new = sorted(set(result["failing"]) - _known())
+        return not new and bool(result["failing"]), new
+    before = _before(result["failing"], related)
+    new = sorted(set(result["failing"]) - set(before.get("failing", [])) - _known())
+    # Without names for what failed (not pytest), only a run that failed before too is a pass
+    return not new and (bool(result["failing"]) or before.get("ok") is False), new
 
 
 def _check(text: str, ctx) -> str:
@@ -1484,7 +1621,10 @@ def _check(text: str, ctx) -> str:
     origin = ORIGIN_BRANCH.get()
     if origin:
         _unfold_leftovers(ORIGIN_BASE.get() or origin)
-    before = _baseline.get(root, {})
+    before = _baseline.setdefault(root, {})
+    # What an earlier round's check left to the merge, or ran in full, was about other files
+    before.pop("full_run_due", None)
+    before.pop("full_tree", None)
     state = _tree_state()
     changed = _run(["git", "status", "--porcelain"], 30)[1].splitlines() if state else []
     if state and before.get("state") == state:
@@ -1528,11 +1668,20 @@ def _check(text: str, ctx) -> str:
         return json.dumps(report)
     quick_route = ctx is not None and getattr(ctx, "step", "") == "check_quick"
     scope = (_var("TEST_SCOPE") or "auto").strip().lower()
-    result = None if scope == "full" else _quick_check(changed, trusted=_related_tests_settle(quick_route))
+    # Only a flow with a merge step can leave the whole suite to it
+    at_merge = getattr(ctx, "step", "") in ("check", "check_quick") and _full_run_at_merge(ctx, files or [])
+    result = None if scope == "full" else _quick_check(changed, trusted=_related_tests_settle(quick_route),
+                                                       at_merge=at_merge)
+    full = result is None
     if result is None:
+        tree = _files_tree() if origin and state else ""
         passed_entry = _passed_related.get((root, state)) if state else None
         passed_files, passed_count = passed_entry if passed_entry else (None, None)
         result = _test_run(skip_files=passed_files, skipped_count=passed_count)
+        if result["command"] is not None:
+            # The merge relies on this run only for exactly these files: not if they changed while it waited its turn
+            before["full_tree"] = tree if _results.get((root, state)) is result else ""
+    before["full_run_due"] = bool(result.get("due"))
     if result["command"] is None:
         if state:
             _baseline.setdefault(root, {})["checked_state"] = state
@@ -1540,19 +1689,12 @@ def _check(text: str, ctx) -> str:
         if check_notes:
             summary += f"; {'; '.join(check_notes)}"
         return json.dumps({"passed": True, "summary": summary, "changed": changed[:50], "verdict": "done"})
-    new: list[str] = []
-    if result["ok"]:
-        passed = True
-    elif (_var("TEST_BASELINE") or "true").lower() == "false":
-        # Nothing to compare with: every failure counts
-        new = sorted(set(result["failing"]) - _known())
-        passed = not new and bool(result["failing"])
-    else:
-        before = _before(result["failing"])
-        new = sorted(set(result["failing"]) - set(before.get("failing", [])) - _known())
-        # Without names for what failed (not pytest), only a run that failed before too is a pass
-        passed = not new and (bool(result["failing"]) or before.get("ok") is False)
+    passed, new = _new_failures(result, related=not full)
+    # Fewer tests than at the baseline means something only when all of them ran
+    test_count = result.get("test_count") if full else None
     summary = result["summary"]
+    if passed and result["failing"]:
+        summary += "; nothing that fails is new"
     if check_notes:
         summary += f"; {'; '.join(check_notes)}"
     report = {"passed": passed, "command": result["command"], "summary": summary, "new_failures": new,
@@ -1572,7 +1714,7 @@ def _check(text: str, ctx) -> str:
         test_changes = _test_weakening(
             diff,
             _baseline.get(root, {}).get("test_count"),
-            result.get("test_count"),
+            test_count,
         )
         if test_changes:
             report["test_changes"] = test_changes
@@ -1591,7 +1733,7 @@ def _check(text: str, ctx) -> str:
         test_changes = _test_weakening(
             diff,
             _baseline.get(root, {}).get("test_count"),
-            result.get("test_count"),
+            test_count,
         )
         if test_changes:
             report["test_changes"] = test_changes
@@ -1653,29 +1795,11 @@ def _failing_again(folder: Path, tests: str, names: list[str], label: str) -> tu
     return failing, unknown, "\n".join(outputs)
 
 
-def _verify_merged(folder: str, changed: list[str]) -> str | None:
-    """
-    Why the merged tree in `folder` is broken, or None. Parses the changed TOML and JSON files first (a
-    duplicate key is a parse error), then runs the static checks and the tests, counting only failures
-    that the origin branch's tip (HEAD^1 in `folder`) doesn't already have. Tests that fail run again by name, there
-    and on the merged tree: one that passes the second time is flaky, and is kept for the answer (see _flaky_note).
-    """
+@contextmanager
+def _origin_copy(root: Path) -> Iterator[Callable[[], Path | None]]:
+    """Gives a function that returns a worktree of the origin branch's tip (HEAD^1 in `root`), made on first use."""
     import subprocess
     import tempfile
-    import tomllib
-
-    root = Path(folder)
-    for name in changed:
-        path = root / name
-        if not path.is_file() or path.suffix not in (".toml", ".json"):
-            continue
-        try:
-            if path.suffix == ".toml":
-                tomllib.loads(path.read_text(encoding="utf-8"))
-            else:
-                json.loads(path.read_text(encoding="utf-8"))
-        except Exception as exc:
-            return f"{name} doesn't parse after the merge: {exc}"
 
     origin_scratch: list[Path] = []
 
@@ -1700,6 +1824,36 @@ def _verify_merged(folder: str, changed: list[str]) -> str | None:
         return tmp
 
     try:
+        yield _origin_tree
+    finally:
+        for tmp in origin_scratch:
+            subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(tmp)],
+                           capture_output=True, text=True)
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _verify_merged(folder: str, changed: list[str]) -> str | None:
+    """
+    Why the merged tree in `folder` is broken, or None. Parses the changed TOML and JSON files first (a
+    duplicate key is a parse error), then runs the static checks and the tests (see _test_merged), counting only
+    failures that the origin branch's tip (HEAD^1 in `folder`) doesn't already have.
+    """
+    import tomllib
+
+    root = Path(folder)
+    for name in changed:
+        path = root / name
+        if not path.is_file() or path.suffix not in (".toml", ".json"):
+            continue
+        try:
+            if path.suffix == ".toml":
+                tomllib.loads(path.read_text(encoding="utf-8"))
+            else:
+                json.loads(path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            return f"{name} doesn't parse after the merge: {exc}"
+
+    with _origin_copy(root) as _origin_tree:
         commands, _ = check_commands()
         for command in commands:
             try:
@@ -1721,52 +1875,86 @@ def _verify_merged(folder: str, changed: list[str]) -> str | None:
                         if not new_findings:
                             continue
                 return f"{command} fails on the merged tree:\n{_clip_middle(out.strip(), 3000)}"
-        tests = test_command()
-        if tests:
-            whole = tests + _parallel(tests)
-            with _full_suite():
-                result = _run_tests_in(root, whole, " (on the merged result)")
-            if not result["ok"]:
-                new_failing = sorted(set(result["failing"]) - _known())
-                if result["failing"] and not new_failing:
-                    return None
-                if result["failing"]:
-                    origin_dir = _origin_tree()
-                    # Only when every test ran, and these failed: after a run that ended early (-x, a file that
-                    # doesn't import), a rerun that passes says nothing about the tests that never ran
-                    if "pytest" in tests and result["code"] == 1 and not result.get("stopped_early") and all(
-                            (root / name.split("::")[0]).is_file() for name in new_failing):
-                        there = [name for name in new_failing
-                                 if origin_dir is not None and (origin_dir / name.split("::")[0]).is_file()]
-                        old = _failing_again(origin_dir, tests, there, " (the failing tests, on the origin branch)"
-                                             )[0] if origin_dir is not None and there else set()
-                        left = [name for name in new_failing if name not in old]
-                        if not left:
-                            return None
-                        again, unknown, output = _failing_again(root, tests, left, " (once more on the merged result)")
-                        broken = [name for name in left if name in again | unknown]
-                        flaky = [name for name in left if name not in broken]
-                        if flaky:
-                            _baseline.setdefault(workspace(), {})["merge_flaky"] = flaky
-                        if not broken:
-                            return None
-                        more = f" and {len(broken) - 20} more" if len(broken) > 20 else ""
-                        return (f"these tests fail on the merged tree and not on the origin branch: "
-                                f"{', '.join(broken[:20])}{more}\n{output[-2000:]}")
-                    if origin_dir is not None:
-                        with _full_suite():
-                            origin_result = _run_tests_in(origin_dir, whole, " (on the origin branch)")
-                        new_failing = sorted(set(result["failing"]) - set(origin_result["failing"]) - _known())
-                        if not new_failing:
-                            return None
-                return (f"the tests fail on the merged tree ({result['summary']}): "
-                        + ", ".join(new_failing[:20]) + "\n" + result["output"][-2000:])
+        return _test_merged(root, _origin_tree)
+
+
+def _verify_rest(folder: str, changed: list[str]) -> str | None:
+    """
+    What the check left to the merge, for a change that lands as it was checked (the origin branch hasn't moved, or it's
+    applied with the person's uncommitted files): only the tests, since the static checks ran on these files.
+    """
+    with _origin_copy(Path(folder)) as origin_tree:
+        return _test_merged(Path(folder), origin_tree)
+
+
+def _test_merged(root: Path, origin_tree: Callable[[], Path | None]) -> str | None:
+    """
+    Why the tests fail on the merged tree in `root` and not on the origin branch, or None: one run of the whole suite.
+    Tests that fail run again by name, there and on the merged tree: one that passes the second time is flaky, and is
+    kept for the answer (see _flaky_note).
+    """
+    tests = test_command()
+    if not tests:
         return None
-    finally:
-        for tmp in origin_scratch:
-            subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(tmp)],
-                           capture_output=True, text=True)
-            shutil.rmtree(tmp, ignore_errors=True)
+    whole = tests + _parallel(tests)
+    with _full_suite():
+        result = _run_tests_in(root, whole, " (on the merged result)")
+    problem = None if result["ok"] else _merge_failures(root, tests, whole, result, origin_tree)
+    info = _baseline.setdefault(workspace(), {})
+    info.pop("merge_run", None)
+    if problem is None:
+        old = "" if result["ok"] else " (nothing that fails is new, or it passed when run again)"
+        info["merge_run"] = f"Checked at the merge, the whole suite on the result: `{tests}`: {result['summary']}{old}"
+    return problem
+
+
+def _merge_failures(root: Path, tests: str, whole: str, result: dict,
+                    origin_tree: Callable[[], Path | None]) -> str | None:
+    """What a failed full run on the merged tree says against the change, or None (see _test_merged)."""
+    new_failing = sorted(set(result["failing"]) - _known())
+    if result["failing"] and not new_failing:
+        return None
+    # The check compared nothing when it left the whole suite to this run: what it lets through, this does too
+    due = bool(_baseline.get(workspace(), {}).get("full_run_due"))
+    every_failure_counts = due and (_var("TEST_BASELINE") or "true").lower() == "false"
+    if result["failing"] and not every_failure_counts:
+        origin_dir = origin_tree()
+        # Only when every test ran, and these failed: after a run that ended early (-x, a file that
+        # doesn't import), a rerun that passes says nothing about the tests that never ran
+        if "pytest" in tests and result["code"] == 1 and not result.get("stopped_early") and all(
+                (root / name.split("::")[0]).is_file() for name in new_failing):
+            there = [name for name in new_failing
+                     if origin_dir is not None and (origin_dir / name.split("::")[0]).is_file()]
+            old = _failing_again(origin_dir, tests, there, " (the failing tests, on the origin branch)"
+                                 )[0] if origin_dir is not None and there else set()
+            left = [name for name in new_failing if name not in old]
+            if not left:
+                return None
+            again, unknown, output = _failing_again(root, tests, left, " (once more on the merged result)")
+            broken = [name for name in left if name in again | unknown]
+            flaky = [name for name in left if name not in broken]
+            if flaky:
+                _baseline.setdefault(workspace(), {})["merge_flaky"] = flaky
+            if not broken:
+                return None
+            more = f" and {len(broken) - 20} more" if len(broken) > 20 else ""
+            return (f"these tests fail on the merged tree and not on the origin branch: "
+                    f"{', '.join(broken[:20])}{more}\n{output[-2000:]}")
+        if origin_dir is not None:
+            with _full_suite():
+                origin_result = _run_tests_in(origin_dir, whole, " (on the origin branch)")
+            new_failing = sorted(set(result["failing"]) - set(origin_result["failing"]) - _known())
+            if not new_failing:
+                return None
+    elif due and not every_failure_counts:
+        # No names for what failed (not pytest): a suite that fails on the origin branch too isn't the change's doing
+        origin_dir = origin_tree()
+        if origin_dir is not None:
+            with _full_suite():
+                if not _run_tests_in(origin_dir, whole, " (on the origin branch)")["ok"]:
+                    return None
+    return (f"the tests fail on the merged tree ({result['summary']}): "
+            + ", ".join(new_failing[:20]) + "\n" + result["output"][-2000:])
 
 
 def _flaky_note() -> str:
@@ -2126,8 +2314,9 @@ def _merge(text: str, ctx) -> str:
 
     orig_ws = ORIGIN_WORKSPACE.get()
     orig_br = ORIGIN_BRANCH.get()
+    _baseline.get(workspace(), {}).pop("merge_run", None)
     if not orig_ws or not orig_br or not _is_git():
-        return json.dumps({"verdict": "nothing", "answer": answer, "merge": _not_merged(
+        return json.dumps({"verdict": "nothing", "answer": _with_checks(answer), "merge": _not_merged(
             "it worked in the folder itself, with no branch to merge", worktree=str(workspace()))})
 
     root = workspace()
@@ -2153,7 +2342,9 @@ def _merge(text: str, ctx) -> str:
 
     state = _tree_state()
     checked_state = _baseline.get(root, {}).get("checked_state")
-    if state and checked_state != state:
+    due = bool(_baseline.get(root, {}).get("full_run_due"))
+    if state and checked_state != state or due and not _full_run_at_merge(ctx, changed_files_since_baseline() or []):
+        # The files changed since the check, or a setting did and the merge won't run what the check left to it
         return json.dumps({"verdict": "recheck", "answer": answer})
 
     branch = _run(["git", "branch", "--show-current"], 10)[1].strip()
@@ -2231,11 +2422,11 @@ def _merge(text: str, ctx) -> str:
             })
     if branch == orig_br:
         tip = _run(["git", "rev-parse", "HEAD"], 10)[1].strip()
-        return json.dumps({"verdict": "nothing", "answer": answer,
+        return json.dumps({"verdict": "nothing", "answer": _with_checks(answer),
                            "merge": {"merged": True, "commit": tip, "branch": branch}})
 
     if ASKS_NOT_TO_COMMIT.search(request) and _asks_not_to_commit(request, _own_files(orig_br, base)):
-        said, facts = _leave_uncommitted(answer, branch, orig_ws, orig_br, base, root, held, caches)
+        said, facts = _leave_uncommitted(_with_checks(answer), branch, orig_ws, orig_br, base, root, held, caches)
         return json.dumps({"verdict": "nothing", "answer": said, "merge": facts})
     decided = _merge_decision(branch, orig_br, base or orig_br)
     if decided is not None:
@@ -2245,14 +2436,19 @@ def _merge(text: str, ctx) -> str:
                                "summary": f"The person didn't merge it yet, and said: {said}", "new_failures": [],
                                "branch": branch, "reason": said})
         _hand_over(held, caches, orig_ws)
+        answer = _with_checks(answer)
         return json.dumps({"verdict": "nothing", "answer": f"{answer}\n\n{said}" if answer else said,
                            "merge": _not_merged('left on its branch for the person to merge (MERGE_APPROVAL = "ask")',
                                                 branch)})
-    evidence = _evidence(base or orig_br)
+    since, tree = _run(["git", "rev-parse", f"{base or orig_br}^{{commit}}", "HEAD^{tree}"], 10)[1].split()[-2:]
+    # A full run at the check counts only for exactly the files being merged: not when some were left out of the commit,
+    # or a commit hook changed them
+    due = due or _baseline.get(root, {}).get("full_tree", tree) != tree
     landed: list[str] = []
     try:
         ok, msg = merge_flow_branch(orig_ws, orig_br, branch, worktree=str(root), verify=_verify_merged, base=base,
-                                    stopped=_stopping(), on_landed=landed.append)
+                                    stopped=_stopping(), on_landed=landed.append,
+                                    verify_rest=_verify_rest if due else None)
     except Stopped as exc:
         if ctx is None or not getattr(ctx, "timeout", None) or ctx.stopped():
             raise       # the person stopped the request
@@ -2262,7 +2458,7 @@ def _merge(text: str, ctx) -> str:
         if left_out:
             answer = answer.replace(left_out, left_out.replace("copied to your working tree uncommitted",
                                                                "kept on the branch in a commit of their own"))
-        notes = [answer, f"not merged: the check timed out; the work is on branch {branch}"]
+        notes = [_with_checks(answer), f"not merged: the check timed out; the work is on branch {branch}"]
         if str(exc) != str(Stopped()):
             notes.append(str(exc))
         return json.dumps({"verdict": "nothing", "answer": "\n\n".join(note for note in notes if note),
@@ -2274,6 +2470,7 @@ def _merge(text: str, ctx) -> str:
         # Refused by the state of the person's checkout (another branch, their own uncommitted files in the way):
         # nothing the lead can change fixes that, so the answer goes out now and says where the work is
         note = f"Not merged yet: {msg}"
+        answer = _with_checks(answer)
         return json.dumps({"verdict": "nothing", "answer": f"{answer}\n\n{note}" if answer else note,
                            "merge": _not_merged(msg, branch)})
     if not ok:
@@ -2288,6 +2485,7 @@ def _merge(text: str, ctx) -> str:
         })
     _hand_over(held, caches, orig_ws)
     merged_line = msg if msg.startswith("Applied") else f"Merged {branch} into {orig_br}."
+    evidence = _evidence(since)
     if evidence:
         # Paragraphs of their own: the answer is shown as Markdown, which would run single lines together
         merged_line += "\n\n" + evidence.replace("\n", "\n\n")
