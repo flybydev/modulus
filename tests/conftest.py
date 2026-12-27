@@ -203,8 +203,11 @@ def repo(tmp_path, monkeypatch, _template_repo):
     monkeypatch.setenv("CODE_WORKSPACE", str(root))
     # What the coder remembers for a session (approvals, reads, baselines) starts empty for each test
     _code("stop_all")()
+    # stop_all leaves the last process ID as it was, because a session never gives an ID twice
+    monkeypatch.setattr("code_tools.shell._process_seq", 0)
     for state in ("_approved", "_read", "_baseline", "_results", "_static_results", "_targeted_results",
                   "_passed_related", "_todos", "_edits_allowed", "_plans", "_step_stopped"):
         _code(state).clear()
     monkeypatch.setenv("CODE_TEST_COMMAND", f"{sys.executable} -m pytest -q -p no:cacheprovider")
-    return root
+    yield root
+    _code("stop_all")()
