@@ -3,10 +3,10 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-A small language server client (JSON-RPC over stdio), for the references tool (a server knows which `render` a line
-means, where a search only sees the word) and for the errors an edit causes (diagnostics.py). One server per workspace
-and language, started the first time it's needed and stopped when it's unused for some minutes. Every wait has a
-limit: the caller has something to fall back on.
+A small language server client (JSON-RPC over stdio), for the definition and references tools (a server knows which
+`render` a line means, where a search only sees the word) and for the errors an edit causes (diagnostics.py). One
+server per workspace and language, started the first time it's needed and stopped when it's unused for some minutes.
+Every wait has a limit: the caller has something to fall back on.
 
 A server may run code of the repository it reads. Where it has a setting against that, LANGUAGES turns it off (build
 scripts, proc macros, downloads), and it runs in the same sandbox as commands. What remains: tsserver is the project's
@@ -26,7 +26,8 @@ import subprocess
 import threading
 import time
 import tomllib
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -73,13 +74,12 @@ CPP = Language({".cpp": "cpp", ".c": "c", ".h": "cpp", ".cc": "cpp", ".cxx": "cp
                ("compile_commands.json", "build/compile_commands.json", "compile_flags.txt", ".clangd"))
 LANGUAGES: dict[str, Language] = {suffix: language for language in (PYTHON, TYPESCRIPT, GO, RUST, CPP)
                                   for suffix in language.ids}
-# The kinds of file `references` asks a server about
-REFERENCES = {".py"}
 # What a client can take: servers only use what it says here
 CAPABILITIES = {
     "workspace": {"configuration": True, "workspaceFolders": True},
     "window": {"workDoneProgress": True},
-    "textDocument": {"publishDiagnostics": {"versionSupport": True}, "diagnostic": {"dynamicRegistration": True}},
+    "textDocument": {"publishDiagnostics": {"versionSupport": True}, "diagnostic": {"dynamicRegistration": True},
+                     "hover": {"contentFormat": ["plaintext"]}},
     "experimental": {"serverStatusNotification": True},
 }
 # For a whole question, starting the server included
@@ -87,6 +87,11 @@ TIMEOUT = 10.0
 # How long a server that just started may take to find the workspace's files. Until then it answers with nothing
 INDEX_WAIT = 3.0
 RETRY_DELAY = 0.3
+# clangd runs without its index of the project, so it only knows the files that are open: at most this many are opened
+# for one question
+MAX_OPENED = 20
+# What a symbol is (its type, its documentation) is an extra: the place is the answer
+HOVER_WAIT = 2.0
 # How long after a file was created or changed the server may still answer without it: it reads them again later
 REREAD_WAIT = 30.0
 # Each flow and delegated worker has a worktree of its own, and a server takes hundreds of megabytes
@@ -154,11 +159,12 @@ class LanguageServer:
         self._gives_versions = False
         self._news = threading.Condition()
         self._versions = itertools.count(1)    # never used twice, so an answer about earlier text can't pass for a new one
-        # How many times in a row it took too long, for a question of `references` and for a check of files: a server
+        # How many times in a row it took too long, for a question about a symbol and for a check of files: a server
         # that is too slow for one may do for the other
         self.timeouts = 0
         self.slow_checks = 0
-        self.wanted = False     # `references`, which has less time, is waiting for a check to end
+        self.wanted = False     # a question about a symbol, which has less time, is waiting for a check to end
+        self._load_awaited = False      # one question already waited all its time for the project to load
         self.fresh = True       # it has found nothing yet, so finding nothing may mean it's still indexing
         self.indexed = threading.Event()
         self._seen: dict[str, tuple[int, int]] = {}
@@ -336,15 +342,12 @@ class LanguageServer:
         """Files shown to the server with a text of ours, in a with block. See _sync for `files` and `suffixes`."""
         return Documents(self, files, suffixes, deadline)
 
-    # ---------- references ----------
+    # ---------- questions about a symbol ----------
 
-    def references(self, places: list[tuple[str, int, int]], files: dict[str, tuple[int, int]], deadline: float,
-                   stopped: Callable[[], bool] | None = None) -> tuple[set[tuple[str, int]], set[str]]:
-        """
-        Where the symbols at `places` (file, line and column from 0, in UTF-16 units) are used in the workspace, as
-        (file, line from 1), and the files changed so recently that the answer may leave out what's in them now.
-        `files` has every file of the language with its modification time and size.
-        """
+    @contextmanager
+    def _question(self, files: dict[str, tuple[int, int]], deadline: float,
+                  stopped: Callable[[], bool] | None) -> Iterator[None]:
+        """The server for one question about the files as they're on disk. It goes before a check of files."""
         self.wanted = True
         try:
             if not _wait(lambda seconds: self._lock.acquire(timeout=seconds), deadline, stopped):
@@ -352,51 +355,132 @@ class LanguageServer:
         finally:
             self.wanted = False
         try:
-            self._sync(files, REFERENCES)
-            if self.fresh and self.name.startswith("pyright"):
-                _wait(self.indexed.wait, min(deadline, time.monotonic() + INDEX_WAIT), stopped)
-            retry_until = min(deadline, time.monotonic() + INDEX_WAIT)
-            while True:
-                found: set[tuple[str, int]] = set()
-                for name, line, column in places:
-                    found |= self._references(name, line, column, deadline, stopped)
-                if found:
-                    self.fresh = False
-                if found or not self.fresh or time.monotonic() + RETRY_DELAY >= retry_until:
-                    self.timeouts = 0
-                    now = time.monotonic()
-                    return found, {name for name, at in self._told.items() if name in files and now - at < REREAD_WAIT}
-                time.sleep(RETRY_DELAY)
+            self._sync(files, self.language.ids)
+            if self.language is RUST and not self.settled.is_set():
+                # Loading a large project can take minutes: only the first question waits all its time for that
+                until = min(deadline, time.monotonic() + INDEX_WAIT) if self._load_awaited else deadline
+                self._load_awaited = True
+                if not _wait(self.settled.wait, until, stopped):
+                    raise ServerError(f"{self.name} is still loading the project")
+            yield
+            self.timeouts = 0
         finally:
             self.used = time.monotonic()
             self._lock.release()
 
-    def _references(self, name: str, line: int, column: int, deadline: float,
-                    stopped: Callable[[], bool] | None) -> set[tuple[str, int]]:
-        uri = (self.root / name).as_uri()
+    @contextmanager
+    def _open(self, names: Iterable[str], also: Iterable[str], deadline: float,
+              stopped: Callable[[], bool] | None) -> Iterator[set[str]]:
+        """
+        Files open as they're on disk, only while asking: the text of an open file comes from the client, and would go
+        stale. `also` are files clangd has to know for its answer. Gives those it has read.
+        """
+        names = set(names)
+        versions: dict[str, int] = {}
         try:
-            text = (self.root / name).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            raise ServerError(f"{name} couldn't be read: {exc}") from exc
-        # Open only while asking: the text of an open file comes from the client, and would go stale
-        self.notify("textDocument/didOpen", {"textDocument": {
-            "uri": uri, "languageId": self.language.ids[Path(name).suffix.lower()], "version": next(self._versions),
-            "text": text}})
-        try:
-            result = self.request("textDocument/references", {
-                "textDocument": {"uri": uri}, "position": {"line": line, "character": column},
-                "context": {"includeDeclaration": False}}, deadline, stopped)
+            for name in [*sorted(names), *sorted(set(also) - names)[:MAX_OPENED]]:
+                try:
+                    text = (self.root / name).read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError) as exc:
+                    if name in names:
+                        raise ServerError(f"{name} couldn't be read: {exc}") from exc
+                    continue
+                versions[name] = next(self._versions)
+                self.notify("textDocument/didOpen", {"textDocument": {
+                    "uri": (self.root / name).as_uri(), "languageId": self.language.ids[Path(name).suffix.lower()],
+                    "version": versions[name], "text": text}})
+            yield self._await_read(versions, deadline, stopped) if versions.keys() - names else set(versions)
         finally:
-            self.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
-        found = set()
+            for name in versions:
+                self.notify("textDocument/didClose", {"textDocument": {"uri": (self.root / name).as_uri()}})
+                self._pushed.pop((self.root / name).resolve(), None)
+
+    def _await_read(self, versions: dict[str, int], deadline: float, stopped: Callable[[], bool] | None) -> set[str]:
+        """Wait, at most half the time left, until clangd has read these open files: it then sends their errors."""
+        def read() -> set[str]:
+            sent = {name: self._pushed.get((self.root / name).resolve()) for name in versions}
+            return {name for name, news in sent.items() if news and (news[0] is None or news[0] >= versions[name])}
+
+        def ready(seconds: float) -> bool:
+            with self._news:
+                return self._news.wait_for(lambda: self.closed or len(read()) == len(versions), seconds)
+        now = time.monotonic()
+        _wait(ready, now + (deadline - now) / 2, stopped)
+        return read()
+
+    def _at(self, place: tuple[str, int, int]) -> dict[str, Any]:
+        name, line, column = place
+        return {"textDocument": {"uri": (self.root / name).as_uri()}, "position": {"line": line, "character": column}}
+
+    def _locations(self, result: Any) -> list[tuple[Path, int]]:
+        """The files and lines (from 1) of an answer: a location, a list of them, or of links to them."""
+        items = result if isinstance(result, list) else [result] if result else []
         try:
-            for location in result or []:
-                path = self._path(location["uri"])
-                if path.is_relative_to(self.root):
-                    found.add((path.relative_to(self.root).as_posix(), int(location["range"]["start"]["line"]) + 1))
-        except (KeyError, TypeError, ValueError) as exc:
+            places = [(item.get("targetUri") or item["uri"], item.get("targetSelectionRange") or item["range"])
+                      for item in items]
+            # A server may also name text that isn't a file (a class it decompiled)
+            return [(self._path(uri), int(place["start"]["line"]) + 1) for uri, place in places if uri.startswith("file:")]
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
             raise ServerError(f"{self.name} gave an answer that isn't a list of places") from exc
-        return found
+
+    def references(self, places: list[tuple[str, int, int]], files: dict[str, tuple[int, int]], deadline: float,
+                   stopped: Callable[[], bool] | None = None, also: Iterable[str] = (),
+                   ) -> tuple[set[tuple[str, int]], set[str]]:
+        """
+        Where the symbols at `places` (file, line and column from 0, in UTF-16 units) are used in the workspace, as
+        (file, line from 1), and the files whose uses the answer may leave out: those changed moments ago, or, for
+        clangd, those of `also` (the files that may use it) it didn't get to. `files` has every file of the language
+        with its modification time and size.
+        """
+        also = set(also)
+        with (self._question(files, deadline, stopped),
+              self._open({name for name, _, _ in places}, also, deadline, stopped) as read):
+            if self.fresh and self.name.startswith("pyright"):
+                _wait(self.indexed.wait, min(deadline, time.monotonic() + INDEX_WAIT), stopped)
+            retry_until = min(deadline, time.monotonic() + INDEX_WAIT)
+            while True:
+                found = {(path.relative_to(self.root).as_posix(), line) for place in places
+                         for path, line in self._locations(self.request(
+                             "textDocument/references", {**self._at(place), "context": {"includeDeclaration": False}},
+                             deadline, stopped))
+                         if path.is_relative_to(self.root)}
+                if found:
+                    self.fresh = False
+                if self.language is CPP:
+                    return found, also - read
+                if found or not self.fresh or time.monotonic() + RETRY_DELAY >= retry_until:
+                    now = time.monotonic()
+                    return found, {name for name, at in self._told.items() if name in files and now - at < REREAD_WAIT}
+                time.sleep(RETRY_DELAY)
+
+    def definition(self, places: list[tuple[str, int, int]], files: dict[str, tuple[int, int]], deadline: float,
+                   stopped: Callable[[], bool] | None = None, also: Iterable[str] = (),
+                   ) -> tuple[list[list[tuple[Path, int]]], str]:
+        """
+        Where the symbol at each of `places` is defined, in the workspace or outside it, as (file, line from 1), and
+        what the server says of the first one it finds (its type, its documentation). See `references` for the rest.
+        """
+        with (self._question(files, deadline, stopped),
+              self._open({name for name, _, _ in places}, also, deadline, stopped)):
+            found = [self._locations(self.request("textDocument/definition", self._at(place), deadline, stopped))
+                     for place in places]
+            about = ""
+            if place := next((place for place, targets in zip(places, found, strict=True) if targets), None):
+                try:
+                    about = _hover_text(self.request("textDocument/hover", self._at(place),
+                                                     min(deadline, time.monotonic() + HOVER_WAIT), stopped))
+                except ServerError:
+                    pass
+            return found, about
+
+
+def _hover_text(result: object) -> str:
+    """The text of a hover answer, which has one of the protocol's three forms, without Markdown's code fences."""
+    contents = result.get("contents") if isinstance(result, dict) else None
+    parts = [part.get("value") if isinstance(part, dict) else part
+             for part in (contents if isinstance(contents, list) else [contents])]
+    text = "\n\n".join(part for part in parts if isinstance(part, str))
+    return "\n".join(line for line in text.splitlines() if not line.startswith("```")).strip()
 
 
 class Documents:
@@ -459,7 +543,7 @@ class Documents:
     def problems(self, names: Iterable[str], until: float | None = None) -> dict[str, list[Problem]]:
         """
         The errors in these open files, with every open file as it was last shown. With `until`, files the server
-        hasn't got to by then are left out, and so are the rest once `references` waits for the server; without it,
+        hasn't got to by then are left out, and so are the rest once a question about a symbol waits; without it,
         one that takes past the deadline is a TimedOut.
         """
         names, server = list(names), self.server
@@ -672,12 +756,30 @@ def _server(root: Path, suffix: str, deadline: float, stopped: Callable[[], bool
 
 
 def find_references(root: Path, suffix: str, places: list[tuple[str, int, int]], files: dict[str, tuple[int, int]],
-                    stopped: Callable[[], bool] | None = None) -> tuple[str, set[tuple[str, int]], set[str]]:
+                    stopped: Callable[[], bool] | None = None, also: Iterable[str] = (),
+                    ) -> tuple[str, set[tuple[str, int]], set[str]]:
     """The server's name and its answer (see LanguageServer.references). Raises ServerError with why it can't."""
     deadline = time.monotonic() + TIMEOUT
     server = _server(root, suffix, deadline, stopped)
+    with _counting_timeouts(server):
+        return server.name, *server.references(places, files, deadline, stopped, also)
+
+
+def find_definition(root: Path, suffix: str, places: list[tuple[str, int, int]], files: dict[str, tuple[int, int]],
+                    stopped: Callable[[], bool] | None = None, also: Iterable[str] = (),
+                    ) -> tuple[str, list[list[tuple[Path, int]]], str]:
+    """The server's name and its answer (see LanguageServer.definition). Raises ServerError with why it can't."""
+    deadline = time.monotonic() + TIMEOUT
+    server = _server(root, suffix, deadline, stopped)
+    with _counting_timeouts(server):
+        return server.name, *server.definition(places, files, deadline, stopped, also)
+
+
+@contextmanager
+def _counting_timeouts(server: LanguageServer) -> Iterator[None]:
+    """Give up on a server that takes too long for the second time in a row."""
     try:
-        return server.name, *server.references(places, files, deadline, stopped)
+        yield
     except TimedOut:
         server.timeouts += 1
         if server.timeouts >= 2:
@@ -695,13 +797,6 @@ def _give_up(server: LanguageServer) -> None:
             _servers[key] = f"{server.name} is too slow here"
 
 
-def check_ended(server: LanguageServer) -> None:
-    """After Documents were used: a server whose last two checks took too long is given up on."""
-    # One that `references` uses too goes on for it, and open_documents refuses
-    if server.slow_checks >= 2 and server.language.key not in REFERENCES:
-        _give_up(server)
-
-
 def is_running(root: Path, key: str) -> bool:
     """Whether the workspace's server for a language (by its key) is running, so that a question to it is quick."""
     with _servers_lock:
@@ -713,10 +808,10 @@ def open_documents(root: Path, suffix: str, files: dict[str, tuple[int, int]], s
                    deadline: float) -> Documents:
     """
     The workspace's server for a kind of file, to show files to and ask for errors (see LanguageServer.documents).
-    Call check_ended(documents.server) after the with block.
     """
     server = _server(root, suffix, deadline, None)
     if server.slow_checks >= 2:
+        # It goes on for questions about symbols, and is stopped when there are none
         raise ServerError(f"{server.name} is too slow here")
     return server.documents(files, suffixes, deadline)
 

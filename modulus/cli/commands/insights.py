@@ -13,15 +13,16 @@ from modulus.core.insights import load_decisions, load_runs, load_sessions, repo
 from modulus.core.project import home
 
 
-def insights(since: float | None = None, session: str | None = None, as_json: bool = False) -> int:
-    sessions = load_sessions(Path.cwd(), since_days=since, session=session)
+def insights(since: float | None = None, session: str | None = None, as_json: bool = False,
+             until: float | None = None) -> int:
+    sessions = load_sessions(Path.cwd(), since_days=since, session=session, until_days=until)
     report = report_for(sessions)
     # One session's view leaves out the cost by kind: runs aren't kept by session
     if session is None:
-        report.add_runs(load_runs(Path.cwd(), since_days=since))
+        report.add_runs(load_runs(Path.cwd(), since_days=since, until_days=until))
     # One log for the person, whichever project they work in
     log = home() / ".modulus" / "approvals.jsonl"
-    report.add_decisions(load_decisions(log, since_days=since, session=session))
+    report.add_decisions(load_decisions(log, since_days=since, session=session, until_days=until))
     # From all of the log: a no from before `since`, or from another session, still counts
     report.suggested_rules = suggestions(load_decisions(log), covered_by(home() / "permissions.toml"))
     if as_json:

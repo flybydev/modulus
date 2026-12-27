@@ -20,6 +20,7 @@ import os
 import re
 import time
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from statistics import median
@@ -56,9 +57,9 @@ _VERIFY = re.compile(r"\b(?:pytest|ruff|pyright|mypy|tsc|eslint|jest|vitest|carg
                      r"scripts/check\.sh|node\s+--check)\b")
 _LOOK = re.compile(r"^(?:grep|egrep|rg|ag|find|ls|cat|head|tail|sed\s+-n|wc|tree|file|stat|git\s+(?:log|show|"
                    r"status|diff|grep|blame|ls-files))\b")
+NAVIGATION = {"search", "read_file", "list_files", "outline", "repo_map", "definition", "references"}
 TOOL_KINDS = {
-    "navigation": {"search", "read_file", "list_files", "outline", "repo_map", "definition", "references",
-                   "find_files"},
+    "navigation": {*NAVIGATION, "find_files"},
     "verification": {"run_tests", "check"},
     "edits": {"edit_file", "multi_edit", "write_file", "undo", "rewind"},
     "planning": {"todo_write", "load_skill", "remember", "recall", "note", "notes", "ask_user", "schedule_wakeup"},
@@ -392,6 +393,9 @@ class Report:
         if self.tools:
             lines.append("")
             lines.append("Tools: " + ", ".join(f"{name} {n}" for name, n in self.tools.most_common(12)))
+            # All of them: that one is hardly used is what to look for
+            lines.append("Navigation: " + ", ".join(f"{name} {self.tools[name]}" for name in sorted(
+                NAVIGATION, key=lambda name: (-self.tools[name], name))))
         lines.append("")
         lines.append("Workarounds (per 100 commands), and what to use instead:")
         shown = [(name, n) for name, n in self.patterns.most_common() if name in PATTERNS]
@@ -537,10 +541,18 @@ def _steps(trace: Any) -> list[dict[str, Any]]:
     return found
 
 
-def load_runs(project: Path, since_days: float | None = None) -> list[dict[str, Any]]:
+def _in_range(since_days: float | None, until_days: float | None) -> Callable[[float], bool]:
+    """Whether a time is at most `since_days` and at least `until_days` ago (None: no limit)."""
+    now = time.time()
+    first = now - since_days * 86400 if since_days is not None else float("-inf")
+    last = now - until_days * 86400 if until_days is not None else float("inf")
+    return lambda at: first <= at <= last
+
+
+def load_runs(project: Path, since_days: float | None = None, until_days: float | None = None) -> list[dict[str, Any]]:
     """The project's saved runs (`.modulus/runs/<deployment>/<id>.json`), for where their cost went."""
     root = Path(project) / ".modulus" / "runs"
-    cutoff = time.time() - since_days * 86400 if since_days is not None else None
+    in_range = _in_range(since_days, until_days)
     found = []
     for file in root.glob("*/*.json") if root.is_dir() else []:
         try:
@@ -549,19 +561,19 @@ def load_runs(project: Path, since_days: float | None = None) -> list[dict[str, 
             continue
         if not isinstance(data, dict):
             continue
-        if cutoff is not None and float(data.get("updated") or data.get("started") or 0) < cutoff:
+        if not in_range(float(data.get("updated") or data.get("started") or 0)):
             continue
         found.append(data)
     return found
 
 
 def load_decisions(file: Path, since_days: float | None = None, session: str | None = None,
-                   tail: int | None = None) -> list[dict[str, Any]]:
+                   tail: int | None = None, until_days: float | None = None) -> list[dict[str, Any]]:
     """
     The approval decisions logged in `file` (one JSON object per line), optionally only recent ones, one session's
     (by prefix), or those in its last `tail` bytes. A line that can't be read is skipped, and a missing file holds none.
     """
-    cutoff = time.time() - since_days * 86400 if since_days is not None else None
+    in_range = _in_range(since_days, until_days)
     try:
         with file.open("rb") as log:
             start = max(0, log.seek(0, os.SEEK_END) - tail) if tail is not None else 0
@@ -581,7 +593,7 @@ def load_decisions(file: Path, since_days: float | None = None, session: str | N
             continue
         if not isinstance(data, dict) or not isinstance(data.get("at"), (int, float)) or "outcome" not in data:
             continue
-        if cutoff is not None and data["at"] < cutoff:
+        if not in_range(data["at"]):
             continue
         if session and not str(data.get("session") or "").startswith(session):
             continue
@@ -600,11 +612,15 @@ class Session:
         return max((float(t.get("at") or 0) for t in self.turns), default=0.0)
 
 
-def load_sessions(project: Path, since_days: float | None = None, session: str | None = None) -> list[Session]:
-    """The project's saved conversations, newest first, optionally only recent ones or one session (by prefix)."""
+def load_sessions(project: Path, since_days: float | None = None, session: str | None = None,
+                  until_days: float | None = None) -> list[Session]:
+    """
+    The project's saved conversations, newest first, optionally only those last active in a range of days or one
+    session (by prefix).
+    """
     root = Path(project) / ".modulus" / "memory" / "conversations"
     found: list[Session] = []
-    cutoff = time.time() - since_days * 86400 if since_days is not None else None
+    in_range = _in_range(since_days, until_days)
     for file in root.glob("*/*/*.json") if root.is_dir() else []:
         try:
             data = json.loads(file.read_text(encoding="utf-8"))
@@ -616,7 +632,7 @@ def load_sessions(project: Path, since_days: float | None = None, session: str |
         if session and not sid.startswith(session):
             continue
         item = Session(sid, file, [t for t in data["turns"] if isinstance(t, dict)])
-        if cutoff is not None and item.last_at < cutoff:
+        if not in_range(item.last_at):
             continue
         found.append(item)
     return sorted(found, key=lambda s: s.last_at, reverse=True)

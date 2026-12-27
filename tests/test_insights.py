@@ -247,6 +247,27 @@ def test_the_command_prints_a_summary_and_json(tmp_path, monkeypatch):
     assert text.exit_code == 0 and "nohup" in text.output and "1 session" in text.output
 
 
+def test_navigation_is_compared_over_two_ranges_of_days(project):
+    def calls(**counts):
+        return [{"name": name, "arguments": {}, "result": "ok"} for name, n in counts.items() for _ in range(n)]
+
+    day = 86400
+    # Enough other tools that the rarely used ones aren't among the most called
+    others = {f"tool{i}": 5 for i in range(12)}
+    for name, days, counts in [("before", 10, {"read_file": 4, "definition": 1}), ("after", 2, {"definition": 3})]:
+        _write_session(project, name, [calls(**counts, **others)], at=time.time() - days * day)
+        folder = project / ".modulus" / "runs" / "code"
+        folder.mkdir(parents=True, exist_ok=True)
+        step = {"tool_calls": [{"name": "read_file", "arguments": {}}],
+                "turns": [{"calls": [0], "cost": float(days)}]}
+        (folder / f"{name}.json").write_text(json.dumps({"updated": time.time() - days * day, "trace": [step]}))
+    before, after = _insights("--since", "14", "--until", "7"), _insights("--since", "7")
+    assert "Navigation: read_file 4, definition 1, list_files 0, outline 0, references 0" in before
+    assert "Navigation: definition 3, list_files 0" in after
+    assert "(1 runs, $10.00" in before and "(1 runs, $2.00" in after
+    assert json.loads(_insights("--json", "--until", "7"))["tools"]["read_file"] == 4
+
+
 def _decision(classifier=None, person=None, outcome="allowed", session="s1", at=None, **more) -> str:
     return json.dumps({"at": time.time() if at is None else at, "session": session, "workspace": "project",
                        "kind": "command", "action": "make\u2028x", "keys": ["make"], "mode": "auto", "hard_limit": False,

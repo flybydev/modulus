@@ -139,11 +139,16 @@
       }
     },
     {
-      "description": "Look up a symbol (class, function, or Class.method) in the repository index and return its file, line number, and code in one call. Prefer this over search + read_file when you know the symbol's name.",
+      "description": "The code of a symbol whose name you know, as path:line and its lines, in one call: use it instead of search and read_file. For classes, functions and methods; with a language server also variables, constants, re-exports and what a dependency defines, with their types. When several share the name, pass the path and line of a use to get the one meant there.",
       "name": "definition",
       "parameters": {
         "additionalProperties": false,
         "properties": {
+          "line": {
+            "default": 0,
+            "description": "Line of a use of the symbol in path (0: none)",
+            "type": "integer"
+          },
           "max_lines": {
             "default": 120,
             "description": "Maximum lines of code to return per match",
@@ -151,7 +156,7 @@
           },
           "path": {
             "default": "",
-            "description": "Optional file or folder prefix to narrow the lookup",
+            "description": "File or folder to look in; with line, the file that uses the symbol",
             "type": "string"
           },
           "purpose": {
@@ -727,7 +732,7 @@
       }
     },
     {
-      "description": "List where a symbol (class, function, or Class.method) is used: each use as file:line with the line, grouped by file. Prefer this over search to find callers before changing something. It asks a language server when one is installed (it tells same-named symbols apart), else searches for the whole word, and says which.",
+      "description": "Where a symbol (class, function, or Class.method) is used: each use as file:line with the line, grouped by file. Use it instead of search to find callers, and before you change a signature. A language server answers when one is installed (it tells same-named symbols apart), else a whole-word search; the result says which.",
       "name": "references",
       "parameters": {
         "additionalProperties": false,
@@ -993,7 +998,7 @@
       }
     },
     {
-      "description": "Search the workspace's files for a regular expression (ripgrep). output_mode \"files\" lists only the files that match (cheapest, to find where something is), \"count\" how many matches each has, and \"content\" (the default) each matching line as path:line: text.",
+      "description": "Search the workspace's files for a regular expression (ripgrep): for text, or a name you don't know (one you know: definition, and references for its uses). output_mode \"files\" lists only the files that match (cheapest, to find where something is), \"count\" how many matches each has, and \"content\" (the default) each matching line as path:line: text.",
       "name": "search",
       "parameters": {
         "additionalProperties": false,

@@ -180,7 +180,8 @@ def list_files(pattern: Annotated[str, "Glob pattern; ** matches any folders"] =
     return "\n".join(shown) + more
 
 
-@function("Search the workspace's files for a regular expression (ripgrep). output_mode \"files\" lists only the "
+@function("Search the workspace's files for a regular expression (ripgrep): for text, or a name you don't know (one you "
+          "know: definition, and references for its uses). output_mode \"files\" lists only the "
           "files that match (cheapest, to find where something is), \"count\" how many matches each has, and "
           "\"content\" (the default) each matching line as path:line: text.", read_only=True)
 @diagnostics.tells_errors

@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-A stand-in language server speaking the protocol over stdio, for the tests of `references` and of what an edit broke,
+A stand-in language server speaking the protocol over stdio, for the tests of `definition`, `references` and edit errors,
 with the fixtures that install it (`server`, and `servers` alone for a machine without one; conftest.py has both).
 """
 import importlib
@@ -72,6 +72,10 @@ def path_of(uri):
 def folder_of_root():
     return pathlib.Path(unquote(root.removeprefix("file://")))
 
+def location(uri, line):
+    at = {{"start": {{"line": line - 1, "character": 0}}, "end": {{"line": line - 1, "character": 1}}}}
+    return {{"uri": uri if uri.startswith("file:") else root + "/" + uri, "range": at}}
+
 def diagnose(uri):
     found = problems(folder_of_root(), path_of(uri), shown)
     if plan.get("wrong_first", 0) > 0:
@@ -115,7 +119,7 @@ while True:
         send(id=message["id"], result={{"capabilities": {{}}}})
     elif method == "initialized":
         send(method="window/logMessage", params={{"type": 3, "message": "Found 3 source files"}})
-        send(method="experimental/serverStatus", params={{"health": "ok", "quiescent": True}})
+        send(method="experimental/serverStatus", params={{"health": "ok", "quiescent": not plan.get("loading")}})
     elif method in ("textDocument/didOpen", "textDocument/didChange"):
         document = params["textDocument"]
         shown[path_of(document["uri"])] = (params.get("contentChanges") or [document])[0]["text"]
@@ -153,10 +157,26 @@ while True:
             plan["empty"] -= 1
             send(id=message["id"], result=[])
             continue
+        # Like clangd without its index, one with "only_open" knows the files that are open
         send(id=message["id"], result=[
-            {{"uri": uri if uri.startswith("file:") else root + "/" + uri,
-              "range": {{"start": {{"line": line - 1, "character": 0}}, "end": {{"line": line - 1, "character": 1}}}}}}
-            for uri, line in json.loads((here / "plan.json").read_text())["found"]])
+            location(uri, line) for uri, line in json.loads((here / "plan.json").read_text())["found"]
+            if not plan.get("only_open") or unquote(uri) in shown])
+    elif method == "textDocument/definition":
+        if plan.get("hang"):
+            continue
+        if plan.get("dies"):
+            sys.exit("no")
+        # By the place that's asked about, file:line:column with the line from 1: an answer only for exactly that one
+        at = params["position"]
+        place = f"{{path_of(params['textDocument']['uri'])}}:{{at['line'] + 1}}:{{at['character']}}"
+        found = [location(uri, line) for uri, line in plan.get("defined", {{}}).get(place, [])]
+        if plan.get("links"):
+            found = [{{"targetUri": f["uri"], "targetRange": location("x", 1)["range"], "targetSelectionRange": f["range"]}}
+                     for f in found]
+        send(id=message["id"], result=found[0] if plan.get("single") else found)
+    elif method == "textDocument/hover":
+        if plan.get("hover") != "hang":
+            send(id=message["id"], result={{"contents": plan["hover"]}} if "hover" in plan else None)
     elif "id" in message:
         send(id=message["id"], result=None)
 '''

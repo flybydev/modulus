@@ -339,30 +339,27 @@ def _by_server(job: Job, before: dict[str, str | None], after: dict[str, str], o
     texts = {name: text for name in others[:MAX_OTHERS] if (text := _text(root / name)) is not None}
     documents = language_server.open_documents(root, language.key, files, {*language.ids, *CONFIG_SUFFIXES},
                                                time.monotonic() + SERVER_TIMEOUT)
-    try:
-        with documents:
-            documents.show({**after, **texts})
-            has = documents.problems(after)
-            has |= documents.problems(texts, until=min(time.monotonic() + OTHERS_TIME, documents.deadline))
-            reached = len(texts.keys() & has.keys())
-            failing = [name for name, problems in has.items() if problems]
-            new = {name: has[name] for name in failing if before.get(name, "") is None}
-            compared = [name for name in failing if name not in new]
-            if compared and any(text is not None for text in before.values()):
-                documents.show({name: text or "" for name, text in before.items()})
-                had = documents.problems(compared)
-                new |= {name: _new_problems(had[name], has[name], before.get(name), after.get(name, ""))
-                        for name in compared}
-                again = [name for name in compared if new[name]]
-                if again:
-                    # Only what it says again: a server that was still loading the project finds errors that aren't there
-                    documents.show(after)
-                    has = documents.problems(again)
-                    for name in again:
-                        still = Counter(has[name])
-                        new[name] = [p for p in new[name] if still[p] > 0]
-    finally:
-        language_server.check_ended(documents.server)
+    with documents:
+        documents.show({**after, **texts})
+        has = documents.problems(after)
+        has |= documents.problems(texts, until=min(time.monotonic() + OTHERS_TIME, documents.deadline))
+        reached = len(texts.keys() & has.keys())
+        failing = [name for name, problems in has.items() if problems]
+        new = {name: has[name] for name in failing if before.get(name, "") is None}
+        compared = [name for name in failing if name not in new]
+        if compared and any(text is not None for text in before.values()):
+            documents.show({name: text or "" for name, text in before.items()})
+            had = documents.problems(compared)
+            new |= {name: _new_problems(had[name], has[name], before.get(name), after.get(name, ""))
+                    for name in compared}
+            again = [name for name in compared if new[name]]
+            if again:
+                # Only what it says again: a server that was still loading the project finds errors that aren't there
+                documents.show(after)
+                has = documents.problems(again)
+                for name in again:
+                    still = Counter(has[name])
+                    new[name] = [p for p in new[name] if still[p] > 0]
     return Checked(documents.server.name, {name: problems for name, problems in new.items() if problems},
                    skipped=len(others) - reached, stamps={name: files.get(name) for name in texts})
 

@@ -111,10 +111,11 @@ def guide(install_claude: bool = typer.Option(False, "--install-claude",
 
 @app.command()
 def insights(since: float | None = typer.Option(None, "--since", help="Only sessions active in the last this many days"),
+             until: float | None = typer.Option(None, "--until", help="Only sessions last active at least this many days ago (--since 14 --until 7: the week before last)"),
              session: str | None = typer.Option(None, "--session", "-s", help="One session (id or prefix)"),
              as_json: bool = typer.Option(False, "--json", help="Print the counts as JSON")) -> None:
     """Count what the agents did in this project's saved sessions, and the workarounds to tune away."""
-    code = commands.insights(since=since, session=session, as_json=as_json)
+    code = commands.insights(since=since, session=session, as_json=as_json, until=until)
     if code:
         raise typer.Exit(code)
 

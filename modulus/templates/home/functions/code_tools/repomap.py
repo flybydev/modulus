@@ -14,6 +14,7 @@ import ast
 import io
 import json
 import math
+import os
 import re
 import subprocess
 import tokenize
@@ -22,7 +23,8 @@ from typing import Annotated
 
 from code_tools import language_server
 from code_tools.diagnostics import tells_errors
-from code_tools.files import python_definitions
+from code_tools.files import _outside, python_definitions
+from code_tools.permissions import reach
 from code_tools.state import (
     MAX_LINE_CHARS,
     SENSITIVE,
@@ -30,7 +32,9 @@ from code_tools.state import (
     _is_git,
     _run,
     _secrets_allowed,
+    _shown,
     _stop_flag,
+    readable_outside,
     workspace,
 )
 from modulus.core.resources.tool import function
@@ -435,16 +439,24 @@ def _slice_definition(lines: list[str], lineno: int, end_lineno: int | None, max
     return numbered, truncated
 
 
+def _names(symbol: str) -> list[str]:
+    """The parts of Class.method, or Class::method as C++ writes it."""
+    return [part for part in re.split(r"\.|::", symbol) if part] or [symbol]
+
+
+def _under(file_path: str, norm_path: str) -> bool:
+    """Whether `path` as an agent gives it (a file, a folder, a file's name, or none) covers a file."""
+    return (not norm_path or file_path == norm_path or file_path.startswith(norm_path + "/")
+            or file_path.endswith("/" + norm_path))
+
+
 def _find_definitions(query: str, norm_path: str, files: dict[str, dict]) -> list[tuple[bool, int, str, int, int | None]]:
     """Where `query` (a name, or Class.method) is defined under `norm_path`: (is a test, depth, file, line, end line)."""
-    owner, member = query.rsplit(".", 1) if "." in query else (None, query)
+    *owners, member = _names(query)
+    owner = owners[-1] if owners else None
     matches: list[tuple[bool, int, str, int, int | None]] = []
     for file_path, info in files.items():
-        if norm_path and not (
-            file_path == norm_path
-            or file_path.startswith(norm_path + "/")
-            or file_path.endswith("/" + norm_path)
-        ):
+        if not _under(file_path, norm_path):
             continue
         current_owner: str | None = None
         for entry in info["defs"]:
@@ -453,34 +465,193 @@ def _find_definitions(query: str, norm_path: str, files: dict[str, dict]) -> lis
             end_lineno = entry[4] if len(entry) > 4 else None
             if depth == 0:
                 current_owner = name
-            if owner is not None:
-                if depth > 0 and current_owner == owner and name == member and lineno is not None:
-                    matches.append((_is_test(file_path), depth, file_path, lineno, end_lineno))
-            elif name == member and lineno is not None:
+            *qualified, name = _names(name)       # a C++ method outside its class is Class::method
+            named_owner = qualified[-1] if qualified else current_owner if depth > 0 else None
+            if name == member and lineno is not None and owner in (None, named_owner):
                 matches.append((_is_test(file_path), depth, file_path, lineno, end_lineno))
     matches.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
     return matches
 
 
-@function("Look up a symbol (class, function, or Class.method) in the repository index and return its file, line "
-          "number, and code in one call. Prefer this over search + read_file when you know the symbol's name.",
-          read_only=True)
+# How many places that mention a symbol the index doesn't have are asked about
+MAX_ASKED = 3
+MAX_ABOUT_CHARS = 800
+
+
+def _stamps(files: dict[str, dict], language: language_server.Language) -> dict[str, tuple[int, int]]:
+    return {name: (info["mtime"], info["size"]) for name, info in files.items()
+            if Path(name).suffix.lower() in language.ids}
+
+
+def _use_at(root: Path, path: str, lineno: int, query: str) -> tuple[str, int, int]:
+    """The place of a symbol in a line of a file, as a language server counts. Raises ServerError when it isn't there."""
+    file = (root / os.path.expanduser(path)).resolve()
+    if _outside(file) or not file.is_file():
+        raise language_server.ServerError(f"{path} isn't a file in the workspace")
+    name = file.relative_to(root).as_posix()
+    if file.suffix.lower() not in language_server.LANGUAGES:
+        raise language_server.ServerError(f"no language server is used for {file.suffix} files")
+    if SENSITIVE.search(file.as_posix()):
+        _secrets_allowed(name)
+    lines = _source_lines(file.read_text(encoding="utf-8", errors="replace"))
+    column = _utf16_column(lines[lineno - 1], query) if lineno <= len(lines) else None
+    if column is None:
+        raise language_server.ServerError(f"line {lineno} of {name} doesn't have {_names(query)[-1]}")
+    return name, lineno - 1, column
+
+
+def _likely_places(root: Path, files: dict[str, dict], query: str, norm_path: str) -> list[tuple[str, int, int]]:
+    """
+    Where to ask a language server about a symbol the index doesn't have (a constant, a re-export, a dependency's): the
+    best line of a few files that have the word, all of one language. Where it looks assigned, and the least indented,
+    comes first.
+    """
+    member = _names(query)[-1]
+    assigned = re.compile(rf"\s*(?:[\w.]+\s+)*{re.escape(member)}\s*(?::[^=]+)?=(?!=)")
+    within = {name: info for name, info in files.items() if _under(name, norm_path)
+              and Path(name).suffix.lower() in language_server.LANGUAGES and not SENSITIVE.search((root / name).as_posix())}
+    best: dict[str, tuple[tuple, tuple[str, int, int]]] = {}
+    lines: dict[str, list[str]] = {}
+    for name, lineno in sorted(_search_references(root, within, member, set())):
+        if name not in lines:
+            lines[name] = _source_lines((root / name).read_text(encoding="utf-8", errors="replace"))
+        line = lines[name][lineno - 1]
+        column = _utf16_column(line, query)
+        if column is None:
+            continue
+        order = (query != member and not _word(query).search(line), not assigned.match(line), _is_test(name),
+                 len(line) - len(line.lstrip()), name, lineno)
+        if name not in best or order < best[name][0]:
+            best[name] = (order, (name, lineno - 1, column))
+    places = [place for _, place in sorted(best.values())]
+    return [place for place in places if language_server.LANGUAGES[Path(place[0]).suffix.lower()]
+            is language_server.LANGUAGES[Path(places[0][0]).suffix.lower()]][:MAX_ASKED]
+
+
+def _without_asking(file: Path) -> bool:
+    return not _outside(file) or readable_outside(file)
+
+
+def _one_of(targets: list[tuple[Path, int]]) -> list[tuple[Path, int]]:
+    """
+    Of a type stub and the source it describes, one: the source, unless only the stub can be read without asking the
+    person.
+    """
+    sources = [target for target in targets if target[0].suffix != ".pyi"]
+    if not sources or len(sources) == len(targets):
+        return targets
+    return ([target for target in sources if _without_asking(target[0])]
+            or [target for target in targets if _without_asking(target[0])] or sources)
+
+
+def _end_of(file: Path, text: str, lineno: int) -> int | None:
+    """Where what a Python line defines ends: a class or function, or a statement. None: indentation says."""
+    if file.suffix.lower() not in (".py", ".pyi"):
+        return None
+    try:
+        nodes = [node for node in ast.walk(ast.parse(text)) if isinstance(node, ast.stmt) and node.lineno == lineno]
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    # The name in a `with` or `for` line isn't the block under it
+    ends = [node.end_lineno or lineno for node in nodes
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) or not hasattr(node, "body")]
+    return max(ends, default=lineno)
+
+
+def _code(shown: str, lineno: int, end_lineno: int | None, max_lines: int, text: str) -> str:
+    """A definition as the tool gives it: path:line, and its numbered lines."""
+    numbered, truncated = _slice_definition(_source_lines(text.removesuffix("\n")), lineno, end_lineno, max_lines)
+    more = [f"[... truncated at {max_lines} lines; use read_file for the rest]"] if truncated else []
+    return "\n".join([f"{shown}:{lineno}", *numbered, *more])
+
+
+def _new_in(about: str, code: str) -> str:
+    """What a server says of a symbol, without the paragraphs (signature, docstring) its code already shows."""
+    def bare(text: str) -> str:
+        return re.sub(r"\s+", "", text)
+    code = bare(re.sub(r"(?m)^ *\d+\t", "", code))
+    told = [" ".join(part.split()) for part in about.split("\n\n")
+            if part.strip() and bare(re.sub(r"^\([\w ]+\) ", "", part.strip())) not in code]
+    text = "\n".join(told)
+    return text if len(text) <= MAX_ABOUT_CHARS else text[:MAX_ABOUT_CHARS] + "..."
+
+
+def _server_definition(root: Path, files: dict[str, dict], query: str, places: list[tuple[str, int, int]],
+                       max_lines: int) -> str:
+    """The definition of the symbol at `places`, by the language server. Raises ServerError when it can't say."""
+    suffix = Path(places[0][0]).suffix.lower()
+    language = language_server.LANGUAGES[suffix]
+    # clangd goes to a declaration in a header unless the file with the definition is open
+    also = ({match[2] for match in _find_definitions(query, "", files) if Path(match[2]).suffix.lower() in language.ids}
+            if language is language_server.CPP else set())
+    server, answers, about = language_server.find_definition(
+        root, suffix, places, _stamps(files, language), _stop_flag(), also)
+    lines: dict[Path, list[int]] = {}
+    for target, lineno in (target for answer in answers for target in _one_of(answer)):
+        lines.setdefault(target, []).append(lineno)
+    if not lines:
+        raise language_server.ServerError(f"{server} found none")
+    # Of several in one file only the last: overloads come before the function itself, and all of them can be long
+    targets = [(target, max(found)) for target, found in lines.items()]
+    # What it says is about one symbol, and may quote any file it named for it (a stub's source too)
+    if len(targets) > 1 or not all(_without_asking(target) or target in lines for answer in answers for target, _ in answer):
+        about = ""
+    targets.sort(key=lambda target: (_outside(target[0]), _is_test(_shown(target[0]))))
+    blocks = []
+    for target, lineno in targets[:MAX_DEF_MATCHES]:
+        try:
+            # As read_file does: outside the workspace the person may be asked, and so for what may hold secrets
+            file = reach(str(target), "read")
+            if SENSITIVE.search(file.as_posix()) and _without_asking(file):
+                _secrets_allowed(_shown(file))
+            text = file.read_text(encoding="utf-8", errors="replace")
+        except (ValueError, OSError) as exc:
+            blocks.append(f"{_shown(target)}:{lineno}\n(its code can't be shown: {exc})")
+            about = ""
+            continue
+        others = sorted(set(lines[target]) - {lineno})
+        blocks.append(_code(_shown(file), lineno, _end_of(file, text, lineno), max_lines, text)
+                      + (f"\n[also defined at line {', '.join(map(str, others))}]" if others else ""))
+    about = _new_in(about, blocks[0])
+    if len(targets) > MAX_DEF_MATCHES:
+        blocks.append(f"[{len(targets) - MAX_DEF_MATCHES} more not shown; pass path and line of a use to pick one]")
+    return "\n\n".join(blocks) + f"\n[by {server}]" + (f" {about}" if about else "")
+
+
+@function("The code of a symbol whose name you know, as path:line and its lines, in one call: use it instead of search "
+          "and read_file. For classes, functions and methods; with a language server also variables, constants, "
+          "re-exports and what a dependency defines, with their types. When several share the name, pass the path and "
+          "line of a use to get the one meant there.", read_only=True)
 @tells_errors
 def definition(
     symbol: Annotated[str, "Symbol name, e.g. MyClass, my_func, or MyClass.my_method"],
-    path: Annotated[str, "Optional file or folder prefix to narrow the lookup"] = "",
+    path: Annotated[str, "File or folder to look in; with line, the file that uses the symbol"] = "",
     max_lines: Annotated[int, "Maximum lines of code to return per match"] = 120,
+    line: Annotated[int, "Line of a use of the symbol in path (0: none)"] = 0,
 ) -> str:
     query = symbol.strip().strip("`")
     if not query:
         return "Provide a symbol name to look up."
     norm_path = path.strip().strip("`").removeprefix("./").rstrip("/")
+    if line > 0 and not norm_path:
+        return "Pass path too: the file that line is in."
     root = workspace()
     files = analyze(root, candidate_files(root))
-    matches = _find_definitions(query, norm_path, files)
+    matches = [] if line > 0 else _find_definitions(query, norm_path, files)
+    note = ""
     if not matches:
-        where = f" under '{norm_path}'" if norm_path else ""
-        return f"No definition found for '{query}'{where}. Use search if it is a variable, constant, or re-export."
+        try:
+            places = ([_use_at(root, norm_path, line, query)] if line > 0
+                      else _likely_places(root, files, query, norm_path))
+            if places:
+                return _server_definition(root, files, query, places, max_lines)
+        except language_server.ServerError as exc:
+            note = f" ({exc})"
+        if line > 0:
+            matches = _find_definitions(query, "", files)
+    if not matches:
+        where = f" under '{norm_path}'" if norm_path and line <= 0 else ""
+        return f"No definition found for '{query}'{where}{note}. Use search if it is a variable, constant, or re-export."
 
     shown = matches[:MAX_DEF_MATCHES]
     blocks: list[str] = []
@@ -493,13 +664,11 @@ def definition(
         except OSError as exc:
             blocks.append(f"{file_path}:{lineno}\n(could not read file: {exc})")
             continue
-        numbered, truncated = _slice_definition(text.splitlines(), lineno, end_lineno, max_lines)
-        block = [f"{file_path}:{lineno}", *numbered]
-        if truncated:
-            block.append(f"[... truncated at {max_lines} lines; use read_file for the rest]")
-        blocks.append("\n".join(block))
+        blocks.append(_code(file_path, lineno, end_lineno, max_lines, text))
     if len(matches) > MAX_DEF_MATCHES:
         blocks.append(f"[{len(matches) - MAX_DEF_MATCHES} more match(es) not shown; pass path to narrow]")
+    if note:
+        blocks.append(f"[every {query} in the index, not only the one used at line {line}{note}]")
     return "\n\n".join(blocks)
 
 
@@ -519,9 +688,13 @@ def _word(name: str) -> re.Pattern:
 
 
 def _utf16_column(line: str, name: str) -> int | None:
-    """Where `name` starts in a line, in the UTF-16 units the language server protocol counts in (an emoji is two)."""
-    at = _word(name).search(line)
-    return len(line[:at.start()].encode("utf-16-le")) // 2 if at else None
+    """
+    Where `name` (for Class.method, its last part) starts in a line, in the UTF-16 units the language server protocol
+    counts in (an emoji is two).
+    """
+    member = _names(name)[-1]
+    at = _word(name).search(line) or _word(member).search(line)
+    return len(line[:at.end() - len(member)].encode("utf-16-le")) // 2 if at else None
 
 
 def _word_lines(path: str, text: str, name: str) -> set[int]:
@@ -573,7 +746,7 @@ def _search_references(root: Path, files: dict[str, dict], member: str, suffixes
             text = (root / name).read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        defined = {entry[3] for entry in info["defs"] if entry[2] == member and len(entry) > 3}
+        defined = {entry[3] for entry in info["defs"] if _names(entry[2])[-1] == member and len(entry) > 3}
         found |= {(name, line) for line in _word_lines(name, text, member) - defined}
     return found
 
@@ -588,11 +761,14 @@ def _server_references(root: Path, files: dict[str, dict], member: str,
     suffixes = {Path(match[2]).suffix.lower() for match in matches}
     if not matches:
         raise language_server.ServerError("its definition isn't in the index")
-    if len(suffixes) > 1 or not suffixes <= language_server.REFERENCES:
+    if not suffixes <= language_server.LANGUAGES.keys():
         raise language_server.ServerError(f"no language server is used for {', '.join(sorted(suffixes))} files")
+    if len({language_server.LANGUAGES[suffix].key for suffix in suffixes}) > 1:
+        raise language_server.ServerError("it's defined in several languages; pass path to pick one")
     if len(matches) > MAX_DEF_MATCHES:
         raise language_server.ServerError(f"it has {len(matches)} definitions; pass path or Class.method to pick one")
-    [suffix] = suffixes
+    suffix = min(suffixes)
+    language = language_server.LANGUAGES[suffix]
     places = []
     for _, _, file_path, lineno, _ in matches:
         try:
@@ -604,8 +780,11 @@ def _server_references(root: Path, files: dict[str, dict], member: str,
             places.append((file_path, lineno - 1, column))
     if not places:
         raise language_server.ServerError("its definition couldn't be read")
-    stamps = {name: (info["mtime"], info["size"]) for name, info in files.items() if name.lower().endswith(suffix)}
-    server, found, recent = language_server.find_references(root, suffix, places, stamps, _stop_flag())
+    stamps = _stamps(files, language)
+    # clangd is given the files that have the word, so what it leaves out are those it didn't get to
+    clangd = language is language_server.CPP
+    also = {name for name, _ in _search_references(root, files, member, suffixes)} & stamps.keys() if clangd else set()
+    server, found, recent = language_server.find_references(root, suffix, places, stamps, _stop_flag(), also)
     # It read the files it found something in, and those it was asked about
     read = {name for name, _ in found} | {match[2] for match in matches}
     found -= {(match[2], match[3]) for match in matches}
@@ -613,18 +792,18 @@ def _server_references(root: Path, files: dict[str, dict], member: str,
         return server, set(), {}
     searched = _search_references(root, {name: files[name] for name in recent}, member, suffixes)
     analyzed = language_server.analyzed(server, root)
-    outside = {name: files[name] for name in stamps
-               if name not in recent and name not in read and (analyzed is None or not analyzed(name))}
+    outside = {name: files[name] for name in stamps if not clangd
+               and name not in recent and name not in read and (analyzed is None or not analyzed(name))}
     unsure = "may not" if analyzed is None else "doesn't"
     # In files that just changed the server's line numbers may be old ones too
     return server, {use for use in found if use[0] not in recent or use in searched}, {
-        "in files changed moments ago": searched - found,
+        "in files it didn't get to" if clangd else "in files changed moments ago": searched - found,
         f"in files it {unsure} analyze": _search_references(root, outside, member, suffixes)}
 
 
-@function("List where a symbol (class, function, or Class.method) is used: each use as file:line with the line, grouped "
-          "by file. Prefer this over search to find callers before changing something. It asks a language server when "
-          "one is installed (it tells same-named symbols apart), else searches for the whole word, and says which.",
+@function("Where a symbol (class, function, or Class.method) is used: each use as file:line with the line, grouped by "
+          "file. Use it instead of search to find callers, and before you change a signature. A language server answers "
+          "when one is installed (it tells same-named symbols apart), else a whole-word search; the result says which.",
           read_only=True)
 @tells_errors
 def references(
@@ -640,7 +819,7 @@ def references(
     matches = _find_definitions(query, norm_path, files)
     if norm_path and not matches:
         return f"No definition found for '{query}' under '{norm_path}': path is where it's defined, not where it's used."
-    member = query.rsplit(".", 1)[-1]
+    member = _names(query)[-1]
     missed: dict[str, set[tuple[str, int]]] = {}
     try:
         server, found, missed = _server_references(root, files, member, matches)

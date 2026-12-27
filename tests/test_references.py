@@ -245,6 +245,57 @@ def test_other_languages_are_searched_without_other_languages_comments_or_string
     assert uses(out) == ["web/a.js:5", "web/b.ts:1"]
 
 
+@pytest.mark.parametrize("name, definer, code, user", [
+    ("typescript-language-server", "web/a.ts", "export function greet() {\n}\n", "web/b.jsx"),
+    ("gopls", "a.go", "package a\nfunc greet() {\n}\n", "b.go"),
+    ("rust-analyzer", "src/a.rs", "pub fn greet() {\n}\n", "src/b.rs"),
+    ("clangd", "a.cpp", "int greet() {\n}\n", "b.h"),
+])
+def test_every_language_asks_its_server(server, repo, name, definer, code, user):
+    write(repo, {definer: code, user: "greet()\n", f"other{user[user.rindex('.'):]}": "x.greet()\n"})
+    server(name, found=[[user, 1]], push=name == "clangd")
+    out = references("greet")
+    assert f"1 by {name}" in out or f", by {name}" in out
+    assert f"\n{user}:1: greet()\n" in out + "\n"
+    [asked] = sent(server.log(), "textDocument/references")
+    lineno = next(n for n, line in enumerate(code.splitlines()) if "greet" in line)
+    assert asked["textDocument"]["uri"].endswith(definer)
+    assert asked["position"] == {"line": lineno, "character": code.splitlines()[lineno].index("greet")}
+
+
+def test_clangd_is_shown_the_files_that_have_the_word(server, repo):
+    write(repo, {"a.cpp": "int greet() {\n}\n", "b.cpp": "int x = greet();\n", "c.cpp": "int y = o.greet();\n",
+                 "d.cpp": "int z;\n"})
+    server("clangd", push=True, only_open=True, found=[["b.cpp", 1]])
+    out = references("greet")
+    # c.cpp was read and isn't a use, so the search doesn't bring it back
+    assert out.splitlines()[0] == "1 line(s) in 1 file(s) use greet, by clangd, defined at a.cpp:1"
+    opened = [params["textDocument"]["uri"].rsplit("/", 1)[-1] for params in sent(server.log(), "textDocument/didOpen")]
+    assert sorted(opened) == ["a.cpp", "b.cpp", "c.cpp"]
+
+
+def test_a_file_clangd_does_not_get_to_is_searched(server, servers, repo, monkeypatch):
+    monkeypatch.setattr(servers, "TIMEOUT", 3.0)
+    write(repo, {"a.cpp": "int greet() {\n}\n", "b.cpp": "int x = greet();\n", "slow.cpp": "int y = greet();\n"})
+    server("clangd", push=True, only_open=True, found=[["b.cpp", 1]], hang_on="slow.cpp")
+    out = references("greet")
+    assert "1 by clangd, 1 more in files it didn't get to, by search" in out
+    assert "slow.cpp:1: int y = greet();  [by search]" in out
+
+
+def test_a_rust_project_that_is_still_loading_is_searched_and_waited_for_only_once(server, servers, repo, monkeypatch):
+    monkeypatch.setattr(servers, "TIMEOUT", 3.0)
+    monkeypatch.setattr(servers, "INDEX_WAIT", 0.1)
+    write(repo, {"src/a.rs": "fn greet() {\n}\n", "src/b.rs": "greet()\n"})
+    server("rust-analyzer", found=[["src/b.rs", 1]], loading=True)
+    assert "rust-analyzer is still loading the project" in references("greet")
+    start = time.monotonic()
+    for _ in range(3):      # and it isn't given up on
+        out = references("greet")
+        assert "still loading the project" in out and uses(out) == ["src/b.rs:1"]
+    assert time.monotonic() - start < 2.5
+
+
 def test_long_lists_are_capped_with_a_count_of_the_rest(servers, repo):
     write(repo, {f"many/m{i:02}.py": "helper()\n" * 10 for i in range(8)})
     out = references("helper")
@@ -278,3 +329,18 @@ def test_the_agents_with_definition_have_references():
         tools = agent["agent"].get("tools", [])
         assert ("definition" in tools) == ("references" in tools), name
         assert ("references" in tools) == ("references" in agent.get("tool", {})), name
+
+
+def test_the_agents_that_navigate_get_the_same_rule_and_its_tools_from_the_start():
+    import tomllib
+    rule = ("Find code by what you know. A symbol's name: `definition` gives its code in one call. Who uses it: "
+            "`references`, always before you change a signature. A file's shape: `outline`, then `read_file` with offset "
+            "and limit for the lines that matter. Only for text, or a name you don't know: `search` "
+            "(`output_mode=\"files\"` lists just the files).")
+    for name in ("code", "code_ask", "code_explore", "code_quick", "code_review", "modulus"):
+        with open(os.path.join(HOME_TEMPLATE, "agents", f"{name}.toml"), "rb") as f:
+            agent = tomllib.load(f)["agent"]
+        with open(os.path.join(HOME_TEMPLATE, "prompts", f"{name}.prompt"), encoding="utf-8") as f:
+            assert f.read().count(rule) == 1, name
+        assert {"definition", "references", "outline", "read_file", "search"} <= set(agent["tools"]), name
+        assert not {"definition", "references", "outline"} & set(agent.get("deferred_tools", [])), name

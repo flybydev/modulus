@@ -121,8 +121,8 @@ The repository's `AGENTS.md` (or `CLAUDE.md`) is in the lead agent's system prom
 | --- | --- |
 | `read_file` | Reads a file with line numbers, 400 lines at a time unless asked for more. PDFs and Word files are read as text, and images (screenshots, mockups, diagrams) are shown to the model. |
 | `outline` | A file's classes, functions and methods (or headings) with line numbers, without reading it all. |
-| `definition` | Look up a symbol (`MyClass`, `my_func`, or `Class.method`) in the `repo_map` index and return its file, line number, and code in one call (optionally narrowed by `path` and capped by `max_lines`). |
-| `references` | Where a symbol is used: each use as `file:line` with the line, grouped by file, at most 60 with a count of the rest. `path` picks the definition when several symbols share the name. For Python it asks a language server, `pyright-langserver` or `pylsp`, when one is on the `PATH` or in the project's virtualenv; the server starts on the first call and is stopped after five minutes without use. Without one, or when it fails, takes over 10 seconds or finds nothing, it searches the code for the whole word, leaving out definitions, comments and strings. The answer says which was used. Files the server may have missed are searched too, and what only the search found is counted apart and marked `[by search]`: files outside what pyright is set to analyze (`include` and `exclude` in `pyrightconfig.json` or `[tool.pyright]`, which often leave out the tests), and files changed in the last 30 seconds. With `pylsp`, or settings that can't be read, that's every file it found nothing in. |
+| `definition` | A symbol's code (`MyClass`, `my_func`, or `Class.method`) with its file and line, in one call, optionally narrowed by `path` and capped by `max_lines`. The `repo_map` index answers first. A [language server](#finding-code-with-a-language-server) answers what the index can't: which of several symbols with one name is meant (pass `path` and `line` of a use), a variable or constant, a re-export, and what a dependency defines, with the type and documentation where the code doesn't show them. |
+| `references` | Where a symbol is used: each use as `file:line` with the line, grouped by file, at most 60 with a count of the rest. `path` picks the definition when several symbols share the name. It asks a [language server](#finding-code-with-a-language-server). Without one, or when it fails, takes over 10 seconds or finds nothing, it searches the code for the whole word, leaving out definitions, comments and strings. The answer says which was used. Files the server may have missed are searched too, and what only the search found is counted apart and marked `[by search]`: files outside what pyright is set to analyze (`include` and `exclude` in `pyrightconfig.json` or `[tool.pyright]`, which often leave out the tests), and files changed in the last 30 seconds. With another server than pyright, or settings that can't be read, that's every file it found nothing in. `clangd` is given up to 20 files that have the word, and the ones it doesn't get to are searched. |
 | `repo_map` | A ranked outline of the repository's important files and their top-level symbols within a token cap, optionally focused on paths or symbols. A short map is also in the prompt on the first request. Cached in `.modulus/repo_map.json`. |
 | `search` | ripgrep across the workspace: matching lines, or only the files that match, or counts. |
 | `list_files` | Files by glob pattern, skipping what git ignores, unless `path` is a folder it ignores. |
@@ -183,6 +183,17 @@ time, and one that keeps being too slow isn't used again in that workspace. A se
 Servers run with the same limits as the agent's other commands, with build scripts, procedural macros and downloads
 turned off. Some code of the repository can still run: its own TypeScript and the plugins its `tsconfig.json` names, the
 compiler a `.cargo/config.toml` names, and the C compiler for Go packages that use cgo.
+
+### Finding code with a language server
+
+`definition` and `references` use the server for the symbol's language when it's on the `PATH` or in the project's
+virtualenv: `pyright-langserver` or `pylsp` for Python, `typescript-language-server` for TypeScript and JavaScript,
+`gopls` for Go, `rust-analyzer` for Rust, and `clangd` for C and C++. These are the servers that check edits, with the
+same limits. Nothing is installed: without a server, `definition` answers from the index and `references` searches.
+
+Code outside the workspace (a dependency, the standard library) follows the rules for reading there: you may be asked
+first, and without a yes the agent gets only the file and line. When a type stub can be read without asking and the
+source it describes can't, the agent gets the stub.
 
 ## Safety and permissions
 
