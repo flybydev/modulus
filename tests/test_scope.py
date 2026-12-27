@@ -753,18 +753,22 @@ def test_an_ignored_credentials_file_is_never_read_from_a_worktree_without_a_que
 def test_a_worktree_still_asks_to_change_ignored_files_and_to_read_secrets_in_the_checkout(repo, design, tmp_path, monkeypatch):
     monkeypatch.setenv("CODE_APPROVALS", "ask")
     person = Person("no")
+    # On a case-insensitive file system (macOS), .ENV is the same file as .env and has to be asked about too
+    other_case = (repo / ".ENV").exists()
     with worktree_of(repo, tmp_path / "wt"), asking(person):
-        for use in (lambda: code("write_file")(str(design / "plan.txt"), "x"),
-                    lambda: code("write_file")(str(design / "new.txt"), "x"),
-                    lambda: code("run_command")(f"echo x > {design}/plan.txt"),
-                    lambda: code("read_file")(str(design / ".env")),
-                    lambda: code("search")("TOKEN", path=str(repo / ".env")),
-                    lambda: code("outline")(str(repo / ".env")),
-                    lambda: code("read_file")(str(repo / ".ENV")),      # the same file on macOS
-                    lambda: code("run_command")(f"wc -l < {repo}/.env")):
+        uses = [lambda: code("write_file")(str(design / "plan.txt"), "x"),
+                lambda: code("write_file")(str(design / "new.txt"), "x"),
+                lambda: code("run_command")(f"echo x > {design}/plan.txt"),
+                lambda: code("read_file")(str(design / ".env")),
+                lambda: code("search")("TOKEN", path=str(repo / ".env")),
+                lambda: code("outline")(str(repo / ".env")),
+                lambda: code("run_command")(f"wc -l < {repo}/.env")]
+        if other_case:
+            uses.append(lambda: code("read_file")(str(repo / ".ENV")))
+        for use in uses:
             with pytest.raises(ValueError, match="declined|didn't|may hold secrets"):
                 use()
-        assert len(person.asked) == 8
+        assert len(person.asked) == len(uses)
         # Not ignored: the worktree has its own copy, and git's own files are no one's to read here
         for other in ("pkg/calc.py", ".git/config", ".git"):
             with pytest.raises(ValueError, match="you work in a worktree"):
