@@ -22,6 +22,7 @@ from modulus.core.resources.runtime.terminal.formatting import ACCENT, clip, dur
 from modulus.core.resources.runtime.terminal.host import ChatHost
 from modulus.core.resources.runtime.terminal.reporting import next_queued
 from modulus.core.resources.runtime.terminal.task import Task, _clip_title, _TaskConsole
+from modulus.core.scope import from_dict, with_scope
 
 # Runs that restoring a session carries on
 RESUMED_STATUSES = ("interrupted", "paused", "failed")
@@ -571,6 +572,7 @@ class TaskRunnerMixin(ChatHost):
                             existing.started_prompt = started_prompt
                         if saved_requests and not existing.requests:
                             existing.requests = saved_requests
+                        existing.scope = from_dict(item.get("scope"))
                     else:
                         self.tasks.tasks[tid] = Task(
                             id=tid,
@@ -580,6 +582,7 @@ class TaskRunnerMixin(ChatHost):
                             started_by_task=started_by,
                             started_prompt=started_prompt,
                             requests=saved_requests,
+                            scope=from_dict(item.get("scope")),
                         )
 
         # 2. Scan run_store for records belonging to this session or its -pN tasks
@@ -699,7 +702,8 @@ class TaskRunnerMixin(ChatHost):
 
                     def _invoke() -> None:
                         with (asking(p_ask), steering(p_drain, p_task.steer_now), with_inbox(p_inbox),
-                              with_spawner(p_spawner), with_session_context(self.session_id, p_task.id, ws)):
+                              with_spawner(p_spawner), with_session_context(self.session_id, p_task.id, ws),
+                              with_scope(p_task.scope)):
                             deployment.resume(rec_id, self._noting_merge(p_task, p_act.on_event), p_event)
 
                     try:

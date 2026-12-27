@@ -279,7 +279,12 @@ def headless_flow(name: str, prompt: str, session: str, output_format: str, max_
     the request directly. True when it worked.
     """
     from modulus.core.reply import without_replies
+    from modulus.core.scope import with_scope
 
+    asked = prompt
+    prompt, scope = _headless_scope(asked)
+    if asked and not prompt:
+        return False    # only a @scope, which was refused
     try:
         with contextlib.redirect_stdout(sys.stderr):
             project = load_project(".", profile=profile)
@@ -288,7 +293,8 @@ def headless_flow(name: str, prompt: str, session: str, output_format: str, max_
         return False
     triggers = project.flow_triggers(name)
     if not triggers:
-        return _headless_without_triggers(project, name, prompt, session, output_format, max_cost, images)
+        with with_scope(scope), _agents_from_here(session):
+            return _headless_without_triggers(project, name, prompt, session, output_format, max_cost, images)
     with contextlib.redirect_stdout(sys.stderr):
         try:
             deployment = LiveDeployment(name, Path("."), profile=profile).start()
@@ -306,7 +312,7 @@ def headless_flow(name: str, prompt: str, session: str, output_format: str, max_
         except ImageError as e:
             print(str(e), file=sys.stderr)
             return False
-        with with_images(attached), without_replies():
+        with with_images(attached), without_replies(), with_scope(scope), _agents_from_here(session):
             deployment.push(origin, prompt, session, None, event)
     answer = event.response if event.responded else event.output
     if output_format == "json":
@@ -317,6 +323,39 @@ def headless_flow(name: str, prompt: str, session: str, output_format: str, max_
     else:
         print(answer or "")
     return not event.error
+
+
+def _headless_scope(prompt: str) -> tuple[str, Any]:
+    """A -p request without its @scope, and the scope: none when an agent's command sends it (see core/scope.py)."""
+    from modulus.core.scope import split, take
+    from modulus.core.session_bus import agent_session
+
+    named, rest = split(prompt)
+    if named and agent_session():
+        print("@scope isn't granted: an agent sent this request, and only the person can give it", file=sys.stderr)
+        return rest, None
+    prompt, scope, problems = take(prompt, Path(os.environ.get("MODULUS_CWD") or os.getcwd()))
+    for problem in problems:
+        print(f"@scope: not granted: {problem}", file=sys.stderr)
+    return prompt, scope
+
+
+@contextlib.contextmanager
+def _agents_from_here(session: str):
+    """
+    Mark what this process sends or starts as an agent's (agent_session): a -p request has no chat that would, and
+    its agent's `modulus send` isn't the person's. One an agent started itself keeps that agent's session.
+    """
+    from modulus.core.session_bus import SESSION_ENV
+
+    if os.environ.get(SESSION_ENV):
+        yield
+        return
+    os.environ[SESSION_ENV] = session
+    try:
+        yield
+    finally:
+        os.environ.pop(SESSION_ENV, None)
 
 
 def _headless_without_triggers(project, name: str, prompt: str, session: str, output_format: str,

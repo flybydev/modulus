@@ -148,7 +148,12 @@ coordinator that is a Modulus chat; from any other program, use the commands abo
   Files outside the workspace go through the same steps, except that `allow` doesn't cover them. A change
   there applies at once, outside the branch, and the answer names the file and its backup. `/add-dir <path>`
   allows a folder for a chat, and the environment variable `CODE_ADDED_DIRS` does for one run.
-  With `-p`, what would ask is declined. In an automatic turn of a chat, the question waits for the
+- A request can name what its job may do without a question: `@scope read:<folder> claude:<session> @task ...` lets it
+  read (not change) a folder outside the workspace and message a Claude Code session (its name, pid, `uds:` address or
+  folder), through its automatic turns, until the next request. It works in `modulus send`, `modulus start` and `-p`.
+  Files that may hold secrets still ask. It's the person's to give: use it for what they asked you to hand over. A
+  session refuses it from a Modulus agent, and a worker (`--reports-to`) from anyone but the person at its terminal.
+- With `-p`, what would ask is declined. In an automatic turn of a chat, the question waits for the
   person and the agent goes on with other work (dangerous commands are refused); send `/watchers` to
   list what waits, and `/watchers ask` to have it asked, so `modulus answer` can answer it
   (see docs/running.md).

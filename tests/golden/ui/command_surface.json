@@ -320,7 +320,7 @@
       }
     },
     {
-      "description": "Find files in the workspace by a glob pattern, like **/*.py or src/**/test_*.py. Files git ignores are left out.",
+      "description": "Find files in the workspace by a glob pattern, like **/*.py or src/**/test_*.py. Files git ignores are left out, unless `path` is a folder it ignores.",
       "name": "list_files",
       "parameters": {
         "additionalProperties": false,

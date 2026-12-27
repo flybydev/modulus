@@ -7,17 +7,19 @@ Tools for talking to Claude Code sessions on this machine (experimental).
 
 They use Claude Code's undocumented local peer sockets (see modulus/core/claude_peer.py), so a
 Claude Code release can break them; they report that plainly rather than guess. Sending asks
-the person, who can allow a target for longer, like send_to_session. Listening is started by the agent,
-asks first too, and runs as a watcher on the task: each message wakes the task as an automatic
-message marked as coming from a Claude session, and /watchers stop or /new ends it.
+the person, who can allow a target for longer, like send_to_session, or name it in their request's @scope.
+Listening is started by the agent, asks first too, and runs as a watcher on the task: each message wakes
+the task as an automatic message marked as coming from a Claude session, and /watchers stop or /new ends it.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Annotated, Any
 
 from code_tools.permissions import Action, permit
 from code_tools.sessions import message_action
+from modulus.core.scope import current_scope
 
 # One listener per task inbox, keyed by id(inbox): the inbox is what a message wakes.
 
@@ -84,9 +86,13 @@ def send_to_claude(
     replying = mine is not None and _real(target.socket_path) in mine.get("senders", set())
     if not replying:
         # A socket's path is its process's, which means nothing tomorrow: only a session's id can be allowed for good
-        refused = permit(message_action(
+        action = message_action(
             "claude", target.session_id or _real(target.socket_path), f"Claude Code session {label}",
-            target.cwd or "unknown folder", body, lasting=bool(target.session_id)))
+            target.cwd or "unknown folder", body, lasting=bool(target.session_id))
+        scope = current_scope()
+        if scope is not None and (named := scope.messages(target)):
+            action = replace(action, scoped=f"claude:{named}")
+        refused = permit(action)
         if refused:
             return f"Error: {refused}"
 

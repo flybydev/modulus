@@ -534,7 +534,8 @@ class ModulusTerminalApp(App[bool]):
         self.chat._record_history(text)
         self.write_transcript(Text("> " + "\n  ".join(text.splitlines() or [text]), style="bold"))
         self._refresh_bottom()
-        self._dispatch_text(text, task=self.chat.tasks.current)
+        if text := self.chat.without_agents_scope(text):
+            self._dispatch_text(text, task=self.chat.tasks.current)
 
     def on_unmount(self) -> None:
         self.chat._tell_closing()

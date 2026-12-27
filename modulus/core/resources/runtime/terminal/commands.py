@@ -29,6 +29,7 @@ from modulus.core.resources.runtime.terminal.formatting import (
     tokens,
 )
 from modulus.core.resources.runtime.terminal.host import ChatHost
+from modulus.core.scope import with_scope
 
 
 class CommandsMixin(ChatHost):
@@ -92,7 +93,7 @@ class CommandsMixin(ChatHost):
                 else:
                     tasks_to_clear = [target]
                 for t in tasks_to_clear:
-                    t.last_done = None
+                    t.last_done = t.scope = None
                     if t.inbox is not None:
                         t.inbox.cancel_all()
                         t.inbox.reset_auto_limits()
@@ -728,6 +729,7 @@ class CommandsMixin(ChatHost):
                 return
             from modulus.core.sessions import record_session
             self.session_id = chosen
+            self._forget_scopes()
             # Each session has its own link: _restore_tasks reads the chosen one's
             self.reports_to = None
             self._restore_tasks()
@@ -779,12 +781,18 @@ class CommandsMixin(ChatHost):
         if any(e["id"] == self.session_id for e in doomed):
             from modulus.core.sessions import record_session
             self.session_id = secrets.token_hex(6)
+            self._forget_scopes()
             record_session(name, ws, self.session_id, reports_to=self.reports_to)
             self._announce_restart(again=True)
             app = getattr(self, "_textual_app", None)
             if app is not None and hasattr(app, "_restart_session_bus"):
                 app._restart_session_bus()
             self.console.print(Text("  That was this conversation: started a new one", style="dim"))
+
+    def _forget_scopes(self) -> None:
+        """The chat turns to another conversation: what the person allowed a job in this one doesn't go along."""
+        for task in self.tasks.tasks.values():
+            task.scope = None
 
     def _clear_memories(self, session_id: str) -> None:
         """Drop a session's turns from every conversation memory."""
@@ -1013,6 +1021,11 @@ class CommandsMixin(ChatHost):
                                 (clip(info["text"], max(self.console.width - 40, 10)), "")))
         if record.data.get("session_id"):
             if target is not None:
+                # The scope is the last request's: a run of another conversation, or of an earlier request, had its own
+                latest = next((r for r in self.deployment.run_store.list()
+                               if r.data.get("session_id") == record.data["session_id"]), None)
+                if target.session_id != record.data["session_id"] or latest is None or latest.id != record.id:
+                    target.scope = None
                 target.session_id = record.data["session_id"]
             if target is None or target.id == 1:
                 self.session_id = record.data["session_id"]
@@ -1025,8 +1038,11 @@ class CommandsMixin(ChatHost):
         with self._input_lock:
             target.started = time.monotonic()
             self._request_began(target, info["text"])
-        ended = self._watch(event, lambda activity: deployment.resume(
-            record.id, self._noting_merge(target, activity.on_event), event))
+
+        def carry_on(activity):
+            with with_scope(target.scope):
+                return deployment.resume(record.id, self._noting_merge(target, activity.on_event), event)
+        ended = self._watch(event, carry_on)
         self._settle(target, event)
         self._push_done(target, self._publish_task_done(target, cost=event.cost))
         return ended

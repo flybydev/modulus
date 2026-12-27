@@ -9,7 +9,8 @@ Whatever the action (a command, a path, a terminal pane, the network), the first
 
 1. a deny rule the person saved refuses it;
 2. hard limits (secrets, dangerous commands) ask the person, with only yes or no;
-3. an allow rule the person saved, a folder they added (/add-dir), or CODE_APPROVALS = "allow" for ordinary actions in the workspace;
+3. an allow rule the person saved, a folder they added (/add-dir), what their request's @scope names (reading a folder,
+   messaging a Claude Code session), or CODE_APPROVALS = "allow" for ordinary actions in the workspace;
 4. the sandbox contains it;
 5. CODE_APPROVALS = "auto": a cheap model answers allow, or ask. It can't refuse;
 6. the person is asked, and can have the answer remembered for the session or for good;
@@ -38,6 +39,7 @@ from code_tools.state import (
     _approved,
     _clip_middle,
     _plans,
+    git_ignores,
     in_session_folder,
     readable_outside,
     session_folder,
@@ -57,6 +59,7 @@ from modulus.core.resources.human import (
 )
 from modulus.core.resources.human import ask_user as ask_person
 from modulus.core.resources.inbox import KeptQuestion, current_inbox
+from modulus.core.scope import current_scope
 from modulus.core.worktree import in_read_only_checkout
 
 if TYPE_CHECKING:
@@ -108,6 +111,8 @@ class Action:
     denied: str | None = None
     allowed: bool = False
     contained: bool = False
+    # What the request's @scope names that allows it, when only the tool can tell (a message to a Claude Code session)
+    scoped: str = ""
     # Whether it stays in the workspace, so CODE_APPROVALS = "allow" covers it. A path is checked, whatever this says
     in_workspace: bool = True
     # Whether the answer can be saved for good (not for a pane, whose id means nothing tomorrow)
@@ -499,7 +504,7 @@ def reach(path: str, kind: Literal["read", "write"], change: str = "") -> Path:
         # The session's own folder: the agent's to read and write, like the workspace
         session_folder(create=True)
         return full
-    if kind == "read" and readable_outside(full):
+    if kind == "read" and readable_outside(full) and _deny_rule(path_action(kind, full)) is None:
         return full
     if kind == "write":
         if in_read_only_checkout():
@@ -520,19 +525,12 @@ def _keep_to_worktree(path: str, full: Path) -> None:
     Raise for a path in the person's checkout while the agent works in a worktree of it: it has its own copy, and a
     change there would skip the branch, its checks and its merge. Files git ignores have no copy, so they may be asked for.
     """
-    import subprocess
-
     from modulus.core.resources.agent import ORIGIN_WORKSPACE
     origin = Path(ORIGIN_WORKSPACE.get() or workspace()).resolve()
     if origin == workspace() or (full != origin and origin not in full.parents):
         return
     rel = full.relative_to(origin).as_posix()
-    try:
-        ignored = subprocess.run(["git", "-C", str(origin), "check-ignore", "-q", "--", rel],
-                                 capture_output=True, timeout=10).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        ignored = False
-    if not ignored:
+    if not git_ignores(full, origin):
         raise ValueError(f"{path} is outside the workspace: it's in the person's checkout, and you work in a worktree "
                          f"of it. Use {rel} (relative to the workspace), and the merge brings your change there")
 
@@ -557,6 +555,14 @@ def hard_limit(action: Action) -> bool:
     return secret or bool(action.danger)
 
 
+def _in_scope(action: Action) -> str:
+    """What the @scope of the person's request names that allows the action (`read:/srv/notes`), or ""."""
+    scope = current_scope()
+    if scope is not None and action.kind == "read" and action.path is not None and (folder := scope.reads(action.path)):
+        return f"read:{folder}"
+    return action.scoped
+
+
 def permit(action: Action) -> str | None:
     """None when the action may go ahead, else why not, for the agent (see the module's docstring for the steps)."""
     rule = _deny_rule(action)
@@ -567,6 +573,10 @@ def permit(action: Action) -> str | None:
     if hard_limit(action):
         return _ask(action, hard=True)
     if _saved(action):
+        return None
+    # After what the person already allowed, so the log names the scope only for what nothing else allowed
+    if scoped := _in_scope(action):
+        _log(action, None, None, "allowed", scope=scoped)
         return None
     inbox = current_inbox()
     if inbox is not None and inbox.use_allowed(_same_action(action)):
@@ -961,9 +971,10 @@ def _logged_key(key: str, action: str) -> str:
 
 
 def _log(action: Action, verdict: Verdict | None, person: str | None, outcome: str, hard: bool = False,
-         question: str = "", batched: bool = False) -> None:
+         question: str = "", batched: bool = False, scope: str = "") -> None:
     """
-    Add a decision the classifier or the person had a part in to the log. A log that can't be written is skipped.
+    Add a decision the classifier or the person had a part in to the log, also one their @scope made beforehand (what
+    in it allowed the action is `scope`). A log that can't be written is skipped.
     A question that waits for the person is logged when it's asked ("pending") and when it's answered, with its id.
     """
     from modulus.core.session_bus import current_session_context
@@ -988,6 +999,7 @@ def _log(action: Action, verdict: Verdict | None, person: str | None, outcome: s
         **({"question": question} if question else {}),
         # One answer settled several actions
         **({"batched": True} if batched else {}),
+        **({"scope": scope} if scope else {}),
     }, ensure_ascii=False) + "\n"
     try:
         file = decisions_file()

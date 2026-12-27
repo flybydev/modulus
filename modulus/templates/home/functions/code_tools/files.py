@@ -14,6 +14,7 @@ from code_tools.state import (
     MAX_LINE_CHARS,
     MAX_READ_LINES,
     SENSITIVE,
+    SENSITIVE_GLOBS,
     SKIP_DIRS,
     _edits_allowed,
     _is_git,
@@ -23,6 +24,7 @@ from code_tools.state import (
     _run,
     _secrets_allowed,
     _shown,
+    git_ignores,
     readable_outside,
     workspace,
 )
@@ -118,8 +120,14 @@ def _files() -> list[str]:
     return sorted(found)
 
 
+def _walked(folder: Path) -> bool:
+    """Whether git doesn't list a folder's files: it's outside the workspace, or was named though git ignores it."""
+    root = workspace()
+    return _outside(folder) or (folder != root and folder.is_dir() and git_ignores(folder, root))
+
+
 def _files_under(base: Path) -> list[Path]:
-    """The files under a folder outside the workspace: no hidden, dependency or cache folders, no links out of it."""
+    """The files under a folder git doesn't list: no hidden, dependency or cache folders, no links out of it."""
     found: list[Path] = []
     for current, dirs, files in os.walk(base):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
@@ -151,13 +159,13 @@ def _glob_regex(pattern: str) -> "re.Pattern":
 
 
 @function("Find files in the workspace by a glob pattern, like **/*.py or src/**/test_*.py. Files git ignores "
-          "are left out.", read_only=True)
+          "are left out, unless `path` is a folder it ignores.", read_only=True)
 def list_files(pattern: Annotated[str, "Glob pattern; ** matches any folders"] = "**/*",
                path: Annotated[str, f"Folder to look in, {FOLDER}"] = ".") -> str:
     base = reach(path, "read")
     regex = _glob_regex(pattern)
-    if _outside(base):
-        matched = [f.as_posix() for f in _files_under(base) if regex.fullmatch(f.relative_to(base).as_posix())]
+    if _walked(base):
+        matched = [_shown(f) for f in _files_under(base) if regex.fullmatch(f.relative_to(base).as_posix())]
     else:
         prefix = "" if base == workspace() else _rel(base) + "/"
         matched = [f for f in _files() if f.startswith(prefix) and regex.fullmatch(f[len(prefix):])]
@@ -180,9 +188,16 @@ def search(pattern: Annotated[str, "Regular expression, e.g. def build_agent|cla
     re.compile(pattern)   # a bad pattern fails here, with Python's message
     target = reach(path, "read")
     outside = _outside(target)
+    named = _may_hold_secrets(target)
+    if named and (not outside or readable_outside(target)):
+        _secrets_allowed(path)    # as in read_file
+    # Files that may hold secrets are only searched when they're asked for by name
+    without = () if named else SENSITIVE_GLOBS
+    # What's named is searched whether git ignores it or not
+    ignored = target.is_file() or named or _walked(target)
     if target.is_file() and outside:
         # A saved command output, say: outside the workspace, so the git and ripgrep paths below don't apply
-        code, out = _python_search(pattern, target, "", ignore_case)
+        code, out = _python_search(pattern, target, "", ignore_case, named)
         return out if code == 0 else "No matches."
     rel = _shown(target)
     mode = {"files": ["-l"], "count": ["-c"]}.get(output_mode, [])
@@ -190,14 +205,19 @@ def search(pattern: Annotated[str, "Regular expression, e.g. def build_agent|cla
         args = ["rg", "--no-heading", "--color", "never", "--max-columns", "400"] + (mode or ["--line-number"])
         args += ["-i"] if ignore_case else []
         args += ["-C", str(context)] if context and not mode else []
+        args += ["--no-ignore"] if ignored else []
+        args += ["--hidden"] if named else []
         args += ["--glob", glob] if glob else []
+        args += [arg for secret in without for arg in ("--iglob", f"!{secret}")]    # ripgrep takes these after --glob
         code, out = _run(args + ["-e", pattern, "--", rel], 60)
     elif _is_git() and not outside:
         args = ["git", "grep", "--untracked", "-E"] + (mode or ["--line-number"]) + (["-i"] if ignore_case else [])
         args += ["-C", str(context)] if context and not mode else []
-        code, out = _run(args + ["-e", pattern, "--", f"{rel}/{glob}" if glob and target.is_dir() else rel], 60)
+        args += ["--no-exclude-standard"] if ignored else []
+        code, out = _run(args + ["-e", pattern, "--", f"{rel}/{glob}" if glob and target.is_dir() else rel,
+                                 *(f":(top,exclude,icase,glob){secret}" for secret in without)], 60)
     else:
-        code, out = _python_search(pattern, target, glob, ignore_case)
+        code, out = _python_search(pattern, target, glob, ignore_case, named)
         if mode and code == 0:
             counts: dict[str, int] = {}
             for line in out.splitlines():
@@ -213,16 +233,23 @@ def search(pattern: Annotated[str, "Regular expression, e.g. def build_agent|cla
     return "\n".join(lines)
 
 
-def _python_search(pattern: str, target: Path, glob: str, ignore_case: bool) -> tuple[int, str]:
+def _may_hold_secrets(path: Path) -> bool:
+    """Whether a file or folder is one of SENSITIVE. The folders the workspace itself is in don't count."""
+    return any(SENSITIVE.search(_shown(p)) for p in (path, path.resolve()))
+
+
+def _python_search(pattern: str, target: Path, glob: str, ignore_case: bool, secrets: bool) -> tuple[int, str]:
+    """`secrets`: the person allowed the target as one that may hold secrets, so its files are searched too."""
     regex = re.compile(pattern, re.IGNORECASE if ignore_case else 0)
     if target.is_file():
         files = [target]
-    elif _outside(target):
-        # A yes for a folder doesn't cover the files in it that may hold secrets: read_file asks about each
-        files = [f for f in _files_under(target) if f.stat().st_size <= MAX_SEARCHED_BYTES
-                 and not SENSITIVE.search(f.as_posix()) and not SENSITIVE.search(f.resolve().as_posix())]
+    elif _walked(target):
+        files = [f for f in _files_under(target) if f.stat().st_size <= MAX_SEARCHED_BYTES]
     else:
         files = [workspace() / f for f in _files() if (workspace() / f).is_relative_to(target)]
+    if not secrets and not target.is_file():
+        # A yes for an ordinary folder doesn't cover the files in it that may hold secrets: read_file asks about each
+        files = [f for f in files if not _may_hold_secrets(f)]
     out = []
     for file in files:
         if glob and not file.match(glob):

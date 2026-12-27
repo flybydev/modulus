@@ -46,6 +46,7 @@ from code_tools.state import (
     _stop_flag,
     output_file,
     project_env,
+    readable_outside,
     run_process,
     sandbox_network,
     sandbox_on,
@@ -853,7 +854,10 @@ def _lists_names(command: str) -> bool:
 
 
 def _redirect_target_ok(target: str, writing: bool) -> bool:
-    """A redirect target that is /dev/null or a plain path inside the workspace (never .git or .modulus)."""
+    """
+    A redirect target that is /dev/null or a plain path inside the workspace (never .git or .modulus), or, to read
+    from, one that's read like it (what git ignores in the checkout a worktree was made from).
+    """
     if target == "/dev/null":
         return True
     if not target or any(c in target for c in "$`*?[~{\\" + SUBSTITUTED) or target.startswith("-"):
@@ -861,6 +865,8 @@ def _redirect_target_ok(target: str, writing: bool) -> bool:
     try:
         root = workspace().resolve()
         resolved = (root / target).resolve()
+        if not writing and readable_outside(resolved):
+            return True
         inside = resolved.relative_to(root)
     except (OSError, ValueError):
         return False

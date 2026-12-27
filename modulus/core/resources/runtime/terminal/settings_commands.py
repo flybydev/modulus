@@ -245,6 +245,11 @@ def _show_values(chat: Any, command: str, spec: dict[str, Any]) -> None:
     for value in map(str, spec["values"]):
         grid.add_row(Text(value, style="bold" if value == now else ""), str(spec["describe"].get(value, "")))
     chat.console.print(Padding(grid, (0, 0, 0, 4)))
+    if spec.get("status"):
+        # The mode says what's asked about; these are what the person's requests allowed on top of it
+        for task in list(chat.tasks.tasks.values()):
+            if task.scope is not None:
+                chat.console.print(Text(f"  Task #{task.id}'s job may, without asking (@scope): {task.scope}", style="dim"))
     if spec.get("subcommand"):
         base = command.split()[0]
         for name, extra in _subcommands(spec).items():

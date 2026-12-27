@@ -29,6 +29,7 @@ from modulus.core.resources.human import NoOneToAsk, ask_later, can_ask_now
 from modulus.core.resources.human import ask_user as ask_person
 from modulus.core.resources.inbox import KeptQuestion
 from modulus.core.resources.tool import function
+from modulus.core.scope import current_scope
 
 TODO_LINE = re.compile(r"^\s*\[( |>|x|X)\]\s*(.+)$")
 
@@ -318,6 +319,10 @@ def now() -> str:
     if folder is not None:
         parts.append(f"Your session folder: {folder}. It's yours to read and write without asking, and it's kept from "
                      "one request to the next (the worktree isn't): keep briefs, logs and notes there.")
+    scope = current_scope()
+    if scope is not None:
+        parts.append(f"The person's scope for this job, which you may do without asking: {scope}. Changing files there, "
+                     "and reading ones that may hold secrets, still asks.")
     todos = load_todos(root)
     if todos:
         parts.append("Your todo list so far:\n" + "\n".join(todos))

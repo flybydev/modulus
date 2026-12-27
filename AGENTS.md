@@ -106,6 +106,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Terminal status and restart (OSC 7501, OSC 7577) for terminals like Rex | `modulus/core/resources/runtime/terminal_protocols.py` |
 | Crash log recording, secret scrubbing, and crash handlers | `modulus/core/crash.py` |
 | What the code agent may do without asking: the ladder every approval goes through (`permit`), rules in `permissions.toml`, the classifier, the log of decisions | `modulus/templates/home/functions/code_tools/permissions.py`, `prompts/unattended_classifier.prompt` |
+| What one job may do without asking (`@scope` at the start of a person's request; the chat's `_take_scope` and `-p` read it, tools see `current_scope()`) | `modulus/core/scope.py`, `tests/test_scope.py` |
 | How allow rules match a command, and the rules the log of decisions suggests (`/permissions suggest`, `modulus insights`) | `modulus/core/allow_rules.py` |
 | What the person allowed for the chat session: kept through `/new`, retries and a new worktree, handed over by `/restart` (`/permissions session` and `forget`) | `modulus/core/session_grants.py` |
 | Several approvals put as one question (`BatchItem`, `batch_question`; the chat gathers them) | `modulus/core/resources/human.py`, `_gather` and `_batch` in `modulus/core/resources/runtime/terminal/chat.py` |

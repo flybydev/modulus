@@ -22,6 +22,7 @@ from rich.text import Text
 
 from modulus.core.resources.runtime.terminal.background_pane import BackgroundPane, Entry
 from modulus.core.resources.runtime.terminal.views import AgentLine, AgentView, View, is_quiet, trim, unwrap, whole
+from modulus.core.scope import Scope
 
 TRANSCRIPT_MAX_ITEMS = 2000
 TITLE_MAX_LEN = 60
@@ -79,6 +80,8 @@ class Task:
     sent: list[str] = field(default_factory=list)
     more_to_come: bool = False
     inbox: Any = None
+    # What the person's last request here may do without asking (@scope), also in the automatic turns after it
+    scope: Scope | None = None
     started_by_task: int | None = None
     started_prompt: str = ""
     # Earlier requests for /rewind: {"started": time, "text": first line of the request}

@@ -82,6 +82,11 @@ def session_env() -> dict[str, str]:
     return {SESSION_ENV: session_id} if session_id else {}
 
 
+def agent_session() -> str:
+    """The session whose agent runs this code, as its tool or in a command it started; "" when it's a person's."""
+    return str((current_session_context() or {}).get("session_id") or os.environ.get(SESSION_ENV) or "")
+
+
 def _short_socket_dir() -> Path:
     """Return a short per-user directory for AF_UNIX sockets when live_dir() is too long."""
     uid = os.getuid() if hasattr(os, "getuid") else 0
@@ -220,7 +225,7 @@ class SessionBusServer:
         max_bytes: int = MAX_MESSAGE_BYTES,
         snapshot: Callable[[], dict[str, Any]] | None = None,
         attach_queue_size: int = ATTACH_QUEUE_SIZE,
-        on_input: Callable[[int, str], dict[str, Any] | None] | None = None,
+        on_input: Callable[..., dict[str, Any] | None] | None = None,
         on_answer: Callable[[str, str], bool] | None = None,
         on_stop: Callable[[int, str, str], str] | None = None,
         on_output: Callable[[int, str, int], str] | None = None,
@@ -392,7 +397,8 @@ class SessionBusServer:
                 task = req.get("task")
                 if not isinstance(task, int) or isinstance(task, bool) or self._on_input is None:
                     return {"type": "error", "error": "invalid input request"}
-                done = self._on_input(task, text)
+                sender = req.get("from_session")
+                done = self._on_input(task, text, **({"sender": str(sender)} if sender else {}))
                 if not req.get("ack"):
                     return None
                 return {"type": "input_result", "ack": req["ack"], "task": task, "accepted": True, **(done or {})}
@@ -838,9 +844,15 @@ class AttachConnection:
         with self._send_lock:
             self._sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
 
+    @staticmethod
+    def _input(task_id: int, text: str) -> dict[str, Any]:
+        # An agent's input counts as the person's own, except for what only the person may give (@scope)
+        sender = agent_session()
+        return {"type": "input", "task": task_id, "text": text, **({"from_session": sender} if sender else {})}
+
     def send_input(self, task_id: int, text: str) -> None:
         """Type `text` into a task as the person's own input (plain text or an allowed command)."""
-        self._send({"type": "input", "task": task_id, "text": text})
+        self._send(self._input(task_id, text))
 
     def send_and_wait(self, task_id: int, text: str, timeout: float = _CLIENT_TIMEOUT_SECONDS) -> dict[str, Any]:
         """Send `text` to a task and wait for the session to take it: {"queued", "output"?}. OSError if it doesn't."""
@@ -848,7 +860,7 @@ class AttachConnection:
         deadline = time.monotonic() + timeout
         self._sock.settimeout(timeout)
         try:
-            self._send({"type": "input", "task": task_id, "text": text, "ack": ack})
+            self._send({**self._input(task_id, text), "ack": ack})
             while (msg := self._read_line(deadline)) is not None:
                 if msg.get("ack") == ack:
                     if msg.get("type") == "error":

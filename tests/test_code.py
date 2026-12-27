@@ -694,10 +694,11 @@ def test_notes_git_ignores_are_named_and_readable_from_a_worktree(repo, tmp_path
         roadmap = str((repo / "design/ROADMAP.md").resolve())
         assert roadmap in code("environment_brief")()
         assert "ship the github pack" in code("read_file")(roadmap)
-        # Nothing else of the checkout becomes readable
-        for other in ("secret.txt", ".venv/lib/README.md", "pkg/calc.py"):
-            with pytest.raises(ValueError):
-                code("read_file")(str((repo / other).resolve()))
+        # So is anything else git ignores there, but not the files the worktree has a copy of
+        assert "not a note" in code("read_file")(str((repo / "secret.txt").resolve()))
+        assert "a dependency's notes" in code("read_file")(str((repo / ".venv/lib/README.md").resolve()))
+        with pytest.raises(ValueError, match="you work in a worktree"):
+            code("read_file")(str((repo / "pkg/calc.py").resolve()))
     finally:
         WORKSPACE_OVERRIDE.reset(inside)
         ORIGIN_WORKSPACE.reset(origin)

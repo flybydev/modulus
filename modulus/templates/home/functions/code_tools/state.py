@@ -135,8 +135,8 @@ def output_file(name: str) -> Path:
 
 def _resolve_read(path: str) -> Path:
     """
-    A path to read: one inside the workspace, a saved command output (which lives outside it), or one of the notes
-    planning_notes() lists in the person's checkout (a worktree doesn't have the files git ignores).
+    A path to read: one inside the workspace, a saved command output (which lives outside it), or a file git ignores
+    in the person's checkout (a worktree doesn't have those).
     """
     try:
         return _resolve(path)
@@ -170,8 +170,43 @@ def in_session_folder(full: Path) -> bool:
 
 
 def readable_outside(full: Path) -> bool:
-    """Whether a path outside the workspace is one of the agent's own to read: saved output, or a planning note."""
-    return output_root() in full.parents or full in planning_notes()
+    """
+    Whether a path outside the workspace is read like one inside it: saved output, or, for a worktree, what git ignores
+    in the checkout it was made from. That's the same workspace, of which the worktree has only the other files.
+    """
+    return output_root() in full.parents or _ignored_in_origin(full)
+
+
+def _ignored_in_origin(full: Path) -> bool:
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE
+    if not ORIGIN_WORKSPACE.get():
+        return False
+    origin = Path(ORIGIN_WORKSPACE.get() or "").resolve()
+    # One that may hold secrets goes through permit(), which asks the person
+    return origin in full.parents and not SENSITIVE.search(full.as_posix()) and git_ignores(full, origin)
+
+
+def git_ignores(full: Path, root: Path) -> bool:
+    """Whether git ignores a path in the checkout at `root`, or, for a folder, all that's in it."""
+    rel = full.relative_to(root)
+    if ".git" in (part.lower() for part in rel.parts):
+        return False
+
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, timeout=10)
+    try:
+        ignored = git("check-ignore", "-q", "--", rel.as_posix()).returncode
+        if ignored == 0:
+            return True
+        # Above 1 git can't say (a path in a submodule)
+        if ignored != 1 or not full.is_dir() or not any(full.iterdir()):
+            return False
+        # `design/*` ignores what's in the folder, and git doesn't say that of the folder itself. In any case: where
+        # SRC is the folder src, git would list nothing in SRC
+        others = git("ls-files", "--cached", "--others", "--exclude-standard", "--", f":(icase,literal){rel.as_posix()}")
+        return others.returncode == 0 and not others.stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 # Folders of dependencies, builds and caches: notes git ignores there aren't the project's
@@ -223,7 +258,18 @@ def _shown(path: Path) -> str:
 # Files that hold secrets: reading one sends it to the model's provider, so the person is asked first
 SENSITIVE = re.compile(r"(^|/)(\.secrets|\.ssh|\.aws|\.gnupg|\.azure|\.kube|\.docker|\.config/gcloud|\.config/anthropic)(/|$)"
                        r"|(^|/)\.(env|netrc|pgpass|npmrc|pypirc)(\.[^/]*)?$|application_default_credentials"
-                       r"|\.(pem|key|p12|pfx)$|(^|/)id_(rsa|ed25519|ecdsa|dsa)$")
+                       r"|\.(pem|key|p12|pfx)$|(^|/)id_(rsa|ed25519|ecdsa|dsa)$", re.IGNORECASE)    # .ENV opens .env on macOS
+
+
+# The same files as globs, for the programs that search
+SENSITIVE_GLOBS = (
+    *(f"**/{folder}/**" for folder in (".secrets", ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker",
+                                       ".config/gcloud", ".config/anthropic")),
+    *(f"**/.{name}{more}" for name in ("env", "netrc", "pgpass", "npmrc", "pypirc") for more in ("", ".*")),
+    "**/*application_default_credentials*", "**/*application_default_credentials*/**",
+    *(f"**/*.{ending}" for ending in ("pem", "key", "p12", "pfx")),
+    *(f"**/id_{kind}" for kind in ("rsa", "ed25519", "ecdsa", "dsa")),
+)
 
 
 def _secrets_allowed(what: str) -> None:

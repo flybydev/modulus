@@ -23,6 +23,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from modulus.core import scope
 from modulus.core.resources.agent.budget import Budget
 from modulus.core.resources.attachments import ImageStore, with_images
 from modulus.core.resources.background import Background, Monitor, background_of, stop_one, together
@@ -283,7 +284,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                     self.banner()
                     self._restore_tasks()
                     if self.first_message:
-                        self._queued.append(self.first_message)
+                        if first := self.without_agents_scope(self.first_message):
+                            self._queued.append(first)
                         self.first_message = None
                     left_on_purpose = self._loop()
                 finally:
@@ -389,6 +391,10 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             while task.queued:
                 item = task.queued.popleft()
                 expanded = self._pastes.expand(item).strip()
+                if scope.split(expanded)[0]:
+                    # It starts a job of its own, which what was typed after it is about
+                    keep.extend([item, *task.queued])
+                    break
                 if not expanded or expanded.startswith(("/", "!")) or isinstance(item, (AttachedText, ReportNotice)):
                     keep.append(item)
                 else:
@@ -637,12 +643,12 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
     LIVE_COMMANDS = frozenset({"/budget", "/cost", "/watchers", "/hooks", "/profile", "/parallel",
                                *(c for c in settings_commands.COMMANDS if c != "/compact")})
 
-    def deliver_attached_input(self, task_id: int, text: str) -> dict[str, Any]:
+    def deliver_attached_input(self, task_id: int, text: str, sender: str = "") -> dict[str, Any]:
         """Input from an attached viewer or `modulus send`: the person's own input (not session data), marked as attached.
 
         Only plain text and an allow-list of commands are accepted; stop is `/parallel stop #id`. It never
         answers an open question: a message for a busy task waits its turn. Returns `queued` (it waits), and
-        `output` for a command that ran at once.
+        `output` for a command that ran at once. `sender` is the session whose agent sent it, if one did.
         """
         from modulus.core.resources.runtime.terminal.textual_app import AttachedText, capture_output
 
@@ -653,6 +659,10 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         if text.startswith("!"):
             raise ValueError("shell escapes are not allowed from an attached viewer")
         command = text.split()[0].lower() if text.startswith("/") else ""
+        if (sender or self.reports_to) and scope.split(text[len(command):])[0]:
+            raise ValueError("@scope is only the person's to give: " + (
+                "another session's agent can't, so send the message without it" if sender else
+                "this session is a worker, so they type it in its own terminal"))
         flow_command = bool(command) and command in settings_commands.flow_commands(self)
         if command == "/review" and len(text.split()) == 1:
             # The hunk-by-hunk review asks in the chat's own terminal, which a viewer doesn't see
@@ -1077,6 +1087,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                     }
             if t.requests:
                 entry["requests"] = t.requests[-50:]
+            if t.scope is not None:
+                entry["scope"] = t.scope.to_dict()
             task_list.append(entry)
         record_session(dep_name, ws, self.session_id, snippet=snippet, tasks=task_list, reports_to=self.reports_to)
         self._notify_session_bus_tasks()
@@ -1093,7 +1105,40 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                 self.reporting.turn_ended(task, ok=event is not None
                                           and task.status not in ("error", "idle", "stopped"))
 
+    def without_agents_scope(self, text: str) -> str:
+        """The message this chat was started with, without its @scope when an agent started the chat ("" if that's all)."""
+        from modulus.core.session_bus import agent_session
+
+        named, rest = scope.split(text)
+        if not named or not (self.reports_to or agent_session()):
+            return text
+        self.console.print(Text("  @scope isn't granted: an agent started this chat, and only the person can give it",
+                                style="yellow"))
+        return rest
+
+    def _take_scope(self, task: Task, text: str) -> str:
+        """
+        Give the task the @scope at the start of the person's request, and return the request without it. Their next
+        request is another job, so it ends the last one's scope; an automatic turn goes on with it.
+        """
+        from modulus.core.resources.inbox import is_automatic
+
+        if is_automatic(text):
+            return text
+        text, granted, problems = scope.take(text, Path(os.environ.get("MODULUS_CWD") or os.getcwd()))
+        before, task.scope = task.scope, granted
+        console = _TaskConsole(self, task)
+        for problem in problems:
+            console.print(Text(f"  @scope: not granted: {problem}", style="yellow"))
+        if granted is not None:
+            console.print(Text(f"  For this job, without asking: {granted}", style="dim"))
+        elif before is not None:
+            console.print(Text(f"  The last request's scope is over ({before}): @scope gives it to this one too",
+                               style="dim"))
+        return text
+
     def _run_request(self, task: Task, text: str):
+        text = self._take_scope(task, text)
         task_console = _TaskConsole(self, task)
         with self._input_lock:
             if not task.title:
@@ -1189,7 +1234,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             and threading.current_thread() is threading.main_thread()
         ):
             def _legacy_work(activity):
-                with with_notifier(self._get_notifier()), unattended_reporter(reporter), auto_ctx, with_images(images):
+                with (with_notifier(self._get_notifier()), unattended_reporter(reporter), auto_ctx, with_images(images),
+                      scope.with_scope(task.scope)):
                     return deployment.push(self.node, text, task.session_id,
                                            self._noting_merge(task, activity.on_event), event)
 
@@ -1250,6 +1296,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                 unattended_reporter(reporter),
                 auto_ctx,
                 with_images(images),
+                scope.with_scope(task.scope),
             ):
                 deployment.push(self.node, text, task.session_id, self._noting_merge(task, on_event), event)
         except Exception as exc:
