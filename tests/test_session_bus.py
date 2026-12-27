@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 from rich.console import Console
 
+from modulus.core import reports, session_bus
 from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.runtime.terminal.chat import TerminalChat
 from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
@@ -190,6 +191,100 @@ def test_session_bus_cleans_stale_entries_on_list(tmp_path: Path):
     assert not dead_sock.exists()
     assert not refuse_meta.exists()
     assert not refuse_sock.exists()
+
+
+@pytest.fixture
+def too_busy(short_home, monkeypatch):
+    """A session whose queue of connections is full, as on a machine too loaded for it to take them."""
+    monkeypatch.setattr(session_bus, "_BACKLOG", 1)
+    monkeypatch.setattr(SessionBusServer, "_serve", lambda self: None)
+    server = SessionBusServer(session_id="busy-sess", deployment="code", folder="/", on_message=lambda *_: 1,
+                              home=short_home, reports_to="boss-sess")
+    server.start()
+    waiting = []
+    for _ in range(8):
+        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        conn.settimeout(0.1)
+        waiting.append(conn)
+        try:
+            conn.connect(str(server.socket_path))
+        except OSError:
+            break       # full: refused on macOS, not now or a timeout on Linux
+    else:
+        pytest.fail("the queue never got full")
+    yield server
+    for conn in waiting:
+        conn.close()
+    server.stop()
+
+
+def test_a_session_too_busy_to_answer_isnt_gone(short_home, too_busy):
+    assert [e["session_id"] for e in list_live_sessions(short_home)] == ["busy-sess"]
+    assert reports.workers_by_task("boss-sess", short_home) and reports.job_open("boss-sess", home=short_home)
+    assert too_busy.socket_path.exists() and too_busy.registry_path.exists()
+
+
+def test_a_session_whose_pid_another_process_has_by_now_is_gone(short_home, too_busy):
+    """It crashed a while ago, and its pid went to a process that started later: this one."""
+    entry = json.loads(too_busy.registry_path.read_text())
+    left = SessionBusServer(session_id="dead-sess", deployment="code", folder="/", on_message=lambda *_: 1,
+                            home=short_home)
+    left.start()
+    assert left._sock is not None
+    left._sock.close()          # the file stays, and refuses
+    left.registry_path.write_text(json.dumps({**entry, "session_id": "dead-sess", "socket": str(left.socket_path),
+                                              "started_at": 1000.0, "tasks": [{"id": 1, "state": "running"}]}))
+    assert "dead-sess" not in [e["session_id"] for e in list_live_sessions(short_home)]
+    assert not left.registry_path.exists()
+    assert [r.worker for r in reports.pending("boss-sess", short_home)] == ["dead-sess"]
+
+
+@pytest.mark.parametrize("error", [TimeoutError(), BlockingIOError()])
+def test_a_session_whose_socket_times_out_isnt_gone(short_home, too_busy, monkeypatch, error):
+    """As Linux says it, also when its process can't be told from another one's."""
+    def connect(self, address):
+        raise error
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(session_bus, "started_at", lambda pid: pytest.fail("a timeout needs no look at the process"))
+    assert [e["session_id"] for e in list_live_sessions(short_home)] == ["busy-sess"]
+    assert too_busy.socket_path.exists() and too_busy.registry_path.exists()
+
+
+@pytest.mark.parametrize("after, alive", [(None, True), (-60, True), (1, True), (60, False)])
+def test_a_refusal_is_decided_by_when_the_process_started(short_home, too_busy, monkeypatch, after, alive):
+    began = json.loads(too_busy.registry_path.read_text())["started_at"]
+    monkeypatch.setattr(session_bus, "_connects", lambda *_: None)
+    # None: `ps` doesn't say. It's right to a second only, so one that seems to have started just after is the same
+    monkeypatch.setattr(session_bus, "started_at", lambda pid: None if after is None else began + after)
+    assert [e["session_id"] for e in list_live_sessions(short_home)] == (["busy-sess"] if alive else [])
+    assert too_busy.registry_path.exists() is alive
+
+
+def test_a_session_whose_files_an_older_one_removed_can_be_reached_again(short_home):
+    server = SessionBusServer(session_id="busy-sess", deployment="code", folder="/", on_message=lambda *_: 7,
+                              home=short_home)
+    server.start()
+    try:
+        server.socket_path.unlink()
+        server.registry_path.unlink()
+        server.update_tasks([{"id": 1, "title": ""}])
+        assert [e["session_id"] for e in list_live_sessions(short_home)] == ["busy-sess"]
+        assert send_session_message("busy-sess", "hi", home=short_home) == {"ok": True, "task": 7}
+    finally:
+        server.stop()
+    server.update_tasks([{"id": 1, "title": "late"}])
+    assert not server.socket_path.exists() and not server.registry_path.exists()
+
+
+def test_a_socket_that_was_just_made_isnt_taken_for_one_left_behind(short_home):
+    live_dir(short_home).mkdir(parents=True)
+    fresh, old = (live_dir(short_home) / f"{name}.sock" for name in ("fresh", "old"))
+    for path in (fresh, old):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as made:
+            made.bind(str(path))        # not listening yet
+    os.utime(old, (1000, 1000))
+    list_live_sessions(short_home)
+    assert fresh.exists() and not old.exists()
 
 
 def test_session_message_prefix_is_automatic_and_routes_to_lead():

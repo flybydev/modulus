@@ -114,12 +114,13 @@ coordinator that is a Modulus chat; from any other program, use the commands abo
 - The agents' `open_terminal` adds `--reports-to` by itself. The link stays through the worker's `/new` and
   `--resume`, and holds for a coordinator that is resumed with the same id, but not after the coordinator's own `/new`.
 - Give it work with `send_to_session` (`fresh=true` for a new task).
-- Each question arrives whole. Read all of it, then answer with `answer_session`, or pass it up to the person
-  (`pass_up=true`). It stays open in the worker too, and the first answer wins. Until it's answered or withdrawn it's
-  kept on disk, so a coordinator that was closed gets it when it's resumed. A worker takes back a question it no
-  longer needs (`withdraw_question`); `answer_session` then refuses an answer and says why it was withdrawn.
-- `answer_session` refuses a yes to a `person_only` question, and so does `modulus answer` when the coordinator's agent
-  runs it.
+- Each question arrives whole. Read all of it, then answer with `answer_session`, or pass it up (`pass_up=true`): to
+  the session the coordinator reports to itself, or to the person when it reports to none. It stays open in the worker
+  too, and the first answer wins. Until it's answered or withdrawn it's kept on disk, so a coordinator that was closed
+  gets it when it's resumed, unless it went on to the next one up. A worker takes back a question it no longer needs
+  (`withdraw_question`); `answer_session` then refuses an answer and says why it was withdrawn.
+- `answer_session` refuses a yes to a `person_only` question, and so does `modulus answer` when the agent of a session
+  above the worker runs it. Passed up, such a question goes straight to the person.
 - One message says how each request ended: the result, and whether the work was merged (the commit, or why not and
   where the work is), or that it failed or was stopped; and whether the worker is idle now or has queued messages left.
   It's kept on disk too, until a turn of the coordinator that was given it has ended.

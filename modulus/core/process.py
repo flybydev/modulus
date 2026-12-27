@@ -7,6 +7,7 @@
 import fcntl
 import os
 import subprocess
+import time
 from pathlib import Path
 from typing import IO
 
@@ -23,6 +24,21 @@ def is_pid_alive(pid: int) -> bool:
         return True
     except OSError:
         return False
+
+
+def started_at(pid: int) -> float | None:
+    """When a process started, in seconds since 1970 and give or take one, or None when `ps` doesn't say."""
+    try:
+        said = subprocess.run(["ps", "-o", "etime=", "-p", str(pid)], capture_output=True, text=True, timeout=5,
+                              stdin=subprocess.DEVNULL, check=False).stdout.strip()
+        # How long it runs: [[days-]hours:]minutes:seconds
+        days, _, clock = said.rpartition("-")
+        seconds = 0
+        for part in clock.split(":"):
+            seconds = seconds * 60 + int(part)
+        return time.time() - seconds - int(days or 0) * 86400
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
 
 
 def hold_file(path: Path) -> IO[bytes]:

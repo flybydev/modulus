@@ -14,6 +14,9 @@ until it's removed, so a coordinator that was closed or restarted finds it when 
     pending(coordinator)                                 # what isn't settled, oldest first
     close(coordinator, id)                               # settled: answered, withdrawn, or read
     leave(coordinator, id)                               # the coordinator leaves it to the person
+    pass_up(coordinator, id, to)                         # or gives it to the session it reports to itself
+    withdraw(worker, id)                                 # out of every mailbox it was passed to
+    chain_above(session)                                 # who a session reports to, and who that one does, to the top
     post_if_gone(Report(...), lock)                      # news only once the worker's process is gone
     job_open(coordinator, task)                          # whether workers are still at it, or have said something
     tell_if_died(entry)                                  # news of a worker that crashed, from its registry entry
@@ -40,7 +43,7 @@ from typing import Any
 
 from modulus.core import protocol
 from modulus.core.process import is_held
-from modulus.core.session_bus import _pid_alive, _socket_alive, live_dir
+from modulus.core.session_bus import _pid_alive, _registry_entry, live_dir, owner_gone, session_alive
 from modulus.core.state import Conflict, LocalStateStore
 
 # How long a pane that was just opened may take until the worker in it is live
@@ -193,7 +196,7 @@ def pending(coordinator: str, home: Path | None = None,
             if skipped is not None:
                 skipped(key, str(exc))
             continue
-        if report.standing and not _pid_alive(report.pid):
+        if report.standing and (not _pid_alive(report.pid) or _settled_below(store, report)):
             close(coordinator, report.id, home)
             continue
         found.append(report)
@@ -205,15 +208,107 @@ def close(coordinator: str, report_id: str, home: Path | None = None) -> None:
     _store(home).delete(_key(coordinator, report_id))
 
 
-def leave(coordinator: str, report_id: str, home: Path | None = None) -> bool:
-    """Leave a report to the person. False when it isn't pending any more."""
+def find(coordinator: str, report_id: str, home: Path | None = None) -> Report | None:
+    """One report of a mailbox, as it is now."""
+    if not (folder(home) / coordinator).is_dir():
+        return None
+    entry = _store(home).get(_key(coordinator, report_id))
+    return _load(entry.data) if entry is not None else None
+
+
+def withdraw(worker: str, report_id: str, home: Path | None = None) -> None:
+    """Take a session's report out of every mailbox it's in: its coordinator's, and those it was passed up to."""
+    for file in folder(home).glob(f"*/{_key(report_id)}"):
+        with contextlib.suppress(ValueError):
+            found = find(file.parent.name, report_id, home)
+            if found is not None and found.worker == worker:
+                close(file.parent.name, report_id, home)
+
+
+def passed(report: Report) -> list[str]:
+    """Who asked a question first and the sessions it went through since, or [] for one that comes from its asker."""
+    chain = report.data.get("chain")
+    if not isinstance(chain, list) or len(chain) < 2 or not all(isinstance(one, str) for one in chain):
+        return []
+    return chain
+
+
+def _settled_below(store: LocalStateStore, report: Report) -> bool:
+    """Whether a question that was passed up is over: it isn't in the first mailbox any more, where its asker put it."""
+    chain = passed(report)
+    try:
+        return bool(chain) and store.get(_key(chain[1], report.id)) is None
+    except ValueError:
+        return False
+
+
+# What a question's own text starts with (reporting.question_text)
+QUESTION_HEAD = "--- Question "
+
+
+def pass_up(coordinator: str, report_id: str, to: str, gone: bool = False, home: Path | None = None) -> bool:
+    """
+    Give a question in a coordinator's mailbox to `to`, the session that one reports to; `gone` when the coordinator isn't
+    there to do it itself. It's still its asker's question, answered there. False when it isn't pending any more.
+    """
+    report = find(coordinator, report_id, home)
+    if report is None:
+        return False
+    chain = [*(passed(report) or [report.worker]), coordinator]
+    before, head, question = report.text.partition(QUESTION_HEAD)
+    if not head:
+        before, question = "", report.text
+    if len(chain) == 2:
+        before = f"Session {report.worker} asked this first.\n"
+    before += (f"Session {coordinator}, which it went to, isn't running any more, so it comes to you.\n" if gone else
+               f"Session {coordinator} passed it up.\n")
+    data = {k: v for k, v in report.data.items() if k != "passed_to"}
+    # Before it's marked below, so a crash in between can't lose it
+    post(replace(report, coordinator=to, left=False, text=before + head + question, data={**data, "chain": chain}), home)
+    if leave(coordinator, report_id, home, to=to):
+        return True
+    close(to, report_id, home)
+    return False
+
+
+def tell_answer(coordinator: str, report_id: str, by: str, answer: str, home: Path | None = None) -> None:
+    """
+    Tell the sessions a question went on from, starting at the asker's `coordinator`, what was answered. `by` is the
+    session that did, or "" for the person (or a session that didn't say so). For the asker, while the question is still in
+    their mailboxes. It wakes none of them: each reads it with the next thing that does.
+    """
+    level, chain = coordinator, []
+    while level and level not in chain and (report := find(level, report_id, home)) is not None:
+        chain = chain or [report.worker]
+        up = str(report.data.get("passed_to") or "")
+        # Where the question came from, for the task it goes to (opened_by)
+        below = {"chain": list(chain)} if len(chain) > 1 else {}
+        chain.append(level)
+        here, level = level, up
+        if not up or here == by:
+            continue
+        who = f"Session {by}" if by else "The person, or a session that didn't say so,"
+        text = (f"--- Answer to question {report.id} of session {report.worker} ---\n{who} answered the question "
+                f"that went up from here ({report.summary}). The answer is given: there's nothing to do.\nAnswer: {answer}")
+        post(Report(f"answer-{report.id}", protocol.ANSWER, here, report.worker, text,
+                    summary=f"question {report.id} was answered", pane=report.pane,
+                    data={"question": report.id, "by": by, "answer": answer, **below}), home)
+
+
+def leave(coordinator: str, report_id: str, home: Path | None = None, to: str = "") -> bool:
+    """
+    Leave a report to the person, or note that it was passed up `to` another session. False when it isn't pending any
+    more.
+    """
     store, key = _store(home), _key(coordinator, report_id)
     entry = store.get(key)
     report = _load(entry.data) if entry is not None else None
     if entry is None or report is None:
         return False
+    data = {**report.data, **({"passed_to": to} if to else {})}
     try:
-        store.put(key, json.dumps(asdict(replace(report, left=True))).encode("utf-8"), if_generation=entry.generation)
+        store.put(key, json.dumps(asdict(replace(report, left=True, data=data))).encode("utf-8"),
+                  if_generation=entry.generation)
     except Conflict:      # closed meanwhile: writing it would bring it back
         return False
     return True
@@ -234,8 +329,12 @@ def remember_pane(coordinator: str, pane: str, task: int, home: Path | None = No
 
 
 def opened_by(report: Report, home: Path | None = None) -> int | None:
-    """The task of the coordinator that opened the pane a report's worker runs in, or None when it isn't known."""
-    return _task_of_pane(report.coordinator, report.pane, home)
+    """
+    The task of the coordinator that opened the pane a report's worker runs in, or the worker it was passed up by. None
+    when it isn't known.
+    """
+    chain = passed(report)
+    return _task_of_pane(report.coordinator, _pane_of(chain[-1], home) if chain else report.pane, home)
 
 
 def _task_of_pane(coordinator: str, pane: str, home: Path | None) -> int | None:
@@ -255,7 +354,7 @@ def tell_if_died(entry: dict[str, Any], home: Path | None = None) -> bool:
     to stay for the next one who looks.
     """
     session, coordinator = str(entry.get("session_id") or ""), str(entry.get("reports_to") or "")
-    if not coordinator or _pid_alive(entry.get("pid") or 0):
+    if not coordinator or not owner_gone(entry):
         return True
     tasks = [t for t in entry.get("tasks") or [] if isinstance(t, dict) and isinstance(t.get("id"), int)]
     busy = [t["id"] for t in tasks if t.get("state") in ("running", "blocked")]
@@ -294,13 +393,13 @@ def _live_workers(coordinator: str, home: Path | None) -> list[dict[str, Any]]:
             continue
         if not isinstance(entry, dict) or entry.get("reports_to") != coordinator:
             continue
-        if not _pid_alive(entry.get("pid") or 0):
+        if session_alive(entry):
+            found.append(entry)
+        elif owner_gone(entry):
             if tell_if_died(entry, home):
                 path.unlink(missing_ok=True)
             else:
                 found.append(entry)
-        elif _socket_alive(Path(str(entry.get("socket") or ""))):
-            found.append(entry)
     return found
 
 
@@ -313,6 +412,58 @@ def workers_by_task(coordinator: str, home: Path | None = None) -> dict[int, lis
         if pane:
             _worker_came(coordinator, pane, home)
     return found
+
+
+# Who a session reports to, noted by itself in its mailbox, for when it's closed: {"up": that session, "pane": its own
+# Rex pane, "restarting": since when, while it restarts}
+_LINKS = "links"
+
+
+def link_note(session: str, home: Path | None = None) -> dict[str, Any]:
+    """What a session noted of its link, {} without one (it never reported to any, or runs 0.59 or earlier)."""
+    if not (folder(home) / session / _LINKS).is_dir():
+        return {}
+    with contextlib.suppress(ValueError):
+        entry = _store(home).get(_key(session, _LINKS, "up"))
+        note = json.loads(entry.data) if entry is not None else {}
+        return note if isinstance(note, dict) else {}
+    return {}
+
+
+def note_link(session: str, up: str, restarting: bool = False, home: Path | None = None) -> None:
+    """Note who this session reports to ("" for no one any more)."""
+    if not up and not link_note(session, home):
+        return
+    note = {"up": up, "pane": os.environ.get("REX_BLOCK", ""), **({"restarting": time.time()} if restarting else {})}
+    _store(home).put(_key(session, _LINKS, "up"), json.dumps(note).encode("utf-8"))
+
+
+def _pane_of(session: str, home: Path | None) -> str:
+    return str(_registry_entry(session, home).get("rex_block") or link_note(session, home).get("pane") or "")
+
+
+def link_of(session: str, home: Path | None = None) -> str:
+    """The session that `session` reports to, also when it's closed; "" for none."""
+    return str((_registry_entry(session, home) or {"reports_to": link_note(session, home).get("up")}).get("reports_to") or "")
+
+
+def chain_above(session: str, home: Path | None = None) -> list[str]:
+    """The session `session` reports to, the one that reports to, and so on. It ends where a session would come twice."""
+    chain: list[str] = []
+    while (session := link_of(session, home)) and session not in chain:
+        chain.append(session)
+    return chain
+
+
+def circle(session: str, coordinator: str, home: Path | None = None) -> str:
+    """Why `session` can't report to `coordinator`: that one reports to it, itself or through others. "" when it can."""
+    chain = [coordinator, *chain_above(coordinator, home)]
+    if session not in chain:
+        return ""
+    if session == coordinator:
+        return f"session {session} can't report to itself"
+    chain = [session, *chain[:chain.index(session) + 1]]
+    return f"session {session} can't report to itself through others: {' -> '.join(chain)} (each reports to the next)"
 
 
 # A session's own notes on the jobs its tasks coordinate, in its mailbox: what outlives a restart of it. {"since": when
@@ -362,7 +513,8 @@ def job_open(coordinator: str, task: int = 1, starting: bool = False, home: Path
         return False
     if workers_by_task(coordinator, home).get(task):
         return True
-    if any((opened_by(report, home) or 1) == task for report in pending(coordinator, home)):
+    if any((opened_by(report, home) or 1) == task for report in pending(coordinator, home)
+           if report.kind != protocol.ANSWER):
         return True
     return starting and pane_starting(coordinator, task, home=home)
 

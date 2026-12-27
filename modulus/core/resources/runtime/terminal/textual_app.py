@@ -777,16 +777,19 @@ class ModulusTerminalApp(App[bool]):
         """Unanswered questions of every task, for the attach snapshot."""
         return [info for _, info in self.open_questions()]
 
-    def answer_question(self, question_id: str, text: str) -> bool:
-        """Answer a specific question by id (from an attached viewer). False if it was already answered."""
+    def answer_question(self, question_id: str, text: str, sender: str = "") -> bool:
+        """
+        Answer a specific question by id (from an attached viewer, or the agent of the session `sender`). False if it was
+        already answered.
+        """
         with self._question_lock:
             found = next((a for t in self.chat.tasks.tasks.values() for a in t.questions
                           if a.get("id") == question_id), None)
         if found is None:
             return False
-        return self._resolve_pending_question(text, asked=found)
+        return self._resolve_pending_question(text, asked=found, sender=sender)
 
-    def _resolve_pending_question(self, answer: str, asked: dict[str, Any] | None = None) -> bool:
+    def _resolve_pending_question(self, answer: str, asked: dict[str, Any] | None = None, sender: str = "") -> bool:
         """Answer a question (default: the focused task's current one); whoever gets there first wins.
 
         Returns False when the question was already answered, so two answerers can't collide.
@@ -797,10 +800,10 @@ class ModulusTerminalApp(App[bool]):
         if task is not None and asked is not None and asked.get("batch") and answer.strip().lower() == ONE_BY_ONE:
             # Until each is put by itself, none of them is on screen: a withdrawal waits for that
             with task.putting:
-                return self._resolve(answer, asked)
-        return self._resolve(answer, asked)
+                return self._resolve(answer, asked, sender)
+        return self._resolve(answer, asked, sender)
 
-    def _resolve(self, answer: str, asked: dict[str, Any] | None) -> bool:
+    def _resolve(self, answer: str, asked: dict[str, Any] | None, sender: str = "") -> bool:
         confirm_quit: bool | None = None
         with self._question_lock:
             quitting = getattr(self, "_quit_confirm", None)
@@ -817,6 +820,7 @@ class ModulusTerminalApp(App[bool]):
                 if asked.get("answered"):
                     return False
                 was_head = asked in self._task_questions() and self._task_questions()[0] is asked
+                asked["answer"], asked["answered_by"] = answer, sender
                 asked["answered"] = True
                 chat = getattr(self, "chat", None)
                 holders = [t.questions for t in chat.tasks.tasks.values()] if chat is not None else []
@@ -824,7 +828,6 @@ class ModulusTerminalApp(App[bool]):
                 for held in holders:
                     if asked in held:
                         held.remove(asked)
-                asked["answer"] = answer
                 if was_head:
                     self._question_buf = ""
         if confirm_quit is not None:

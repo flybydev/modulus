@@ -72,7 +72,8 @@ def list_sessions() -> str:
     if waiting:
         lines.append("Waiting for an answer (answer_session):")
         lines += [f"- question {r.id} from {r.worker[:8]}, asked {_format_age(r.created)} ago: {r.summary}"
-                  + (" (left to the person)" if r.left else "") for r in waiting]
+                  + (f" (passed up to {str(r.data['passed_to'])[:8]})" if r.data.get("passed_to") else
+                     " (left to the person)" if r.left else "") for r in waiting]
     return "\n".join(lines)
 
 
@@ -236,14 +237,16 @@ def answer_session(
     session: Annotated[str, "The worker's session ID, or a unique prefix, as its question says"],
     question_id: Annotated[str, "The question's ID"],
     answer: Annotated[str, "One of its choices, a choice's number, or words of your own"] = "",
-    pass_up: Annotated[bool, "Leave the question to the person instead, and notify them"] = False,
+    pass_up: Annotated[bool, "Leave the question to the session this one reports to, or, when it reports to none, to the "
+                             "person, who is notified"] = False,
 ) -> str:
     """Answer a question of a worker: a session that reports to this one, whose questions wake you.
 
     The answer counts as the person's own, so read the whole question first and approve only what they would. It
     needs no approval, also in an automatic turn. It answers that question only: one that was answered or withdrawn
     meanwhile is refused. A dangerous command, or reading what may hold secrets, only the person can allow: decline it, or
-    pass it up. A question that's passed up stays open in the worker's own pane, and in list_sessions.
+    pass it up, which takes it straight to them. A question that's passed up stays open in the worker's own pane, and in
+    list_sessions.
     """
     from modulus.core import protocol, reports
     from modulus.core.resources.human import pick
@@ -264,7 +267,14 @@ def answer_session(
         return (f"Error: {asked_id} can't be answered: {protocol.unknown('report', report.kind)}. Session "
                 f"{report.worker} speaks protocol {report.protocol}. Nothing was answered.")
     short = report.worker[:8]
+    person_only = bool(report.data.get("person_only"))
     if pass_up:
+        up = "" if person_only else _next_up(report, me)
+        if up:
+            if not reports.pass_up(me, asked_id, up):
+                return f"Question {asked_id} was answered or withdrawn meanwhile: there's nothing to pass up."
+            return (f"Passed question {asked_id} up to session {up[:8]}, which this one reports to. Its answer goes straight "
+                    f"to session {short}, and you read it with the next message that wakes you.")
         if not reports.leave(me, asked_id):
             return f"Question {asked_id} was answered or withdrawn meanwhile: there's nothing to pass up."
         notifier = current_notifier()
@@ -284,7 +294,7 @@ def answer_session(
         accepted, picked = False, ""
         if asked is not None:
             picked = pick(answer, asked.get("choices"))
-            if asked.get("person_only") and picked.lower().startswith("yes"):
+            if (person_only or asked.get("person_only")) and picked.lower().startswith("yes"):
                 return (f"Error: only the person can say yes to question {asked_id} (a dangerous command, or what may "
                         "hold secrets). It's still open: answer no, or use pass_up=true.")
             accepted = connection.answer_and_wait(asked_id, picked)
@@ -300,12 +310,25 @@ def answer_session(
     return f"Answered question {asked_id} of session {short}: {picked}"
 
 
+def _next_up(report, me: str) -> str:
+    """The session a question goes to from this one, or "" for the person."""
+    from modulus.core import protocol, reports
+
+    if f"report.{protocol.ANSWER}" not in report.capabilities:
+        # It was asked by a session on 0.59 or earlier, which wouldn't see to it that its question goes on when a
+        # session that has it closes, or leaves every mailbox once it's answered
+        return ""
+    above = [one for one in reports.chain_above(me) if one not in (me, report.worker, *reports.passed(report))]
+    return above[0] if above else ""
+
+
 def _why_withdrawn(session: str, question_id: str, me: str) -> str | None:
-    """Why a worker of this session took back a question, or None when it isn't known to have."""
+    """Why a session below this one took back a question, or None when it isn't known to have."""
+    from modulus.core.reports import chain_above
     from modulus.core.session_bus import AttachConnection
 
     worker = _find_session(session)[0] if session and me else None
-    if worker is None or worker.get("reports_to") != me:
+    if worker is None or me not in chain_above(str(worker.get("session_id") or "")):
         return None
     try:
         connection = AttachConnection(str(worker["session_id"]), interactive=False)

@@ -517,6 +517,7 @@ class TaskRunnerMixin(ChatHost):
 
     def _restore_tasks(self) -> None:
         """Restore all tasks for this session, rebuild transcripts, and resume unfinished runs."""
+        from modulus.core.reports import circle
         from modulus.core.sessions import record_session, session_reports_to, session_tasks
 
         deployment = self.deployment
@@ -526,6 +527,13 @@ class TaskRunnerMixin(ChatHost):
             record_session(dep_name, ws, self.session_id, reports_to=self.reports_to)
         elif dep_name:
             self.reports_to = session_reports_to(dep_name, ws, self.session_id)
+        if self.reports_to and (why := circle(self.session_id, self.reports_to)):
+            # The sessions above it changed since the link was saved
+            self.reports_to = None
+            if dep_name:
+                record_session(dep_name, ws, self.session_id, reports_to="")
+            self.console.print(Text(f"  This session no longer reports to another one: {why}. Its questions and results "
+                                    "stay here.", style="yellow"))
         self._announce_restart(again=True)
         legacy = getattr(self, "_in_legacy_loop", False) or os.environ.get("MODULUS_TUI_LEGACY") == "1"
 

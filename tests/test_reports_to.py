@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+import shutil
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,13 +18,25 @@ import pytest
 from typer.testing import CliRunner
 
 from modulus.cli.main import app
+from modulus.core import reports
 from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
 from modulus.core.session_bus import AttachConnection, SessionBusServer, list_live_sessions, with_session_context
 from tests.test_session_bus import _wait_for, make_chat
 from tests.test_session_bus import short_home as short_home
 
 FUNCTIONS = str(Path(__file__).resolve().parent.parent / "modulus" / "templates" / "home" / "functions")
-BOSS, WORKER = "cccc11112222", "wwww33334444"
+BOSS, WORKER, MANAGER = "cccc11112222", "wwww33334444", "mmmm77778888"
+
+
+def test_a_circle_that_is_already_there_ends_the_chain(short_home):
+    links = {WORKER: "a", "a": "b", "b": "a", "self": "self"}
+    for session, up in links.items():
+        reports.note_link(session, up, home=short_home)
+    assert reports.chain_above(WORKER, short_home) == ["a", "b"]
+    assert reports.chain_above("a", short_home) == ["b", "a"]
+    assert reports.chain_above("self", short_home) == ["self"]
+    assert reports.circle("new", WORKER, short_home) == ""
+    assert "b -> a -> b" in reports.circle("b", "a", short_home)
 
 
 @pytest.fixture
@@ -275,9 +288,74 @@ def test_the_option_names_a_live_session(live, monkeypatch):
         assert started[0]["reports_to"] == BOSS
         itself = run("--resume", BOSS, "--reports-to", "cccc")
         assert itself.exit_code == 1 and "can't report to itself" in itself.output
+        # BOSS reports to a session that is closed, and that one to the one being resumed
+        reports.note_link(MANAGER, WORKER)
+        boss.stop()
+        boss = SessionBusServer(session_id=BOSS, deployment="code", folder=str(live), on_message=lambda *a: 1,
+                                reports_to=MANAGER)
+        boss.start()
+        around = run("--resume", WORKER, "--reports-to", "cccc")
+        assert around.exit_code == 1 and len(started) == 1
+        assert f"{WORKER} -> {BOSS} -> {MANAGER} -> {WORKER}" in around.output
     finally:
         boss.stop()
     assert run().exit_code == 0 and started[1]["reports_to"] is None
+
+
+def test_a_resumed_session_whose_link_now_closes_a_circle_starts_without_it(live):
+    async def _run():
+        # The worker reported to the boss, which has a coordinator by now: the manager, which reports to the worker
+        async with running(chat_as(WORKER, BOSS)):
+            pass
+        # The boss is kept from the circle itself when it can know of the closed worker's link
+        async with running(chat_as(MANAGER, WORKER)), running(chat_as(BOSS, MANAGER)):
+            assert "reports_to" not in entry_of(BOSS)
+        # On 0.59, the worker didn't note it
+        shutil.rmtree(reports.folder() / WORKER / "links")
+        async with running(chat_as(MANAGER, WORKER)), running(chat_as(BOSS, MANAGER)):
+            again = chat_as(WORKER)
+            async with running(again):
+                assert "reports_to" not in entry_of(WORKER) and again.reports_to is None
+                connection = AttachConnection(WORKER, interactive=False)
+                connection.close()
+                said = " ".join(str(connection.snapshot["transcript"]).replace("\\n", " ").split())
+                assert said.count("no longer reports to another one") == 1
+                assert f"{WORKER} -> {BOSS} -> {MANAGER} -> {WORKER}" in said
+                assert reports.chain_above(BOSS) == [MANAGER, WORKER]
+        # For good: also once the others are gone
+        for session in (BOSS, MANAGER):
+            reports.note_link(session, "")
+        async with running(chat_as(WORKER)):
+            assert "reports_to" not in entry_of(WORKER)
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("resumed, refused", [(BOSS, True), (MANAGER[:6], True), (WORKER, False)])
+def test_open_terminal_doesnt_make_a_worker_of_a_session_above(live, monkeypatch, resumed, refused):
+    from code_tools import rex
+
+    reports.note_link(BOSS, MANAGER)
+    boss = SessionBusServer(session_id=BOSS, deployment="code", folder=str(live), on_message=lambda *a: 1,
+                            reports_to=MANAGER)
+    boss.start()
+    try:
+        with with_session_context(BOSS, 1, str(live)):
+            command = f"modulus run code --resume {resumed}"
+            if refused:
+                with pytest.raises(ValueError, match="can't report to itself"):
+                    rex._as_worker(command)
+            else:
+                assert f"--reports-to {BOSS}" in rex._as_worker(command)
+    finally:
+        boss.stop()
+
+
+def test_links_that_already_go_in_a_circle_are_followed_once(live):
+    for session, up in ((WORKER, BOSS), (BOSS, MANAGER), (MANAGER, BOSS)):
+        reports.note_link(session, up)
+    assert reports.chain_above(WORKER) == [BOSS, MANAGER]
+    assert reports.circle("new", WORKER) == ""
 
 
 def test_the_default_command_takes_the_option(live, monkeypatch):

@@ -29,7 +29,8 @@ STREAM = ("snapshot", "event", "line", "agent_line", "agents", "question", "ques
 # The kinds of reports (reports.Report.kind)
 QUESTION = "question"
 OUTCOME = "outcome"
-REPORTS = (QUESTION, OUTCOME)
+ANSWER = "answer"
+REPORTS = (QUESTION, OUTCOME, ANSWER)
 
 CAPABILITIES = (*REQUESTS, *ATTACH_REQUESTS, *(f"report.{kind}" for kind in REPORTS))
 

@@ -143,8 +143,10 @@ class Jobs:
             return (owner if owner in tasks else min(tasks)) == task.id
 
         workers = [w for owner, found in reports.workers_by_task(self.session).items() if mine(owner) for w in found]
-        waiting = [r for r in reports.pending(self.session) if r.id not in read and mine(reports.opened_by(r))]
-        asking = {r.worker for r in waiting if r.kind == protocol.QUESTION}
+        waiting = [r for r in reports.pending(self.session) if r.id not in read and r.kind != protocol.ANSWER
+                   and mine(reports.opened_by(r))]
+        # One that was passed up holds up the worker it came through
+        asking = {(reports.passed(r) or [r.worker])[-1] for r in waiting if r.kind == protocol.QUESTION}
         news = sum(r.kind != protocol.QUESTION for r in waiting)
         doing = {str(w.get("session_id")): _states(w) for w in workers}
         blocked = asking | {who for who, states in doing.items() if "blocked" in states}

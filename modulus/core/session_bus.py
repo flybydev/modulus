@@ -41,10 +41,15 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from modulus.core import protocol
+from modulus.core.process import started_at
 
 MAX_MESSAGE_BYTES = 32 * 1024
 _MAX_UNIX_PATH_BYTES = 100  # macOS sun_path limit is 104 bytes including NUL
 _ACCEPT_POLL_SECONDS = 0.2
+# Connections that wait for a busy session to take them; macOS refuses the next one, and allows no more than 128
+_BACKLOG = 128
+# How far apart in seconds the clocks may be that say when a process, a session and its socket started
+_START_SLACK = 5.0
 _CLIENT_TIMEOUT_SECONDS = 5.0
 # How long a viewer's connection stays open after a send to it failed, for the messages it had already sent
 _DRAIN_SECONDS = 1.0
@@ -151,16 +156,52 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
-def _socket_alive(sock_path: Path, timeout: float = 0.5) -> bool:
-    if not sock_path.exists():
+def owner_gone(entry: dict[str, Any]) -> bool:
+    """
+    Whether the process that wrote a registry entry has ended, also when another one has its pid by now: that one started
+    after the entry's session did.
+    """
+    pid, began = entry.get("pid"), entry.get("started_at")
+    if not isinstance(pid, int) or not _pid_alive(pid):
+        return True
+    if not isinstance(began, int | float) or not began:
+        return False
+    started = started_at(pid)
+    return started is not None and started > began + _START_SLACK
+
+
+def session_alive(entry: dict[str, Any], sock_path: Path | None = None) -> bool:
+    """
+    Whether the session of a registry entry is running. One that's too busy to take connections counts: macOS refuses
+    those as if nobody listened, so then its process decides. Without a socket file, it closed.
+    """
+    if not _pid_alive(entry.get("pid") or 0):
+        return False
+    answers = _connects(sock_path or Path(str(entry.get("socket") or "")))
+    if answers is None:
+        return bool(entry.get("started_at")) and not owner_gone(entry)
+    return answers
+
+
+def _socket_alive(sock_path: Path) -> bool:
+    return bool(_connects(sock_path))
+
+
+def _connects(sock_path: Path, timeout: float = 0.5) -> bool | None:
+    """Whether someone listens on a socket: False when it isn't there, None when it refuses (no one, or too busy)."""
+    if not sock_path.is_socket():
         return False
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     try:
         s.connect(str(sock_path))
         return True
-    except OSError:
+    except (TimeoutError, BlockingIOError):
+        return True         # what Linux says while its queue is full
+    except FileNotFoundError:
         return False
+    except OSError:
+        return None
     finally:
         try:
             s.close()
@@ -242,7 +283,7 @@ class SessionBusServer:
         snapshot: Callable[[], dict[str, Any]] | None = None,
         attach_queue_size: int = ATTACH_QUEUE_SIZE,
         on_input: Callable[..., dict[str, Any] | None] | None = None,
-        on_answer: Callable[[str, str], bool] | None = None,
+        on_answer: Callable[..., bool] | None = None,
         on_stop: Callable[[int, str, str], str] | None = None,
         on_output: Callable[[int, str, int], str] | None = None,
         reports_to: str | None = None,
@@ -310,6 +351,13 @@ class SessionBusServer:
     def update_tasks(self, tasks: list[dict[str, Any]], merging: int = 0) -> None:
         """Write what the session's tasks are doing, and how many merges it has queued or going, when that changed."""
         with self._lock:
+            if self._sock is not None and not self._stop.is_set() and not self.socket_path.exists():
+                # A session on 0.59 or earlier took this one for gone while it was busy, and removed its files
+                try:
+                    before, self._sock = self._sock, self._listen()
+                    before.close()
+                except OSError:
+                    pass
             if (tasks, merging) == (self._tasks, self._merging) and self.registry_path.exists():
                 return
             self._tasks, self._merging = list(tasks), merging
@@ -319,18 +367,27 @@ class SessionBusServer:
                 except OSError:
                     pass
 
-    def start(self) -> None:
-        self._dir.mkdir(parents=True, exist_ok=True)
-        os.chmod(self._dir, 0o700)
-        if self._use_short_dir:
-            _ensure_secure_dir(self.socket_path.parent)
+    def _listen(self) -> socket.socket:
         _unlink_quiet(self.socket_path)
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             sock.bind(str(self.socket_path))
             os.chmod(self.socket_path, 0o600)
-            sock.listen(16)
+            sock.listen(_BACKLOG)
             sock.settimeout(_ACCEPT_POLL_SECONDS)
+        except Exception:
+            sock.close()
+            _unlink_quiet(self.socket_path)
+            raise
+        return sock
+
+    def start(self) -> None:
+        self._dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(self._dir, 0o700)
+        if self._use_short_dir:
+            _ensure_secure_dir(self.socket_path.parent)
+        sock = self._listen()
+        try:
             self._sock = sock
             self._write_registry()
         except Exception:
@@ -426,20 +483,20 @@ class SessionBusServer:
         text = req.get("text")
         if not isinstance(text, str):
             return refused("text must be a string")
+        sender = {"sender": str(req["from_session"])} if req.get("from_session") else {}
         try:
             if kind == "input":
                 task = req.get("task")
                 if not isinstance(task, int) or isinstance(task, bool) or self._on_input is None:
                     return refused("invalid input request")
-                sender = req.get("from_session")
-                done = self._on_input(task, text, **({"sender": str(sender)} if sender else {}))
+                done = self._on_input(task, text, **sender)
                 if not req.get("ack"):
                     return None
                 return {"type": "input_result", "ack": req["ack"], "task": task, "accepted": True, **(done or {})}
             qid = req.get("id")
             if not isinstance(qid, str) or self._on_answer is None:
                 return refused("invalid answer request")
-            return {"type": "answer_result", "id": qid, "accepted": bool(self._on_answer(qid, text))}
+            return {"type": "answer_result", "id": qid, "accepted": bool(self._on_answer(qid, text, **sender))}
         except Exception as exc:
             return refused(str(exc))
 
@@ -564,9 +621,10 @@ class SessionBusServer:
                 client.dropped = True
         for client in clients:
             client.done.wait(timeout=1.0)
-        self._stop.set()
-        sock = self._sock
-        self._sock = None
+        # Not while update_tasks makes the socket again
+        with self._lock:
+            self._stop.set()
+            sock, self._sock = self._sock, None
         if sock is not None:
             try:
                 sock.close()
@@ -588,6 +646,8 @@ class SessionBusServer:
             except TimeoutError:
                 continue
             except OSError as exc:
+                if self._sock is not sock and not self._stop.is_set():
+                    continue        # it was made again
                 if self._stop.is_set() or exc.errno in (errno.EBADF, errno.EINVAL):
                     break
                 continue
@@ -670,8 +730,7 @@ def list_live_sessions(home: Path | None = None) -> list[dict[str, Any]]:
             continue
         sid = str(entry.get("session_id") or path.stem)
         sock_path = Path(entry.get("socket") or (directory / f"{sid}.sock"))
-        pid = entry.get("pid")
-        if not isinstance(pid, int) or not _pid_alive(pid) or not _socket_alive(sock_path):
+        if not session_alive(entry, sock_path):
             # What it was doing is only in this entry. Imported here: reports builds on this module
             from modulus.core.reports import tell_if_died
             if tell_if_died(entry, home):
@@ -681,10 +740,18 @@ def list_live_sessions(home: Path | None = None) -> list[dict[str, Any]]:
         seen_socks.add(sock_path)
         live.append(entry)
     for sock_path in directory.glob("*.sock"):
-        if sock_path not in seen_socks and not _socket_alive(sock_path):
+        if sock_path not in seen_socks and not _socket_alive(sock_path) and not _just_made(sock_path):
             _unlink_quiet(sock_path)
     live.sort(key=lambda e: float(e.get("started_at") or 0.0))
     return live
+
+
+def _just_made(sock_path: Path) -> bool:
+    """Whether a socket may be that of a session that is starting, and has no registry entry yet."""
+    try:
+        return time.time() - sock_path.lstat().st_mtime < _START_SLACK
+    except OSError:
+        return False
 
 
 class Coordinator(NamedTuple):
@@ -716,9 +783,7 @@ def coordinator_of(session_id: str | None = None, home: Path | None = None) -> C
     link = str(_registry_entry(session_id, home).get("reports_to") or "") if session_id else ""
     if not link:
         return None
-    entry = _registry_entry(link, home)
-    live = _pid_alive(entry.get("pid") or 0) and _socket_alive(Path(str(entry.get("socket") or "")))
-    return Coordinator(link, live)
+    return Coordinator(link, session_alive(_registry_entry(link, home)))
 
 
 def workers_of(session_id: str | None = None, home: Path | None = None) -> list[dict[str, Any]]:
@@ -940,7 +1005,9 @@ class AttachConnection:
 
     def answer(self, question_id: str, text: str) -> None:
         """Answer a pending question; an `answer_result` message says whether this answer won."""
-        self._send({"type": "answer", "id": question_id, "text": text})
+        # An agent's answer names its session, for those the question went through
+        sender = agent_session()
+        self._send({"type": "answer", "id": question_id, "text": text, **({"from_session": sender} if sender else {})})
 
     def answer_and_wait(self, question_id: str, text: str, timeout: float = _CLIENT_TIMEOUT_SECONDS) -> bool:
         """Answer a pending question and wait for the session to say whether this answer won."""

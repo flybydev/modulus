@@ -56,7 +56,7 @@ class FakeSession:
                 "focused": 1, "questions": list(self.questions.values()),
                 "transcript": ["\x1b[1mhello\x1b[0m"], "transcripts": {"1": ["\x1b[1mhello\x1b[0m"]}}
 
-    def answer(self, qid: str, text: str) -> bool:
+    def answer(self, qid: str, text: str, sender: str = "") -> bool:
         if qid not in self.questions:
             return False
         del self.questions[qid]

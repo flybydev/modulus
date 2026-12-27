@@ -558,10 +558,11 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
                 session_id = pick_session(chosen, ws)
         # Remembered as this folder's last conversation, for --continue
         session_id = session_id or session_for(chosen, ws, carry_on)
-        if reports_to == session_id:
-            print(f"{Fore.RED}--reports-to: session {session_id} can't report to itself (it's the conversation "
-                  f"being carried on){Style.RESET_ALL}")
-            return False
+        if reports_to is not None:
+            from modulus.core.reports import circle
+            if why := circle(session_id, reports_to):
+                print(f"{Fore.RED}--reports-to: {why}. It's the conversation being carried on.{Style.RESET_ALL}")
+                return False
     else:
         names = runnable_flows(project)
         for path, error in project.errors.items():

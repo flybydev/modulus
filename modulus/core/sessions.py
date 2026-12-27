@@ -55,7 +55,7 @@ def record_session(
     reports_to: str | None = None,
 ) -> None:
     """Remember `session_id` as the most recent session for `deployment` in `workspace`. What isn't given (the name,
-    the tasks, the session it reports to) stays as it was saved."""
+    the tasks, the session it reports to) stays as it was saved; `reports_to` "" takes that link off."""
     from datetime import datetime
     path = _sessions_dir() / f"{deployment}.json"
     sessions = _load_sessions(deployment)
@@ -71,7 +71,7 @@ def record_session(
     saved_tasks = tasks if tasks is not None else (existing.get("tasks") if existing else None)
     if saved_tasks:
         entry["tasks"] = saved_tasks
-    link = reports_to or (existing.get("reports_to") if existing else None)
+    link = reports_to if reports_to is not None else (existing.get("reports_to") if existing else None)
     if link:
         entry["reports_to"] = link
     entries = [entry] + [e for e in entries if e.get("id") != session_id]

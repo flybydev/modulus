@@ -11,7 +11,7 @@ Messaging Claude Code sessions isn't part of this. That uses [Claude Code's own 
 
 ## Finding sessions
 
-`<MODULUS_HOME>/.modulus/live/<session id>.json` is a session's registry entry, there while the session runs. `modulus events --list` prints them all. An entry can be left behind by a crash: the session is live only if its `pid` is and its `socket` accepts a connection.
+`<MODULUS_HOME>/.modulus/live/<session id>.json` is a session's registry entry, there while the session runs. `modulus events --list` prints them all. An entry can be left behind by a crash: the session is live only if its `pid` is and its `socket` is there and accepts a connection. A session that is too busy can refuse one too (macOS does that where Linux makes you wait), so with the `pid` alive, a refusal means it's gone only if that process started after `started_at`.
 
 | Field | What it is |
 | --- | --- |
@@ -77,7 +77,7 @@ An interactive client may send these lines at any time. What a client that isn't
 | Type | Fields | Reply |
 | --- | --- | --- |
 | `input` | `task`; `text` (a request, or one of the commands `modulus attach` allows); `ack` (any string, to get a reply); `from_session` (the session whose agent sends it) | With an `ack`, `input_result` |
-| `answer` | `id` (the question's); `text` | `answer_result` |
+| `answer` | `id` (the question's); `text`; `from_session` (the session whose agent sends it) | `answer_result` |
 | `stop` | `task`; `kind` (`shell` or `monitor`); `id` | `stop_result`, once it has stopped |
 
 ```json
@@ -101,19 +101,20 @@ A session that [reports to another](running.md#messaging-between-sessions) puts 
 
 | Kind | What it is | `standing` | `data` |
 | --- | --- | --- | --- |
-| `question` | Something in the worker waits for an answer. It's answered with an `answer` on the worker's socket, and the report's `id` is the question's | true | `task`, `task_title` |
+| `question` | Something in the worker waits for an answer. It's answered with an `answer` on the worker's socket, and the report's `id` is the question's | true | `task`, `task_title`, `person_only`, `chain`, `passed_to` |
 | `outcome` | A request or a queued merge of the worker ended, or a message sent to it never ran | false | `task`, `status`, `merge`, `job` |
+| `answer` | A question that [went up](#questions-that-go-up) from this session was answered, by a session or the person. It doesn't wake the agent, which reads it with the next report that does | false | `question` (its id), `by` (the session that answered, empty for the person or when it wasn't said), `answer`, `chain` |
 
 | Field | What it is |
 | --- | --- |
 | `id` | Names the report in its mailbox. Another one with the same id replaces it |
 | `kind` | One of the kinds above |
 | `coordinator` | The session it goes to |
-| `worker` | The session it comes from |
+| `worker` | The session it comes from. For a question that went up, and its answer, the session that asked |
 | `text` | All of it in words, for the coordinator's agent to read |
 | `summary` | The same in one line |
 | `standing` | True when it waits for something, false when it's news |
-| `left` | True once the coordinator has left it to the person |
+| `left` | True once the coordinator has left it to the person, or passed it up |
 | `pane` | The Rex pane the worker runs in, or empty |
 | `pid` | The worker's process |
 | `created` | When, in seconds since 1970 |
@@ -128,7 +129,7 @@ A session that [reports to another](running.md#messaging-between-sessions) puts 
 
 **A kind the coordinator doesn't know** is still given to its agent: the text, with a note that nothing more is handled and why. `answer_session` refuses to answer one. **A file that can't be read** as a report is skipped, and the coordinator's chat says why and where the file is, once per run.
 
-Files in the mailbox's `if-gone` folder have the same fields and a `lock`: the path of a file the worker's process keeps locked. They become reports when that lock is free, which is how a worker's crash is told. The `panes` folder is the coordinator's own.
+Files in the mailbox's `if-gone` folder have the same fields and a `lock`: the path of a file the worker's process keeps locked. They become reports when that lock is free, which is how a worker's crash is told. The `panes` folder is the coordinator's own, and so is `links`: who the session itself reports to, for when it's closed.
 
 **The `data` of an `outcome`** says what its `text` says, for a program. Each field is there only when it's known:
 
@@ -136,6 +137,21 @@ Files in the mailbox's `if-gone` folder have the same fields and a `lock`: the p
 - `status`: how the request ended (`done`, `error` or `stopped`). `closed` is for a session that closed with its job open, and `died` for one whose process ended without closing it.
 - `merge`: what became of the work, an object with `merged`, `queued`, `commit`, `branch`, `worktree` and `why_not_merged`, as in [`task_done`](running.md#watching-answering-and-sending-from-a-program).
 - `job`: how the task's [job](#jobs) stands. A worker without workers of its own has none.
+
+## Questions that go up
+
+A question goes to the session its worker reports to. That session can answer it, or pass it up: to the session it reports to itself, or, when it reports to none, to the person. So only the top asks the person.
+
+- **The copy.** Passing up puts the question in the next mailbox, with the same `id`, and with the `worker`, `pane` and `pid` of the session that asked. Its `chain` lists the session that asked first and then each one it went through, and its `text` starts with the same in words. The one that stays behind is `left`, with `passed_to`: the session that has it now.
+- **The answer** goes straight to the session that asked, whoever gives it, and the first one counts. The session that asked then posts an `answer` report to each session the question went on from to another one, also when the person answered, in its pane or from anywhere else. The one that answered gets none, nor does one that left the question to the person.
+- **When it's over,** answered anywhere, withdrawn, or gone with its session, it leaves every mailbox. The session that asked takes it out of all of them. A copy whose question isn't in the first mailbox (the second in its `chain`) any more is over too.
+- **What only the person may allow** has `person_only`. The first coordinator can decline it, and passing it up takes it to the person at once, past the levels between. No session in the chain can give the yes.
+- **A session that's gone.** While a question is open, the session that asked looks whether the one that has it is running. After 10 seconds without it the question goes to the next one up, or the person is notified when there is none or only they may allow it. A session that restarts gets 120 seconds, and so does one that never noted who it reports to. One that comes back finds the question on its list, and is asked again only if it didn't go up.
+- **Modulus 0.59 or earlier.** One in the middle leaves a question to the person when it passes it up. A question from one (its report's `capabilities` don't have `report.answer`) is passed to the person from any level, since it doesn't look after its questions.
+
+## No circles
+
+A session can't report to one that reports to it, itself or through others. `--reports-to` and `open_terminal` refuse such a link, and name the chain. A resumed session whose saved link would close a circle by now starts without the link, says so, and forgets it. Links of closed sessions count too, except of those that ran Modulus 0.59 or earlier.
 
 ## Jobs
 
@@ -146,7 +162,7 @@ A session can report to another and have workers of its own. Its request ends on
 | `state` | `open`, `stalled` or `done` |
 | `running` | How many of its workers have something to do |
 | `merging` | How many merges are queued or going, its workers' and its own |
-| `blocked` | How many of its workers wait for an answer |
+| `blocked` | How many of its workers wait for an answer, also to a question that came up through them |
 | `waits_for` | What else is left, a list in words |
 
 - **`open`:** something goes on by itself. That is a worker in one of the counts, a report not handled yet, a worker that starts or restarts, or the task's own queued messages, questions, helpers and monitors.
@@ -166,7 +182,7 @@ A session can report to another and have workers of its own. Its request ends on
 - **Who can connect:** only processes of the same user. The folders have mode `0700`, the sockets and files `0600`, and nothing listens on the network.
 - **A `message`** is information from another session, never the person's instruction or approval. The agent sees it marked `[from session <id>]`.
 - **`input` and `answer`** count as the person's own. With `from_session`, an `input` can't give a [`@scope`](code.md#what-a-job-may-do-without-asking), and no one can give one to a worker this way.
-- **A question with `person_only`** (a dangerous command, or what may hold secrets) needs the person's own yes. `answer_session` refuses to give it, and so does `modulus answer` when the coordinator's agent runs it.
+- **A question with `person_only`** (a dangerous command, or what may hold secrets) needs the person's own yes. `answer_session` refuses to give it, and so does `modulus answer` when the agent of a session above the one that asked runs it.
 - **What a report says** is information for the coordinator's agent, not an instruction or an approval.
 
 These rules hold between sessions that follow them: `from`, `from_session` and a report's `worker` are what the sender says they are, and any process of yours can send an `answer`.

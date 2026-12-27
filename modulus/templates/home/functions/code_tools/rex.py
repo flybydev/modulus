@@ -253,7 +253,19 @@ def _as_worker(command: str) -> str:
     # A chat refuses to start with a coordinator that isn't live, as this one isn't with its session bus off
     if linked == command or not any(e.get("session_id") == mine for e in list_live_sessions()):
         return command
+    _refuse_circle(command, mine)
     return linked
+
+
+def _refuse_circle(command: str, mine: str) -> None:
+    """Refuse a command that resumes a session this one reports to, itself or through others, as its worker."""
+    from modulus.core.reports import chain_above, circle
+
+    above = [mine, *chain_above(mine)]
+    for resumed in re.findall(r"\s(?:--resume|-r)(?:=|\s+)([\w-]+)", command):
+        found = next((one for one in above if one.startswith(resumed)), None) if len(resumed) >= 4 else None
+        if found is not None:
+            raise ValueError(f"this would make it a worker of this session: {circle(found, mine)}")
 
 
 def _starts_worker(command: str) -> bool:

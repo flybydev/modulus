@@ -32,7 +32,7 @@
       }
     },
     {
-      "description": "Answer a question of a worker: a session that reports to this one, whose questions wake you.\n\nThe answer counts as the person's own, so read the whole question first and approve only what they would. It\nneeds no approval, also in an automatic turn. It answers that question only: one that was answered or withdrawn\nmeanwhile is refused. A dangerous command, or reading what may hold secrets, only the person can allow: decline it, or\npass it up. A question that's passed up stays open in the worker's own pane, and in list_sessions.",
+      "description": "Answer a question of a worker: a session that reports to this one, whose questions wake you.\n\nThe answer counts as the person's own, so read the whole question first and approve only what they would. It\nneeds no approval, also in an automatic turn. It answers that question only: one that was answered or withdrawn\nmeanwhile is refused. A dangerous command, or reading what may hold secrets, only the person can allow: decline it, or\npass it up, which takes it straight to them. A question that's passed up stays open in the worker's own pane, and in\nlist_sessions.",
       "name": "answer_session",
       "parameters": {
         "additionalProperties": false,
@@ -44,7 +44,7 @@
           },
           "pass_up": {
             "default": false,
-            "description": "Leave the question to the person instead, and notify them",
+            "description": "Leave the question to the session this one reports to, or, when it reports to none, to the person, who is notified",
             "type": "boolean"
           },
           "purpose": {
