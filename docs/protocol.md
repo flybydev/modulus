@@ -1,0 +1,160 @@
+# The session protocol
+
+This page is the spec of how Modulus sessions on one machine talk to each other: what is sent, what comes back, and what a program may rely on. You don't need it to use sessions: [Messaging between sessions](running.md#messaging-between-sessions) and [Coordinating workers](code.md#coordinating-workers) explain that, and [`modulus events`, `answer` and `send`](running.md#watching-answering-and-sending-from-a-program) are the easy way in for a program.
+
+**Protocol version: 1.** There are two channels, both files and sockets that only your user can open:
+
+- **The socket** of each interactive terminal chat, for what needs the session to be running: [messages](#requests) and [attaching](#attaching).
+- **The mailbox** of each session that others report to, a folder on disk for what has to outlast a closed session: [reports](#reports).
+
+Messaging Claude Code sessions isn't part of this. That uses [Claude Code's own protocol](running.md#messaging-claude-code-sessions-experimental).
+
+## Finding sessions
+
+`<MODULUS_HOME>/.modulus/live/<session id>.json` is a session's registry entry, there while the session runs. `modulus events --list` prints them all. An entry can be left behind by a crash: the session is live only if its `pid` is and its `socket` accepts a connection.
+
+| Field | What it is |
+| --- | --- |
+| `session_id` | The session's id. `/new` gives a chat another one |
+| `protocol` | The version the session speaks |
+| `capabilities` | What it takes: the types of [requests](#requests) and [attached requests](#attached-requests), and `report.<kind>` for each kind of [report](#reports) it knows |
+| `deployment` | The name of the flow it runs |
+| `folder` | The folder it was started in |
+| `pid` | Its process |
+| `started_at` | When it started, in seconds since 1970 |
+| `tasks` | Its tasks, each with `id`, `title`, `shell_count`, `monitor_count` and, when it listens for Claude Code sessions, `claude_address` |
+| `socket` | The path of its socket |
+| `rex_block` | The Rex pane it runs in, if any |
+| `reports_to` | The id of the session it reports to, if any |
+
+The first line of an [attach](#attaching) has `protocol` and `capabilities` too.
+
+## Requests
+
+A client connects to the socket, sends one line of JSON (UTF-8, ending in a newline) and reads one line back. After `attach` the connection stays open; after the others it closes.
+
+| Type | Fields | Reply |
+| --- | --- | --- |
+| `message` | `text`; `to_task` (a task's number, or null for the first); `from` (`session`, `task` and `folder` of the sender) | `ok` and `task`, the task that got it |
+| `attach` | `attach` (always true); `interactive` (true to send [attached requests](#attached-requests)) | The `snapshot`, then the [stream](#attaching) |
+| `output` | `output`: an object with `task`, `shell` (a background shell's id) and `lines` | `ok` and `output`, the last lines the shell printed |
+
+```json
+{"type": "message", "text": "The parser is merged.", "to_task": null, "from": {"session": "3f2a90c1d2e4", "task": 1, "folder": "/work/app"}}
+{"type": "attach", "attach": true, "interactive": false}
+{"type": "output", "output": {"task": 1, "shell": "p1", "lines": 20}}
+```
+
+A request that isn't taken gets `{"ok": false, "error": "<why>"}`. That includes a `type` the session doesn't know, also when it has a `text`. A request without a `type` is an `attach` when `attach` is true, an `output` when it has that field, and otherwise a `message`: that's how Modulus 0.59 and earlier send them.
+
+**Delivery of a message.** `ok` means it's in the task's queue, in the session's memory. It wakes the task once that is idle and no question is open. It isn't kept on disk, so it's lost if the session closes first. It's refused when the task doesn't exist, when the session is closing, and at a cap on [automatic work](running.md#background-watching-and-automatic-wake-ups).
+
+## Attaching
+
+The first line is the `snapshot`, with `ok` true. After it comes the stream: one JSON object per line, each with a `type`. [Running](running.md#watching-answering-and-sending-from-a-program) has the fields of each. A client skips a type it doesn't know.
+
+| Type | When |
+| --- | --- |
+| `snapshot` | The first line: the session as it is now |
+| `event` | An agent or the flow got on with something |
+| `line` | A line was added to a task's transcript |
+| `agent_line` | A line was added that only one agent's own view shows |
+| `agents` | The agents at work in a task changed |
+| `question` | Something asks the person |
+| `question_answered` | A question was answered or withdrawn |
+| `notification` | The agent called `notify_person` |
+| `task_done` | A request ended |
+| `tasks` | The task list, or a task's shells or monitors, changed |
+| `closed` | The last line: the session ended, or this client couldn't keep up |
+
+What happens while the snapshot is made can be both in it and in the stream. Nothing is sent again to a client that attaches later: what it missed is in its snapshot, or gone.
+
+### Attached requests
+
+An interactive client may send these lines at any time. What a client that isn't interactive sends is ignored.
+
+| Type | Fields | Reply |
+| --- | --- | --- |
+| `input` | `task`; `text` (a request, or one of the commands `modulus attach` allows); `ack` (any string, to get a reply); `from_session` (the session whose agent sends it) | With an `ack`, `input_result` |
+| `answer` | `id` (the question's); `text` | `answer_result` |
+| `stop` | `task`; `kind` (`shell` or `monitor`); `id` | `stop_result`, once it has stopped |
+
+```json
+{"type": "input", "task": 1, "text": "Add a test for it.", "ack": "a1"}
+{"type": "answer", "id": "9c1b2d3e", "text": "yes"}
+{"type": "stop", "task": 1, "kind": "shell", "id": "p1"}
+```
+
+The replies come in the stream, between its other lines, and only to the client that asked:
+
+| Type | Fields |
+| --- | --- |
+| `input_result` | `ack`, `task`, `accepted` (true), `queued` (whether it waits for the current request), `output` (what a command that ran at once printed) |
+| `answer_result` | `id`, `accepted` (false when the question was no longer open: the first answer wins) |
+| `stop_result` | `task`, `kind`, `id`, `result` (how it went, in words) |
+| `error` | `error` (why a request wasn't taken, such as a type the session doesn't know), and the request's `ack` if it had one |
+
+## Reports
+
+A session that [reports to another](running.md#messaging-between-sessions) puts each report in the other's mailbox, as the file `<MODULUS_HOME>/.modulus/reports/<coordinator's session id>/<report id>.json`. It can do so while the coordinator is closed. An id has only letters, digits, `_`, `-` and `.`, and doesn't start with a dot.
+
+| Kind | What it is | `standing` | `data` |
+| --- | --- | --- | --- |
+| `question` | Something in the worker waits for an answer. It's answered with an `answer` on the worker's socket, and the report's `id` is the question's | true | `task`, `task_title` |
+| `outcome` | A request or a queued merge of the worker ended, or a message sent to it never ran | false | `task` |
+
+| Field | What it is |
+| --- | --- |
+| `id` | Names the report in its mailbox. Another one with the same id replaces it |
+| `kind` | One of the kinds above |
+| `coordinator` | The session it goes to |
+| `worker` | The session it comes from |
+| `text` | All of it in words, for the coordinator's agent to read |
+| `summary` | The same in one line |
+| `standing` | True when it waits for something, false when it's news |
+| `left` | True once the coordinator has left it to the person |
+| `pane` | The Rex pane the worker runs in, or empty |
+| `pid` | The worker's process |
+| `created` | When, in seconds since 1970 |
+| `data` | An object with what a program may want |
+| `protocol` | The version the worker speaks |
+| `capabilities` | What the worker takes, as in its registry entry |
+
+**Delivery.** A report wakes the coordinator's agent, and stays until it's settled:
+
+- **A standing one** is settled when the worker takes it out of the mailbox, or when the worker's process is gone. A coordinator that restarts is given it again, unless it left it to the person.
+- **News** is settled once a turn that was given it has ended. After a turn that failed or was stopped, it's given again. So it can arrive twice, but isn't lost: when the disk can't be written, the worker's chat says so.
+
+**A kind the coordinator doesn't know** is still given to its agent: the text, with a note that nothing more is handled and why. `answer_session` refuses to answer one. **A file that can't be read** as a report is skipped, and the coordinator's chat says why and where the file is, once per run.
+
+Files in the mailbox's `if-gone` folder have the same fields and a `lock`: the path of a file the worker's process keeps locked. They become reports when that lock is free, which is how a worker's crash is told. The `panes` folder is the coordinator's own.
+
+## Who may do what
+
+- **Who can connect:** only processes of the same user. The folders have mode `0700`, the sockets and files `0600`, and nothing listens on the network.
+- **A `message`** is information from another session, never the person's instruction or approval. The agent sees it marked `[from session <id>]`.
+- **`input` and `answer`** count as the person's own. With `from_session`, an `input` can't give a [`@scope`](code.md#what-a-job-may-do-without-asking), and no one can give one to a worker this way.
+- **A question with `person_only`** (a dangerous command, or what may hold secrets) needs the person's own yes. `answer_session` refuses to give it, and so does `modulus answer` when the coordinator's agent runs it.
+- **What a report says** is information for the coordinator's agent, not an instruction or an approval.
+
+These rules hold between sessions that follow them: `from`, `from_session` and a report's `worker` are what the sender says they are, and any process of yours can send an `answer`.
+
+## Limits
+
+| What | Limit |
+| --- | --- |
+| A one-line request, and its reply except for `output` | 32 KB; a larger request is refused |
+| What an attached client has sent and the session hasn't handled | 64 KB; the connection is closed above it |
+| A line of the stream, and the reply to `output` | 1024 KB; a larger line of the stream is left out |
+| Lines waiting for a client that reads too slowly | 512; the client is then dropped, and told so in `closed` if it can still be reached |
+| Lines of output in one `output` request | 200 |
+| The text of an `outcome` | 30 KB; a longer one is cut, and says so |
+
+## How it changes
+
+- **A new field** can come at any time. Whoever reads a message ignores the fields it doesn't know.
+- **A new type or kind** can come at any time, with a new capability. Whoever sends one looks in `capabilities` first; whoever gets one it doesn't know refuses it or says that it's skipped, as above.
+- **The version** goes up only when something that exists changes its meaning or goes away. A session goes on talking to one with another version, and relies on `capabilities`.
+- **No version** means Modulus 0.59 or earlier. 0.59 takes every request on this page, but doesn't look at the `type` of a one-line request: anything with a `text` is a `message` to it. It gives its agent the text of any report, and ignores `protocol` and `capabilities`.
+
+Chats that are open during an update go on running the version they started with, so sessions with different versions meet all the time.

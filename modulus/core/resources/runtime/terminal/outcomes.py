@@ -26,13 +26,12 @@ from typing import Any
 from rich.text import Text
 
 from modulus.core import merge_queue, reports
+from modulus.core.protocol import OUTCOME
 from modulus.core.resources.llm.prices import money
 from modulus.core.resources.runtime.terminal.formatting import duration
 from modulus.core.resources.runtime.terminal.host import ChatHost
 from modulus.core.resources.runtime.terminal.task import Task, _TaskConsole
 
-# The kind of these reports (reports.Report.kind)
-OUTCOME = "outcome"
 # What a flow's `merge` event says of a request's work, passed on in `task_done`
 MERGE_FIELDS = ("merged", "queued", "commit", "branch", "worktree", "why_not_merged")
 # The room for a result or an error in an outcome, in bytes as JSON: several can come in one turn of the coordinator

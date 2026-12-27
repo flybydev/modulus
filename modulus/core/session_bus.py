@@ -16,6 +16,8 @@ messages the task list, ``line`` messages what a task prints (``agent_line`` wha
 own view shows), and ``agents`` messages the entries of a task's agents bar. Each client has a bounded
 queue, so one that can't keep up is dropped instead of slowing the session. Attaching is read-only and
 detaching never affects the session.
+
+docs/protocol.md is the spec of all of this; its version and message types are in modulus/core/protocol.py.
 """
 
 from __future__ import annotations
@@ -37,6 +39,8 @@ import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
+
+from modulus.core import protocol
 
 MAX_MESSAGE_BYTES = 32 * 1024
 _MAX_UNIX_PATH_BYTES = 100  # macOS sun_path limit is 104 bytes including NUL
@@ -197,6 +201,13 @@ def _read_json_line(conn: socket.socket, max_bytes: int = MAX_MESSAGE_BYTES) -> 
     return data, None
 
 
+def _request_type(req: dict[str, Any]) -> Any:
+    """The type a one-line request names. One from Modulus 0.59 or earlier names none, and its fields tell."""
+    if req.get("type") is not None:
+        return req["type"]
+    return "attach" if req.get("attach") is True else "output" if "output" in req else "message"
+
+
 def _send_json_line(conn: socket.socket, payload: dict[str, Any]) -> None:
     raw = (json.dumps(payload) + "\n").encode("utf-8")
     try:
@@ -268,6 +279,7 @@ class SessionBusServer:
     def _entry_dict(self) -> dict[str, Any]:
         entry: dict[str, Any] = {
             "session_id": self.session_id,
+            **protocol.spoken(),
             "deployment": self.deployment,
             "folder": self.folder,
             "pid": os.getpid(),
@@ -397,30 +409,34 @@ class SessionBusServer:
             return {"type": "error", "error": "invalid JSON"}
         if not isinstance(req, dict):
             return {"type": "error", "error": "request must be a JSON object"}
+
+        def refused(error: str) -> dict[str, Any]:
+            return {"type": "error", "error": error, **({"ack": req["ack"]} if req.get("ack") else {})}
+
         kind = req.get("type")
+        if kind not in protocol.ATTACH_REQUESTS:
+            return refused(protocol.unknown("request", kind))
         if kind == "stop":
             return self._handle_stop(req, later)
         text = req.get("text")
         if not isinstance(text, str):
-            return {"type": "error", "error": "text must be a string"}
+            return refused("text must be a string")
         try:
             if kind == "input":
                 task = req.get("task")
                 if not isinstance(task, int) or isinstance(task, bool) or self._on_input is None:
-                    return {"type": "error", "error": "invalid input request"}
+                    return refused("invalid input request")
                 sender = req.get("from_session")
                 done = self._on_input(task, text, **({"sender": str(sender)} if sender else {}))
                 if not req.get("ack"):
                     return None
                 return {"type": "input_result", "ack": req["ack"], "task": task, "accepted": True, **(done or {})}
-            if kind == "answer":
-                qid = req.get("id")
-                if not isinstance(qid, str) or self._on_answer is None:
-                    return {"type": "error", "error": "invalid answer request"}
-                return {"type": "answer_result", "id": qid, "accepted": bool(self._on_answer(qid, text))}
+            qid = req.get("id")
+            if not isinstance(qid, str) or self._on_answer is None:
+                return refused("invalid answer request")
+            return {"type": "answer_result", "id": qid, "accepted": bool(self._on_answer(qid, text))}
         except Exception as exc:
-            return {"type": "error", "error": str(exc), **({"ack": req["ack"]} if req.get("ack") else {})}
-        return {"type": "error", "error": f"unknown request type: {kind!r}"}
+            return refused(str(exc))
 
     def _handle_stop(self, req: dict[str, Any], later: Callable[[dict[str, Any]], None]) -> dict[str, Any] | None:
         task, what, id = req.get("task"), req.get("kind"), req.get("id")
@@ -463,7 +479,8 @@ class SessionBusServer:
                 except Exception as exc:
                     _send_json_line(conn, {"ok": False, "error": f"snapshot failed: {exc}"})
                     return
-            snap = {"ok": True, "type": "snapshot", "session_id": self.session_id, "folder": self.folder,
+            snap = {"ok": True, "type": "snapshot", "session_id": self.session_id, **protocol.spoken(),
+                    "folder": self.folder,
                     "deployment": self.deployment, **({"reports_to": self.reports_to} if self.reports_to else {}),
                     **snap}
             if not self._send(conn, (json.dumps(snap, default=str) + "\n").encode("utf-8")):
@@ -592,11 +609,16 @@ class SessionBusServer:
             if not isinstance(req, dict):
                 _send_json_line(conn, {"ok": False, "error": "request must be a JSON object"})
                 return
-            if req.get("attach") is True:
+            kind = _request_type(req)
+            if kind not in protocol.REQUESTS:
+                # Also with a text: what a later version means by it isn't a message
+                _send_json_line(conn, {"ok": False, "error": protocol.unknown("request", kind)})
+                return
+            if kind == "attach":
                 self._serve_attach(conn, interactive=req.get("interactive") is True)
                 return
-            if "output" in req:
-                _send_json_line(conn, self._handle_output(req["output"]))
+            if kind == "output":
+                _send_json_line(conn, self._handle_output(req.get("output")))
                 return
             to_task = req.get("to_task")
             if to_task is not None and (not isinstance(to_task, int) or isinstance(to_task, bool) or to_task < 1):
@@ -730,6 +752,7 @@ def send_session_message(
     if not sock_path.exists():
         return {"ok": False, "error": f"session '{session_id}' is not running"}
     payload = {
+        "type": "message",
         "to_task": to_task,
         "from": from_info or {},
         "text": text,
@@ -780,7 +803,7 @@ def shell_output(session_id: str, task: int, shell: str, lines: int, home: Path 
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(_CLIENT_TIMEOUT_SECONDS)
         s.connect(str(_resolve_socket_path(session_id, home=home)))
-        _send_json_line(s, {"output": {"task": task, "shell": shell, "lines": lines}})
+        _send_json_line(s, {"type": "output", "output": {"task": task, "shell": shell, "lines": lines}})
         raw, err = _read_json_line(s, max_bytes=MAX_STREAM_BYTES)
     if err is not None or raw is None:
         raise OSError(err or "the session closed the connection")
@@ -815,7 +838,8 @@ class AttachConnection:
         self._sock.settimeout(timeout)
         try:
             self._sock.connect(str(sock_path))
-            hello = {"attach": True, "interactive": interactive}
+            # A session on 0.59 or earlier goes by `attach`, not by the type
+            hello = {"type": "attach", "attach": True, "interactive": interactive}
             self._sock.sendall((json.dumps(hello) + "\n").encode("utf-8"))
             self._buf = b""
             first = self._read_line()

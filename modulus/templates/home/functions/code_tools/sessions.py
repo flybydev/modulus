@@ -38,7 +38,7 @@ def list_sessions() -> str:
     and age, marking the current session, then the questions of its workers that wait for an
     answer. No approval is needed.
     """
-    from modulus.core import reports
+    from modulus.core import protocol, reports
     from modulus.core.resources.runtime.terminal.activity import background_text
     from modulus.core.session_bus import current_session_context, list_live_sessions
 
@@ -68,7 +68,7 @@ def list_sessions() -> str:
             task_parts.append(" ".join(part for part in (f"#{tid}", title, behind) if part))
         tasks_str = ", ".join(task_parts) if task_parts else "#1"
         lines.append(f"- {short_id}{mark} [{dep}] {folder}{rex_part}{link_part} · age {age} · tasks: {tasks_str}")
-    waiting = [r for r in reports.pending(my_sid) if r.standing] if my_sid else []
+    waiting = [r for r in reports.pending(my_sid) if r.standing and r.kind == protocol.QUESTION] if my_sid else []
     if waiting:
         lines.append("Waiting for an answer (answer_session):")
         lines += [f"- question {r.id} from {r.worker[:8]}, asked {_format_age(r.created)} ago: {r.summary}"
@@ -245,7 +245,7 @@ def answer_session(
     meanwhile is refused. A dangerous command, or reading what may hold secrets, only the person can allow: decline it, or
     pass it up. A question that's passed up stays open in the worker's own pane, and in list_sessions.
     """
-    from modulus.core import reports
+    from modulus.core import protocol, reports
     from modulus.core.resources.human import pick
     from modulus.core.resources.notify import current_notifier
     from modulus.core.session_bus import AttachConnection, current_session_context
@@ -260,6 +260,9 @@ def answer_session(
                 "doesn't report to this one. Nothing was answered.")
     if not wanted or not report.worker.startswith(wanted):
         return f"Error: question {asked_id} is from session {report.worker}, not {wanted!r}. Nothing was answered."
+    if report.kind != protocol.QUESTION:
+        return (f"Error: {asked_id} can't be answered: {protocol.unknown('report', report.kind)}. Session "
+                f"{report.worker} speaks protocol {report.protocol}. Nothing was answered.")
     short = report.worker[:8]
     if pass_up:
         if not reports.leave(me, asked_id):

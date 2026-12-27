@@ -20,6 +20,8 @@ until it's removed, so a coordinator that was closed or restarted finds it when 
 A report has one of two lives. A *standing* one (a question) waits for something: it's delivered again to a coordinator
 that restarts, until someone closes it, and it's over when the worker's process is. The others are news (a finished
 request): they outlive the worker, and are closed once a turn of the coordinator that has them has ended.
+
+docs/protocol.md is the spec of the files; the kinds of reports are in modulus/core/protocol.py.
 """
 
 from __future__ import annotations
@@ -29,10 +31,12 @@ import json
 import os
 import re
 import time
-from dataclasses import asdict, dataclass, field, fields, replace
+from collections.abc import Callable
+from dataclasses import MISSING, asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
+from modulus.core import protocol
 from modulus.core.process import is_held
 from modulus.core.session_bus import _pid_alive, _socket_alive, live_dir
 from modulus.core.state import Conflict, LocalStateStore
@@ -45,7 +49,7 @@ STARTING_SECONDS = 120.0
 class Report:
     # Names it among the coordinator's reports (a question's own id)
     id: str
-    # What it is: "question", or any other kind of news
+    # What it is (protocol.REPORTS). A coordinator is given the text of one it doesn't know too
     kind: str
     # The session ids it goes to and comes from
     coordinator: str
@@ -64,10 +68,25 @@ class Report:
     created: float = field(default_factory=time.time)
     # Anything else a program may want, as JSON values
     data: dict[str, Any] = field(default_factory=dict)
+    # What the worker speaks (see docs/protocol.md)
+    protocol: int = protocol.VERSION
+    capabilities: list[str] = field(default_factory=lambda: list(protocol.CAPABILITIES))
+
+
+# The JSON types a report's fields have
+_TYPES: dict[str, type | tuple[type, ...]] = {
+    **dict.fromkeys(("id", "kind", "coordinator", "worker", "text", "summary", "pane"), str),
+    "standing": bool, "left": bool, "pid": int, "created": (int, float), "data": dict, "protocol": int,
+    "capabilities": list}
+
+
+def folder(home: Path | None = None) -> Path:
+    """Where the mailboxes are."""
+    return live_dir(home).parent / "reports"
 
 
 def _store(home: Path | None = None) -> LocalStateStore:
-    root = live_dir(home).parent / "reports"
+    root = folder(home)
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     return LocalStateStore(root)
 
@@ -80,12 +99,32 @@ def _key(coordinator: str, *names: str) -> str:
     return "/".join(parts) + ".json"
 
 
-def _load(raw: bytes) -> Report | None:
-    known = {f.name for f in fields(Report)}
+def _read(raw: bytes) -> Report:
+    """The report in a file. A newer version's extra fields are left out; ValueError says why it can't be read."""
     try:
-        # A newer version's extra fields are left out, and a file that isn't a report is skipped
-        return Report(**{k: v for k, v in json.loads(raw).items() if k in known})
-    except (ValueError, TypeError, AttributeError):
+        found = json.loads(raw)
+    except ValueError:
+        raise ValueError("it isn't JSON") from None
+    if not isinstance(found, dict):
+        raise ValueError("it isn't a JSON object")
+    # One that names no version is from 0.59 or earlier, not from this one
+    values = {"protocol": protocol.UNVERSIONED, "capabilities": [], **found}
+    values = {f.name: values[f.name] for f in fields(Report) if f.name in values}
+    missing = [f.name for f in fields(Report)
+               if f.name not in values and f.default is MISSING and f.default_factory is MISSING]
+    if missing:
+        raise ValueError(f"it has no {', '.join(missing)}")
+    wrong = [name for name, value in values.items() if not isinstance(value, _TYPES[name])]
+    if wrong:
+        raise ValueError(f"its {', '.join(wrong)} can't be read (it speaks protocol {values['protocol']!r}, "
+                         f"this session {protocol.VERSION})")
+    return Report(**values)
+
+
+def _load(raw: bytes) -> Report | None:
+    try:
+        return _read(raw)
+    except ValueError:
         return None
 
 
@@ -131,8 +170,12 @@ def _post_of_the_gone(store: LocalStateStore, coordinator: str, home: Path | Non
             Path(lock).unlink(missing_ok=True)
 
 
-def pending(coordinator: str, home: Path | None = None) -> list[Report]:
-    """A session's reports that aren't settled, oldest first. Standing ones whose worker is gone are closed here."""
+def pending(coordinator: str, home: Path | None = None,
+            skipped: Callable[[str, str], None] | None = None) -> list[Report]:
+    """
+    A session's reports that aren't settled, oldest first. Standing ones whose worker is gone are closed here. A file that
+    can't be read is left out and left there; `skipped` is told its key and why.
+    """
     if not (live_dir(home).parent / "reports" / coordinator).is_dir():
         return []
     store = _store(home)
@@ -140,8 +183,13 @@ def pending(coordinator: str, home: Path | None = None) -> list[Report]:
     found = []
     for key in store.list(f"{coordinator}/"):
         entry = store.get(key) if key.count("/") == 1 else None
-        report = _load(entry.data) if entry is not None else None
-        if report is None:
+        if entry is None:
+            continue
+        try:
+            report = _read(entry.data)
+        except ValueError as exc:
+            if skipped is not None:
+                skipped(key, str(exc))
             continue
         if report.standing and not _pid_alive(report.pid):
             close(coordinator, report.id, home)

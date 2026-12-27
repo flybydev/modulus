@@ -22,9 +22,12 @@ import threading
 import time
 from typing import Any
 
-from modulus.core import reports
+from rich.text import Text
+
+from modulus.core import protocol, reports
 from modulus.core.reports import Report
 from modulus.core.resources.human import question_summary
+from modulus.core.resources.runtime.terminal.task import _TaskConsole
 
 # How often a mailbox is looked at, in seconds. A question that opens or closes here is handled at once
 POLL_SECONDS = 0.5
@@ -120,8 +123,16 @@ def question_text(session: str, asked: dict[str, Any], info: dict[str, Any]) -> 
     return "\n".join(lines)
 
 
+def _report_text(report: Report) -> str:
+    """A report as the coordinator's agent reads it."""
+    if report.kind in protocol.REPORTS:
+        return report.text
+    return (f"{report.text}\n({protocol.unknown('report', report.kind)}; session {report.worker} speaks protocol "
+            f"{report.protocol}. Its text is all that's handled: answer_session can't answer it.)")
+
+
 def _header(waiting: list[Report]) -> str:
-    questions = sum(r.kind == "question" for r in waiting)
+    questions = sum(r.kind == protocol.QUESTION for r in waiting)
     news = len(waiting) - questions
     parts = [f"{n} {what}{'s' if n > 1 else ''}" for n, what in ((questions, "question"), (news, "report")) if n]
     text = f"[automatic] {' and '.join(parts)} from sessions that report to this one."
@@ -153,6 +164,8 @@ class Reporting:
         self._wake = threading.Event()
         self._stopped = threading.Event()
         self._warned = False
+        # The files in this chat's mailbox that couldn't be read, each said once
+        self._skipped: set[str] = set()
         self._thread = threading.Thread(target=self._run, name=f"reports-{self.session[:8]}", daemon=True)
 
     def start(self) -> None:
@@ -196,7 +209,7 @@ class Reporting:
     def _find_left_behind(self) -> None:
         """What an earlier process of this session posted counts as posted, so what isn't open here is closed."""
         self._posted |= {r.id for r in reports.pending(self.coordinator)
-                         if r.standing and r.kind == "question" and r.worker == self.session}
+                         if r.standing and r.kind == protocol.QUESTION and r.worker == self.session}
 
     def _post_questions(self) -> None:
         asked = {info["id"]: (one, info) for one, info in self.app.open_questions()}
@@ -215,7 +228,7 @@ class Reporting:
         self._posted.discard(question)
 
     def _post(self, asked: dict[str, Any], info: dict[str, Any]) -> None:
-        reports.post(Report(info["id"], "question", self.coordinator, self.session,
+        reports.post(Report(info["id"], protocol.QUESTION, self.coordinator, self.session,
                             question_text(self.session, asked, info),
                             summary=f"{info['kind']}: {question_summary(info['question'])}", standing=True,
                             data={"task": info["task_id"], "task_title": info["task_title"]}))
@@ -225,7 +238,18 @@ class Reporting:
 
     def _waiting(self) -> list[Report]:
         now = time.monotonic()
-        return [r for r in reports.pending(self.session) if not r.left and self._told.get(r.id, 0.0) <= now]
+        return [r for r in reports.pending(self.session, skipped=self._skip)
+                if not r.left and self._told.get(r.id, 0.0) <= now]
+
+    def _skip(self, key: str, why: str) -> None:
+        if key in self._skipped:
+            return
+        self._skipped.add(key)
+        with self.chat._input_lock:
+            task = self.chat.tasks.tasks[min(self.chat.tasks.tasks)]
+        _TaskConsole(self.chat, task).print(Text(
+            f"  A report to this session was skipped, and its agent wasn't told: {why}. It's in "
+            f"{reports.folder() / key}", style="yellow"))
 
     def _task_of(self, report: Report) -> int:
         tasks = self.chat.tasks.tasks
@@ -264,7 +288,7 @@ class Reporting:
             return None
         self._told.update((r.id, float("inf")) for r in given)
         self._reading[task.id] = given
-        return "\n\n".join([_header(given), *(r.text for r in given)])
+        return "\n\n".join([_header(given), *(_report_text(r) for r in given)])
 
     def turn_ended(self, task: Any, ok: bool) -> None:
         """The task's request is over. News it was given has been read; if it failed or was stopped, all is given again."""

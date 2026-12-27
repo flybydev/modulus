@@ -109,6 +109,7 @@ On four small tasks in this repository in December 2026, the coding agent (`modu
 | [Triggers and replies](docs/triggers.md) | How people reach a flow: the terminal chat, chat page and API, ports, requests, concurrency, writing your own triggers and replies. |
 | [Packs](docs/packs.md) | Installing, using and writing packs of node types, agents and flows. |
 | [Running](docs/running.md) | `modulus run`, one-request mode, the terminal chat and the chat page, watching and stopping requests, pausing and resuming, run history and replay, live updates, evals. |
+| [The session protocol](docs/protocol.md) | The spec of how running sessions talk to each other, for programs: requests, reports, delivery, limits, versions. |
 | [Memory](docs/memory.md) | Conversation memory and vector memory. |
 | [The editor](docs/editor.md) | Editing projects as node graphs, the Test pane, shortcuts. |
 | [Command line](docs/cli.md) | Every command and option. |
