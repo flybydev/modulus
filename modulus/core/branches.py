@@ -27,9 +27,14 @@ class Merged:
     notes: list[str] = field(default_factory=list)
 
 
-def merge_trees(folder: str | Path, ours: str, theirs: str) -> Merged | None:
-    """`theirs` merged into `ours`, or None when git can't do it (an older git, no common history)."""
-    done = git(folder, "merge-tree", "--write-tree", "--name-only", "--messages", "-z", ours, theirs)
+def merge_trees(folder: str | Path, ours: str, theirs: str, base: str | None = None,
+                config: list[str] | None = None) -> Merged | None:
+    """
+    `theirs` merged into `ours`, or None when git can't do it (an older git, no common history). With `base`, a commit,
+    what's merged is the change from it to `theirs` (git 2.40 and later). `config` has options for git itself.
+    """
+    done = git(folder, *(config or []), "merge-tree", "--write-tree", "--name-only", "--messages", "-z",
+               *([f"--merge-base={base}"] if base else []), ours, theirs)
     if done.returncode not in (0, 1) or not done.stdout:
         return None
     tree, *rest = done.stdout.split("\0")
@@ -85,13 +90,13 @@ def is_ancestor(folder: str | Path, older: str, newer: str) -> bool:
     return git(folder, "merge-base", "--is-ancestor", older, newer).returncode == 0
 
 
-def work_start(folder: str | Path, origin_branch: str, base: str | None) -> str:
+def work_start(folder: str | Path, origin_branch: str, base: str | None, tip: str = "HEAD") -> str:
     """
-    The commit to compare the branch checked out in `folder` with to see only its own work. That's where it left
+    The commit to compare `tip` (the branch checked out in `folder`) with to see only its own work. That's where it left
     `origin_branch`, or the snapshot it started from (`base`); once the origin branch was merged into it, what that
     brought is in this commit too, so it doesn't pass for the branch's work.
     """
-    common = git(folder, "merge-base", origin_branch, "HEAD").stdout.strip()
+    common = git(folder, "merge-base", origin_branch, tip).stdout.strip()
     if not base:
         return common or origin_branch
     if not common or is_ancestor(folder, common, base):
@@ -102,16 +107,63 @@ def work_start(folder: str | Path, origin_branch: str, base: str | None) -> str:
     return commit_tree(folder, merged.tree, [base, common], "modulus: where this branch's own work starts")
 
 
+def _strict_merges(folder: str | Path) -> list[str]:
+    """
+    Options for git that make a merge a proof: where both sides changed the same lines it's a conflict, whatever the
+    repository sets up to settle that by itself. A driver that keeps our side would make any change look landed.
+    """
+    found = git(folder, "config", "--name-only", "--get-regexp", r"^merge\..*\.driver$").stdout.splitlines()
+    drivers = dict.fromkeys(["merge.union.driver", *found])
+    return ["-c", "merge.renormalize=false", *(arg for name in drivers for arg in ("-c", f"{name}=false"))]
+
+
+def _same_change(folder: str | Path, one: tuple[str, str], other: tuple[str, str]) -> bool:
+    """Whether the same lines are added and removed, between the same lines, from one commit to the other in both pairs."""
+    def change(older: str, newer: str) -> list[str] | None:
+        done = git(folder, "diff", "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", older, newer)
+        # Not where in the file, nor the names of its contents: files may differ elsewhere
+        return ["@@" if line.startswith("@@") else line for line in done.stdout.split("\n")
+                if not line.startswith("index ")] if done.returncode == 0 else None
+    first = change(*one)
+    return first is not None and first == change(*other)
+
+
 def already_on(folder: str | Path, head: str, branch: str, base: str | None) -> bool:
     """
     Whether `head` has all of `branch`'s work already (it landed another way), so merging it would change nothing.
-    With `base`, the snapshot the branch started from, that snapshot isn't its work.
+    With `base`, the snapshot the branch started from, that snapshot isn't its work. False whenever that can't be told.
     """
-    merged = merge_trees(folder, head, branch)
-    if merged is None or merged.conflicts:
+    def tree(commit: str) -> str:
+        return git(folder, "rev-parse", f"{commit}^{{tree}}").stdout.strip()
+
+    def names(older: str, newer: str) -> set[str] | None:
+        done = git(folder, "diff", "--name-only", "--no-renames", "-z", older, newer)
+        return set(done.stdout.split("\0")) - {""} if done.returncode == 0 else None
+
+    config = _strict_merges(folder)
+    if not base:
+        merged = merge_trees(folder, head, branch, config=config)
+        return merged is not None and not merged.conflicts and merged.tree == tree(head)
+    try:
+        start = work_start(folder, head, base, branch)
+    except RuntimeError:
         return False
-    without = merge_trees(folder, head, base) if base else Merged(git(folder, "rev-parse", f"{head}^{{tree}}").stdout.strip())
-    return without is not None and not without.conflicts and merged.tree == without.tree
+    merged = merge_trees(folder, head, branch, base=start, config=config)
+    if merged is None or merged.conflicts or merged.tree != tree(head):
+        return False
+    common = git(folder, "merge-base", head, start).stdout.strip()
+    work, persons = names(start, branch), names(common, start) if common else None
+    if work is None or persons is None:
+        return False
+    if not work & persons:
+        return True
+    # Work that takes back something of the snapshot's leaves the file as `head` has it, when that something was never
+    # committed. It isn't that when `head` itself made this very change, or when it adds nothing beside the snapshot
+    if _same_change(folder, (f"{head}^", head), (start, branch)):
+        return True
+    merged, without = merge_trees(folder, head, branch, config=config), merge_trees(folder, head, base, config=config)
+    return (merged is not None and without is not None and not merged.conflicts and not without.conflicts
+            and merged.tree == without.tree)
 
 
 def landed_by_hand(folder: str | Path, origin_branch: str, since: str) -> bool:

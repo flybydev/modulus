@@ -79,6 +79,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Config checks | `modulus/core/verify/` (`resources.py`, `agents.py`, `flows.py`), thin CLI wrapper `modulus/cli/commands/verify.py` |
 | Building runtime objects | `modulus/core/build.py`, `modulus/core/resources/registry.py` |
 | Shared worktree and process helpers | `modulus/core/worktree.py`, `modulus/core/process.py` |
+| What the start of a flow clears of earlier ones, and how it's proved that their work has landed | `tidy_flow_branches` and `_Landed` in `modulus/core/worktree.py`, `already_on` in `modulus/core/branches.py`, `tests/test_tidying.py` |
 | What merging two commits gives, without a checkout; where a branch's own work starts, and whether it has landed already | `modulus/core/branches.py` |
 | Providers, LLMs, embeddings | `modulus/core/resources/{provider,llm,embedding}/` |
 | Agent loop, agent tools, budgets, compaction | `modulus/core/resources/agent/` (`budget.py`, `loop.py`, `subagent.py`) |

@@ -4,6 +4,7 @@
 
 """Shared git worktree and merge-lock utilities for isolated agent and flow execution."""
 
+import json
 import os
 import re
 import secrets
@@ -14,13 +15,13 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
-from modulus.core.branches import already_on
+from modulus.core.branches import already_on, git, is_ancestor, work_start
 
 # The message of the commit that carries the person's uncommitted files into a flow's worktree
 SNAPSHOT_MESSAGE = "modulus worktree snapshot"
@@ -31,6 +32,19 @@ LEFTOVER_MESSAGE = "modulus: uncommitted work from run"
 # A flow worktree nothing has touched for this long, with nothing uncommitted, is removed when the next flow starts:
 # a paused or failed run keeps its branch and record, and a resume makes the worktree again from the branch (seconds)
 IDLE_WORKTREE_SECONDS = 24 * 3600
+# How long the start of a flow may look for work that has landed; what it didn't get to waits for the next flow
+TIDY_SECONDS = 1.0
+# How far back on the origin branch work may have landed to be found, and how many commits it's compared with in full
+LANDED_WITHIN_COMMITS = 500
+LANDED_TRIES = 5
+
+# A branch _flow_worktree made, modulus/<flow>-<8 hex digits>, or one a merge step put a detached HEAD on,
+# modulus/detached-<short commit>. Any other name under modulus/ is the person's
+_FLOW_BRANCH = re.compile(r"modulus/([A-Za-z0-9._-]+-[0-9a-f]{8}|detached-[0-9a-f]{4,40})")
+# In a flow worktree's own git folder: a file its flow holds a lock on for as long as it uses the worktree
+_IN_USE = "modulus-in-use"
+# In the repository's git folder: the tips whose work wasn't on the origin branch, and where that was then
+_NOT_LANDED = "modulus-not-landed.json"
 
 _WORKTREE_APPLY_LOCK = threading.Lock()
 _MERGE_THREAD_LOCK = threading.Lock()
@@ -889,65 +903,313 @@ def _last_touched(path: str) -> float:
     return newest
 
 
-def _remove_idle_worktrees(repo_root: str) -> list[str]:
+def _in_use_file(path: str) -> Path | None:
+    """The file that says a flow uses the worktree at `path`; None when that isn't a linked worktree."""
+    found = git(path, "rev-parse", "--absolute-git-dir")
+    own = Path(found.stdout.strip())
+    return own / _IN_USE if found.returncode == 0 and own.parent.name == "worktrees" else None
+
+
+def _hold_worktree(path: str, only_if_free: bool = False) -> IO[bytes] | None:
     """
-    Remove flow worktrees (a modulus/... branch, in the temporary folder) that nothing has touched for
-    IDLE_WORKTREE_SECONDS and that have nothing uncommitted. They are paused or failed runs no one resumed: the
-    branch is kept, with the run's work committed on it, and resuming the run makes a worktree from it again. One
-    whose merge is queued stays, however long it waits. Returns the folders removed.
+    Mark the worktree at `path` as in use until what this returns is closed, or its process ends, however it ends. Flows
+    share the mark. `only_if_free` is for removing the worktree: None when a flow uses it.
     """
-    from modulus.core import merge_queue
+    import fcntl
 
-    waiting = {os.path.realpath(str(e.get("worktree"))) for e in merge_queue.queued(repo_root)}
-    listed = subprocess.run(["git", "-C", repo_root, "worktree", "list", "--porcelain"], capture_output=True, text=True)
-    removed: list[str] = []
-    temp = os.path.realpath(tempfile.gettempdir())
-    path = branch = None
-    for line in listed.stdout.splitlines() + [""]:
-        if line.startswith("worktree "):
-            path, branch = line.split(" ", 1)[1], None
-        elif line.startswith("branch "):
-            branch = line.split(" ", 1)[1].removeprefix("refs/heads/")
-        elif not line and path:
-            here, path = path, None
-            if not (branch or "").startswith("modulus/") or not os.path.realpath(here).startswith(temp):
-                continue
-            if not os.path.basename(here).startswith("modulus-flow-") or os.path.realpath(here) in waiting:
-                continue
-            if time.time() - _last_touched(here) < IDLE_WORKTREE_SECONDS:
-                continue
-            status = subprocess.run(["git", "-C", here, "status", "--porcelain"], capture_output=True, text=True)
-            if status.returncode != 0 or status.stdout.strip():
-                continue
-            if subprocess.run(["git", "-C", repo_root, "worktree", "remove", here], capture_output=True).returncode == 0:
-                removed.append(here)
-    return removed
+    place = _in_use_file(path)
+    if place is None:
+        return None
+    try:
+        held = open(place, "ab")
+    except OSError:
+        return None
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB if only_if_free else fcntl.LOCK_SH)
+    except OSError:
+        held.close()
+        return None
+    return held
 
 
-def tidy_flow_branches(repo_root: str, origin_branch: str) -> list[str]:
+def _snapshot_at_start(folder: str, ref: str) -> str | None:
+    """
+    The snapshot of the person's files the flow branch `ref` (or a worktree's HEAD) was made from. Its reflog says so, not
+    a commit's subject: a snapshot an agent amended has its work in it, under the same subject.
+    """
+    log = git(folder, "log", "-g", "--format=%H%x1f%gs%x1f%s", ref, "--").stdout.splitlines()
+    if not log:
+        return None
+    sha, how, subject = (log[-1].split("\x1f") + ["", ""])[:3]
+    made_here = not how or how.startswith("branch: Created from")
+    return sha if made_here and subject == SNAPSHOT_MESSAGE and is_ancestor(folder, sha, ref) else None
+
+
+class _Landed:
+    """
+    Whether commits' work is proved to be on the origin branch: at one of its commits, everything the work changes was
+    there (see already_on). Later commits may have changed the same lines again; the work is in its history all the same.
+
+    What wasn't there is remembered in the repository's git folder, with the files it changes, until its tip moves or the
+    origin branch gets a commit to one of them. Looking takes TIDY_SECONDS at most: the ones looked at longest ago go
+    first.
+    """
+
+    def __init__(self, repo_root: str, origin_branch: str):
+        self._repo = repo_root
+        self.origin = git(repo_root, "rev-parse", "--verify", "-q", f"refs/heads/{origin_branch}^{{commit}}").stdout.strip()
+        self._until = time.monotonic() + TIDY_SECONDS
+        common = git(repo_root, "rev-parse", "--git-common-dir").stdout.strip()
+        self._file = Path(repo_root) / (common or ".git") / _NOT_LANDED
+        try:
+            known = json.loads(self._file.read_text())
+        except (OSError, ValueError):
+            known = {}
+        # By tip: the origin branch's then, when that was, and the files
+        self._known: dict[str, tuple[str, float, list[str]]] = {}
+        for tip, seen in known.items() if isinstance(known, dict) else ():
+            if isinstance(seen, list) and [type(part) for part in seen] == [str, float, list]:
+                self._known[tip] = (seen[0], seen[1], seen[2])
+        self._asked: dict[str, tuple[str, float, list[str]]] = {}
+        self._log: list[tuple[str, set[str]]] | None = None
+
+    def last_looked(self, tip: str) -> float:
+        return self._known[tip][1] if tip in self._known else 0.0
+
+    def _since(self, commit: str) -> list[tuple[str, set[str]]] | None:
+        """The origin branch's commits after `commit`, newest first, with the files each changed; None if it's too far."""
+        if self._log is None:
+            # A merge counts as what it brought to the origin branch
+            log = git(self._repo, "log", "--first-parent", "-m", "--no-renames", "--name-only", "--format=%x1e%H",
+                      f"-n{LANDED_WITHIN_COMMITS}", self.origin).stdout
+            entries = [entry.splitlines() for entry in log.split("\x1e") if entry.strip()]
+            self._log = [(lines[0], {name for name in lines[1:] if name}) for lines in entries]
+        found = next((n for n, (sha, _) in enumerate(self._log) if sha == commit), None)
+        return None if found is None else self._log[:found]
+
+    def __call__(self, folder: str, ref: str, tip: str) -> bool:
+        """`ref`, at commit `tip`, is a branch, or HEAD in the worktree `folder`: its reflog tells the snapshot."""
+        if not self.origin:
+            return False
+        if tip in self._known:
+            then, when, files = self._asked[tip] = self._known[tip]
+            if then == self.origin:
+                return False
+            if time.monotonic() > self._until:
+                return False
+            since = self._since(then)
+            if since is not None and not any(names & set(files) for _, names in since):
+                self._asked[tip] = (self.origin, when, files)
+                return False
+        if time.monotonic() > self._until:
+            return False
+        if is_ancestor(self._repo, tip, self.origin):
+            return True
+        landed, files = self._look(folder, ref, tip)
+        if not landed:
+            self._asked[tip] = (self.origin, time.time(), sorted(files))
+        return landed
+
+    def _look(self, folder: str, ref: str, tip: str) -> tuple[bool, set[str]]:
+        """Whether it landed, and the files it changes."""
+        base = _snapshot_at_start(folder, ref)
+        try:
+            start = work_start(self._repo, self.origin, base, tip)
+        except RuntimeError:
+            return False, set()
+        # Commits that come to nothing together (work taken back, or given up for the origin branch's in a conflict)
+        # change no file: that isn't work that landed
+        files = set(git(self._repo, "diff", "--name-only", "--no-renames", start, tip).stdout.splitlines())
+        since = self._since(git(self._repo, "merge-base", self.origin, start).stdout.strip())
+        if not files or since is None:
+            return False, files
+        # It can only have landed by a commit after which each of its files was changed since it began
+        untouched, tries = set(files), []
+        for commit, names in reversed(since):
+            untouched -= names
+            if not untouched and names & files:
+                tries.append((not files <= names, len(tries), commit))      # one that has all of them first
+        return any(already_on(self._repo, commit, tip, base) for _, _, commit in sorted(tries)[:LANDED_TRIES]), files
+
+    def save(self) -> None:
+        """Remember what was asked about, and forget tips that are gone."""
+        if self._asked == self._known:
+            return
+        scratch = self._file.with_name(f"{_NOT_LANDED}.{secrets.token_hex(4)}")
+        try:
+            scratch.write_text(json.dumps(self._asked))
+            os.replace(scratch, self._file)
+        except OSError:
+            scratch.unlink(missing_ok=True)
+
+
+class _Runs:
+    """The runs that name a worktree or a branch as theirs. Their files are read once, when first asked about."""
+
+    def __init__(self, stores: Iterable[Any]):
+        self._stores = {str(getattr(store, "root", id(store))): store for store in stores if store is not None}
+        # What each names, its status, and whether it says which commit is the snapshot
+        self._found: list[tuple[set[str], str, bool]] | None = None
+        self._unreadable = False
+
+    def _read(self) -> list[tuple[set[str], str, bool]]:
+        from modulus.core.runs import RunRecord
+
+        found: list[tuple[set[str], str, bool]] = []
+        for store in self._stores.values():
+            try:
+                names = [name for name in store.list("runs/") if name.endswith(".json")]
+            except OSError:
+                self._unreadable = True
+                continue
+            for name in names:
+                try:
+                    entry = store.get(name)
+                    data = json.loads(entry.data) if entry is not None else None
+                except OSError:
+                    self._unreadable = True
+                    continue
+                except ValueError:      # nothing can resume it either
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                for left in (data.get("worktree"), data.get("kept_branch")):
+                    if isinstance(left, dict):
+                        named = {str(left["branch"])} if left.get("branch") else set()
+                        named |= {os.path.realpath(left["path"])} if left.get("path") else set()
+                        found.append((named, RunRecord(name, data, store).status, bool(left.get("base"))))
+        return found
+
+    def _any(self, wanted: tuple[str, ...], uses: Callable[[str, bool], bool]) -> bool:
+        if self._found is None:
+            self._found = self._read()
+        return self._unreadable or any(named & set(wanted) and uses(status, based) for named, status, based in self._found)
+
+    def at_work_on(self, *wanted: str) -> bool:
+        """Whether a run that hasn't ended names one of `wanted`. Yes when a run can't be read."""
+        return self._any(wanted, lambda status, _: status in ("running", "waiting"))
+
+    def can_go_on_from(self, snapshot_only: str) -> bool:
+        """
+        Whether a run can still use this branch, which has only its snapshot. One that isn't done can be resumed on it,
+        for as long as its record is kept (KEEP_DAYS and KEEP_RUNS in runs.py). A done one's next request carries on
+        only from work beyond the snapshot (has_work), unless the record doesn't say which commit that is.
+        """
+        return self._any((snapshot_only,), lambda status, based: status != "done" or not based)
+
+
+def _worktrees(repo_root: str) -> list[dict[str, str]]:
+    """The repository's worktrees as git lists them, the main one first: `worktree`, `HEAD`, and `branch` if on one."""
+    listed = git(repo_root, "worktree", "list", "--porcelain").stdout
+    trees: list[dict[str, str]] = []
+    for line in listed.splitlines():
+        key, _, value = line.partition(" ")
+        if key == "worktree":
+            trees.append({})
+        if key:
+            trees[-1][key] = value.removeprefix("refs/heads/") if key == "branch" else value
+    return trees
+
+
+def _detached_from(path: str) -> str | None:
+    """The flow branch a worktree with a detached HEAD was on before, from its reflog; None if it wasn't on one."""
+    for line in git(path, "log", "-g", "--format=%gs", "HEAD", "--").stdout.splitlines():
+        left = re.match(r"checkout: moving from (\S+) to ", line)
+        if left:
+            return left[1] if _FLOW_BRANCH.fullmatch(left[1]) else None
+    return None
+
+
+def _remove_left_worktrees(repo_root: str, landed: _Landed, runs: _Runs, queued: set[str]) -> None:
+    """
+    Remove flow worktrees in the temporary folder with nothing uncommitted that no flow uses:
+    - one whose work is on the origin branch, also with the detached HEAD a merge leaves
+    - one on a branch that nothing has touched for IDLE_WORKTREE_SECONDS: a paused or failed run no one resumed. The
+      branch is kept, with the run's work committed on it, and resuming the run makes a worktree from it again.
+    One whose merge is queued stays, however long it waits, and so does a detached one whose work isn't proved landed.
+    """
+    temp = os.path.realpath(tempfile.gettempdir()) + os.sep
+    # Untracked files count whatever the person's git is set to hide, and looking doesn't make a worktree seem used
+    all_files = ["--no-optional-locks", "-c", "status.showUntrackedFiles=normal"]
+    for tree in sorted(_worktrees(repo_root)[1:], key=lambda t: landed.last_looked(t.get("HEAD", ""))):
+        path, tip, branch = tree["worktree"], tree.get("HEAD", ""), tree.get("branch")
+        real = os.path.realpath(path)
+        if not real.startswith(temp) or not os.path.basename(path).startswith("modulus-flow-") or real in queued:
+            continue
+        name = branch or _detached_from(path)
+        if not name or not name.startswith("modulus/") or name in queued:
+            continue
+        place = _in_use_file(path)
+        # Flows of an older Modulus don't mark the worktree they use: theirs has to be idle first
+        marked = place is not None and place.exists()
+        held = _hold_worktree(path, only_if_free=True) if marked else None
+        if marked and held is None:
+            continue
+        try:
+            # A branch without commits of its own is a request that has only begun, not one that landed
+            done = ((not branch or bool(_FLOW_BRANCH.fullmatch(branch)) and not is_ancestor(repo_root, tip, landed.origin))
+                    and landed(path, "HEAD", tip))
+            if not done and not branch:
+                continue
+            if not (done and marked) and time.time() - _last_touched(path) < IDLE_WORKTREE_SECONDS:
+                continue
+            status = git(path, *all_files, "status", "--porcelain")
+            if status.returncode != 0 or status.stdout.strip() or runs.at_work_on(real, name):
+                continue
+            if any(git(repo_root, "show-ref", "--verify", "-q", f"refs/modulus/update/{ref}").returncode == 0
+                   for ref in (name, f"detached/{os.path.basename(path)}")):
+                continue
+            if git(path, "rev-parse", "HEAD").stdout.strip() == tip:
+                git(repo_root, *all_files, "worktree", "remove", path)
+        finally:
+            if held is not None:
+                held.close()
+
+
+def tidy_flow_branches(repo_root: str, origin_branch: str, store: Any = None) -> list[str]:
     """
     Clear what earlier flows left behind, so it doesn't pile up: worktree registrations whose folder is gone (flow
-    worktrees live in the temporary folder, which the system cleans), flow worktrees idle for a day with nothing
-    uncommitted (see _remove_idle_worktrees), and flow branches (modulus/...) that no
-    worktree uses and that have nothing beyond `origin_branch` (their work is there already). A branch with
-    unmerged commits is kept: it may be work to carry on. Returns the branches deleted.
+    worktrees live in the temporary folder, which the system cleans), flow worktrees that landed or that are idle (see
+    _remove_left_worktrees), and flow branches (see _FLOW_BRANCH) no worktree uses that
+    - have nothing beyond `origin_branch`, or whose work is proved to be there in other commits (see already_on)
+    - or have only the snapshot of the person's files they started from, for IDLE_WORKTREE_SECONDS, when no run can
+      still go on from them. `store` is where this project's runs are; the home project's are looked at too.
+    Any other branch is kept: it may be work to carry on. Returns the branches deleted.
     """
-    subprocess.run(["git", "-C", repo_root, "worktree", "prune"], capture_output=True)
-    _remove_idle_worktrees(repo_root)
-    listed = subprocess.run(["git", "-C", repo_root, "worktree", "list", "--porcelain"], capture_output=True, text=True)
-    in_use = {line.split(" ", 1)[1].removeprefix("refs/heads/") for line in listed.stdout.splitlines()
-              if line.startswith("branch ")}
-    names = subprocess.run(["git", "-C", repo_root, "branch", "--list", "modulus/*", "--format=%(refname:short)"],
-                           capture_output=True, text=True).stdout.split()
+    from modulus.core import merge_queue
+    from modulus.core.machine_lock import machine_store
+
+    git(repo_root, "worktree", "prune")
+    queue = merge_queue.queued(repo_root)
+    queued = {os.path.realpath(str(e.get("worktree"))) for e in queue} | {str(e.get("branch")) for e in queue}
+    landed, runs = _Landed(repo_root, origin_branch), _Runs([store, machine_store()])
+    _remove_left_worktrees(repo_root, landed, runs, queued)
+
+    kept = {tree.get("branch") for tree in _worktrees(repo_root)} | queued | {origin_branch}
+    kept |= set(git(repo_root, "for-each-ref", "--format=%(refname:lstrip=3)", "refs/modulus/update").stdout.splitlines())
+    listed = [line.split(" ", 3) for line in git(
+        repo_root, "for-each-ref", "--format=%(refname:lstrip=2) %(objectname) %(committerdate:unix) %(contents:subject)",
+        "refs/heads/modulus").stdout.splitlines()]
+    merged = set(git(repo_root, "for-each-ref", f"--merged={origin_branch}", "--format=%(refname:lstrip=2)",
+                     "refs/heads/modulus").stdout.splitlines())
     removed = []
-    for name in names:
-        if name in in_use or name == origin_branch:
+    for name, tip, made, subject in sorted(listed, key=lambda b: landed.last_looked(b[1])):
+        if name in kept or not _FLOW_BRANCH.fullmatch(name):
             continue
-        ahead = subprocess.run(["git", "-C", repo_root, "rev-list", "--count", f"{origin_branch}..{name}"],
-                               capture_output=True, text=True)
-        if ahead.returncode == 0 and ahead.stdout.strip() == "0":
-            if subprocess.run(["git", "-C", repo_root, "branch", "-D", name], capture_output=True).returncode == 0:
-                removed.append(name)
+        ref = f"refs/heads/{name}"
+        if name not in merged:
+            if not landed.origin:       # on a detached HEAD there's no origin branch for the work to be on
+                continue
+            if subject == SNAPSHOT_MESSAGE and tip == _snapshot_at_start(repo_root, ref):
+                if time.time() - int(made) < IDLE_WORKTREE_SECONDS or runs.can_go_on_from(name):
+                    continue
+            elif not landed(repo_root, ref, tip) or runs.at_work_on(name):
+                continue
+        if git(repo_root, "rev-parse", ref).stdout.strip() != tip:      # a commit made since it was listed
+            continue
+        if git(repo_root, "branch", "-D", name).returncode == 0:
+            removed.append(name)
+    landed.save()
     return removed
 
 
@@ -986,6 +1248,7 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
     origin_branch = "HEAD"
     branch = None
     wt_dir = None
+    held: IO[bytes] | None = None
     snapshot: str | None = None
     snapshot_of: list[str] = []
 
@@ -1000,6 +1263,7 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
         cand_dir = saved_wt.get("path")
         cand_orig = saved_wt.get("origin_branch") or "HEAD"
         if cand_dir and os.path.isdir(cand_dir):
+            held = _hold_worktree(cand_dir)     # first: a flow that starts now may be removing it
             cur_br = subprocess.run(
                 ["git", "-C", cand_dir, "rev-parse", "--abbrev-ref", "HEAD"],
                 capture_output=True, text=True,
@@ -1007,6 +1271,9 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
             if cur_br.returncode == 0 and cur_br.stdout.strip() == cand_branch:
                 repo_root, origin_branch, branch, wt_dir = cand_root, cand_orig, cand_branch, cand_dir
                 snapshot = saved_wt.get("base")
+            elif held is not None:
+                held.close()
+                held = None
         if wt_dir is None and os.path.isdir(cand_root):
             has_br = subprocess.run(
                 ["git", "-C", cand_root, "rev-parse", "--verify", f"refs/heads/{cand_branch}"],
@@ -1039,7 +1306,7 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
                                  capture_output=True, text=True)
         origin_branch = orig_br.stdout.strip() if orig_br.returncode == 0 else "HEAD"
         tidying = time.monotonic()
-        tidy_flow_branches(repo_root, origin_branch)
+        tidy_flow_branches(repo_root, origin_branch, checkpoint.record.store if checkpoint is not None else None)
         took["tidy"] = time.monotonic() - tidying
         safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", flow_name).strip("-") or "flow"
         branch = f"modulus/{safe_name}-{secrets.token_hex(4)}"
@@ -1079,6 +1346,8 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
         })
 
     assert repo_root is not None and branch is not None and wt_dir is not None
+    if held is None:
+        held = _hold_worktree(wt_dir)
     if carried:
         # A killed request leaves files it never committed. As commits they're seen to be ahead of the origin
         # branch, so they're checked as part of this change instead of passing for what was there before it
@@ -1087,6 +1356,8 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
         if dirty.stdout.strip():
             error = _commit_leftovers(wt_dir, branch, "modulus: uncommitted work of an earlier request")
         if error:
+            if held is not None:
+                held.close()
             raise RuntimeError(f"couldn't commit the work an earlier request left in {wt_dir} (branch {branch}), so "
                                f"it can't be checked: {error}. Fix that and send the message again, or start "
                                f"afresh with /new")
@@ -1169,6 +1440,8 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
                         # Not under "worktree": another isolated flow of this run must not start on it
                         checkpoint.record.data["kept_branch"] = kept
                 checkpoint.record.save()
+        if held is not None:
+            held.close()
 
 
 def remove_worktree(wt_info: dict | None) -> None:

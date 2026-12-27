@@ -8,6 +8,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 
 import pytest
@@ -129,6 +130,17 @@ def clean_modulus_cwd(monkeypatch):
 def isolated_modulus_home(tmp_path_factory, monkeypatch):
     """Isolate MODULUS_HOME so tests never read or write the developer's real ~/.modulus."""
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path_factory.mktemp("modulus_home")))
+
+
+@pytest.fixture(autouse=True)
+def temporary_files_go_with_the_test_run(tmp_path_factory, monkeypatch):
+    """
+    What Modulus puts in the temporary folder (the worktrees that stopped and queued requests keep) goes in pytest's own,
+    also from the processes a test starts: pytest removes that after a few runs, and nothing else would.
+    """
+    folder = str(tmp_path_factory.getbasetemp())
+    monkeypatch.setenv("TMPDIR", folder)
+    monkeypatch.setattr(tempfile, "tempdir", folder)
 
 
 @pytest.fixture(autouse=True)
