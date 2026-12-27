@@ -261,6 +261,7 @@ class SessionBusServer:
         self.folder = folder
         self.on_message = on_message
         self._tasks: list[dict[str, Any]] = list(tasks or [])
+        self._merging = 0
         self._dir = live_dir(home)
         default_sock = self._dir / f"{session_id}.sock"
         self._use_short_dir = len(str(default_sock).encode("utf-8")) > _MAX_UNIX_PATH_BYTES
@@ -285,6 +286,7 @@ class SessionBusServer:
             "pid": os.getpid(),
             "started_at": self.started_at,
             "tasks": list(self._tasks),
+            "merging": self._merging,
             "socket": str(self.socket_path),
         }
         rex_block = os.environ.get("REX_BLOCK")
@@ -305,9 +307,12 @@ class SessionBusServer:
         os.chmod(tmp, 0o600)
         os.replace(tmp, self.registry_path)
 
-    def update_tasks(self, tasks: list[dict[str, Any]]) -> None:
+    def update_tasks(self, tasks: list[dict[str, Any]], merging: int = 0) -> None:
+        """Write what the session's tasks are doing, and how many merges it has queued or going, when that changed."""
         with self._lock:
-            self._tasks = list(tasks)
+            if (tasks, merging) == (self._tasks, self._merging) and self.registry_path.exists():
+                return
+            self._tasks, self._merging = list(tasks), merging
             if self._sock is not None and not self._stop.is_set():
                 try:
                     self._write_registry()
@@ -667,7 +672,10 @@ def list_live_sessions(home: Path | None = None) -> list[dict[str, Any]]:
         sock_path = Path(entry.get("socket") or (directory / f"{sid}.sock"))
         pid = entry.get("pid")
         if not isinstance(pid, int) or not _pid_alive(pid) or not _socket_alive(sock_path):
-            _unlink_quiet(path)
+            # What it was doing is only in this entry. Imported here: reports builds on this module
+            from modulus.core.reports import tell_if_died
+            if tell_if_died(entry, home):
+                _unlink_quiet(path)
             _unlink_quiet(sock_path)
             continue
         seen_socks.add(sock_path)

@@ -288,7 +288,7 @@ def test_a_worker_that_closes_says_what_it_left(live):
 
 def test_a_request_run_outside_the_full_screen_chat_is_told_too(live, monkeypatch):
     worker, told = worker_chat(), []
-    monkeypatch.setattr(worker, "_push", lambda _task, text: told.append(text))
+    monkeypatch.setattr(worker, "_push", lambda _task, text, *_more: told.append(text))
     worker.run_request(worker.tasks.current, "add g")
     assert len(told) == 1 and 'finished (done): "add g"' in told[0] and told[0].endswith("did add g")
     assert worker.tasks.current.untold is None

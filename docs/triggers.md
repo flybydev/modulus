@@ -101,7 +101,7 @@ Four packs come with Modulus, so their node types work without installing anythi
 
 | Node type | Kind | Settings | |
 | --- | --- | --- | --- |
-| `terminal.chat` | trigger | `title`, `undo`, `resume_command`, `listening` | A chat in the terminal `modulus run` runs in; each message starts a run. |
+| `terminal.chat` | trigger | `title`, `undo`, `resume_command`, `listening`, `job_left` | A chat in the terminal `modulus run` runs in; each message starts a run. |
 | `terminal.reply` | reply | | The chat's answer. |
 | `terminal.print` | reply | | Prints what reaches it in the terminal, as `[<node>] <text>`. |
 | `web.chat` | trigger | `path`, `port`, `title` | A chat page in the browser; each message starts a run. |
@@ -110,7 +110,7 @@ Four packs come with Modulus, so their node types work without installing anythi
 | `api.response` | reply | | The response to the request. |
 | `schedule.cron` | trigger | `every` or `cron`, `message`, `timezone`, `catch_up`, `at_start`, `session` | Starts a run with `message` on a schedule. See [Schedules](#schedules). |
 
-`path` defaults to `/<node name>`. A terminal chat's `undo` names a function (`"functions/<file>.<fn>"`) that `/undo` and `/rewind` call with the time the last request started, to take back what it did; the code agent's puts changed files back. Agents with conversation memory forget the exchange either way. `resume_command` is the command shown when you leave the chat, to carry the session on (`{session}` is replaced with its id). `listening` names a function that says who gets the person's next message, for the line under the prompt: it's called with the session's id and whether a request is running, every two seconds, and returns a name, or `""` to show nothing.
+`path` defaults to `/<node name>`. A terminal chat's `undo` names a function (`"functions/<file>.<fn>"`) that `/undo` and `/rewind` call with the time the last request started, to take back what it did; the code agent's puts changed files back. Agents with conversation memory forget the exchange either way. `resume_command` is the command shown when you leave the chat, to carry the session on (`{session}` is replaced with its id). `listening` names a function that says who gets the person's next message, for the line under the prompt: it's called with the session's id and whether a request is running, every two seconds, and returns a name, or `""` to show nothing. `job_left` names a function for a chat that [reports to another and has workers of its own](protocol.md#jobs): it's called with the session's id, and returns what is left of the job when no worker is at it, or `""` when it's done.
 
 An `api.request` with `trace = true` responds with `{"output": ..., "trace": [what every node did]}`. `input_schema` documents the request body.
 

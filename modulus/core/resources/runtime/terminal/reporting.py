@@ -12,6 +12,8 @@ events, so no way for a question to end can leave one behind.
 As a coordinator, it wakes the task that opened the worker (else the first one) for what's in its own mailbox. The wake-up
 in the task's queue is only a notice: what it says is read when its turn starts (`take`). So several questions make one
 turn, and one answered meanwhile isn't in it. A notice with nothing left to say is dropped.
+
+It also keeps the session's registry entry the same as what its tasks do, and looks after their jobs (jobs.py).
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from rich.text import Text
 from modulus.core import protocol, reports
 from modulus.core.reports import Report
 from modulus.core.resources.human import question_summary
+from modulus.core.resources.runtime.terminal.jobs import Job, Jobs
 from modulus.core.resources.runtime.terminal.task import _TaskConsole
 
 # How often a mailbox is looked at, in seconds. A question that opens or closes here is handled at once
@@ -153,6 +156,7 @@ class Reporting:
         # Fixed for its life: a chat that changes its session starts another one
         self.session: str = chat.session_id
         self.coordinator: str = chat.reports_to or ""
+        self.jobs = Jobs(chat, self.session, self.coordinator)
         # The questions of this chat that are in the coordinator's mailbox
         self._posted: set[str] = set()
         # Held while the mailbox is written, so nothing is posted once stop() has taken this chat's questions out
@@ -177,6 +181,7 @@ class Reporting:
         self._wake.set()
         if self._thread is not threading.current_thread():
             self._thread.join(timeout=2.0)
+        self._try(self.jobs.leave)
         with self._posting:
             for question in list(self._posted):
                 self._try(reports.close, self.coordinator, question)
@@ -201,6 +206,8 @@ class Reporting:
             if self.coordinator:
                 self._try(self._post_questions)
             self._try(self._deliver)
+            self._try(self.jobs.look)
+            self._try(self.chat._notify_session_bus_tasks)
             self._wake.wait(POLL_SECONDS)
             self._wake.clear()
 
@@ -289,6 +296,13 @@ class Reporting:
         self._told.update((r.id, float("inf")) for r in given)
         self._reading[task.id] = given
         return "\n\n".join([_header(given), *(_report_text(r) for r in given)])
+
+    def job_at_end(self, task: Any, handled: bool) -> Job | None:
+        """The job a task coordinates, as a request of it ends; `handled`: the news it was given is read."""
+        read = {r.id for r in self._reading.get(task.id, []) if handled and not r.standing}
+        job = self.jobs.of(task, read)
+        self.jobs.show(task, job)
+        return job
 
     def turn_ended(self, task: Any, ok: bool) -> None:
         """The task's request is over. News it was given has been read; if it failed or was stopped, all is given again."""

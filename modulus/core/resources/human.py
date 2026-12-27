@@ -31,6 +31,7 @@ The asker is a context variable, so it follows the request into the threads a fl
 timeouts (they run with a copy of the context), and not into other requests.
 """
 import contextvars
+import re
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -475,6 +476,14 @@ def steering(drain: Callable[[], list[str]] | None,
 def question_kind(choices: list[str] | None) -> str:
     """"approval" when the choices are yes or no (a tool asking permission), else "question"."""
     return "approval" if choices and any(c.lower().startswith("yes") for c in choices) else "question"
+
+
+def ends_with_question(answer: str) -> bool:
+    """Whether an agent's answer ends with a question, also one with its choices listed under it."""
+    lines = [line.strip() for line in answer.splitlines() if line.strip()]
+    while len(lines) > 1 and re.match(r"(?:[-*+]|\w[.)])\s", lines[-1]) and "?" not in lines[-1]:
+        lines.pop()
+    return bool(lines) and lines[-1].rstrip("*_`\"') ").endswith("?")
 
 
 def question_summary(question: str, limit: int = 200) -> str:

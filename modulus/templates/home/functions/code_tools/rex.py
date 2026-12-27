@@ -376,15 +376,16 @@ def _even_out(rex: str, pane: str, workers: list[str]) -> None:
         return
 
 
-def _remember_pane(block_id: str) -> None:
+def _remember_pane(block_id: str, worker: bool) -> None:
     """Note that this task opened the pane, so the questions of a worker in it come here rather than to the first task.
-    Any pane: a worker can also be started by a script, or typed into the pane later."""
+    Any pane: a worker can also be started by a script, or typed into the pane later. `worker`: this command starts one."""
     from modulus.core.reports import remember_pane
     from modulus.core.session_bus import current_session_context
 
     context = current_session_context() or {}
     try:
-        remember_pane(str(context.get("session_id") or ""), block_id, int(context.get("task_id") or 1))
+        remember_pane(str(context.get("session_id") or ""), block_id, int(context.get("task_id") or 1),
+                      worker=worker)
     except (OSError, ValueError):
         pass    # the first task gets them
 
@@ -487,7 +488,7 @@ def _opened_pane(code: int, output: str, where: str, label: str, command: str, w
             _rex_panes.add(label)
         if worker:
             _worker_panes.append(block_id)
-        _remember_pane(block_id)
+        _remember_pane(block_id, worker)
         return f"opened Rex pane {block_id} ({where})" + (f" running: {command}" if command else "")
     return f"opened Rex pane ({where}): {output.strip()}"
 

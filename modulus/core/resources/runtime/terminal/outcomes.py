@@ -8,6 +8,10 @@ was stopped, whether its work was merged, and whether anything follows or the se
 not the agent, so a worker can't forget to. A merge that goes on after its request (modulus/core/merge_queue.py) has a
 report of its own, `push_merge`.
 
+A request that's over isn't a job that's done: while the task coordinates workers that are at it (jobs.py), the outcome
+says that the job is open. What such a task does with its workers' reports is told only when something changed for the
+coordinator, because each report costs it a turn.
+
 `push_outcome` is the only place that knows how an outcome reaches the coordinator: through its mailbox
 (modulus/core/reports.py), so one that's closed or restarting gets it when it's back.
 """
@@ -27,9 +31,12 @@ from rich.text import Text
 
 from modulus.core import merge_queue, reports
 from modulus.core.protocol import OUTCOME
+from modulus.core.resources.human import ends_with_question
+from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.llm.prices import money
 from modulus.core.resources.runtime.terminal.formatting import duration
 from modulus.core.resources.runtime.terminal.host import ChatHost
+from modulus.core.resources.runtime.terminal.jobs import Job, busy
 from modulus.core.resources.runtime.terminal.task import Task, _TaskConsole
 
 # What a flow's `merge` event says of a request's work, passed on in `task_done`
@@ -41,18 +48,18 @@ MAX_OUTCOME_BYTES = 30 * 1024
 
 
 def push_outcome(coordinator: str, text: str, *, session_id: str, task_id: int, report_id: str | None = None,
-                 if_gone: Path | None = None) -> str | None:
+                 if_gone: Path | None = None, data: dict[str, Any] | None = None) -> str | None:
     """
     Give the session `coordinator` an outcome of `session_id`, which reports to it. It's news in the coordinator's
     mailbox: delivered until a turn that was given it has ended, then gone. Returns why it couldn't be kept, or None.
     With `if_gone` (a lock file this process holds) it's news only if this process dies first; the outcome itself, with
-    the same `report_id`, takes its place.
+    the same `report_id`, takes its place. `data` is what of it is known as fields (docs/protocol.md).
     """
     try:
         report = reports.Report(
             report_id or f"outcome-{uuid.uuid4().hex}", OUTCOME, coordinator, session_id,
             f"--- Report from session {session_id}, task #{task_id} ---\n{text}",
-            summary=quoted(text), data={"task": task_id})
+            summary=quoted(text), data={"task": task_id, **(data or {})})
         if if_gone is not None:
             reports.post_if_gone(report, if_gone)
             return None
@@ -73,7 +80,12 @@ def push_merge(coordinator: str, branch: str, facts: dict[str, Any], said: str, 
     """
     text = "\n\n".join(part for part in (f"The queued merge of {branch} ended.\n{merge_line(facts)}", said.strip()) if part)
     return push_outcome(coordinator, capped(text, MAX_OUTCOME_BYTES), session_id=session_id, task_id=task_id,
-                        report_id=f"merge-{re.sub(r'[^A-Za-z0-9_-]', '-', branch)}", if_gone=if_gone)
+                        report_id=f"merge-{re.sub(r'[^A-Za-z0-9_-]', '-', branch)}", if_gone=if_gone,
+                        data={"merge": _merge_fields(facts)})
+
+
+def _merge_fields(facts: dict[str, Any]) -> dict[str, Any]:
+    return {key: facts[key] for key in MERGE_FIELDS if facts.get(key) is not None}
 
 
 def capped(text: str, room: int = MAX_RESULT_BYTES) -> str:
@@ -124,10 +136,13 @@ def kept_work(event: Any) -> dict[str, Any]:
             "why_not_merged": f"the request {how} before its work was merged"}
 
 
-def _outcome_text(done: dict[str, Any], request: str, after: list[str]) -> str:
+def _outcome_text(done: dict[str, Any], request: str, after: list[str], job: Job | None = None) -> str:
     """An outcome in words. The facts come first, so a cut answer never hides them."""
     status = done.get("status")
     head = {"done": "finished (done)", "error": "failed (error)"}.get(str(status), str(status))
+    if job is not None and job.state != "done":
+        asks = " with a question" if status == "done" and ends_with_question(str(done.get("result") or "")) else ""
+        head = f"request {head}{asks}, but its job is still open"
     spent = [money(done["cost"])] if done.get("cost") is not None else []
     if done.get("elapsed"):
         spent.append(duration(done["elapsed"]))
@@ -152,7 +167,7 @@ class OutcomesMixin(ChatHost):
         """`on_event`, also keeping what a flow's `merge` event says for the request's `task_done`."""
         def heard(event: dict[str, Any]) -> None:
             if event.get("event") == "merge":
-                task.merge = {key: event[key] for key in MERGE_FIELDS if event.get(key) is not None}
+                task.merge = _merge_fields(event)
             on_event(event)
         return heard
 
@@ -226,20 +241,79 @@ class OutcomesMixin(ChatHost):
             request, task.untold = task.untold, None
             if not self.reports_to or done is None or request is None:
                 return
-            after = [*self._take_lost(task), self._what_follows(task)]
-        self._push(task, _outcome_text(done, request, after))
+            # Until it's told, others see the task as running
+            task.telling = True
+        try:
+            job = self._job_of(task, handled=done.get("status") == "done")
+            with self._input_lock:
+                lost = self._take_lost(task)
+                if (job is not None and job.state == "open" == self._job_told(task) and done.get("status") == "done"
+                        and is_automatic(request) and not lost and not task.merge
+                        and not ends_with_question(str(done.get("result") or ""))):
+                    # It only went on with its job, and asks nothing. What the coordinator would do about that is nothing
+                    task.more_to_come = False
+                    return
+                after = [*lost, *self._follows(task, job)]
+            data = {"status": done.get("status"), **({"merge": _merge_fields(done)} if "merged" in done else {})}
+            self._push(task, _outcome_text(done, request, after, job), data, job)
+        finally:
+            task.telling = False
 
-    def _idle_notice(self, task: Task) -> str | None:
+    def _follows(self, task: Task, job: Job | None) -> list[str]:
+        """What the task does next, and how its job stands, a line each (caller holds _input_lock)."""
+        follows = self._what_follows(task)
+        if job is None:
+            return [follows]
+        # "Idle" is about the request, and what else goes on is in the job's line
+        return [*([follows] if job.state == "done" or task.queued else []), job.line()]
+
+    def _job_of(self, task: Task, handled: bool) -> Job | None:
+        """The job the task coordinates, as its request ends. `handled`: the reports the request was given are read."""
+        if self.reporting is None:
+            return None
+        try:
+            return self.reporting.job_at_end(task, handled)
+        except Exception as exc:
+            # A full disk or the flow's own function, say: the outcome matters more
+            _TaskConsole(self, task).print(Text(f"  How the job of task #{task.id} stands isn't known: {exc}", style="yellow"))
+            return None
+
+    def _job_told(self, task: Task) -> str:
+        return self.reporting.jobs.told(task) if self.reporting is not None else ""
+
+    def _push_job(self, task: Task, job: Job) -> bool:
+        """Tell the coordinator how a job stands that changed without a request. False when that couldn't be written."""
+        with self._input_lock:
+            if busy(self, task) or task.queued:
+                return False        # a request began meanwhile, and tells it itself
+        return self._push(task, job.line(), {}, job)
+
+    def _push_job_left(self, coordinator: str, session: str, task: Task, job: Job) -> None:
+        """The session `session` closes, or this chat leaves it: tell its coordinator that a job of it isn't done."""
+        if job.state == "done":
+            push_outcome(coordinator, job.line(), session_id=session, task_id=task.id, data={"job": job.data()})
+            return
+        push_outcome(coordinator, "The session closed, or turned to another conversation, while its job was open. Its "
+                     f"workers' reports wait for it until it's back (--resume {session}).\nThen: {job.line()}",
+                     session_id=session, task_id=task.id, data={"status": "closed", "job": job.data()})
+
+    def _idle_notice(self, task: Task) -> list[str] | None:
         """
         What to tell the coordinator once a task has run all it had, or None (caller holds _input_lock): that it's
-        idle, when the last outcome said more would follow, and which queued messages never ran.
+        idle, when the last outcome said more would follow, and which queued messages never ran (`_push_idle` sends it).
         """
         if not self.reports_to:
             return None
         lost = self._take_lost(task)
         if not lost and (not task.more_to_come or (task.queued and task.status != "stopped")):
             return None
-        return "\n".join([*lost, self._what_follows(task)])
+        return lost
+
+    def _push_idle(self, task: Task, lost: list[str]) -> None:
+        job = self._job_of(task, handled=True)
+        with self._input_lock:
+            text = "\n".join([*lost, *self._follows(task, job)])
+        self._push(task, text, {}, job)
 
     def _tell_dismissed(self, task: Task) -> None:
         """The task is gone: tell the coordinator about messages that were still queued in it."""
@@ -264,10 +338,19 @@ class OutcomesMixin(ChatHost):
             self._push(task, text)
         self._outcomes_over = True
 
-    def _push(self, task: Task, text: str) -> None:
+    def _push(self, task: Task, text: str, data: dict[str, Any] | None = None, job: Job | None = None) -> bool:
+        """Tell the coordinator `text`, and how the task's job stands. False when it couldn't be written."""
         if not self.reports_to or self._outcomes_over:
-            return
-        problem = push_outcome(self.reports_to, capped(text, MAX_OUTCOME_BYTES), session_id=self.session_id, task_id=task.id)
+            return False
+        jobs = self.reporting.jobs if self.reporting is not None and job is not None else None
+        problem = push_outcome(
+            self.reports_to, capped(text, MAX_OUTCOME_BYTES), session_id=self.session_id, task_id=task.id,
+            report_id=jobs.report_id(task) if jobs is not None and job is not None and job.state == "done" else None,
+            data={**(data or {}), **({"job": job.data()} if job is not None else {})})
         if problem:
             _TaskConsole(self, task).print(Text(
                 f"  Session {self.reports_to[:8]}, which this one reports to, wasn't told: {problem}", style="yellow"))
+            return False
+        if jobs is not None and job is not None:
+            jobs.was_told(task, job)
+        return True

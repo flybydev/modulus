@@ -20,7 +20,7 @@ import pytest
 
 from modulus.core import protocol, reports, session_bus
 from modulus.core.reports import Report
-from modulus.core.resources.runtime.terminal import outcomes, reporting
+from modulus.core.resources.runtime.terminal import jobs, outcomes, reporting
 from modulus.core.session_bus import AttachConnection, SessionBusServer, list_live_sessions, send_session_message
 from tests.test_reports_to import BOSS, WORKER, chat_as, running
 from tests.test_reports_to import live as live
@@ -69,6 +69,15 @@ def test_the_page_lists_the_fields_of_a_registry_entry(short_home, monkeypatch):
     with serving(short_home, reports_to=BOSS):
         [entry] = list_live_sessions(short_home)
     assert tables(section("Finding sessions")) == [list(entry)]
+
+
+def test_the_page_lists_the_fields_of_a_job_and_of_what_became_of_the_work():
+    job = section("Jobs")
+    assert tables(job) == [list(jobs.Job().data())]
+    states = {jobs.Job(running=1).state, jobs.Job(left=("a part",)).state, jobs.Job().state}
+    assert set(re.findall(r"^- \*\*`(\w+)`:\*\*", job, flags=re.M)) == states
+    [merge] = re.findall(r"^- `merge`: .*", section("Reports"), flags=re.M)
+    assert all(f"`{field}`" in merge for field in outcomes.MERGE_FIELDS)
 
 
 def test_the_page_has_the_codes_limits():

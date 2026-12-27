@@ -809,6 +809,20 @@ def test_the_message_after_a_coordinators_unfinished_request_keeps_the_job(worki
     assert PLAN[1] in message and DECISION in message
 
 
+def test_what_is_left_of_the_coordinators_job_is_its_plan_and_an_open_question(working_flow):
+    script, _ = working_flow
+    job_left = load_function(f"{HOME_TEMPLATE}/functions/code_tools/escalate.job_left")
+    assert job_left("s") == ""
+    _start_job(script)
+    parts = sum(not item.startswith("[x]") for item in PLAN)
+    assert parts and job_left("s").startswith(f"{parts} item")
+    done = [f"[x] {item.split('] ', 1)[-1]}" for item in PLAN]
+    script(coordinator=[tool_call("todo_write", items=done), "Close the workers?"]).run(REPORT, session_id="s")
+    assert job_left("s") == "its last request didn't finish, or ended with a question"
+    script(coordinator=["Closed them"]).run("yes", session_id="s")
+    assert job_left("s") == "" and job_left("other") == ""
+
+
 # ---------- the chat ----------
 
 def _drawn(flow_run):
@@ -946,8 +960,9 @@ def test_the_chat_has_the_coding_chats_commands_and_settings(_home):
     """/review, /effort, /undo, /diff, /tests and the rest: what one chat takes, the other does too."""
     ours, coding = (tomllib.loads((_home / f"flows/{name}.toml").read_text())["node"]["chat"]
                     for name in ("modulus", "code"))
-    # Only this chat hands messages to different agents, so only its status line says who listens
-    own = ("title", "next", "resume_command", "listening")
+    # Only this chat hands messages to different agents, so only its status line says who listens, and only its
+    # coordinator keeps a plan
+    own = ("title", "next", "resume_command", "listening", "job_left")
     assert "listening" in ours and "listening" not in coding
     assert {k: v for k, v in ours.items() if k not in own} == {k: v for k, v in coding.items() if k not in own}
     # Each chat's hint starts that chat again

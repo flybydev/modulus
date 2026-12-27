@@ -22,7 +22,8 @@ Messaging Claude Code sessions isn't part of this. That uses [Claude Code's own 
 | `folder` | The folder it was started in |
 | `pid` | Its process |
 | `started_at` | When it started, in seconds since 1970 |
-| `tasks` | Its tasks, each with `id`, `title`, `shell_count`, `monitor_count` and, when it listens for Claude Code sessions, `claude_address` |
+| `tasks` | Its tasks, each with `id`, `title`, `shell_count`, `monitor_count`, `state` (`running`, `blocked` when it waits for an answer, or `idle`), `job` when it has an open [job](#jobs) and, when it listens for Claude Code sessions, `claude_address` |
+| `merging` | How many merges it has queued or going |
 | `socket` | The path of its socket |
 | `rex_block` | The Rex pane it runs in, if any |
 | `reports_to` | The id of the session it reports to, if any |
@@ -101,7 +102,7 @@ A session that [reports to another](running.md#messaging-between-sessions) puts 
 | Kind | What it is | `standing` | `data` |
 | --- | --- | --- | --- |
 | `question` | Something in the worker waits for an answer. It's answered with an `answer` on the worker's socket, and the report's `id` is the question's | true | `task`, `task_title` |
-| `outcome` | A request or a queued merge of the worker ended, or a message sent to it never ran | false | `task` |
+| `outcome` | A request or a queued merge of the worker ended, or a message sent to it never ran | false | `task`, `status`, `merge`, `job` |
 
 | Field | What it is |
 | --- | --- |
@@ -128,6 +129,37 @@ A session that [reports to another](running.md#messaging-between-sessions) puts 
 **A kind the coordinator doesn't know** is still given to its agent: the text, with a note that nothing more is handled and why. `answer_session` refuses to answer one. **A file that can't be read** as a report is skipped, and the coordinator's chat says why and where the file is, once per run.
 
 Files in the mailbox's `if-gone` folder have the same fields and a `lock`: the path of a file the worker's process keeps locked. They become reports when that lock is free, which is how a worker's crash is told. The `panes` folder is the coordinator's own.
+
+**The `data` of an `outcome`** says what its `text` says, for a program. Each field is there only when it's known:
+
+- `task`: the number of the worker's task.
+- `status`: how the request ended (`done`, `error` or `stopped`). `closed` is for a session that closed with its job open, and `died` for one whose process ended without closing it.
+- `merge`: what became of the work, an object with `merged`, `queued`, `commit`, `branch`, `worktree` and `why_not_merged`, as in [`task_done`](running.md#watching-answering-and-sending-from-a-program).
+- `job`: how the task's [job](#jobs) stands. A worker without workers of its own has none.
+
+## Jobs
+
+A session can report to another and have workers of its own. Its request ends once it has handed out the parts, but its job goes on. A task has a job from when a worker of its is busy, starts or reports, until nothing is left. `job` is in the task's registry entry, in its snapshot and in each `outcome`:
+
+| Field | What it is |
+| --- | --- |
+| `state` | `open`, `stalled` or `done` |
+| `running` | How many of its workers have something to do |
+| `merging` | How many merges are queued or going, its workers' and its own |
+| `blocked` | How many of its workers wait for an answer |
+| `waits_for` | What else is left, a list in words |
+
+- **`open`:** something goes on by itself. That is a worker in one of the counts, a report not handled yet, a worker that starts or restarts, or the task's own queued messages, questions, helpers and monitors.
+- **`stalled`:** nothing goes on, but something is left: the coordinator's plan has parts that aren't done, its last request didn't finish or ended with a question, or a worker's own job is stalled. It takes a message to go on.
+- **`done`:** neither. A worker that is open but idle doesn't hold a job open.
+
+**When it's reported.** Each request that ends is reported, with the job. The exception is an automatic turn that ended well, merged nothing, didn't end with a question and left a job open that was last reported as `open`. A change of the counts alone isn't reported: read them from the registry entry or the snapshot. A job that becomes `stalled` or `done` between requests gets an `outcome` without a `status`.
+
+**`done` is reported once,** also when the session restarts in between: the note that the job is open is on disk, in the mailbox's `jobs` folder, which is the session's own. A session that closes, or turns to another conversation, reports its open job with the status `closed`.
+
+**A crash** is reported by whoever first finds the registry entry it left behind, if that says a task was `running` or `blocked` or had a job.
+
+**A worker with Modulus 0.59 or earlier** has no `state` in its tasks, so it counts as running for as long as it's open. A coordinator with one of those versions ignores these fields, and its agent reads the same in the `text`.
 
 ## Who may do what
 

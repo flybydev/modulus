@@ -23,6 +23,7 @@ from typing import Annotated, Any, Literal
 
 from code_tools import job, rewind
 from code_tools.git_flow import EARLIER_REQUEST, NOTHING_CHANGED
+from modulus.core.resources.human import ends_with_question
 from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.tool import function
 
@@ -210,7 +211,7 @@ def request_ended(text: str, ctx) -> str:
         steps = next((step.get("trace") or [] for step in reversed(ctx.trace) if step.get("step") == who), [])
         left, merged = _coder_left(steps)
     else:
-        left, merged = _asks(text), False
+        left, merged = ends_with_question(text), False
     if left or (entry.get("owed") and not merged):
         entry["owed"] = False
     else:
@@ -244,15 +245,7 @@ def _coder_left(steps: list[dict[str, Any]]) -> tuple[bool, bool]:
         return False, True
     # An answer that changed nothing also names the branch, when an earlier request's work is still on it
     on_branch = bool(facts.get("branch")) and not str(facts.get("why_not_merged") or "").startswith(NOTHING_CHANGED)
-    return gave_up or on_branch or _asks(answer), False
-
-
-def _asks(answer: str) -> bool:
-    """Whether an answer ends with a question, also one with its choices listed under it."""
-    lines = [line.strip() for line in answer.splitlines() if line.strip()]
-    while len(lines) > 1 and re.match(r"(?:[-*+]|\w[.)])\s", lines[-1]) and "?" not in lines[-1]:
-        lines.pop()
-    return bool(lines) and lines[-1].rstrip("*_`\"') ").endswith("?")
+    return gave_up or on_branch or ends_with_question(answer), False
 
 
 def listening(session_id: str, running: bool = False) -> str:
@@ -262,6 +255,19 @@ def listening(session_id: str, running: bool = False) -> str:
     """
     kept = _kept(session_id, Path("."))
     return waiting_for("", kept.escalated, () if running else kept.unfinished, _job_open(session_id, kept.escalated)) or ""
+
+
+def job_left(session_id: str) -> str:
+    """
+    What is left of the coordinator's job when none of its workers is at it, for the session this chat reports to: ""
+    once the job is finished.
+    """
+    unfinished = COORDINATOR in _kept(session_id, Path(".")).unfinished
+    parts = sum(not str(item).startswith("[x]") for item in job._read(job._file(session_id))["plan"])
+    said = [f"{parts} item{'' if parts == 1 else 's'} of its plan not done"] if parts else []
+    if unfinished:
+        said.append("its last request didn't finish, or ended with a question")
+    return "; ".join(said)
 
 
 def hand_off(text: str, ctx) -> str:

@@ -16,6 +16,8 @@ until it's removed, so a coordinator that was closed or restarted finds it when 
     leave(coordinator, id)                               # the coordinator leaves it to the person
     post_if_gone(Report(...), lock)                      # news only once the worker's process is gone
     job_open(coordinator, task)                          # whether workers are still at it, or have said something
+    tell_if_died(entry)                                  # news of a worker that crashed, from its registry entry
+    note_job(session, task, note)                        # that a job is open, for the session itself after a restart
 
 A report has one of two lives. A *standing* one (a question) waits for something: it's delivered again to a coordinator
 that restarts, until someone closes it, and it's over when the worker's process is. The others are news (a finished
@@ -222,9 +224,13 @@ def _pane_key(coordinator: str, pane: str) -> str:
     return _key(coordinator, "panes", pane.rsplit(":", 1)[-1])
 
 
-def remember_pane(coordinator: str, pane: str, task: int, home: Path | None = None) -> None:
-    """Note which task of a session opened a pane, so what the worker in it reports goes to that task."""
-    _store(home).put(_pane_key(coordinator, pane), json.dumps({"task": task, "at": time.time()}).encode("utf-8"))
+def remember_pane(coordinator: str, pane: str, task: int, home: Path | None = None, worker: bool = False) -> None:
+    """
+    Note which task of a session opened a pane, so what the worker in it reports goes to that task. `worker`: its
+    command starts one.
+    """
+    _store(home).put(_pane_key(coordinator, pane),
+                     json.dumps({"task": task, "at": time.time(), "worker": worker}).encode("utf-8"))
 
 
 def opened_by(report: Report, home: Path | None = None) -> int | None:
@@ -239,10 +245,46 @@ def _task_of_pane(coordinator: str, pane: str, home: Path | None) -> int | None:
     return None
 
 
+def tell_if_died(entry: dict[str, Any], home: Path | None = None) -> bool:
+    """
+    Tell the coordinator that a session is gone, from the registry entry it left behind: its process ended without
+    closing it, in the middle of a request or with its job open. Whoever finds the entry says so, before removing it. A
+    session on 0.59 or earlier doesn't write what it's doing, so nothing is known to be lost with it.
+
+    False when the report couldn't be written (a full disk, say): the entry is all that's known of the crash, so it has
+    to stay for the next one who looks.
+    """
+    session, coordinator = str(entry.get("session_id") or ""), str(entry.get("reports_to") or "")
+    if not coordinator or _pid_alive(entry.get("pid") or 0):
+        return True
+    tasks = [t for t in entry.get("tasks") or [] if isinstance(t, dict) and isinstance(t.get("id"), int)]
+    busy = [t["id"] for t in tasks if t.get("state") in ("running", "blocked")]
+    jobs = [t["id"] for t in tasks if t.get("job")]
+    if not busy and not jobs:
+        return True
+    doing = [f"a request in task #{task}" for task in busy] + [f"the job of task #{task} open" for task in jobs]
+    text = (f"--- Report from session {session} ---\nThe session is gone: its process ended without closing it (a crash, "
+            f"or its terminal was killed), with {', '.join(doing)}. How far that got isn't known: look at its work "
+            "before you hand it out again.")
+    try:
+        post(Report(f"died-{session}", protocol.OUTCOME, coordinator, session, text,
+                    summary=f"session {session[:8]} is gone", pane=str(entry.get("rex_block") or ""),
+                    data={"task": (busy or jobs)[0], "status": "died"}), home)
+    except OSError:
+        return False
+    except ValueError:
+        return True         # an id that can't name a file: it never can be told
+    with contextlib.suppress(OSError, ValueError):
+        for task in jobs:
+            drop_job(session, task, home)
+    return True
+
+
 def _live_workers(coordinator: str, home: Path | None) -> list[dict[str, Any]]:
     """
     The registry entries of the live sessions that report to `coordinator`. Asked every few seconds, so unlike
-    session_bus.workers_of it connects to no other session's socket.
+    session_bus.workers_of it connects to no other session's socket. One that died is told here (tell_if_died), and
+    counts as live until that worked, so no job is done before its coordinator heard of the crash.
     """
     found = []
     for path in live_dir(home).glob("*.json"):
@@ -250,9 +292,63 @@ def _live_workers(coordinator: str, home: Path | None) -> list[dict[str, Any]]:
             entry = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if (isinstance(entry, dict) and entry.get("reports_to") == coordinator and _pid_alive(entry.get("pid") or 0)
-                and _socket_alive(Path(str(entry.get("socket") or "")))):
+        if not isinstance(entry, dict) or entry.get("reports_to") != coordinator:
+            continue
+        if not _pid_alive(entry.get("pid") or 0):
+            if tell_if_died(entry, home):
+                path.unlink(missing_ok=True)
+            else:
+                found.append(entry)
+        elif _socket_alive(Path(str(entry.get("socket") or ""))):
             found.append(entry)
+    return found
+
+
+def workers_by_task(coordinator: str, home: Path | None = None) -> dict[int, list[dict[str, Any]]]:
+    """The registry entries of a session's live workers, by the task they belong to (see job_open)."""
+    found: dict[int, list[dict[str, Any]]] = {}
+    for worker in _live_workers(coordinator, home):
+        pane = str(worker.get("rex_block") or "")
+        found.setdefault(_task_of_pane(coordinator, pane, home) or 1, []).append(worker)
+        if pane:
+            _worker_came(coordinator, pane, home)
+    return found
+
+
+# A session's own notes on the jobs its tasks coordinate, in its mailbox: what outlives a restart of it. {"since": when
+# the job began, "told": the state its coordinator last heard, "up": that coordinator, "restarting": since when, while
+# the session restarts}
+_JOBS = "jobs"
+
+
+def job_note(session: str, task: int, home: Path | None = None) -> dict[str, Any] | None:
+    """What a session noted of the job a task coordinates, or None when it has none open."""
+    if not (folder(home) / session / _JOBS).is_dir():
+        return None
+    entry = _store(home).get(_key(session, _JOBS, str(task)))
+    with contextlib.suppress(ValueError):
+        note = json.loads(entry.data) if entry is not None else None
+        return note if isinstance(note, dict) else None
+    return None
+
+
+def note_job(session: str, task: int, note: dict[str, Any], home: Path | None = None) -> None:
+    _store(home).put(_key(session, _JOBS, str(task)), json.dumps(note).encode("utf-8"))
+
+
+def drop_job(session: str, task: int, home: Path | None = None) -> None:
+    _store(home).delete(_key(session, _JOBS, str(task)))
+
+
+def restarting(coordinator: str, home: Path | None = None) -> set[str]:
+    """The sessions that report to `coordinator` and are restarting now, with a job open: not live, but not gone."""
+    found = set()
+    for file in folder(home).glob(f"*/{_JOBS}/*.json"):
+        with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
+            note = json.loads(file.read_text(encoding="utf-8"))
+            if (note.get("up") == coordinator
+                    and 0 <= time.time() - float(note.get("restarting") or 0) < STARTING_SECONDS):
+                found.add(file.parent.parent.name)
     return found
 
 
@@ -264,15 +360,11 @@ def job_open(coordinator: str, task: int = 1, starting: bool = False, home: Path
     """
     if not coordinator:
         return False
-    mine = False
-    for worker in _live_workers(coordinator, home):
-        pane = str(worker.get("rex_block") or "")
-        mine = mine or (_task_of_pane(coordinator, pane, home) or 1) == task
-        if pane:
-            _worker_came(coordinator, pane, home)
-    if mine or any((opened_by(report, home) or 1) == task for report in pending(coordinator, home)):
+    if workers_by_task(coordinator, home).get(task):
         return True
-    return starting and _pane_starting(coordinator, task, home)
+    if any((opened_by(report, home) or 1) == task for report in pending(coordinator, home)):
+        return True
+    return starting and pane_starting(coordinator, task, home=home)
 
 
 def _worker_came(coordinator: str, pane: str, home: Path | None) -> None:
@@ -285,7 +377,8 @@ def _worker_came(coordinator: str, pane: str, home: Path | None) -> None:
             store.put(key, json.dumps({**noted, "came": True}).encode("utf-8"), if_generation=entry.generation)
 
 
-def _pane_starting(coordinator: str, task: int, home: Path | None) -> bool:
+def pane_starting(coordinator: str, task: int, worker: bool = False, home: Path | None = None) -> bool:
+    """Whether a pane a task opened may still be starting a worker; with `worker`, only one opened to start one."""
     if not (live_dir(home).parent / "reports" / coordinator / "panes").is_dir():
         return False
     store = _store(home)
@@ -293,7 +386,7 @@ def _pane_starting(coordinator: str, task: int, home: Path | None) -> bool:
         with contextlib.suppress(ValueError, TypeError, AttributeError):
             entry = store.get(key)
             pane = json.loads(entry.data) if entry is not None else {}
-            if (pane.get("task") == task and not pane.get("came")
+            if (pane.get("task") == task and not pane.get("came") and (pane.get("worker") or not worker)
                     and 0 <= time.time() - float(pane.get("at") or 0) < STARTING_SECONDS):
                 return True
     return False

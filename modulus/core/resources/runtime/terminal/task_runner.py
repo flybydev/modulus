@@ -96,7 +96,7 @@ class TaskRunnerMixin(ChatHost):
                 return text
             notice = self._idle_notice(task)
         if notice is not None:
-            self._push(task, notice)
+            self._push_idle(task, notice)
         return None
 
     def parallel_command(self, raw_arg: str) -> None:

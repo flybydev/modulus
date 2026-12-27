@@ -23,7 +23,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from modulus.core import scope
+from modulus.core import merge_queue, scope
 from modulus.core.resources.agent.budget import Budget
 from modulus.core.resources.attachments import ImageStore, with_images
 from modulus.core.resources.background import Background, Monitor, background_of, stop_one, together
@@ -36,7 +36,7 @@ from modulus.core.resources.human import (
     worker_info,
 )
 from modulus.core.resources.llm.prices import money
-from modulus.core.resources.runtime.terminal import settings_commands
+from modulus.core.resources.runtime.terminal import jobs, settings_commands
 from modulus.core.resources.runtime.terminal.activity import Activity
 from modulus.core.resources.runtime.terminal.ask import AskMixin
 from modulus.core.resources.runtime.terminal.background_pane import BackgroundPane
@@ -711,9 +711,12 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             hook = self._on_inbox_deliver
             if hook is not None:
                 hook(task)
+            self._notify_session_bus_tasks()
             return {"queued": True}
         _TaskConsole(self, task).print(app._format_queued_transcript(AttachedText(text)))
         app._dispatch_text(text, task=task)
+        # Before the sender hears that it's taken: a coordinator that ends its request next sees this session at work
+        self._notify_session_bus_tasks()
         return {"queued": False}
 
     def _session_bus_tasks(self) -> list[dict[str, Any]]:
@@ -721,12 +724,18 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             tasks = sorted(self.tasks.tasks.values(), key=lambda t: t.id)
         out = []
         for t in tasks:
-            entry: dict[str, Any] = {"id": t.id, "title": t.title, **self.background(t).counts()}
+            entry: dict[str, Any] = {"id": t.id, "title": t.title, "state": jobs.task_state(self, t),
+                                     **self.background(t).counts(), **self._shown_job(t)}
             address = self.claude_address(t)
             if address:
                 entry["claude_address"] = address
             out.append(entry)
         return out
+
+    def _shown_job(self, task: Task) -> dict[str, Any]:
+        """How the job a task coordinates stands, for who reads the session from outside; nothing without an open one."""
+        shown = self.reporting.jobs.shown.get(task.id) if self.reporting is not None else None
+        return {"job": shown} if shown else {}
 
     def _attach_bus(self) -> Any:
         app = getattr(self, "_textual_app", None)
@@ -735,6 +744,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
     def _attach_tasks(self) -> list[dict[str, Any]]:
         with self._input_lock:
             return [{"id": t.id, "title": t.title, "status": t.status, "doing": t.doing, **self.background(t).data(),
+                     **self._shown_job(t),
                      **({"listening": who} if (who := listening_name(self, t.id)) else {})}
                     for t in sorted(self.tasks.tasks.values(), key=lambda t: t.id)]
 
@@ -864,8 +874,13 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
     def _notify_session_bus_tasks(self) -> None:
         app = getattr(self, "_textual_app", None)
         bus = getattr(app, "_session_bus", None) if app is not None else None
-        if bus is not None:
-            bus.update_tasks(self._session_bus_tasks())
+        if bus is None:
+            return
+        now = None
+        # Another thread may have written what it saw before this one: look again, so the last one written is current
+        while (seen := (self._session_bus_tasks(), len(merge_queue.going()))) != now:
+            now = seen
+            bus.update_tasks(*now)
 
     @staticmethod
     def _format_unattended_line(question: str) -> str:

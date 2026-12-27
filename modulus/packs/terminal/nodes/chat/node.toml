@@ -41,6 +41,13 @@ function_path = true
 hint = "A function that says who gets the next message, for the status line: called every few seconds with the task's session id and whether a request runs, it returns a name or \"\""
 
 [[field]]
+key = "job_left"
+kind = "string"
+placeholder = "functions/file.fn"
+function_path = true
+hint = "For a chat that reports to another session and has workers of its own: a function called with the task's session id that says what is left of its job when no worker is at it, or \"\" when it's done"
+
+[[field]]
 key = "settings"
 kind = "dict"
 hint = "Setting commands for the chat: {review = {var = \"REVIEW_LINES\", number = true, help = \"...\"}} adds /review. One with values and status = \"{value} mode\" shows in the status line, and shift+tab cycles it"

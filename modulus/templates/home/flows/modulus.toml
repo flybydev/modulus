@@ -14,6 +14,8 @@ diff = "functions/code.changes"
 revert = "functions/code.revert"
 # The status line starts with who gets the next message, when it isn't the first agent
 listening = "functions/code.listening"
+# What is left of the coordinator's plan, for the session this one reports to
+job_left = "functions/code.job_left"
 resume_command = "modulus --resume {session}"
 next = ["working"]
 

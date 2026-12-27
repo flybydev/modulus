@@ -1731,7 +1731,7 @@ class ModulusTerminalApp(App[bool]):
                         return
             finally:
                 following: str | None = None
-                notice: str | None = None
+                notice: list[str] | None = None
                 with self.chat._input_lock:
                     self._busy_tasks.discard(target.id)
                     if target.status == "running":
@@ -1745,7 +1745,10 @@ class ModulusTerminalApp(App[bool]):
                 except Exception:
                     pass
                 if notice is not None:
-                    self.chat._push(target, notice)
+                    self.chat._push_idle(target, notice)
+                if following is None:
+                    # Its workers' state is read from the entry, and the outcome is told already
+                    self.chat._notify_session_bus_tasks()
                 if following is not None:
                     if following.strip():
                         _TaskConsole(self.chat, target).print(self._format_queued_transcript(following))

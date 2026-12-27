@@ -78,10 +78,11 @@ class Task:
     # The task_done message of this conversation's last request, for a client that attaches after it was sent
     last_done: dict[str, Any] | None = None
     # For task_done and the session this one reports to (outcomes.py): what the running request's flow said of its
-    # merge, that request until its outcome is told, the messages from other programs that wait in `queued`, and
-    # whether the last outcome said that more follows
+    # merge, that request until its outcome is told, whether that's going on now, the messages from other programs that
+    # wait in `queued`, and whether the last outcome said that more follows
     merge: dict[str, Any] = field(default_factory=dict)
     untold: str | None = None
+    telling: bool = False
     sent: list[str] = field(default_factory=list)
     more_to_come: bool = False
     inbox: Any = None
