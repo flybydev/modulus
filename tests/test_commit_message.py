@@ -68,6 +68,21 @@ def test_a_good_message_stays_as_it_is(message):
     assert usable(message, "", RECENT) == (message, "")
 
 
+@pytest.mark.parametrize("last", [False, True])
+@pytest.mark.parametrize("message, why", [
+    ("## Summary\nI changed things", 'starts with "#"'),
+    ("fix(profile):\n\nIt was lost.", "only a prefix"),
+    ("Add " + "many " * 30 + "functions", "characters, more than 72"),
+    ("Next task, as 0.47.3: under the claude_code provider, the agent loop'...", "cut off"),
+    ("Next task, as 0.47.3: under the claude_code provider, the agent", "cut off"),
+])
+def test_an_unusable_message_is_refused_with_the_reason(message, why, last):
+    request = ("@task Next task, as 0.47.3: under the claude_code provider, the agent loop's compaction runs on every "
+               "model call once a request passes compact_at")
+    refused, reason = usable(message, "", RECENT, request=request, last=last)
+    assert refused is None and why in reason
+
+
 def test_a_folder_prefix_stays_where_the_repository_uses_them():
     assert usable("net/http: add a retry", "", ["net/url: fix b", "os: c"])[0] == "net/http: add a retry"
 

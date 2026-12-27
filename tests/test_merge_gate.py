@@ -17,11 +17,12 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from modulus.cli.commands.init import HOME_TEMPLATE
-from modulus.core.build import build_flows
+from modulus.core.build import build_flows, load_function
 from modulus.core.insights import Report, load_runs
 from modulus.core.process import is_pid_alive
 from modulus.core.project import load_project
@@ -155,21 +156,16 @@ def _merge_with_message(script, *messages, answer="Added twenty numbered functio
                   code_commit=messages).run(request, session_id="s").output
 
 
-@pytest.mark.parametrize("message, why", [
-    ("## Summary\nI changed things", 'starts with "#"'),
-    ("fix(profile):\n\nIt was lost.", "only a prefix"),
-    ("Add " + "many " * 30 + "functions", "characters, more than 72"),
-    ("Next task, as 0.47.3: under the claude_code provider, the agent loop'...", "cut off"),
-    ("Next task, as 0.47.3: under the claude_code provider, the agent", "cut off"),
-])
-def test_a_commit_message_unusable_twice_is_replaced_by_one_from_the_diff_and_says_why(gated, repo, message, why):
+def test_a_commit_message_unusable_twice_is_replaced_by_one_from_the_diff_and_says_why(gated, repo):
+    """Unusable as the request's own first words; tests/test_commit_message.py has the other reasons."""
     script, agents = gated
+    message = "Next task, as 0.47.3: under the claude_code provider, the agent"
     output = _merge_with_message(script, message, message, "Never asked a third time")
     assert _git(repo, "log", "-1", "--format=%s") == "Add f0, f1 and f2 to more.py"
     # The body is about the diff: nothing of what the lead said in the chat
     body = _git(repo, "log", "-1", "--format=%b")
     assert "pkg/more.py: new; adds f0, f1" in body and "Each returns its number" not in body
-    assert "Commit message: the commit agent's was rejected" in output and why in output
+    assert "Commit message: the commit agent's was rejected" in output and "cut off" in output
     assert len(agents["code_commit"].llm.messages) == 2
 
 
@@ -683,42 +679,6 @@ def test_a_question_after_unmerged_work_sees_it_and_keeps_it(gated, repo, tmp_pa
 # When the origin branch moved during the run
 # ----------------------------
 
-def test_a_merge_that_breaks_the_moved_origin_branch_goes_back_to_the_lead(gated, repo):
-    script, agents = gated
-    guard = ("from pathlib import Path\n\n\n"
-             "def test_no_more_module():\n"
-             "    assert not (Path(__file__).parent.parent / 'pkg' / 'more.py').exists()\n")
-
-    def finish_while_origin_moves():
-        # Someone else lands a change on the origin branch that passes there, and passes on the flow's
-        # branch, but fails once both are merged
-        _commit_on_origin(repo, "tests/test_guard.py", guard, "Add a guard test")
-        return "Added pkg/more.py"
-
-    flow = script(code=[tool_call("write_file", path="pkg/more.py", content="def g():\n    return 1\n"),
-                        finish_while_origin_moves, "I can't fix that", "I can't fix that", "I can't fix that"])
-    flow.run("@task add g", session_id="s")
-    assert _on_origin(repo, "pkg/more.py") is None
-    assert _on_origin(repo, "tests/test_guard.py") == guard
-    told = "\n".join(str(m[-1].content) for m in agents["code"].llm.messages[2:])
-    assert "test_no_more_module" in told, "the lead wasn't told why the merge was refused"
-
-
-def test_failures_the_origin_branch_already_had_dont_block_a_merge(gated, repo):
-    # The sample repository's tests/test_calc.py already fails on the origin branch (add subtracts)
-    script, _ = gated
-
-    def finish_while_origin_moves():
-        _commit_on_origin(repo, "NOTES.md", "notes\n", "Add notes")
-        return "Added pkg/more.py"
-
-    flow = script(code=[tool_call("write_file", path="pkg/more.py", content="def g():\n    return 1\n"),
-                        finish_while_origin_moves])
-    flow.run("@task add g", session_id="s")
-    assert _on_origin(repo, "pkg/more.py") == "def g():\n    return 1\n"
-    assert _on_origin(repo, "NOTES.md") == "notes\n"
-
-
 def _test_runs(monkeypatch) -> list[tuple[str, str]]:
     """The label and command of each test run from here on, as they're run."""
     from code_tools import git_flow
@@ -737,13 +697,14 @@ def _add_g_while_origin_gets(script, repo, path, content):
                         finish_while_origin_moves, "I can't fix that", "I can't fix that", "I can't fix that"])
 
 
-def test_only_the_failing_tests_run_again_on_the_origin_branch(gated, repo, monkeypatch):
+def test_failures_the_origin_branch_already_had_dont_block_a_merge_and_only_they_run_there(gated, repo, monkeypatch):
     # tests/test_calc.py fails on both sides; tests/test_fine.py passes, and has no reason to run there
     script, _ = gated
-    runs = _test_runs(monkeypatch)
-    flow = _add_g_while_origin_gets(script, repo, "tests/test_fine.py", "def test_fine():\n    assert True\n")
-    flow.run("@task add g", session_id="s")
-    assert _on_origin(repo, "pkg/more.py") == "def g():\n    return 1\n"
+    runs, fine = _test_runs(monkeypatch), "def test_fine():\n    assert True\n"
+    result = _add_g_while_origin_gets(script, repo, "tests/test_fine.py", fine).run("@task add g", session_id="s")
+    assert _on_origin(repo, "pkg/more.py") == "def g():\n    return 1\n" and "not merged" not in result.output
+    assert _on_origin(repo, "tests/test_fine.py") == fine
+    assert _git(repo, "status", "--porcelain") == "" and _flow_branches(repo) == []
     on_origin = [command for label, command in runs if "on the origin branch" in label]
     assert len(on_origin) == 1 and on_origin[0].endswith(" tests/test_calc.py::test_add"), runs
 
@@ -764,13 +725,15 @@ def test_a_test_that_passes_when_run_again_on_the_merged_result_is_named_as_flak
     assert again.endswith(" tests/test_flaky.py::test_sometimes")
 
 
-def test_only_the_tests_the_merge_breaks_are_named_when_it_is_refused(gated, repo):
+def test_a_merge_that_breaks_the_moved_origin_branch_goes_back_to_the_lead_naming_only_what_it_breaks(gated, repo):
+    # Someone else's change passes on the origin branch, and the flow's on its own; they fail once both are merged.
     # test_calc fails on the origin branch as well: it must not be blamed on the merge
     script, agents = gated
     guard = ("from pathlib import Path\n\n\ndef test_no_more_module():\n"
              "    assert not (Path(__file__).parent.parent / 'pkg' / 'more.py').exists()\n")
     _add_g_while_origin_gets(script, repo, "tests/test_guard.py", guard).run("@task add g", session_id="s")
     assert _on_origin(repo, "pkg/more.py") is None
+    assert _on_origin(repo, "tests/test_guard.py") == guard
     told = "\n".join(str(m[-1].content) for m in agents["code"].llm.messages[2:])
     assert "on the merged tree and not on the origin branch: tests/test_guard.py::test_no_more_module\\n" in told   # JSON
     assert "test_calc" not in told
@@ -1046,10 +1009,9 @@ def test_new_failing_tests_do_not_run_the_whole_suite_on_the_files_from_before(g
 def test_related_tests_that_take_too_long_leave_the_change_to_the_merge(gated, healthy, monkeypatch):
     from code_tools import git_flow
 
-    monkeypatch.setattr(git_flow, "RELATED_TIMEOUT", 1)
-    slow = "import time\n\nfrom pathlib import Path\n\n\ndef test_m0():\n    time.sleep(3)\n"
+    monkeypatch.setattr(git_flow, "RELATED_TIMEOUT", 0.01)      # pytest can't even start in that
     script, _ = gated
-    result = _change(script, {**LARGE, "tests/test_m0.py": slow}).run("@task add modules", session_id="s")
+    result = _change(script, LARGE).run("@task add modules", session_id="s")
     assert _on_origin(healthy, "pkg/m0.py") == BIG, result.output
     assert "didn't run to the end" in result.output and "Checked at the merge" in result.output
 
@@ -1187,16 +1149,6 @@ def _not_merged(branch: str) -> str:
     return f"not merged: the check timed out; the work is on branch {branch}"
 
 
-def test_a_merge_that_runs_out_of_time_answers_with_the_branch_that_has_the_work(gated, repo, tmp_path, monkeypatch):
-    flow, started, _ = _merge_with_a_slow_check(gated, repo, tmp_path, monkeypatch)
-    result = flow.run("@task add g", session_id="s")
-    assert started.exists(), "the check of the merged result never began"
-    [branch] = _flow_branches(repo)
-    assert result.output.startswith("Added pkg/more.py") and _not_merged(branch) in result.output
-    assert _git(repo, "show", f"{branch}:pkg/more.py") == G.strip()
-    assert _on_origin(repo, "pkg/more.py") is None
-
-
 def test_the_task_done_event_says_a_merge_ran_out_of_time(gated, repo, tmp_path, monkeypatch):
     from .test_session_bus import make_chat
 
@@ -1223,20 +1175,35 @@ def test_the_task_done_event_says_a_merge_ran_out_of_time(gated, repo, tmp_path,
 
 
 @pytest.mark.parametrize("dirty", [False, True])
-def test_a_merge_whose_check_runs_out_of_time_leaves_the_checkout_as_it_was(gated, repo, tmp_path, monkeypatch, dirty):
+def test_a_merge_whose_check_runs_out_of_time_leaves_only_the_branch_it_names(gated, repo, tmp_path, monkeypatch, dirty):
+    """The checkout is as it was, the check's processes and worktrees are gone, and the answer says where the work is."""
     if dirty:
         # A change whose check fails without the person's uncommitted files is applied to their working tree; one
         # whose check didn't finish must not be
         _uncommitted_work(repo)
     flow, started, before = _merge_with_a_slow_check(gated, repo, tmp_path, monkeypatch)
     result = flow.run("@task add g", session_id="s")
-    assert started.exists() and "not merged: the check timed out" in result.output
+    assert started.exists(), "the check of the merged result never began"
+    [branch] = _flow_branches(repo)
+    assert result.output.startswith("Added pkg/more.py") and _not_merged(branch) in result.output
+    assert _git(repo, "show", f"{branch}:pkg/more.py") == G.strip()
+    assert _on_origin(repo, "pkg/more.py") is None
     assert _checkout(repo) == before
+    pids = [int(pid) for pid in started.read_text().split()]
+    deadline = time.monotonic() + 10
+    while any(is_pid_alive(pid) for pid in pids):
+        assert time.monotonic() < deadline, "the check's test process or its child is still running"
+        time.sleep(0.05)
+    worktrees = [line for line in _git(repo, "worktree", "list", "--porcelain").splitlines()
+                 if line.startswith("worktree ")]
+    assert len(worktrees) == 1, worktrees
 
 
 @pytest.mark.parametrize("dirty", [False, True])
 def test_a_merge_that_runs_out_of_time_while_it_is_applied_puts_the_checkout_back(gated, repo, tmp_path, monkeypatch,
                                                                                   dirty):
+    from code_tools import git_flow
+
     script, _ = gated
     monkeypatch.setenv("CODE_TEST_COMMAND", "true")
     monkeypatch.setenv("CODE_CHECK_COMMANDS", "[]")
@@ -1249,31 +1216,20 @@ def test_a_merge_that_runs_out_of_time_while_it_is_applied_puts_the_checkout_bac
     hook.parent.mkdir(exist_ok=True)
     hook.write_text(f"#!/bin/sh\ngit rev-parse HEAD > '{applied}'\nsleep 30\n")
     hook.chmod(0o755)
+
+    class RunsOutOnceApplied(git_flow.PausableClock):
+        def elapsed(self):
+            return float("inf") if applied.exists() and applied.read_text().strip() else super().elapsed()
+    monkeypatch.setattr(git_flow, "PausableClock", RunsOutOnceApplied)
     flow = script(code=[tool_call("write_file", path="new/more.py", content=G), "Added new/more.py"],
                   code_commit=["Add g"])
-    flow.config.steps["merge"].timeout = 8
+    flow.config.steps["merge"].timeout = 600        # longer than a test may take, as in _merge_with_a_slow_check
     result = flow.run("@task add g", session_id="s")
     assert applied.read_text().strip() != before["head"], "the timeout came before the merge was applied"
     [branch] = _flow_branches(repo)
     assert _not_merged(branch) in result.output
     assert _checkout(repo) == before
     assert _git(repo, "show", f"{branch}:new/more.py") == G.strip()
-
-
-def test_a_merge_that_runs_out_of_time_stops_its_tests_and_removes_its_worktrees(gated, repo, tmp_path, monkeypatch):
-    flow, started, _ = _merge_with_a_slow_check(gated, repo, tmp_path, monkeypatch)
-    try:
-        flow.run("@task add g", session_id="s")
-    except FlowError:
-        pass    # what's left running is what this is about, whichever way the request ends
-    pids = [int(pid) for pid in started.read_text().split()]
-    deadline = time.monotonic() + 10
-    while any(is_pid_alive(pid) for pid in pids):
-        assert time.monotonic() < deadline, "the check's test process or its child is still running"
-        time.sleep(0.05)
-    worktrees = [line for line in _git(repo, "worktree", "list", "--porcelain").splitlines()
-                 if line.startswith("worktree ")]
-    assert len(worktrees) == 1, worktrees
 
 
 def test_files_left_out_of_a_commit_that_is_not_merged_in_time_are_named_and_kept(gated, repo, tmp_path, monkeypatch):
@@ -1308,22 +1264,6 @@ def test_files_left_out_of_a_commit_stay_out_when_a_merge_that_ran_out_of_time_i
     assert "New files left out of the commit" in again.output and ".env (" in again.output
 
 
-def test_a_merge_that_finishes_in_time_lands_with_a_limit(gated, repo):
-    script, _ = gated
-
-    def finish_while_origin_moves():
-        _commit_on_origin(repo, "NOTES.md", "notes\n", "Add notes")
-        return "Added pkg/more.py"
-
-    flow = script(code=[tool_call("write_file", path="pkg/more.py", content=G), finish_while_origin_moves],
-                  code_commit=["Add g"])
-    flow.config.steps["merge"].timeout = 120
-    result = flow.run("@task add g", session_id="s")
-    assert "not merged" not in result.output
-    assert _on_origin(repo, "pkg/more.py") == G and _on_origin(repo, "NOTES.md") == "notes\n"
-    assert _git(repo, "status", "--porcelain") == "" and _flow_branches(repo) == []
-
-
 # ----------------------------
 # When the rounds of fixing run out
 # ----------------------------
@@ -1356,13 +1296,25 @@ def test_when_the_rounds_run_out_the_person_can_keep_going(gated, repo):
     assert any("the wrong way round" in str(m) for m in agents["code"].llm.messages[-1])
 
 
-@pytest.mark.parametrize("answer", ["stop here", "Stop", "no", ""])
-def test_when_the_rounds_run_out_stopping_keeps_the_branch(gated, repo, answer):
+def test_when_the_rounds_run_out_stopping_keeps_the_branch(gated, repo):
     script, _ = gated
-    with asking(lambda q, c: answer):
+    with asking(lambda q, c: "stop here"):
         result = script(code=FAILING_ROUNDS).run("@task add a test", session_id="s")
     assert _on_origin(repo, "tests/test_x.py") is None
     assert _flow_branches(repo)[0] in result.output
+
+
+@pytest.mark.parametrize("answer, verdict", [
+    ("stop here", "stopped"), ("Stop", "stopped"), ("no", "stopped"), ("", "stopped"),
+    ("no, fix the import", "continue")])
+def test_which_answers_stop_when_the_rounds_run_out(repo, monkeypatch, answer, verdict):
+    monkeypatch.chdir(repo)
+    more = []
+    ctx = SimpleNamespace(outputs={"lead": "Added a test"}, more_rounds=lambda: more.append(1), emit=lambda e: None)
+    give_up = load_function(f"{HOME_TEMPLATE}/functions/code.give_up")
+    with asking(lambda q, c: answer):
+        said = json.loads(give_up(json.dumps({"summary": "1 failed", "new_failures": ["tests/test_x.py::test_broken"]}), ctx))
+    assert said["verdict"] == verdict and bool(more) is (verdict == "continue")
 
 
 # ----------------------------
