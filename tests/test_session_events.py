@@ -36,6 +36,12 @@ def short_home() -> Iterator[Path]:
         yield Path(d)
 
 
+@pytest.fixture(autouse=True)
+def sockets_of_its_own(short_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A long home puts sockets in /tmp/modulus-<uid>, where tests run in parallel would replace each other's."""
+    monkeypatch.setenv("MODULUS_HOME", str(short_home))
+
+
 class FakeSession:
     """A session socket with one pending approval, answered the way the terminal chat answers."""
 

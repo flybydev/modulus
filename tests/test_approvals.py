@@ -163,6 +163,9 @@ def test_a_hard_limit_is_asked_alone_and_yes_to_all_doesnt_allow_it(repo, sessio
             seen.append(asked["choices"])
             if "git reset" in asked["question"]:
                 assert asked["choices"] == ["yes", "no"] and "batch" not in asked
+                if len(seen) == 1:
+                    # Answering puts what is held by then: one that asks later would be a question of its own
+                    await until(lambda: len(task.gathering) == 2)
                 await pilot.press("2")
             else:
                 assert len(asked["batch"]) == 2

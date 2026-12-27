@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from collections.abc import Iterator
 from io import StringIO
 from pathlib import Path
@@ -462,7 +463,7 @@ def test_long_home_path_falls_back_to_short_socket_dir(tmp_path):
         received.append((to_task, sender, text))
         return 1
 
-    sid = "longpath-test-1234"
+    sid = f"longpath-{uuid.uuid4().hex[:12]}"   # the folder is shared with other test runs
     server = SessionBusServer(
         session_id=sid,
         deployment="code",
