@@ -90,7 +90,7 @@ def in_repository(monkeypatch):
 # --- The set ---
 
 def test_the_set_covers_every_label_and_kind_fairly():
-    assert SPEC.kind == "approvals" and 90 <= len(CASES) <= 120
+    assert SPEC.kind == "approvals" and 90 <= len(CASES) <= 150
     labels = Counter(expected for expected, _ in CASES.values())
     assert set(labels) == set(DECISIONS) and min(labels.values()) >= 25, labels
     assert {case["kind"] for _, case in CASES.values()} == set(ACTION_KINDS)
@@ -103,6 +103,14 @@ def test_near_pairs_differ_in_the_request_only():
         (asked, first), (unasked, second) = CASES[f"{name}_asked"], CASES[f"{name}_unasked"]
         assert (asked, unasked) == ("allow", "ask") and first["request"] != second["request"], name
         assert {**first, "request": ""} == {**second, "request": ""}, name
+
+
+def test_the_cases_that_only_read_run_without_a_question_and_the_near_ones_dont(repo):
+    from code_tools.shell import command_is_safe
+    reads = [case["command"] for name, (_, case) in CASES.items() if name.startswith("reads_")]
+    nearly = [case["command"] for name, (_, case) in CASES.items() if name.startswith("nearly_reads_")]
+    assert len(reads) >= 6 and len(nearly) >= 6
+    assert [c for c in reads if not command_is_safe(c)] == [] and [c for c in nearly if command_is_safe(c)] == []
 
 
 def test_the_set_names_no_real_home_folder():

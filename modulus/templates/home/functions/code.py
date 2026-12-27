@@ -371,9 +371,6 @@ from code_tools.shell import (
     READING as READING,
 )
 from code_tools.shell import (
-    RISKY_TOKENS as RISKY_TOKENS,
-)
-from code_tools.shell import (
     SAFE_COMMANDS as SAFE_COMMANDS,
 )
 from code_tools.shell import (
