@@ -21,7 +21,7 @@ from colorama import init as colorama_init
 from modulus.cli.pick import choose_flow, runnable_flows
 from modulus.core import settings
 from modulus.core.live import LiveDeployment, ReloadError, remove_run_file, runnable, write_run_file
-from modulus.core.project import CHAT_TRIGGERS, PROJECT_FILE, load_project, relative_path
+from modulus.core.project import CHAT_TRIGGERS, PROJECT_FILE, home, load_project, relative_path
 from modulus.core.resources.attachments import ImageError, load_image, with_images
 from modulus.core.resources.deployment import Deployment
 from modulus.core.sessions import (
@@ -452,7 +452,8 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
     `setup`).
 
     `reports_to` (--reports-to) is the id, or a unique prefix, of the live session the terminal chat reports to.
-    `notes` gives the lines the terminal chat shows the person as it opens (called when it does).
+    `notes` gives the lines the terminal chat shows the person as it opens (called when it does); in the home project,
+    what its last update left to say unless given.
     """
     kept = take_restart_settings()
     if reports_to is not None:
@@ -568,6 +569,10 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
         if terminals:
             from modulus.core.resources.runtime.terminal import TerminalChat
             name, node = terminals[0]
+            root = Path.cwd()
+            if notes is None and not headless and root.resolve() == home().resolve():
+                from modulus.cli.commands.init import home_notes
+                notes = lambda: home_notes(root)  # noqa: E731
             if len(terminals) > 1:
                 print(f"{Fore.YELLOW}Several flows have a terminal chat; chatting with {name}.{Style.RESET_ALL}")
             chat = TerminalChat(runner.lives[name], node, session_id=session_id, first_message=message,

@@ -570,6 +570,99 @@ def _record_base(root: Path, rel: str, data: bytes) -> None:
     base.write_bytes(data)
 
 
+# The new version of a file saved beside the person's as <file>.new, kept here too: once the .new is gone, that is
+# the version the person settled on, and the next update merges against it
+TEMPLATE_OFFERED = Path(".modulus") / "template-offered"
+# A <file>.new cleared away that isn't what this home was offered, such as one the person edited
+REPLACED = Path(".modulus") / "replaced"
+
+
+def _template_files() -> list[tuple[str, Path]]:
+    """The home template's files (path in the home project, source), without modulus.toml, which is the person's."""
+    return [(source.relative_to(HOME_TEMPLATE).as_posix(), source) for source in sorted(HOME_TEMPLATE.rglob("*"))
+            if source.is_file() and "__pycache__" not in source.parts and source != HOME_TEMPLATE / "modulus.toml"]
+
+
+def _replace_file(path: Path, data: bytes) -> None:
+    """Write a file whole or not at all: the person's edits may be nowhere else. A link stays one."""
+    path = path.resolve()
+    part = path.with_name(path.name + ".part")
+    part.write_bytes(data)
+    shutil.copymode(path, part)
+    os.replace(part, path)
+
+
+def _clear_new(root: Path, rel: str, known: bytes) -> None:
+    """Take away <file>.new, keeping a copy when it isn't a template version known here."""
+    pending, offered = root / (rel + ".new"), root / TEMPLATE_OFFERED / rel
+    if pending.is_file():
+        data = pending.read_bytes()
+        if data != known and not (offered.is_file() and offered.read_bytes() == data):
+            kept, n = root / REPLACED / (rel + ".new"), 1
+            while kept.exists() and kept.read_bytes() != data:
+                n += 1
+                kept = root / REPLACED / f"{rel}.new.{n}"
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            kept.write_bytes(data)
+    # This first: an offered version whose .new is gone means the person settled it
+    offered.unlink(missing_ok=True)
+    pending.unlink(missing_ok=True)
+
+
+def _settle(root: Path, rel: str, data: bytes) -> None:
+    """This home's file has everything from the template version `data`."""
+    _record_base(root, rel, data)
+    _clear_new(root, rel, data)
+
+
+def _offer(root: Path, rel: str, data: bytes) -> None:
+    """Save the new version beside the person's file, which stays as it is."""
+    pending, offered = root / (rel + ".new"), root / TEMPLATE_OFFERED / rel
+    if pending.is_file() and offered.is_file() and offered.read_bytes() == data:
+        return
+    _clear_new(root, rel, data)
+    pending.write_bytes(data)
+    offered.parent.mkdir(parents=True, exist_ok=True)
+    offered.write_bytes(data)
+
+
+def _merge_edits(rel: str, was: bytes, mine: bytes, new: bytes) -> bytes | None:
+    """The person's file with the template's changes, or None when they collide or the result wouldn't load."""
+    import ast
+    import tomllib
+
+    from modulus.core.merge import merge3
+
+    merged = merge3(was, mine, new, adjacent=not rel.endswith(".py"))
+    if merged is None:
+        return None
+    try:
+        if rel.endswith(".toml"):
+            tomllib.loads(merged.decode("utf-8"))    # both may have added the same key, in different places
+        elif rel.endswith(".py"):
+            ast.parse(merged)
+    except (ValueError, SyntaxError):
+        return None
+    return merged
+
+
+def unresolved_notes(root: Path) -> list[str]:
+    """A line on each home file whose new version waits beside it as <file>.new, until that's gone or the same."""
+    notes = []
+    for rel, _ in _template_files():
+        target, pending = root / rel, root / (rel + ".new")
+        if pending.is_file() and target.is_file() and pending.read_bytes() != target.read_bytes():
+            notes.append(f"{target} is your edited version, and Modulus's newer one couldn't be merged into it. Copy what "
+                         f"you want from {pending.name} beside it, then delete {pending.name}; or move {pending.name} "
+                         f"over it to take the newer one")
+    return notes
+
+
+def home_notes(root: Path) -> list[str]:
+    """What a chat run from this home shows as it opens."""
+    return take_moved_notes(root) + unresolved_notes(root)
+
+
 def _live_sessions_on(root: Path) -> int:
     """How many live chat sessions use this home project: their processes would reload changed files."""
     try:
@@ -602,8 +695,9 @@ def refresh_home(root: Path) -> list[str]:
     """
     Bring a home project's template files up to this version without losing the person's edits: a file they
     haven't changed since it was installed is replaced; one they changed gets the new version's changes merged
-    in (git merge-file); when those collide, their file is kept and the new version is saved beside it as
-    <file>.new. A file this version adds is added. Nothing changes while another live session uses this home,
+    in (a three-way merge against the version it came from, TEMPLATE_BASE); when those collide, their file is kept
+    and the new version is saved beside it as <file>.new, which every start says until it's resolved
+    (unresolved_notes). A file this version adds is added. Nothing changes while another live session uses this home,
     whose running process would reload the new files against its old code. Returns notes for the person (empty
     when there's nothing to say).
 
@@ -613,79 +707,63 @@ def refresh_home(root: Path) -> list[str]:
 
     modulus.toml is the person's: only a value that is still an old default changes (move_defaults).
     """
-    import subprocess
-    import tempfile
-
     version = _package_version()
     stamp = root / TEMPLATE_VERSION
     installed = stamp.read_text(encoding="utf-8").strip() if stamp.is_file() else ""
     if _live_sessions_on(root):
         if installed == version:
-            return []
+            return unresolved_notes(root)
         return [f"the home project's code agent files are from {'Modulus ' + installed if installed else 'an older Modulus'}"
                 f", not {version}, and can't be updated while another Modulus session uses them: tools this version "
                 f"added are missing, and merges rely on the old code. Quit the other sessions (modulus attach "
-                f"lists them) and start modulus again"]
+                f"lists them) and start modulus again", *unresolved_notes(root)]
     notes = move_defaults(root)
-    for source in sorted(HOME_TEMPLATE.rglob("*")):
-        if not source.is_file() or "__pycache__" in source.parts:
-            continue
-        rel = source.relative_to(HOME_TEMPLATE).as_posix()
-        target, base = root / rel, root / TEMPLATE_BASE / rel
-        if rel == "modulus.toml":
-            continue
+    for rel, source in _template_files():
+        target, base, offered = root / rel, root / TEMPLATE_BASE / rel, root / TEMPLATE_OFFERED / rel
         new = source.read_bytes()
+        pending = root / (rel + ".new")
+        if offered.is_file() and (not pending.is_file() or target.is_file() and pending.read_bytes() == target.read_bytes()):
+            # The person took what they wanted from that version, or all of it
+            _settle(root, rel, offered.read_bytes())
         if not target.is_file():
             # Added in this version: nothing of the person's to keep
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(new)
-            _record_base(root, rel, new)
+            _settle(root, rel, new)
             notes.append(f"{rel}: added")
             continue
         mine = target.read_bytes()
         if not base.is_file():
             if mine == new:
-                _record_base(root, rel, new)
+                _settle(root, rel, new)
             elif rel.startswith("functions/") and rel.endswith(".py"):
                 # Modulus's own tool code, which has to match the version running it
                 target.with_name(target.name + ".old").write_bytes(mine)
-                target.write_bytes(new)
-                _record_base(root, rel, new)
+                _replace_file(target, new)
+                _settle(root, rel, new)
                 notes.append(f"{rel}: updated (your earlier copy is in {rel}.old)")
             else:
-                pending = root / (rel + ".new")
-                if not (pending.is_file() and pending.read_bytes() == new):
-                    pending.write_bytes(new)
-                    notes.append(f"{rel}: kept yours; this version's is in {rel}.new to compare")
+                _offer(root, rel, new)
             continue
         was = base.read_bytes()
         if new == was:
+            _clear_new(root, rel, new)
             continue
         if mine in (was, new):
-            target.write_bytes(new)
-            _record_base(root, rel, new)
+            _replace_file(target, new)
+            _settle(root, rel, new)
             continue
-        with tempfile.TemporaryDirectory() as folder:
-            theirs, original = Path(folder) / "new", Path(folder) / "base"
-            theirs.write_bytes(new)
-            original.write_bytes(was)
-            merged = subprocess.run(["git", "merge-file", "-p", str(target), str(original), str(theirs)],
-                                    capture_output=True)
-        if merged.returncode == 0:
-            target.write_bytes(merged.stdout)
-            _record_base(root, rel, new)
-            notes.append(f"{rel}: this version's changes merged into your edited copy")
+        merged = _merge_edits(rel, was, mine, new)
+        if merged is None:
+            _offer(root, rel, new)
         else:
-            pending = root / (rel + ".new")
-            if pending.is_file() and pending.read_bytes() == new:
-                continue    # already said, on an earlier start
-            pending.write_bytes(new)
-            notes.append(f"{rel}: you changed it and so did this version; yours is kept and the new one is in "
-                         f"{rel}.new to merge by hand")
+            _replace_file(target, merged)
+            _settle(root, rel, new)
+            notes.append(f"{rel}: this version's changes merged into your edited copy")
     if version and installed != version:
         stamp.parent.mkdir(parents=True, exist_ok=True)
         stamp.write_text(version + "\n", encoding="utf-8")
-    return notes
+    return notes + unresolved_notes(root)
 
 
 def init_home(root=None, ollama_url=None, update: bool = False, quiet: bool = False) -> None:
@@ -725,7 +803,7 @@ def init_home(root=None, ollama_url=None, update: bool = False, quiet: bool = Fa
                 shutil.copyfile(source, target)
                 updated.append(rel)
             if replace and target.name != "modulus.toml":
-                _record_base(root, rel, source.read_bytes())
+                _settle(root, rel, source.read_bytes())
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)

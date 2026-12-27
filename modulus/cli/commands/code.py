@@ -11,7 +11,7 @@ import os
 import sys
 from pathlib import Path
 
-from modulus.cli.commands.init import HOME_TEMPLATE, init_home, merge_settings, refresh_home, take_moved_notes
+from modulus.cli.commands.init import HOME_TEMPLATE, home_notes, init_home, merge_settings, refresh_home
 from modulus.cli.commands.run import run
 from modulus.core.sessions import find_session, list_sessions
 
@@ -75,7 +75,7 @@ def code(setup: bool = False, open_browser: bool = False, carry_on: bool = False
     chosen = flow or (CODING_CHAT if headless else _default_flow(Path.cwd(), carry_on, resume_session))
     # Taken when the chat shows them (its full screen covers what was printed before it); kept while nobody watches
     root = Path.cwd()
-    notes = None if prompt is not None or headless else lambda: take_moved_notes(root)
+    notes = None if prompt is not None or headless else lambda: home_notes(root)
     return run(chosen, open_browser=open_browser, pull=True, prompt=prompt, output_format=output_format,
                max_cost=max_cost, carry_on=carry_on, setup=setup, resume_session=resume_session, profile=profile,
                images=images, message=message, headless=headless, reports_to=reports_to, notes=notes)

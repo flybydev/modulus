@@ -37,6 +37,19 @@ A setting whose default is in the code is a commented-out line in a new `modulus
 
 **Upgrading to 0.57.** `CODE_APPROVALS` moves from `"ask"` to `"auto"` in a home project that still has the default from before 0.51: a cheap model then approves what you asked for and ordinary work, and you're asked about the rest (see [Safety and permissions](code.md#safety-and-permissions)). To keep being asked about each action, set it back after the update: `CODE_APPROVALS = "ask"` under `[vars]` in `~/.modulus/modulus.toml`. A value you chose yourself in a home made with 0.51 or later isn't changed.
 
+Home files you edited now take more updates: a change next to your edit no longer keeps the whole file on its old version, and files left behind that way by earlier updates are merged when they can be. If you see a line about a `<file>.new` when a chat opens, that file still needs you: see the next section.
+
+### When an update meets your edits
+
+Modulus keeps the version each home file came from (in `.modulus/template-base/`), so an update can tell your edits from its own changes and merge the two. This works offline and doesn't need git.
+
+When you and the new version changed the same lines, or the merged file wouldn't load, your file stays exactly as it is and the new version is saved beside it as `<file>.new`. Every chat you open from the home project then shows a line naming the file, until you settle it in one of two ways:
+
+- **Keep yours:** copy what you want from `<file>.new` into your file, then delete the `.new`. Deleting it without copying anything keeps your file as it is. Later updates merge from there.
+- **Take the new version:** move the `.new` over your file, for example `mv ~/.modulus/flows/coding.toml.new ~/.modulus/flows/coding.toml`.
+
+If a later version can be merged, that happens by itself and the `.new` goes away. A `.new` that Modulus removes or replaces is first copied to `.modulus/replaced/` when it isn't a version Modulus knows, for example because you edited it.
+
 A project usually holds several applications, each a flow with [triggers](triggers.md), so `modulus run` and `modulus config` work on one at a time: name it (`modulus run <flow>`), or choose from the list they show. `--all` runs every flow that has triggers, or shows every file in the editor.
 
 The folder a command was started in is kept as `MODULUS_CWD`, so applications that work on files where you are (like the coder, in your repository) know where that is, even though the command runs from the project.

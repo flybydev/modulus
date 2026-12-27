@@ -965,7 +965,8 @@ def test_a_new_version_reaches_the_home_project_and_keeps_the_persons_edits(tmp_
     assert (home / flow).read_text() == "My own review prompt.\n"                       # conflict: left alone
     assert (home / (flow + ".new")).read_text().endswith("A new review rule.\n")
     assert any(flow in n for n in notes)
-    assert init.refresh_home(home) == []          # settled: nothing more to say on the next start
+    again = init.refresh_home(home)
+    assert len(again) == 1 and flow in again[0]    # the collision is said until it's resolved, the rest once
 
 
 @pytest.mark.parametrize("command", ["start", "update"])
@@ -1180,7 +1181,172 @@ def test_a_home_from_before_bases_gets_new_files_and_this_versions_tools(tmp_pat
     assert "compact_at = 200000" in (home / agent).read_text()        # the person's setting is kept
     assert (home / (agent + ".new")).is_file()
     assert any(tool in n and "added" in n for n in notes)
-    assert init.refresh_home(home) == []                    # settled
+    # What it can't merge without a base is said until it's resolved, the rest once
+    assert [agent in n for n in init.refresh_home(home)] == [True]
+    # Resolved, that version is the base, so the next one merges
+    (home / (agent + ".new")).unlink()
+    assert init.refresh_home(home) == []
+    (template / agent).write_text((template / agent).read_text() + "\n# a new setting\n")
+    init.refresh_home(home)
+    assert "compact_at = 200000" in (home / agent).read_text() and "# a new setting" in (home / agent).read_text()
+
+
+CODING = """[flow]
+# The most one request may cost, in dollars, across every agent in it
+max_cost = 5.0
+# Run each flow in its own git branch/worktree so concurrent runs don't collide
+isolation = "worktree"
+"""
+CODING_NEXT = CODING.replace("""concurrent runs don't collide
+""", """concurrent runs don't collide. It's made when the first node that
+# can change files is reached
+""") + '\n[node.rules]\nisolation = "none"\n'
+
+
+def _edited_home(tmp_path, monkeypatch, mine, rel="flows/coding.toml", was=CODING, new=CODING_NEXT):
+    """A home whose `rel` came from template text `was`, is now `mine`, with `new` in this version's template."""
+    init, template = _template_copy(tmp_path, monkeypatch)
+    monkeypatch.setattr(init, "_live_sessions_on", lambda root: 0)
+    (template / rel).write_text(was)
+    home = tmp_path / "home"
+    init.init_home(home, quiet=True)
+    (home / rel).write_text(mine)
+    (template / rel).write_text(new)
+    return init, template, home, home / rel, home / (rel + ".new")
+
+
+@pytest.mark.parametrize("left_over", [None, CODING_NEXT, "an older version's\n"])
+def test_a_commented_out_line_is_merged_with_the_new_version(tmp_path, monkeypatch, left_over):
+    """The template changed the line below it, which left such a home three releases behind."""
+    init, _, home, file, new = _edited_home(tmp_path, monkeypatch, CODING.replace("max_cost", "# max_cost"))
+    if left_over:       # beside it since an earlier version, which couldn't merge it
+        new.write_text(left_over)
+    monkeypatch.setenv("PATH", "")      # without git
+    assert init.refresh_home(home) == ["flows/coding.toml: this version's changes merged into your edited copy"]
+    assert file.read_text() == CODING_NEXT.replace("max_cost", "# max_cost") and not new.exists()
+    assert init.refresh_home(home) == []
+    # A .new Modulus can't tell from one the person worked in is put aside, not lost
+    aside = home / init.REPLACED / "flows/coding.toml.new"
+    assert aside.is_file() == (left_over == "an older version's\n")
+
+
+def test_an_edit_that_would_break_the_file_is_not_merged(tmp_path, monkeypatch):
+    # Both added the same key, in different places
+    init, _, home, file, new = _edited_home(tmp_path, monkeypatch, "[flow]\nretries = 2\n" + CODING.removeprefix("[flow]\n"),
+                                            new=CODING + "retries = 1\n")
+    before = file.read_text()
+    assert len(init.refresh_home(home)) == 1 and file.read_text() == before and new.is_file()
+
+
+MINE = CODING.replace("max_cost = 5.0", "max_cost = 9.0")
+COLLIDES = CODING.replace("max_cost = 5.0", "max_cost = 7.0")
+
+
+@pytest.mark.parametrize("resolve", ["delete", "move", "copy"])
+def test_a_collision_is_said_at_every_start_until_it_is_resolved(tmp_path, monkeypatch, resolve):
+    init, template, home, file, new = _edited_home(tmp_path, monkeypatch, MINE, new=COLLIDES)
+    said = init.refresh_home(home)
+    assert len(said) == 1 and "\n" not in said[0] and str(file) in said[0] and "delete coding.toml.new" in said[0]
+    assert file.read_text() == MINE and new.read_text() == COLLIDES
+    assert init.refresh_home(home) == said and init.home_notes(home) == said == init.home_notes(home)
+    monkeypatch.setattr(init, "_live_sessions_on", lambda root: 1)
+    assert init.refresh_home(home) == said      # while another session uses the home, too
+    monkeypatch.setattr(init, "_live_sessions_on", lambda root: 0)
+    if resolve == "delete":
+        new.unlink()
+    elif resolve == "move":
+        new.replace(file)
+    else:
+        file.write_text(COLLIDES)
+    kept = file.read_text()
+    assert init.home_notes(home) == [] == init.refresh_home(home)
+    assert file.read_text() == kept and not new.exists()
+    # The next version is merged against the one that was settled on
+    (template / "flows/coding.toml").write_text(COLLIDES + "# more\n")
+    init.refresh_home(home)
+    assert file.read_text() == kept + "# more\n" and not new.exists()
+
+
+def test_a_collision_takes_a_later_version_when_it_can_be_merged(tmp_path, monkeypatch):
+    init, template, home, file, new = _edited_home(tmp_path, monkeypatch, MINE, new=COLLIDES)
+    init.refresh_home(home)
+    (template / "flows/coding.toml").write_text(COLLIDES + "# more\n")
+    assert len(init.refresh_home(home)) == 1 and new.read_text() == COLLIDES + "# more\n"
+    # A .new the person worked in is put aside when a later version takes its place
+    new.write_text("my notes\n")
+    (template / "flows/coding.toml").write_text(CODING_NEXT)
+    init.refresh_home(home)
+    assert file.read_text() == CODING_NEXT.replace("5.0", "9.0") and not new.exists()
+    assert (home / init.REPLACED / "flows/coding.toml.new").read_text() == "my notes\n"
+
+
+def test_taking_the_new_version_counts_even_when_the_next_one_comes_first(tmp_path, monkeypatch):
+    init, template, home, file, new = _edited_home(tmp_path, monkeypatch, MINE, new=COLLIDES)
+    init.refresh_home(home)
+    file.write_text(COLLIDES)           # copied, with the .new still there and no start in between
+    latest = CODING.replace("max_cost = 5.0", "max_cost = 8.0")
+    (template / "flows/coding.toml").write_text(latest)
+    assert init.refresh_home(home) == [] and file.read_text() == latest and not new.exists()
+
+
+def test_each_new_file_the_person_worked_in_is_kept(tmp_path, monkeypatch):
+    init, template, home, _, new = _edited_home(tmp_path, monkeypatch, MINE, new=COLLIDES)
+    for n in (1, 2):
+        init.refresh_home(home)
+        new.write_text(f"notes {n}\n")
+        (template / "flows/coding.toml").write_text(COLLIDES + f"# version {n}\n")
+    init.refresh_home(home)
+    kept = home / init.REPLACED / "flows"
+    assert sorted(p.read_text() for p in kept.iterdir()) == ["notes 1\n", "notes 2\n"]
+
+
+def test_a_merge_that_cant_be_written_leaves_the_persons_file_whole(tmp_path, monkeypatch):
+    mine = CODING.replace("max_cost", "# max_cost")
+    init, _, home, file, _ = _edited_home(tmp_path, monkeypatch, mine)
+    linked = tmp_path / "dotfiles.toml"     # kept elsewhere, as people do with settings
+    file.replace(linked)
+    file.symlink_to(linked)
+    replace = init.os.replace
+
+    def full_disk(*args):
+        raise OSError("no space left")
+    monkeypatch.setattr(init.os, "replace", full_disk)
+    with pytest.raises(OSError):
+        init.refresh_home(home)
+    assert file.read_text() == mine
+    monkeypatch.setattr(init.os, "replace", replace)
+    init.refresh_home(home)
+    assert file.is_symlink() and linked.read_text() == CODING_NEXT.replace("max_cost", "# max_cost")
+
+
+def test_reset_home_resolves_a_collision(tmp_path, monkeypatch):
+    init, _, home, file, new = _edited_home(tmp_path, monkeypatch, MINE, new=COLLIDES)
+    init.refresh_home(home)
+    init.init_home(home, update=True, quiet=True)
+    assert file.read_text() == COLLIDES and not new.exists() and init.refresh_home(home) == []
+
+
+@pytest.mark.parametrize("flow, where, shown", [("code", "home", True), ("flow", "home", True), ("code", "other", False)])
+def test_every_chat_in_the_home_shows_an_unresolved_collision(tmp_path, monkeypatch, flow, where, shown):
+    from types import SimpleNamespace
+    init = importlib.import_module("modulus.cli.commands.init")
+    run_module = importlib.import_module("modulus.cli.commands.run")
+    home = tmp_path / "home"
+    init.init_home(home, quiet=True)
+    (home / "flows/coding.toml.new").write_text("newer\n")
+    monkeypatch.setenv(HOME_ENV, str(home if where == "home" else tmp_path / "elsewhere"))
+    monkeypatch.chdir(home)
+    given = []
+
+    def chat(*args, notes=None, **kwargs):
+        given.extend(notes() if notes else [])
+        return SimpleNamespace(run=lambda: None, restart_argv=None, session_settings=dict, update_first=False)
+    monkeypatch.setattr("modulus.core.resources.runtime.terminal.TerminalChat", chat)
+    monkeypatch.setattr(run_module, "setup_if_needed", lambda *args, **kwargs: True)
+    monkeypatch.setattr(run_module.signal, "signal", lambda *args: None)
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "test")
+    assert run_module.run(flow, open_browser=False, pull=False)
+    assert ["coding.toml.new" in note for note in given] == ([True] if shown else [])
 
 
 def test_a_tool_written_just_after_the_request_began_still_counts_as_new(flow_home, monkeypatch):
