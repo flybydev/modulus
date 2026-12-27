@@ -12,8 +12,12 @@ These are acceptance tests for the merge gate: the flow runs with worktree isola
 git repository, with scripted models.
 """
 import json
+import os
+import re
 import shutil
+import signal
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -1014,6 +1018,140 @@ def test_related_tests_that_take_too_long_leave_the_change_to_the_merge(gated, h
     result = _change(script, LARGE).run("@task add modules", session_id="s")
     assert _on_origin(healthy, "pkg/m0.py") == BIG, result.output
     assert "didn't run to the end" in result.output and "Checked at the merge" in result.output
+
+
+def test_related_tests_that_end_without_naming_a_failure_say_how_they_ended(gated, healthy, monkeypatch):
+    from code_tools import git_flow
+
+    # As tests/time_limit.py ends a hung test's process: exit code 1, no summary, the reason above a long stack
+    dump = "tests/test_m0.py::test_m0 \n\ntests/test_m0.py::test_m0 was still running after 300 seconds.\n\n" \
+           "Thread 0x01 (most recent call first):\n" + '  File "/lib/some/module.py", line 1 in wait\n' * 300
+    real = git_flow.run_process
+    monkeypatch.setattr(git_flow, "run_process", lambda command, *args, **kwargs:
+                        (1, "an early line\n" + "tests/test_m1.py::test_m1 PASSED\n" * 50 + dump)
+                        if git_flow.PYTEST_VERBOSE in command else real(command, *args, **kwargs))
+    script, _ = gated
+    result = _change(script, LARGE).run("@task add modules", session_id="s")
+    assert "didn't run to the end (failed (exit code 1))" in result.output and "Checked at the merge" in result.output
+    ending = result.output.split("The end of its output:\n```text\n", 1)[1].split("\n```", 1)[0]
+    assert "test_m0 was still running after 300 seconds." in ending
+    assert "an early line" not in ending and "File" not in ending and len(ending.splitlines()) == git_flow.ENDING_LINES
+    [check] = [json.loads(step["output"]) for step in result.trace if step["step"] == "check"]
+    assert check["output"] == ending
+
+
+def _cut_short(monkeypatch, output: str) -> list[str]:
+    """Stop each related run at its limit with `output` so far; other commands run. The related runs' commands."""
+    from code_tools import git_flow
+    cut, real = [], git_flow.run_process
+
+    def run(command, folder, timeout, *args, **kwargs):
+        if git_flow.PYTEST_VERBOSE in command:
+            assert timeout == git_flow.RELATED_TIMEOUT
+            cut.append(command)
+            raise TimeoutError(output)
+        return real(command, folder, timeout, *args, **kwargs)
+    monkeypatch.setattr(git_flow, "run_process", run)
+    return cut
+
+
+def test_a_run_cut_short_does_not_settle_a_small_change(gated, healthy, monkeypatch):
+    script, _ = gated
+    runs = _test_runs(monkeypatch)
+    cut = _cut_short(monkeypatch, "tests/test_calc.py::test_add PASSED      [ 50%]\ntests/test_calc.py::test_more ")
+    content = "def add(a, b):\n    return b + a\n"
+    result = _change(script, {"pkg/calc.py": content}).run("@task swap them", session_id="s")
+    assert len(cut) == 1 and _full_runs(runs) == ["merge"], runs
+    assert _on_origin(healthy, "pkg/calc.py") == content, result.output
+    assert "stopped after 120s, so far 1 passed" in result.output and "Checked at the merge" in result.output
+
+
+def test_a_failure_found_before_a_run_was_cut_short_goes_back_with_its_reason(gated, healthy, monkeypatch):
+    script, agents = gated
+    runs = _test_runs(monkeypatch)
+    _cut_short(monkeypatch, "[gw0] [ 20%] PASSED tests/test_m0.py::test_m0 \n[gw1] [ 40%] FAILED tests/test_x.py::test_broken \n")
+    _change(script, {**LARGE, "tests/test_x.py": FAILING_TEST}).run("@task add modules", session_id="s")
+    told = str(agents["code"].llm.messages[1][-1].content)
+    assert "tests/test_x.py::test_broken" in told and "so far 1 failed, 1 passed" in told
+    assert "assert False" in told           # from running it once more: a run cut short doesn't get to say why
+    assert _full_runs(runs) == [] and _on_origin(healthy, "pkg/m0.py") is None
+
+
+def test_a_failure_in_a_run_cut_short_that_passes_when_run_again_is_left_to_the_merge(gated, healthy, monkeypatch):
+    script, _ = gated
+    runs = _test_runs(monkeypatch)
+    _cut_short(monkeypatch, "tests/test_calc.py::test_add FAILED      [ 50%]\n")
+    content = "def add(a, b):\n    return b + a\n"
+    result = _change(script, {"pkg/calc.py": content}).run("@task swap them", session_id="s")
+    assert "passed when run again: tests/test_calc.py::test_add" in result.output
+    assert _full_runs(runs) == ["merge"] and _on_origin(healthy, "pkg/calc.py") == content, result.output
+
+
+def test_a_first_look_runs_the_changed_tests_and_the_nearest_others_up_to_its_share(gated, healthy, monkeypatch):
+    from code_tools import git_flow
+
+    # pkg/m0.py is imported by test_near_*, and by test_a_far through pkg/uses.py
+    near = "from pkg.m0 import f1\n\n\ndef test_one():\n    assert f1() == 1\n\n\ndef test_two():\n    pass\n"
+    _commit_on_origin(healthy, "pkg/m0.py", "def f1():\n    return 1\n", "Add m0")
+    _commit_on_origin(healthy, "pkg/uses.py", "from pkg.m0 import f1\n", "Use m0")
+    _commit_on_origin(healthy, "tests/test_a_far.py", near.replace("pkg.m0", "pkg.uses"), "Add a far test")
+    _commit_on_origin(healthy, "tests/test_near_1.py", near, "Add a near test")
+    _commit_on_origin(healthy, "tests/test_near_2.py", near, "Add another near test")
+    monkeypatch.setattr(git_flow, "FIRST_LOOK_TESTS", 6)
+    script, _ = gated
+    runs = _test_runs(monkeypatch)
+    result = _change(script, LARGE).run("@task add modules", session_id="s")
+    # Its own four tests, and one of the near files: two test functions fit in what is left of six
+    assert re.findall(r"tests/(\w+)\.py", runs[0][1]) == ["test_m0", "test_m1", "test_m2", "test_m3", "test_near_1"]
+    assert "2 more test file(s) the change can affect weren't run" in result.output
+    assert _full_runs(runs) == ["merge"] and _on_origin(healthy, "pkg/m0.py") == BIG, runs
+
+
+def test_a_small_change_that_its_tests_can_settle_runs_all_of_them_whatever_their_share(gated, healthy, monkeypatch):
+    from code_tools import git_flow
+
+    _commit_on_origin(healthy, "tests/test_uses.py", "from pkg.calc import add\n\n\ndef test_uses():\n    assert add(1, 1)\n",
+                      "Add another test")
+    monkeypatch.setattr(git_flow, "FIRST_LOOK_TESTS", 1)
+    script, _ = gated
+    runs = _test_runs(monkeypatch)
+    result = _change(script, {"pkg/calc.py": "def add(a, b):\n    return b + a\n"}).run("@task swap", session_id="s")
+    assert "tests/test_calc.py tests/test_uses.py" in runs[0][1] and _full_runs(runs) == [], runs
+    assert "2 passed" in result.output and "weren't run" not in result.output
+
+
+@pytest.mark.parametrize("workers", ["", " -n 2"])
+def test_a_test_run_stopped_at_its_limit_says_which_tests_finished(gated, tmp_path, monkeypatch, workers):
+    """What pytest itself prints, with and without pytest-xdist, whatever -q the project sets (`gated`: for code_tools)."""
+    from code_tools import git_flow
+
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = -q\n")
+    (tmp_path / "test_some.py").write_text(
+        "import time\n\n\ndef test_good():\n    pass\n\n\ndef test_bad():\n    assert False\n\n\n"
+        "def test_stuck():\n    time.sleep(600)\n")
+    command = f"{sys.executable} -m pytest -q -p no:cacheprovider test_some.py{git_flow.PYTEST_VERBOSE}{workers}"
+
+    def until_both_finished(command, folder, timeout, stopped=None, env=None):
+        # The limit passes once both are reported, however slow the machine is
+        said = tmp_path / "output.txt"
+        with said.open("w") as output:
+            process = subprocess.Popen(command, shell=True, cwd=folder, env={**os.environ, **(env or {})},
+                                       stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+        deadline = time.monotonic() + 120
+        try:
+            # Not line by line: with pytest-xdist a result's line ends only when the next one starts
+            while not ("PASSED" in said.read_text() and "FAILED" in said.read_text()):
+                assert process.poll() is None and time.monotonic() < deadline, said.read_text()
+                time.sleep(0.05)
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+        raise TimeoutError(said.read_text())
+    monkeypatch.setattr(git_flow, "run_process", until_both_finished)
+    result = git_flow._run_tests_in(tmp_path, command, "", limit=5, so_far=True)
+    assert result["cut"] and not result["ok"] and result["failing"] == ["test_some.py::test_bad"], result
+    assert result["summary"] == "stopped after 5s, so far 1 failed, 1 passed"
 
 
 @pytest.mark.parametrize("breaks", [False, True])

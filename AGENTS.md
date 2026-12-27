@@ -118,6 +118,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | The "update available" line (PyPI, at most daily) | `modulus/core/updates.py` |
 | Durable state behind one interface with compare-and-swap (`[state]` in modulus.toml: local, memory) and leases | `modulus/core/state.py`, `modulus/core/leases.py` |
 | Locks shared by every session on the machine, and the one full test run at a time they're for (`clocks_paused` in `human.py` stops time limits during a wait) | `modulus/core/machine_lock.py`; who takes it: `_full_suite` in `modulus/templates/home/functions/code_tools/git_flow.py`, `_runs_full_suite` in `code_tools/shell.py`, and this repository's own whole test runs (`tests/suite_lock.py`) |
+| Which tests the code agent's check runs on a change: the related ones, all of them or a first look with a share of the suite and a time limit, and what a run stopped at its limit still says | `_quick_check`, `related_selection`, `_first_look` and `_run_tests_in` in `modulus/templates/home/functions/code_tools/git_flow.py`; the import graph: `code_tools/impact.py`; `tests/test_merge_gate.py` |
 | Monthly project budget ledger (`[budget]` in modulus.toml, `modulus budget`) | `modulus/core/budget.py`, `modulus/cli/commands/budget.py` |
 | Live reload, pause and resume, run history (`modulus runs`, `replay`) | `modulus/core/live.py`, `modulus/core/runs.py`, `modulus/cli/commands/runs.py` |
 | Reply address propagation for trigger/reply runs, and how reply nodes answer (`-p` holds them back) | `modulus/core/reply.py` |

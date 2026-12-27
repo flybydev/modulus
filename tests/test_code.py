@@ -2366,6 +2366,23 @@ def test_the_import_graph_finds_tests_that_reach_a_module_through_others(tmp_pat
     assert found == ["tests/test_models.py", "tests/test_cli.py"] and uncovered == ["src/app/loose.py"]
 
 
+def test_the_import_graph_puts_the_tests_nearest_to_any_changed_module_first(tmp_path):
+    from code_tools import impact
+
+    files = {"app/a.py": "", "app/b.py": "", "app/uses_a.py": "import app.a\n",
+             "tests/test_a.py": "import app.a\n", "tests/test_far.py": "import app.uses_a\n",
+             "tests/test_b.py": "import app.b\n\n\ndef test_x():\n    pass\n\n\nclass TestB:\n    async def test_y(self):\n"
+                                "        pass\n\n    def helper(self):\n        pass\n"}
+    for name, body in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(body)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    # Not everything the first module reaches before what the second does
+    assert impact.affected_tests(tmp_path, ["app/a.py", "app/b.py"]) == \
+        (["tests/test_a.py", "tests/test_b.py", "tests/test_far.py"], [])
+    assert impact.test_counts(tmp_path) == {"tests/test_a.py": 0, "tests/test_b.py": 2, "tests/test_far.py": 0}
+
+
 def test_a_small_change_no_test_imports_runs_the_whole_suite(repo):
     from types import SimpleNamespace
 

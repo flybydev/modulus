@@ -404,15 +404,24 @@ OTHER_FAILED = [
 PYTEST_STOPPED_EARLY = re.compile(r"^!+ .*stopping after \d+ failures", re.MULTILINE)
 PYTEST_NOT_FOUND = re.compile(r"^ERROR: not found: (.+?)\s*$", re.MULTILINE)
 PYTEST_SUMMARY = re.compile(r"^=*\s*(.*\d+ (?:passed|failed|error|errors|skipped|deselected).*?)\s*=*$", re.MULTILINE)
+# A test's own line in pytest's verbose output: "tests/test_a.py::test_x PASSED [ 10%]", or from an xdist worker
+# "[gw0] [ 10%] PASSED tests/test_a.py::test_x"
+PYTEST_VERBOSE = " --verbosity=1"
+_OUTCOME = r"(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)"
+PYTEST_FINISHED = re.compile(rf"^(\S+::\S+).*? {_OUTCOME}\b", re.MULTILINE)
+PYTEST_WORKER_FINISHED = re.compile(rf"^\[gw\d+\] \[ *\d+%\] {_OUTCOME} (\S+::\S+)", re.MULTILINE)
 
 
-def _cached_targeted_run(cmd: str, state: str, drop_flaky: bool = False, limit: int | None = None) -> dict:
-    """Run a targeted test command (for `limit` seconds) or reuse the cached result for this exact tree state."""
+def _cached_targeted_run(cmd: str, state: str, drop_flaky: bool = False, limit: float | None = None) -> dict:
+    """
+    Run a targeted test command or reuse the cached result for this exact tree state. Past `limit` seconds it's
+    stopped, and the result is what finished (see _run_tests_in).
+    """
     root = workspace()
     key = (root, state, cmd)
     if state and key in _targeted_results:
         return _targeted_results[key]
-    result = _run_tests_in(root, cmd, limit=limit) if limit else _run_tests_in(root, cmd)
+    result = _run_tests_in(root, cmd, limit=limit, so_far=True) if limit else _run_tests_in(root, cmd)
     if drop_flaky:
         result = _drop_flaky(result)
     if state:
@@ -618,9 +627,30 @@ def related_selection(changed: list[str]) -> tuple[list[str], str | None]:
     elif others and gap is None:
         gap = f"the import graph doesn't cover {', '.join(others[:3])}"
     if len(found) > impact.RELATED_MAX:
-        found = found[:impact.RELATED_MAX]
+        found = _changed_first(found, changed)[:impact.RELATED_MAX]
         gap = f"the change reaches more than {impact.RELATED_MAX} test files"
     return found, gap
+
+
+def _changed_first(files: list[str], changed: list[str]) -> list[str]:
+    """Test files with the ones the change itself touches first, else in the order they were."""
+    return sorted(files, key=lambda name: name not in changed)
+
+
+def _first_look(files: list[str], changed: list[str], counts: dict[str, int]) -> list[str]:
+    """
+    The related tests worth running when the whole suite runs at the merge anyway: the change's own test files, then
+    the nearest others up to FIRST_LOOK_SHARE of the suite's test functions (FIRST_LOOK_TESTS in a small suite).
+    `counts` is each test file's number of them.
+    """
+    room = max(FIRST_LOOK_TESTS, sum(counts.values()) * FIRST_LOOK_SHARE)
+    picked: list[str] = []
+    for name in _changed_first(files, changed):
+        room -= counts.get(name, 0)
+        if picked and room < 0 and name not in changed:
+            break
+        picked.append(name)
+    return picked
 
 
 def related_tests(changed: list[str]) -> list[str]:
@@ -628,7 +658,31 @@ def related_tests(changed: list[str]) -> list[str]:
     return related_selection(changed)[0]
 
 
-def _run_tests_in(folder: Path, command: str, label: str | None = None, limit: int = TEST_TIMEOUT) -> dict:
+def _finished_tests(output: str) -> list[tuple[str, str]]:
+    """The tests that finished and how ("PASSED", ...), from verbose pytest output that may end anywhere."""
+    return PYTEST_FINISHED.findall(output) + [(name, how) for how, name in PYTEST_WORKER_FINISHED.findall(output)]
+
+
+# What a report shows of the output of a run that ended without naming what failed
+ENDING_LINES = 12
+ENDING_LINE_CHARS = 160
+
+
+def _ending(output: str) -> str:
+    """
+    The last lines of a test run's output, short enough for a report. Without the frames of tracebacks and thread
+    dumps: a crash or a time limit says what happened above dozens of them.
+    """
+    lines = [line.rstrip() for line in output.splitlines() if line.strip() and not re.match(r'\s*File "', line)]
+    return "\n".join(line[:ENDING_LINE_CHARS] for line in lines[-ENDING_LINES:])
+
+
+def _run_tests_in(folder: Path, command: str, label: str | None = None, limit: float = TEST_TIMEOUT,
+                  so_far: bool = False) -> dict:
+    """
+    Run a test command in a folder, for at most `limit` seconds. With `so_far`, a verbose pytest run stopped at its limit
+    gives the tests that finished: "cut" in the result, which is never ok, since the others didn't run.
+    """
     report = _progress()
     if report is not None:
         report(f"running the tests: {command}" + (label if label is not None else (
@@ -647,14 +701,24 @@ def _run_tests_in(folder: Path, command: str, label: str | None = None, limit: i
         )
         output = output.rstrip()
         unnamed = "passed" if code == 0 else f"failed (exit code {code})"
-    except TimeoutError:
-        output, code = f"the tests didn't finish in {limit}s", 124
+    except TimeoutError as e:
+        finished = _finished_tests(str(e)) if so_far else []
+        if finished:
+            hows = [how for _, how in finished]
+            counts = [f"{hows.count(how)} {how.lower()}" for how in ("FAILED", "ERROR", "PASSED", "SKIPPED", "XFAIL", "XPASS")
+                      if how in hows]
+            return {"command": command, "ok": False, "code": 124, "cut": True,
+                    "failing": sorted({name for name, how in finished if how in ("FAILED", "ERROR")}),
+                    "summary": f"stopped after {limit:g}s, so far {', '.join(counts)}", "test_count": None,
+                    "output": _clip_middle(str(e).rstrip(), 6000), "stopped_early": True, "not_found": []}
+        output, code = f"the tests didn't finish in {limit:g}s", 124
         unnamed = output
     failing = sorted(set(failures(output)))
     summaries = PYTEST_SUMMARY.findall(output)
     summary = summaries[-1] if summaries else unnamed
     return {"command": command, "ok": code == 0, "code": code, "failing": failing, "summary": summary,
             "test_count": _pytest_test_count(summary), "output": _clip_middle(output, 6000),
+            "ending": _ending(output) if code not in (0, 124) else "",
             "stopped_early": bool(PYTEST_STOPPED_EARLY.search(output)), "not_found": PYTEST_NOT_FOUND.findall(output)}
 
 
@@ -667,20 +731,27 @@ def _drop_flaky(result: dict) -> dict:
     """The test run's result without the failures that don't happen again when those tests run once more."""
     command = test_command()
     failing = result.get("failing") or []
-    # Exit code 1 is pytest's "some tests failed": anything else (a collection error, a timeout) isn't a flake
-    if not command or "pytest" not in command or not failing or len(failing) > FLAKY_RERUN or result.get("code") != 1:
+    cut = bool(result.get("cut"))
+    # Exit code 1 is pytest's "some tests failed": anything else (a collection error, a timeout) isn't a flake, except
+    # the failures seen before a run was cut short
+    if not command or "pytest" not in command or not failing or len(failing) > FLAKY_RERUN \
+            or result.get("code") != 1 and not cut:
         return result
+    limits: dict = {"limit": RELATED_TIMEOUT} if cut else {}
     again = _run_tests_in(workspace(), f"{command} {' '.join(shlex.quote(f) for f in failing)}",
-                          label=" (once more: the tests that just failed)")
+                          label=" (once more: the tests that just failed)", **limits)
     if again["code"] not in (0, 1):
         return result
+    if cut:
+        # pytest says why tests failed at its end, which a run cut short didn't reach
+        result = {**result, "output": again["output"]}
     still = sorted(set(failing) & set(again["failing"]))
     flaky = sorted(set(failing) - set(still))
     if not flaky:
         return result
     result = {**result, "failing": still, "flaky": flaky,
               "summary": f"{result['summary']}; passed when run again: {', '.join(flaky)}"}
-    if not still:
+    if not still and not cut:
         result["ok"] = True
     return result
 
@@ -1370,13 +1441,18 @@ def _review_diff(diff_command: str, new_files: list[str]) -> str:
     return text
 
 
-# A change's related tests when the whole suite is left to the merge: more than RELATED_SERIAL files of them run on
-# RELATED_WORKERS cores (where the project has pytest-xdist), not on all of them as a whole suite does, since they don't
-# wait their turn on the machine. They stop after RELATED_TIMEOUT seconds, well inside the check step's own limit: a first
-# look that takes that long isn't worth more, and the merge's run decides
+# A change's related tests when the merge can run the whole suite: more than RELATED_SERIAL files or
+# RELATED_SERIAL_TESTS test functions of them run on RELATED_WORKERS cores (where the project has pytest-xdist), not on
+# all of them as a whole suite does, since they don't wait their turn on the machine. They stop after RELATED_TIMEOUT
+# seconds with what they found so far: a first look that takes that long isn't worth more, and the merge's run decides
 RELATED_SERIAL = 3
+RELATED_SERIAL_TESTS = 50
 RELATED_WORKERS = 4
-RELATED_TIMEOUT = 600
+RELATED_TIMEOUT = 120
+# Related tests that can't settle the change are only a first look, before a run that repeats them: at most this share
+# of the suite's test functions, or this many where that's more (see _first_look)
+FIRST_LOOK_SHARE = 0.1
+FIRST_LOOK_TESTS = 100
 
 
 def _full_run_at_merge(ctx, changed: list[str]) -> bool:
@@ -1406,7 +1482,8 @@ def _quick_check(changed: list[str], trusted: bool = False, at_merge: bool = Fal
     result when they show new failures, else None (the whole suite runs as usual). With `trusted` (the
     quick route: a small, clearly specified change), passing tests settle it: a whole suite can take
     minutes for a change that took seconds. With `at_merge` the merge runs the whole suite, so what these tests
-    don't settle is left to it ("due" in the result) rather than run here as well.
+    don't settle is left to it ("due" in the result) rather than run here as well: they stop at RELATED_TIMEOUT, a run
+    cut short settles nothing, and when they couldn't settle the change only the nearest run (see _first_look).
     """
     command = test_command()
     state = _tree_state()
@@ -1430,12 +1507,25 @@ def _quick_check(changed: list[str], trusted: bool = False, at_merge: bool = Fal
     if not trusted and not at_merge and len(files) >= impact.RELATED_MAX:
         # A module most of the suite imports: its tests take nearly as long as the whole suite, which runs anyway
         return None
+    left_out, counts = "", {}
+    if at_merge:
+        counts = impact.test_counts(workspace())
+        picked = _changed_first(files, paths) if trusted else _first_look(files, paths, counts)
+        if len(picked) < len(files):
+            # related_selection stops at RELATED_MAX files, so there may be more than it lists
+            more = "at least " if len(files) >= impact.RELATED_MAX else ""
+            left_out = f"; {more}{len(files) - len(picked)} more test file(s) the change can affect weren't run"
+        files = picked
     quick_cmd = f"{command} {' '.join(shlex.quote(f) for f in files)}"
-    if at_merge and len(files) > RELATED_SERIAL and _parallel(command):
-        quick_cmd += f" -n {RELATED_WORKERS}"
+    if at_merge:
+        # Verbose, so that a run stopped at its limit has named the tests that finished
+        quick_cmd += PYTEST_VERBOSE
+        many = len(files) > RELATED_SERIAL or sum(counts.get(name, 0) for name in files) > RELATED_SERIAL_TESTS
+        if many and _parallel(command):
+            quick_cmd += f" -n {RELATED_WORKERS}"
     # A copy: the summary is added to below
     quick = {**_cached_targeted_run(quick_cmd, state, drop_flaky=True, limit=RELATED_TIMEOUT if at_merge else None)}
-    which = f"the changed modules' tests: {', '.join(files)}"
+    which = f"the changed modules' tests: {', '.join(files)}{left_out}"
     if quick["ok"]:
         if not trusted and at_merge:
             return left_to_merge(f"{quick['summary']} ({which})", quick)
@@ -1452,9 +1542,9 @@ def _quick_check(changed: list[str], trusted: bool = False, at_merge: bool = Fal
             # They failed before the change too: the whole suite decides
             return left_to_merge(f"{quick['summary']} ({which})", quick) if at_merge else None
     elif at_merge:
-        # No test failed by name: they ran out of time, or pytest couldn't start. The merge's run tells whether that's
-        # the change's doing, by comparing with the origin branch
-        return left_to_merge(f"{which} didn't run to the end ({quick['summary']})")
+        # No test failed by name: they ran out of time, or pytest couldn't start or was ended. The merge's run tells
+        # whether that's the change's doing, by comparing with the origin branch
+        return left_to_merge(f"{which} didn't run to the end ({quick['summary']})", {"ending": quick.get("ending", "")})
     quick["summary"] = f"{quick['summary']} ({which})"
     quick["command"] = command
     return quick
@@ -1530,6 +1620,8 @@ def _record_evidence(reported: str) -> None:
             base.pop("evidence", None)
             return
         base["evidence"] = f"`{data['command']}`: {what}" if data.get("command") else what
+        if data.get("output"):
+            base["evidence"] += f"\nThe end of its output:\n```text\n{data['output']}\n```"
         # A result from before a later change isn't shown as this change's (see _evidence)
         base["evidence_state"] = base.get("checked_state")
 
@@ -1556,8 +1648,8 @@ def _with_checks(answer: str) -> str:
 
 def _evidence(since: str) -> str:
     """
-    What a change provably did, for the end of the answer: which tests ran and their result, and each changed
-    file with its added and removed lines, from git rather than from what the agent said it did.
+    What a change provably did, for the end of the answer, a paragraph each: which tests ran and their result, and
+    each changed file with its added and removed lines, from git rather than from what the agent said it did.
     """
     lines = _checked_lines()
     stats = _run(["git", "diff", "--numstat", f"{since}..HEAD"], 30)[1].splitlines()
@@ -1570,7 +1662,7 @@ def _evidence(since: str) -> str:
     if files:
         more = f" and {len(files) - 12} more" if len(files) > 12 else ""
         lines.append(f"Changed: {', '.join(files[:12])}{more}")
-    return "\n".join(lines)
+    return "\n\n".join(lines)
 
 
 def _files_tree() -> str:
@@ -1709,8 +1801,10 @@ def _check(text: str, ctx) -> str:
         summary += "; nothing that fails is new"
     if check_notes:
         summary += f"; {'; '.join(check_notes)}"
+    # A pass has output only when it was left to the merge because the tests ended without saying what failed
+    output = (result.get("ending", "") if result.get("due") else "") if passed else result["output"]
     report = {"passed": passed, "command": result["command"], "summary": summary, "new_failures": new,
-              "changed": changed[:50], "branch": branch, "output": "" if passed else result["output"]}
+              "changed": changed[:50], "branch": branch, "output": output}
     if passed and state:
         # Re-read after tests run so test-generated artifacts (e.g. __pycache__) don't trigger a spurious recheck
         _baseline.setdefault(root, {})["checked_state"] = _tree_state() or state
@@ -2620,7 +2714,7 @@ def _land(change: _Change, ctx, on_landed: Callable[[str], None] | None = None) 
     evidence = _evidence(since)
     if evidence:
         # Paragraphs of their own: the answer is shown as Markdown, which would run single lines together
-        merged_line += "\n\n" + evidence.replace("\n", "\n\n")
+        merged_line += "\n\n" + evidence
     merged_answer = f"{answer}\n\n{merged_line}" if answer else merged_line
     if msg.startswith("Applied"):
         facts = _not_merged("applied uncommitted to the checkout, because it needs the uncommitted files there",
