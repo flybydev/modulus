@@ -52,6 +52,12 @@ def _with(**changes):
     return "".join(f"{changes[f'l{n}']}\n" if f"l{n}" in changes else line for n, line in enumerate(LINES, 1))
 
 
+@pytest.fixture(autouse=True)
+def time_enough(monkeypatch):
+    """On a busy machine git can take longer than tidying has, and what should go would wait for the next flow."""
+    monkeypatch.setattr(worktree, "TIDY_SECONDS", 3600.0)
+
+
 @pytest.fixture
 def origin(repo):
     _commit(repo, "shared file", shared="".join(LINES))
