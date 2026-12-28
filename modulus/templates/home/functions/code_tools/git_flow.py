@@ -14,6 +14,7 @@ import shutil
 import sys
 import time
 import tokenize
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
@@ -693,13 +694,20 @@ def related_selection(changed: list[str]) -> tuple[list[str], str | None]:
     impact.RELATED_MAX files. Also why passing them isn't enough to settle the change (None when it is): a changed
     module or conftest.py no test reaches by import, code other than Python, or too many tests for a quick run.
     """
+    return _selection(changed)[:2]
+
+
+def _selection(changed: list[str]) -> tuple[list[str], str | None, dict[str, list[str]]]:
+    """What related_selection says, and the tests that read a data file, by test file (see impact.recorded_tests)."""
     found = _named_tests(changed)
     # Folders git lists as untracked (a __pycache__/) and compiled files aren't part of the change
     changed = [name for name in changed if not name.endswith("/") and "__pycache__" not in Path(name).parts
                and Path(name).suffix not in (".pyc", ".pyo")]
     code = [name for name in changed if not is_doc_file(name) and not is_test_file(name)]
     since = _baseline.get(workspace(), {}).get("snapshot") or "HEAD"
-    found += [f for f in impact.data_tests(workspace(), since, code) if f not in found]
+    # Prompts may be Markdown or text, which is documentation elsewhere
+    recorded = impact.recorded_tests(workspace(), since, [name for name in changed if not is_test_file(name)])
+    found += [f for f in recorded if f not in found]
     graph = impact.affected_tests(workspace(), code)
     gap = None
     if graph is None:
@@ -717,7 +725,7 @@ def related_selection(changed: list[str]) -> tuple[list[str], str | None]:
     if len(found) > impact.RELATED_MAX:
         found = _changed_first(found, changed)[:impact.RELATED_MAX]
         gap = f"the change reaches more than {impact.RELATED_MAX} test files"
-    return found, gap
+    return found, gap, recorded
 
 
 def _changed_first(files: list[str], changed: list[str]) -> list[str]:
@@ -725,20 +733,40 @@ def _changed_first(files: list[str], changed: list[str]) -> list[str]:
     return sorted(files, key=lambda name: name not in changed)
 
 
-def _first_look(files: list[str], changed: list[str], counts: dict[str, int]) -> list[str]:
+def _first_look(files: list[str], changed: list[str], counts: dict[str, int],
+                recorded: dict[str, list[str]] | None = None) -> list[str]:
     """
-    The related tests worth running when the whole suite runs at the merge anyway: the change's own test files, then
-    the nearest others up to FIRST_LOOK_SHARE of the suite's test functions (FIRST_LOOK_TESTS in a small suite).
-    `counts` is each test file's number of them.
+    The related tests worth running when the whole suite runs at the merge anyway: the ones that read a data file made
+    from what changed (`recorded`, see impact.recorded_tests), up to RECORDED_TESTS test functions, then the change's own
+    test files, then the nearest others up to FIRST_LOOK_SHARE of the suite's test functions (FIRST_LOOK_TESTS in a small
+    suite), those first ones included. `counts` is each test file's number of them. A file with a few tests among the first
+    is the last of the others: with room left it runs whole.
     """
     room = max(FIRST_LOOK_TESTS, sum(counts.values()) * FIRST_LOOK_SHARE)
+    first: dict[str, list[str]] = {}
+    left = RECORDED_TESTS
+    for name, tests in (recorded or {}).items():
+        size = min(len(tests), left) if tests else max(counts.get(name, 0), 1)
+        if 0 < size <= left:
+            first[name] = tests[:size] or [name]
+            left -= size
+    room -= RECORDED_TESTS - left
+    own = {*changed, *_named_tests(changed)}     # these run whole
+    split = [name for name in files if name in first and name not in own]
     picked: list[str] = []
-    for name in _changed_first(files, changed):
+    for name in [*_changed_first([name for name in files if name not in split], changed),
+                 *(name for name in split if first[name] != [name])]:
         room -= counts.get(name, 0)
         if picked and room < 0 and name not in changed:
             break
         picked.append(name)
-    return picked
+    ahead = [test for name, tests in first.items() if name not in picked for test in tests]
+    return [*ahead, *(name for name in picked if name in split), *(name for name in picked if name not in split)]
+
+
+def _files_of(tests: list[str]) -> list[str]:
+    """The test files of some tests, each a file or one test in it (tests/test_a.py::test_x)."""
+    return list(dict.fromkeys(name.split("::")[0] for name in tests))
 
 
 def _tests_changed_since(tree: str, now: str) -> list[str] | None:
@@ -1461,14 +1489,83 @@ def _code_lines(source: str) -> list[str] | None:
     return lines
 
 
+_PY_TEST = re.compile(r"^\s*(?:async\s+)?def\s+(test_\w*)")
+_JS_TEST = re.compile(r"\b(?:it|test)\s*\(\s*([\"'`])(.+?)\1")
+
+
+def _test_named(line: str) -> str | None:
+    """The name of the test that starts on this line of code: a Python function's, or the title of a JavaScript one."""
+    if found := _PY_TEST.match(line):
+        return found[1]
+    title = _JS_TEST.search(line)
+    return title[2] if title else None
+
+
+def _tests_in(name: str) -> Counter[str]:
+    """
+    The tests in a file of the workspace, by name. What pytest doesn't run isn't one: a function inside another function,
+    under `if False`, or in a class that is neither called Test... nor made from another. None in a file that can't be read.
+    """
+    try:
+        source = (workspace() / name).read_text(encoding="utf-8")
+        tree = ast.parse(source) if name.endswith(".py") else None
+    except (OSError, UnicodeDecodeError, SyntaxError, ValueError):
+        return Counter()
+    if tree is None:
+        lines = (line for line in re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL).splitlines()
+                 if not line.lstrip().startswith("//"))
+        return Counter(test for line in lines if (test := _test_named(line)))
+    tests: Counter[str] = Counter()
+    nodes: list[ast.AST] = [tree]
+    while nodes:
+        for node in ast.iter_child_nodes(nodes.pop()):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                tests[node.name] += node.name.startswith("test_")
+            elif isinstance(node, ast.If) and (isinstance(node.test, ast.Constant) and not node.test.value
+                                               or ast.unparse(node.test).endswith("TYPE_CHECKING")):
+                nodes.append(ast.Module(body=node.orelse, type_ignores=[]))
+            elif isinstance(node, (ast.stmt, ast.ExceptHandler)) and not (
+                    isinstance(node, ast.ClassDef) and not node.name.startswith("Test") and not node.bases):
+                nodes.append(node)
+    return tests
+
+
+def _settle_gone(findings: list[str], gone: list[tuple[int, str, str]], added: dict[str, Counter[str]]) -> None:
+    """
+    Compare the tests whose first line went (their place in `findings`, file and name) with the ones the change added, by
+    name: one still in its file only has other arguments and isn't a finding, one added to another file was moved there,
+    and its finding says so. Each added test accounts for one that went.
+    """
+    for name in sorted(set(_untracked()) - set(_baseline.get(workspace(), {}).get("untracked", []))):
+        if is_test_file(name):
+            added[name] = _tests_in(name)
+    for name in added:
+        added[name] &= _tests_in(name)
+    settled: set[int] = set()
+    for place, name, test in gone:
+        if added.get(name, {}).get(test, 0) > 0:
+            added[name][test] -= 1
+            settled.add(place)
+    for place, _, test in gone:
+        to = next((other for other, tests in added.items() if tests[test] > 0), None) if place not in settled else None
+        if to:
+            added[to][test] -= 1
+            findings[place] = (findings[place].replace(": removed test: ", ": moved test: ", 1)
+                               + f" (a test with that name was added in {to})")
+    findings[:] = [finding for place, finding in enumerate(findings) if place not in settled]
+
+
 def _test_weakening(diff_command: str | None, before_count: int | None, after_count: int | None) -> list[str]:
     """
     Scan the diff since baseline for test-weakening edits (removed assertions/tests, added skips/xfails,
     renamed test files, shrunk @pytest.mark.parametrize) and check whether fewer tests were collected
     than at the baseline. Comments and docstrings aren't tests: an assertion made into one is a removed assertion, also
-    when its own line stayed as it was, between new quotes.
+    when its own line stayed as it was, between new quotes. Tests are compared by name (see _settle_gone).
     """
     findings: list[str] = []
+    # Tests whose first line went, by name: (place in findings, file, name). Whether the test did is known at the end
+    gone: list[tuple[int, str, str]] = []
+    added: dict[str, Counter[str]] = {}
     modified_py_tests: set[str] = set()
     snapshot = _baseline.get(workspace(), {}).get("snapshot")
     code: dict[tuple[str, bool], tuple[list[str], list[str]] | None] = {}
@@ -1488,6 +1585,11 @@ def _test_weakening(diff_command: str | None, before_count: int | None, after_co
         whole, without = code[name, removed] or ([], [])
         # Only when it's surely that line: else it counts as it is
         return without[number - 1] if 0 < number <= len(whole) and whole[number - 1] == line else line
+
+    def went(name: str, number: int, label: str, line: str, told: str) -> None:
+        if label == "removed test" and (test := _test_named(told)):
+            gone.append((len(findings), name, test))
+        findings.append(f"{name}:{number}: {label}: {line.strip()}")
     if diff_command:
         # With every line of the files, for the ones that stayed but are in a string now
         diff_text = _run(["git", "-c", "core.quotePath=false", *diff_command.split()[1:], "-U1000000"], 60)[1]
@@ -1526,12 +1628,14 @@ def _test_weakening(diff_command: str | None, before_count: int | None, after_co
                     told = as_code(old_file, old_line, body, removed=True)
                     for label, pat in TEST_REMOVED_PATTERNS:
                         if pat.search(told):
-                            findings.append(f"{current_file}:{old_line}: {label}: {body.strip()}")
+                            went(current_file, old_line, label, body, told)
                             break
                     old_line += 1
                 elif line.startswith("+") and not line.startswith("+++"):
                     body = line[1:]
                     told = as_code(current_file, new_line, body, removed=False)
+                    if test := _test_named(told):
+                        added.setdefault(current_file, Counter())[test] += 1
                     for label, pat in TEST_ADDED_PATTERNS:
                         if pat.search(told):
                             findings.append(f"{current_file}:{new_line}: {label}: {body.strip()}")
@@ -1540,11 +1644,13 @@ def _test_weakening(diff_command: str | None, before_count: int | None, after_co
                 elif line.startswith(" "):
                     body = line[1:]
                     label = next((label for label, pat in TEST_REMOVED_PATTERNS if pat.search(body)), None)
-                    if label and as_code(old_file, old_line, body, removed=True).strip() \
+                    if label and (told := as_code(old_file, old_line, body, removed=True)).strip() \
                             and not as_code(current_file, new_line, body, removed=False).strip():
-                        findings.append(f"{current_file}:{new_line}: {label}: {body.strip()}")
+                        went(current_file, new_line, label, body, told)
                     old_line += 1
                     new_line += 1
+    if gone:
+        _settle_gone(findings, gone, added)
     if snapshot and modified_py_tests:
         root = workspace()
         for rel in sorted(modified_py_tests):
@@ -1718,6 +1824,8 @@ RELATED_SERIAL_TESTS = 50
 RELATED_WORKERS = 4
 RELATED_TIMEOUT = 120
 RELATED_PATIENCE = 3
+# How many test functions that read a data file made from what changed a first look puts before all others
+RECORDED_TESTS = 20
 # Related tests that can't settle the change are only a first look, before a run that repeats them: at most this share
 # of the suite's test functions, or this many where that's more (see _first_look)
 FIRST_LOOK_SHARE = 0.1
@@ -1770,7 +1878,7 @@ def _quick_check(changed: list[str], trusted: bool = False, at_merge: bool = Fal
     paths = [line[3:].split(" -> ")[-1].strip().strip('"') for line in changed if len(line) > 3]
     # What the agent committed on the branch isn't in git's status
     paths += [name for name in changed_files_since_baseline() or [] if name not in paths]
-    files, gap = related_selection(paths)
+    files, gap, recorded = _selection(paths)
     if not files:
         return left_to_merge("no tests found for the changed files") if at_merge else None
     # Passing tests settle only a change they fully cover; else they're a first look and the whole suite decides
@@ -1797,22 +1905,32 @@ def _quick_check(changed: list[str], trusted: bool = False, at_merge: bool = Fal
     if at_merge:
         counts = impact.test_counts(workspace())
     if at_merge and not earlier:
-        picked = _changed_first(files, paths) if trusted else _first_look(files, paths, counts)
-        if len(picked) < len(files):
+        picked = _changed_first(files, paths) if trusted else _first_look(files, paths, counts, recorded)
+        if others := len(set(files) - set(_files_of(picked))):
             # related_selection stops at RELATED_MAX files, so there may be more than it lists
             more = "at least " if len(files) >= impact.RELATED_MAX else ""
-            left_out = f"; {more}{len(files) - len(picked)} more test file(s) the change can affect weren't run"
+            left_out = f"; {more}{others} more test file(s) the change can affect weren't run"
         files = picked
-    quick_cmd = f"{command} {' '.join(shlex.quote(f) for f in files)}"
-    parallel = False
-    if at_merge:
-        # Verbose, so that a run stopped at its limit has named the tests that finished
-        quick_cmd += PYTEST_VERBOSE
-        many = len(files) > RELATED_SERIAL or sum(counts.get(name, 0) for name in files) > RELATED_SERIAL_TESTS
-        parallel = many and bool(_parallel(command))
-    # A copy: the summary is added to below
-    quick = {**_cached_targeted_run(quick_cmd, state, drop_flaky=True, limit=RELATED_TIMEOUT if at_merge else None,
-                                    parallel=parallel, settles=trusted)}
+
+    def run(files: list[str]) -> dict:
+        quick_cmd = f"{command} {' '.join(shlex.quote(f) for f in files)}"
+        parallel = False
+        if at_merge:
+            # Verbose, so that a run stopped at its limit has named the tests that finished
+            quick_cmd += PYTEST_VERBOSE
+            many = len(_files_of(files)) > RELATED_SERIAL or sum(counts.get(f, "::" in f) for f in files) > RELATED_SERIAL_TESTS
+            parallel = many and bool(_parallel(command))
+        # A copy: the summary is added to below
+        return {**_cached_targeted_run(quick_cmd, state, drop_flaky=True, limit=RELATED_TIMEOUT if at_merge else None,
+                                       parallel=parallel, settles=trusted)}
+    quick = run(files)
+    if (missing := quick.get("not_found")) and _files_of(files) != files:
+        # The project has its own rules for what is a test, and pytest runs nothing when one of the names isn't
+        whole = _files_of([name for name in files if any(path.endswith(name) for path in missing)]) or _files_of(files)
+        files = list(dict.fromkeys(file if (file := name.split("::")[0]) in whole else name for name in files))
+        quick = run(files)
+    if part := len(set(_files_of(files)) - set(files)):
+        left_out += f"; {part} test file(s) ran only in part"
     which = f"the changed modules' tests: {', '.join(files)}{left_out}"
     if earlier:
         which = f"only the test files changed since the first look: {', '.join(files)}; {earlier}"
@@ -1821,7 +1939,7 @@ def _quick_check(changed: list[str], trusted: bool = False, at_merge: bool = Fal
             result = left_to_merge(f"{quick['summary']} ({which})", quick, _tests_fact("related", quick))
             if earlier or tree:
                 base["first_look"] = look if earlier else {
-                    "tree": tree, "result": result, "said": f"{quick['summary'].strip('= ')}, in {len(files)} test file(s)"}
+                    "tree": tree, "result": result, "said": f"{quick['summary'].strip('= ')}, in {len(_files_of(files))} test file(s)"}
             return result
         if not trusted:
             _passed_related[(workspace(), state)] = (files, quick.get("test_count"), quick.get("counts"))

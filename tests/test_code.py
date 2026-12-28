@@ -432,6 +432,89 @@ def test_removed_assertions_count_in_a_test_file_that_is_gone_or_broken(repo, af
     assert "removed assertion" in said and "removed test" in said
 
 
+CALC_TESTS = "def test_add():\n    pass\n\n\ndef test_more():\n    pass\n"
+JS_TESTS = "it('adds', () => {\n});\ntest(\"more\", () => {\n});\n"
+
+
+def _weakened(repo, before: dict[str, str], after: dict[str, str | None]) -> list[str]:
+    """What the check says of the tests when the files `before` become `after` (None: deleted)."""
+    from types import SimpleNamespace
+
+    from code_tools import git_flow
+
+    for name, body in before.items():
+        (repo / name).write_text(body)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "tests"], cwd=repo, check=True)
+    code("baseline")("change the tests", SimpleNamespace(outputs={}, step="baseline"))
+    for name, body in after.items():
+        if body is None:
+            (repo / name).unlink()
+        else:
+            (repo / name).write_text(body)
+    return git_flow._test_weakening(git_flow.changes_since_baseline()[0], None, None)
+
+
+@pytest.mark.parametrize("name, before, old, new", [
+    ("tests/test_a.py", CALC_TESTS, "def test_add():", "def test_add(tmp_path):"),
+    ("tests/test_a.py", CALC_TESTS, "def test_add():", "async def test_add(\n    tmp_path,\n):"),
+    ("tests/a.test.js", JS_TESTS, "it('adds', () => {", "it(\"adds\", async () => {"),
+])
+def test_a_test_with_other_arguments_is_not_a_removed_test(repo, name, before, old, new):
+    assert _weakened(repo, {name: before}, {name: before.replace(old, new)}) == []
+
+
+@pytest.mark.parametrize("name, before, old, new, found", [
+    ("tests/test_a.py", CALC_TESTS, "def test_add():\n    pass\n", "", "1: removed test: def test_add():"),
+    ("tests/test_a.py", CALC_TESTS, "test_add", "test_adding", "1: removed test: def test_add():"),
+    ("tests/test_a.py", CALC_TESTS, "test_add()", "check_add(x)", "1: removed test: def test_add():"),
+    # Its name is still there, but not as a test that runs
+    ("tests/test_a.py", CALC_TESTS, "def test_add():\n    pass", "def helper():\n    def test_add(x):\n        pass",
+     "1: removed test: def test_add():"),
+    ("tests/test_a.py", CALC_TESTS, "def test_add():\n    pass", '"""\ndef test_add(x):\n    pass\n"""',
+     "1: removed test: def test_add():"),
+    ("tests/test_a.py", CALC_TESTS, "def test_add():\n    pass", "if False:\n    def test_add():\n        pass",
+     "1: removed test: def test_add():"),
+    ("tests/test_a.py", CALC_TESTS, "def test_add():\n    pass", "class Helper:\n    def test_add(self):\n        pass",
+     "1: removed test: def test_add():"),
+    ("tests/a.test.js", JS_TESTS, "it('adds', () => {\n});", "/* it('adds', () => {\n}); */",
+     "1: removed test: it('adds', () => {"),
+    # One of two with the same name
+    ("tests/test_a.py", "class TestA:\n    def test_x(self): ...\n\n\nclass TestB:\n    def test_x(self): ...\n",
+     "    def test_x(self): ...\n\n\nclass TestB:\n    def test_x(self): ...\n", "    def test_x(self, tmp_path): ...\n",
+     "removed test: def test_x(self): ..."),
+    ("tests/test_a.py", CALC_TESTS, "def test_add():", "@pytest.mark.skip\ndef test_add(tmp_path):",
+     "1: added skip/xfail: @pytest.mark.skip"),
+    ("tests/a.test.js", JS_TESTS, "it('adds'", "it('sums'", "1: removed test: it('adds', () => {"),
+    ("tests/a.test.js", JS_TESTS, "test(\"more\", () => {\n});\n", "", "3: removed test: test(\"more\", () => {"),
+])
+def test_a_removed_renamed_or_skipped_test_is_reported(repo, name, before, old, new, found):
+    assert old in before
+    [said] = _weakened(repo, {name: before}, {name: before.replace(old, new, 1)})
+    assert said.startswith(f"{name}:") and said.endswith(found), said
+
+
+def test_a_javascript_test_made_a_skipped_one_is_reported(repo):
+    said = _weakened(repo, {"tests/a.test.js": JS_TESTS}, {"tests/a.test.js": JS_TESTS.replace("it('adds'", "it.skip('adds'")})
+    assert any("added skip/xfail: it.skip('adds'" in line for line in said), said
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_test_moved_to_another_file_is_reported_as_moved(repo, known):
+    """To a file git knows, or a new one it doesn't yet."""
+    one = "def test_add():\n    pass\n"
+    before = {"tests/test_a.py": CALC_TESTS, **({"tests/test_b.py": "X = 1\n"} if known else {})}
+    said = _weakened(repo, before, {"tests/test_a.py": CALC_TESTS.replace(one, ""), "tests/test_b.py": "X = 1\n" + one})
+    assert said == ["tests/test_a.py:1: moved test: def test_add(): (a test with that name was added in tests/test_b.py)"]
+
+
+def test_one_added_test_accounts_for_one_moved_test(repo):
+    one = "def test_same():\n    pass\n"
+    said = _weakened(repo, {"tests/test_a.py": one, "tests/test_b.py": one},
+                     {"tests/test_a.py": None, "tests/test_b.py": None, "tests/test_new.py": one + "\n\nX = 1\nY = 2\n" * 9})
+    assert sorted(line.split(": ")[1] for line in said) == ["moved test", "removed test"], said
+
+
 def test_an_assertion_between_new_quotes_counts_as_removed(repo):
     """Its own line is the same before and after, and may be far from the lines that changed."""
     from types import SimpleNamespace
@@ -2530,11 +2613,11 @@ def test_the_tests_that_read_a_snapshot_are_found_by_its_folder_or_their_own_nam
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-qm", "menu"], cwd=repo, check=True)
     (repo / "pkg/menu.py").write_text("TITLE = 'Choose a color now'\n")
-    assert impact.data_tests(repo, "HEAD", ["pkg/menu.py"]) == ["tests/test_it.py"]
+    assert list(impact.recorded_tests(repo, "HEAD", ["pkg/menu.py"])) == ["tests/test_it.py"]
     # Moved to another module, the text is still there
     (repo / "pkg/menu.py").write_text("")
     (repo / "pkg/titles.py").write_text("TITLE = 'Choose a colour now'\n")
-    assert impact.data_tests(repo, "HEAD", ["pkg/menu.py", "pkg/titles.py"]) == []
+    assert list(impact.recorded_tests(repo, "HEAD", ["pkg/menu.py", "pkg/titles.py"])) == []
 
 
 @pytest.mark.parametrize("old, new, related", [
@@ -2559,7 +2642,114 @@ def test_data_files_with_a_common_name_in_them_do_not_make_every_test_related(re
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-qm", "tools"], cwd=repo, check=True)
     (repo / "plugins/tools.py").write_text(tool.replace(old, new))
-    assert sorted(impact.data_tests(repo, "HEAD", ["plugins/tools.py"])) == related
+    assert sorted(impact.recorded_tests(repo, "HEAD", ["plugins/tools.py"])) == related
+
+
+HELP = 'Hand a \\"well-defined\\" change to a cheaper agent'
+SAID = 'Hand a "well-defined" change to a cheaper agent'
+READS_IT = ("def test_other():\n    pass\n\n\nclass TestSurface:\n    def test_tools(self):\n"
+            "        assert open('tests/golden/surface.json')\n")
+
+
+@pytest.mark.parametrize("name, body, new", [
+    ("agents/lead.toml", f'[tool.delegate]\ndescription = "{HELP}"\n', "Give"),
+    ("agents/lead.toml", 'help = """Hand a "well-defined" change \\\n    to a cheaper agent"""\n', "Give"),
+    ("agents/lead.toml", f'help = """{SAID}\n\nMore of it."""\n', "Give"),
+    ("agents/lead.json", f'{{"tools": [{{"name": "delegate", "description": "{HELP}"}}]}}', "Give"),
+    ("agents/lead.yaml", f"tools:\n  - description: {SAID}\n", "Give"),
+    ("agents/lead.yml", f'help: "{HELP}"  # said to the model\n', "Give"),
+    ("agents/lead.prompt", f"# Tools\n\n  {SAID}\n", "Give"),
+    ("app/prompts/lead.md", f"{SAID}\n", "Give"),
+])
+def test_a_changed_text_of_a_settings_or_prompt_file_finds_the_tests_of_what_recorded_it(repo, name, body, new):
+    from code_tools import impact
+
+    _commit(repo, {name: body, "tests/golden/surface.json": json.dumps({"help": SAID}),
+                   "tests/golden/other.json": '{"help": "nothing of it"}', "tests/test_surface.py": READS_IT,
+                   "tests/test_other.py": "def test_it():\n    open('other.json')\n"})
+    assert impact.recorded_tests(repo, "HEAD", [name]) == {}
+    (repo / name).write_text(body + "\n")
+    assert impact.recorded_tests(repo, "HEAD", [name]) == {}        # the text is still there
+    (repo / name).write_text(body.replace("Hand", new))
+    # Only the function that names the recorded file
+    assert impact.recorded_tests(repo, "HEAD", [name]) == {"tests/test_surface.py": ["tests/test_surface.py::TestSurface::test_tools"]}
+    (repo / name).unlink()
+    assert list(impact.recorded_tests(repo, "HEAD", [name])) == ["tests/test_surface.py"]
+
+
+@pytest.mark.parametrize("reader", [
+    "GOLDEN = 'surface.json'\n\n\ndef test_tools():\n    assert GOLDEN\n",          # named outside the test functions
+    "class Tools:\n    def test_tools(self):\n        open('surface.json')\n",       # not a class pytest collects
+    "@pytest.fixture\ndef test_data():\n    return open('surface.json')\n",         # nor a test
+])
+def test_the_whole_test_file_reads_what_none_of_its_functions_names(repo, reader):
+    from code_tools import impact
+
+    _commit(repo, {"lead.toml": f'help = "{HELP}"\n', "tests/golden/surface.json": json.dumps(SAID),
+                   "tests/test_surface.py": reader})
+    (repo / "lead.toml").write_text("")
+    assert impact.recorded_tests(repo, "HEAD", ["lead.toml"]) == {"tests/test_surface.py": []}
+
+
+def test_a_short_text_finds_no_recorded_file_and_a_rare_one_comes_before_a_common_one(repo):
+    from code_tools import impact
+
+    common = "The same words in every record"
+    records = {f"tests/golden/r{i}.txt": f"on\nquick\n{common}\n" for i in range(5)}
+    readers = {f"tests/test_r{i}.py": f"def test_it():\n    open('r{i}.txt')\n" for i in range(5)}
+    before = f'mode = "quick"\non = "on"\nsaid = "{common}"\nhelp = "{HELP}"\n'
+    _commit(repo, {**records, **readers, "lead.toml": before, "tests/golden/z.txt": f"{common}\n{SAID}\n",
+                   "tests/test_z.py": "def test_it():\n    open('z.txt')\n"})
+    (repo / "lead.toml").write_text(before.replace("quick", "slow").replace('"on"', '"off"'))
+    assert impact.recorded_tests(repo, "HEAD", ["lead.toml"]) == {}
+    (repo / "lead.toml").write_text("")
+    found = list(impact.recorded_tests(repo, "HEAD", ["lead.toml"]))
+    assert found[0] == "tests/test_z.py" and sorted(found[1:]) == sorted(readers)
+
+
+def test_of_too_many_changed_texts_the_values_are_looked_for_before_the_lines(repo, monkeypatch):
+    from code_tools import impact
+
+    monkeypatch.setattr(impact, "MAX_TEXTS", 1)
+    _commit(repo, {"lead.toml": f'help = "{HELP}"\n', "tests/golden/surface.json": json.dumps(SAID),
+                   "tests/test_surface.py": READS_IT})
+    (repo / "lead.toml").write_text("")
+    assert list(impact.recorded_tests(repo, "HEAD", ["lead.toml"])) == ["tests/test_surface.py"]
+
+
+def test_a_changed_record_does_not_hide_a_text_it_still_has(repo):
+    from code_tools import impact
+
+    _commit(repo, {"lead.toml": f'help = "{HELP}"\n', "golden/surface.json": json.dumps({"help": SAID, "n": 1}),
+                   "tests/test_surface.py": READS_IT})
+    (repo / "lead.toml").write_text("")
+    (repo / "golden/surface.json").write_text(json.dumps({"help": SAID, "n": 2}))
+    assert list(impact.recorded_tests(repo, "HEAD", ["lead.toml", "golden/surface.json"])) == ["tests/test_surface.py"]
+
+
+def test_unreadable_and_huge_files_are_passed_over(repo, monkeypatch):
+    from code_tools import impact
+
+    reads = "def test_it():\n    open('{}')\n"
+    _commit(repo, {"lead.toml": f'help = "{HELP}"\n', "broken.toml": "x = 1\n", "huge.json": f'"{SAID * 40}"',
+                   "tests/golden/good.txt": SAID, "tests/golden/huge.txt": SAID + " " * 900,
+                   "tests/golden/broken.txt": "", "tests/golden/gone.txt": SAID,
+                   **{f"tests/test_{n}.py": reads.format(f"{n}.txt") for n in ("good", "huge", "broken", "gone")}})
+    monkeypatch.setattr(impact, "DATA_FILE_BYTES", 500)
+    (repo / "tests/golden/broken.txt").write_bytes(b"\xff\xfe" + SAID.encode())
+    (repo / "tests/golden/gone.txt").unlink()
+    (repo / "broken.toml").write_bytes(b"\xff\xfe\x00")
+    (repo / "lead.toml").write_text("")
+    changed = ["broken.toml", "huge.json", "lead.toml", "never/was.toml"]
+    assert list(impact.recorded_tests(repo, "HEAD", changed)) == ["tests/test_good.py"]
+
+
+def _commit(repo, files):
+    for name, body in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(body)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "files"], cwd=repo, check=True)
 
 
 def test_files_with_accents_in_their_names_are_seen(repo):

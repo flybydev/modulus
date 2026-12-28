@@ -1356,6 +1356,90 @@ def test_a_first_look_runs_the_changed_tests_and_the_nearest_others_up_to_its_sh
     assert _full_runs(runs) == ["merge"] and _on_origin(healthy, "pkg/m0.py") == BIG, runs
 
 
+def _recorded(healthy, reader: str) -> None:
+    """A tool's description in a settings file, recorded in a golden file that `reader` compares with."""
+    _commit_on_origin(healthy, "agents/lead.toml", 'description = "Hand a change to a cheaper agent"\n', "Add an agent")
+    _commit_on_origin(healthy, "tests/golden/surface.json", '["Hand a change to a cheaper agent"]\n', "Record it")
+    _commit_on_origin(healthy, "tests/test_z_surface.py", reader, "Compare with the record")
+
+
+SURFACE = '''import json
+from pathlib import Path
+
+
+def said():
+    return Path("agents/lead.toml").read_text().split('"')[1]
+
+
+def test_slow():
+    pass
+
+
+def test_surface():
+    assert json.loads(Path("tests/golden/surface.json").read_text()) == [said()]
+'''
+NEW_HELP = {**LARGE, "agents/lead.toml": 'description = "Give a change to a cheaper agent"\n'}
+
+
+def test_a_changed_description_that_a_golden_file_has_goes_back_before_the_merge(gated, healthy, monkeypatch):
+    """The share is full with the change's own tests: the one that names the recorded file runs all the same, first."""
+    from code_tools import git_flow
+
+    _recorded(healthy, SURFACE)
+    monkeypatch.setattr(git_flow, "FIRST_LOOK_TESTS", 4)
+    script, agents = gated
+    runs = _test_runs(monkeypatch)
+    _change(script, NEW_HELP).run("@task reword it", session_id="s")
+    assert " tests/test_z_surface.py::test_surface tests/test_m0.py" in runs[0][1], runs
+    assert not any("tests/test_z_surface.py " in command for _, command in runs)
+    told = str(agents["code"].llm.messages[1][-1].content)
+    assert "tests/test_z_surface.py::test_surface" in told and _full_runs(runs) == []
+    assert _on_origin(healthy, "pkg/m0.py") is None
+
+
+def test_the_tests_of_recorded_files_count_in_the_first_looks_share_and_have_a_cap(monkeypatch):
+    from code_tools import git_flow
+
+    monkeypatch.setattr(git_flow, "FIRST_LOOK_TESTS", 10)
+    monkeypatch.setattr(git_flow, "RECORDED_TESTS", 4)
+    counts = {"tests/test_near.py": 4, "tests/test_far.py": 4, "tests/test_big.py": 5, "tests/test_a.py": 9, "tests/test_b.py": 2}
+    recorded = {"tests/test_a.py": ["tests/test_a.py::test_x", "tests/test_a.py::test_y"], "tests/test_big.py": [],
+                "tests/test_b.py": []}
+    near = ["tests/test_near.py", "tests/test_far.py"]
+    look = git_flow._first_look([*near, *recorded], ["pkg/x.py"], counts, recorded)
+    # Four of the ten are for the recorded files. test_big has more than that, so it waits for its turn
+    assert look == [*recorded["tests/test_a.py"], "tests/test_b.py", "tests/test_near.py"]
+    assert git_flow._first_look(near, ["pkg/x.py"], counts) == near
+    # Of more functions than the cap, the first ones
+    many = [f"tests/test_a.py::test_{n}" for n in range(9)]
+    assert git_flow._first_look(near, ["pkg/x.py"], counts, {"tests/test_a.py": many}) == [*many[:4], "tests/test_near.py"]
+    # With room left the whole file runs, and still first
+    monkeypatch.setattr(git_flow, "FIRST_LOOK_TESTS", 30)
+    one = {"tests/test_a.py": many[:1]}
+    assert git_flow._first_look([*one, *near], ["pkg/x.py"], counts, one) == ["tests/test_a.py", *near]
+    # One of the change's own test files runs whole, once
+    monkeypatch.setattr(git_flow, "FIRST_LOOK_TESTS", 10)
+    changed = git_flow._first_look([*near, *recorded], ["tests/test_a.py"], counts, recorded)
+    assert changed == ["tests/test_b.py", "tests/test_a.py"]
+
+
+def test_a_test_pytest_does_not_find_by_name_has_its_whole_file_run(gated, healthy, monkeypatch):
+    """A project's own rules for what is a test: pytest ends without running anything when it finds one name of a few not."""
+    from code_tools import git_flow
+
+    _recorded(healthy, SURFACE + "\n\ntest_surface.__test__ = False\n")
+    # Another one that is found stays the one test it is
+    _commit_on_origin(healthy, "tests/test_y.py", "def test_y():\n    'surface.json'\n\n\ndef test_no():\n    pass\n", "Add y")
+    monkeypatch.setattr(git_flow, "FIRST_LOOK_TESTS", 4)
+    script, _ = gated
+    runs = _test_runs(monkeypatch)
+    result = _change(script, NEW_HELP).run("@task reword it", session_id="s")
+    assert "tests/test_z_surface.py::test_surface" in runs[0][1], runs
+    assert "tests/test_y.py::test_y tests/test_z_surface.py tests/test_m0.py" in runs[1][1], runs
+    assert "6 passed" in result.output and "; 1 test file(s) ran only in part" in result.output, result.output
+    assert _full_runs(runs) == ["merge"] and _on_origin(healthy, "agents/lead.toml") == NEW_HELP["agents/lead.toml"]
+
+
 def test_a_small_change_that_its_tests_can_settle_runs_all_of_them_whatever_their_share(gated, healthy, monkeypatch):
     from code_tools import git_flow
 

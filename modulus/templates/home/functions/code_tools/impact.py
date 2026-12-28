@@ -11,8 +11,9 @@ A test file is affected when it imports a changed module, directly or through ot
 them when they pass (TEST_SCOPE "auto").
 
 A test that compares with a data file (a golden file, a snapshot) can be affected without importing what changed: it
-gets there by path, or through a registry. When such a file has a text the change took out of the code, or names a
-function whose signature or decorators changed, the tests that read the file are affected too (data_tests).
+gets there by path, or through a registry. When such a file has a text the change took out of the code or of a settings
+or prompt file, or names a function whose signature or decorators changed, the tests that read the file are affected
+too (recorded_tests).
 
 The graph can't see everything, so it says what it couldn't cover: a changed module no test reaches (loaded by
 path, or untested), a conftest.py (it changes how every test beside it runs), or more test files than a quick
@@ -25,7 +26,8 @@ import ast
 import json
 import re
 import subprocess
-from collections import deque
+import tomllib
+from collections import Counter, deque
 from pathlib import Path
 
 # A selection bigger than this isn't a quick run: the whole suite decides instead
@@ -123,6 +125,54 @@ DATA_FILE_BYTES = 1_000_000
 MAX_DATA_FILES = 3000
 # A shorter text ("name", "utf-8") is in many files that have nothing to do with the change
 TELLING_TEXT = 12
+# Look for at most this many of the texts a change took out, the longest: a rewritten file can have thousands
+MAX_TEXTS = 300
+# Don't look for quoted texts in a longer line: it's data, not something a person wrote
+LINE_CHARS = 10_000
+# Changed files read for their texts, besides code: settings and prompts
+_SETTINGS = {".toml", ".json", ".yaml", ".yml", ".prompt"}
+_QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"|\'([^\']*)\'')
+_VALUE = re.compile(r"^(?:-\s+)?[\w.-]+\s*[:=]\s*(\S.*)$")
+
+
+def _is_settings(path: str) -> bool:
+    file = Path(path)
+    return file.suffix in _SETTINGS or (file.suffix in (".md", ".txt") and "prompts" in file.parts)
+
+
+def _settings_texts(path: str, source: str) -> tuple[set[str], set[str]]:
+    """
+    The texts a settings or prompt file gives, line by line, and its own lines that say more than those. TOML and JSON are
+    parsed. In another file, or a broken one, they are the quoted texts, what follows a `key:`, and the lines without any.
+    """
+    lines = {line.strip() for line in source.splitlines()}
+    texts: set[str] = set()
+    try:
+        read = {".toml": tomllib.loads, ".json": json.loads}.get(Path(path).suffix)
+        values = [read(source)] if read else None
+    except (ValueError, RecursionError):
+        values = None
+    if values is None:
+        for line in lines:
+            value = _VALUE.match(line)
+            quoted = list(_QUOTED.finditer(line)) if len(line) <= LINE_CHARS else []
+            for found in quoted:
+                try:
+                    texts.add(found[2] if found[1] is None else json.loads(found[0]))
+                except ValueError:
+                    texts.add(found[1])
+            if value or not quoted:
+                texts.add(value[1] if value else line)
+        return texts, lines - texts
+    while values:
+        value = values.pop()
+        if isinstance(value, dict):
+            values += value.values()
+        elif isinstance(value, list):
+            values += value
+        elif isinstance(value, str):
+            texts.update(line.strip() for line in value.splitlines())
+    return texts, lines - texts
 
 
 def _texts_and_signatures(source: str) -> tuple[set[str], dict[str, str]] | None:
@@ -149,19 +199,31 @@ def _texts_and_signatures(source: str) -> tuple[set[str], dict[str, str]] | None
     return texts, signatures
 
 
-def _traces(root: Path, since: str, changed: list[str]) -> re.Pattern[str] | None:
-    """What a data file has when it was made from the code before the change: texts it no longer has, and names."""
+def _traces(root: Path, since: str, changed: list[str]) -> tuple[list[str], re.Pattern[str] | None]:
+    """What a data file has when it was made from the files before the change: texts they no longer have, and names."""
     gone: set[str] = set()
     still: set[str] = set()     # also in another file, where the change moved it
     names: set[str] = set()
+    lines: set[str] = set()     # of settings files, as they are there
     for path in changed:
-        if Path(path).suffix != ".py" or is_test(path):
+        settings = _is_settings(path)
+        if settings and _DATA_FOLDERS & set(Path(path).parts[:-1]):
+            continue            # a data file itself: what it still has isn't settled
+        if not settings and Path(path).suffix != ".py" or is_test(path):
             continue
         try:
             old = subprocess.run(["git", "show", f"{since}:{path}"], cwd=root, capture_output=True, text=True,
                                  errors="replace", timeout=30)
             new = (root / path).read_text(encoding="utf-8") if (root / path).is_file() else ""
         except (OSError, UnicodeDecodeError, subprocess.SubprocessError):
+            continue
+        if settings:
+            if max(len(old.stdout), len(new)) <= DATA_FILE_BYTES:
+                still = still.union(*_settings_texts(path, new))
+                if old.returncode == 0:
+                    before_texts, before_lines = _settings_texts(path, old.stdout)
+                    gone |= before_texts | before_lines
+                    lines |= before_lines
             continue
         after = _texts_and_signatures(new)
         if after is None:
@@ -172,14 +234,11 @@ def _traces(root: Path, since: str, changed: list[str]) -> re.Pattern[str] | Non
             continue            # a new file
         gone |= before[0]
         names |= {name for name, signature in before[1].items() if after[1].get(name) != signature}
-    texts = sorted(text for text in gone - still if len(text) >= TELLING_TEXT)
-    # As the text is, and as JSON writes it
-    found = [re.escape(form) for text in texts
-             for form in {text, json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]}]
-    if names:
-        # Only in quotes, or as a call: `run` and `read` are words too
-        found.append(rf"[\"'`](?:{'|'.join(re.escape(name) for name in sorted(names))})[\"'`(]")
-    return re.compile("|".join(found)) if found else None
+    texts = sorted((text for text in gone - still if len(text) >= TELLING_TEXT),
+                   key=lambda text: (text in lines, -len(text), text))
+    # Only in quotes, or as a call: `run` and `read` are words too
+    named = re.compile(rf"[\"'`](?:{'|'.join(re.escape(name) for name in sorted(names))})[\"'`(]") if names else None
+    return texts[:MAX_TEXTS], named
 
 
 def _readers(data: str, sources: dict[str, str]) -> list[str]:
@@ -198,18 +257,39 @@ def _readers(data: str, sources: dict[str, str]) -> list[str]:
     return [test for test, number in named_folders.items() if most and number == most]
 
 
-def data_tests(root: Path, since: str, changed: list[str]) -> list[str]:
-    """
-    The tests that read a data file made from what the change took out of the code: golden files and snapshots that
-    have one of its texts, or name a function whose signature changed. `since` is the commit the change started from.
-    """
-    traces = _traces(root, since, changed)
-    listed = _listed(root) if traces is not None else None
-    if traces is None or listed is None:
+def _naming(test: str, source: str, data: str) -> list[str]:
+    """The test functions in the test file `test` that name the data file `data`, as pytest names them."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
         return []
+    lines = source.split("\n")
+    found: list[str] = []
+    for top in tree.body:
+        group = top if isinstance(top, ast.ClassDef) and top.name.startswith("Test") else None
+        for node in group.body if group else [top]:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test") \
+                    and not any("fixture" in ast.dump(decorator) for decorator in node.decorator_list):
+                first = min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)])
+                if data in "\n".join(lines[first - 1:node.end_lineno]):
+                    found.append("::".join([test, *([group.name] if group else []), node.name]))
+    return list(dict.fromkeys(found))
+
+
+def recorded_tests(root: Path, since: str, changed: list[str]) -> dict[str, list[str]]:
+    """
+    The tests that read a data file made from what the change took out of the code, settings or prompts: golden files and
+    snapshots that have one of its texts, or name a function whose signature changed. By test file: its test functions
+    that name such a file, or none when only the whole test file is known to read it. The files with the texts that are in
+    the fewest data files come first. `since` is the commit the change started from.
+    """
+    texts, names = _traces(root, since, changed)
+    listed = _listed(root) if texts or names else None
+    if listed is None:
+        return {}
     data = [name for name in listed if Path(name).suffix != ".py" and _DATA_FOLDERS & set(Path(name).parts[:-1])]
     if len(data) > MAX_DATA_FILES:
-        return []
+        return {}
 
     def text_of(name: str) -> str:
         try:
@@ -217,11 +297,27 @@ def data_tests(root: Path, since: str, changed: list[str]) -> list[str]:
             return file.read_text(encoding="utf-8") if file.stat().st_size <= DATA_FILE_BYTES else ""
         except (OSError, UnicodeDecodeError):
             return ""
-    telling = [name for name in data if traces.search(text_of(name))]
+    # Each text as it is, and as JSON writes it
+    forms = {text: {text, json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]} for text in texts}
+    telling: dict[str, list[str]] = {}
+    for name in data:
+        body = text_of(name)
+        has = [text for text, written in forms.items() if any(form in body for form in written)]
+        if has or (names and names.search(body)):
+            telling[name] = has
     if not telling:
-        return []
+        return {}
     sources = {name: text_of(name) for name in listed if name.endswith(".py") and is_test(name)}
-    return sorted({test for name in telling for test in _readers(name, sources)})
+    held = Counter(text for has in telling.values() for text in has)
+    found: dict[str, list[str]] = {}
+    whole: set[str] = set()
+    for name in sorted(telling, key=lambda name: (min((held[text] for text in telling[name]), default=len(data) + 1), name)):
+        for test in _readers(name, sources):
+            naming = _naming(test, sources[test], Path(name).name)
+            found[test] = list(dict.fromkeys([*found.get(test, []), *naming]))
+            if not naming:
+                whole.add(test)
+    return {test: [] if test in whole else naming for test, naming in found.items()}
 
 
 def affected_tests(root: Path, changed: list[str]) -> tuple[list[str], list[str]] | None:
