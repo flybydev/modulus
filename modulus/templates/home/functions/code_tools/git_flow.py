@@ -18,9 +18,9 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Annotated
+from typing import Annotated, Any
 
-from code_tools import commit_message, impact, rewind, suite_watch
+from code_tools import commit_message, impact, last_change, rewind, suite_watch
 from code_tools.diagnostics import tells_errors
 from code_tools.state import (
     SENSITIVE,
@@ -1158,26 +1158,36 @@ def route(text: str, ctx) -> str:
     """
     The route to take, from the rules (a prefix) or the triage agent. Anything that can't be read, an
     unknown route, a triage agent that failed, or one that isn't sure enough goes to the lead agent.
-    JSON: {"route": "ask" | "quick" | "task", "how": why}.
+    JSON: {"route": "ask" | "quick" | "task", "how": why}, and for a question "last_change", the conversation's last
+    change as whoever made it described it (last_change.py): the ask agent reads this in its message.
     """
+    picked = _pick_route(ctx)
+    if picked["route"] == "ask" and not _ASK_RE.match(str(getattr(ctx, "request", "") or "").strip()):
+        change = last_change.brief(ctx)
+        if change:
+            picked["last_change"] = change
+    return json.dumps(picked)
+
+
+def _pick_route(ctx) -> dict[str, Any]:
     rules = _json(ctx.outputs.get("rules"))
     if rules.get("route") in ROUTES:
-        return json.dumps({"route": rules["route"], "how": rules.get("how", "rules")})
+        return {"route": rules["route"], "how": rules.get("how", "rules")}
     triage_routes = ("ask", "quick", "task")
     answer = ctx.outputs.get("triage")
     if not answer:
-        return json.dumps({"route": "task", "how": "the triage agent failed, so the lead agent takes it"})
+        return {"route": "task", "how": "the triage agent failed, so the lead agent takes it"}
     triage = _json(answer)
     picked = str(triage.get("route", "")).lower()
     if picked not in triage_routes:
-        return json.dumps({"route": "task", "how": f"couldn't read the triage agent's answer: {answer[:200]!r}"})
+        return {"route": "task", "how": f"couldn't read the triage agent's answer: {answer[:200]!r}"}
     try:
         confidence = float(triage.get("confidence", 0))
     except (TypeError, ValueError):
         confidence = 0.0
     if picked != "task" and confidence < MIN_CONFIDENCE:
-        return json.dumps({"route": "task", "how": f"triage said {picked} but only {confidence:.2f} sure"})
-    return json.dumps({"route": picked, "how": f"triage: {triage.get('reason', '')}".strip(), "confidence": confidence})
+        return {"route": "task", "how": f"triage said {picked} but only {confidence:.2f} sure"}
+    return {"route": picked, "how": f"triage: {triage.get('reason', '')}".strip(), "confidence": confidence}
 
 
 def _route_from(ctx) -> str:
@@ -1760,10 +1770,28 @@ def _known() -> set[str]:
 
 
 def check(text: str, ctx) -> str:
-    """The check step (see _check); what it found is kept for the answer's evidence (see _evidence)."""
+    """
+    The check step (see _check); what it found is kept for the answer's evidence (see _evidence), and the change so far
+    for questions about it: a request that's stopped after this never gets to the merge.
+    """
     reported = _check(text, ctx)
     _record_evidence(reported)
+    changed = not str(_json(reported).get("summary") or "").startswith("no files changed")
+    if changed and last_change.file_of(ctx) is not None:
+        _keep_change(ctx, _not_merged("the request was still being checked when this was noted", _current_branch()), reported)
     return reported
+
+
+def _current_branch() -> str:
+    return _run(["git", "branch", "--show-current"], 10)[1].strip() if _is_git() else ""
+
+
+def _keep_change(ctx, facts: dict, output: str = "") -> None:
+    """Keep the request's change for questions about it, with `output`, what the step that's running found of it."""
+    if str(facts.get("why_not_merged") or "").startswith(NOTHING_CHANGED):
+        return      # an answer without a change: the last change is still an earlier one
+    steps = [*(getattr(ctx, "trace", None) or []), {"step": getattr(ctx, "step", ""), "output": output}]
+    last_change.keep(ctx, rounds(steps), facts)
 
 
 def _record_evidence(reported: str) -> None:
@@ -2744,6 +2772,8 @@ def merge(text: str, ctx) -> str:
         result = _merge(text, ctx, rejected)
     data = json.loads(result)
     _tell_merge(ctx, data.get("merge"))
+    if data.get("merge") and data["verdict"] != "queued":      # that one is kept before its merge can end
+        _keep_change(ctx, data["merge"])
     if rejected:
         data["commit_message"] = rejected
         result = json.dumps(data)
@@ -3017,7 +3047,7 @@ def _queue_merge(change: _Change, ctx) -> str | None:
         return None
     # The merge's own copy: it reads whether the full run is due, and notes that run and its flaky tests
     info = copy.deepcopy(_baseline.get(change.root, {}))
-    teller = _Teller(change, coordinator.session_id, session)
+    teller = _Teller(change, coordinator.session_id, session, last_change.file_of(ctx))
 
     def work(stopped: Callable[[], bool]) -> tuple[dict, str]:
         _after_request.set(True)
@@ -3039,6 +3069,8 @@ def _queue_merge(change: _Change, ctx) -> str | None:
     except OSError:
         queued.withdraw()
         return None
+    facts = {**_not_merged("it's queued to merge", change.branch, str(change.root)), "queued": True}
+    _keep_change(ctx, facts)
     tree.hand_over()
     queued.start(tree.released)
     after = f", after {queued.ahead} other merge{'' if queued.ahead == 1 else 's'}" if queued.ahead else ""
@@ -3049,7 +3081,7 @@ def _queue_merge(change: _Change, ctx) -> str | None:
         copied = "copied to your working tree uncommitted"
         answer = answer.replace(change.left_out, change.left_out.replace(copied, f"{copied} once it merges"))
     return json.dumps({"verdict": "queued", "answer": "\n\n".join(p for p in (_with_checks(answer), note) if p),
-                       "merge": {**_not_merged("it's queued to merge", change.branch, str(change.root)), "queued": True}})
+                       "merge": facts})
 
 
 def _land_queued(change: _Change, stopped: Callable[[], bool], on_landed: Callable[[str], None]) -> tuple[dict, str]:
@@ -3082,8 +3114,10 @@ def _land_queued(change: _Change, stopped: Callable[[], bool], on_landed: Callab
 class _Teller:
     """What a queued merge tells the coordinator, through the mailbox its requests' outcomes go to."""
 
-    def __init__(self, change: _Change, coordinator: str, session: dict):
+    def __init__(self, change: _Change, coordinator: str, session: dict, kept: Path | None = None):
         self._change, self._coordinator = change, coordinator
+        # Where the change is kept for questions about it (last_change.py)
+        self._kept = kept
         self._who = {"session_id": str(session["session_id"]), "task_id": int(session["task_id"])}
         self._lock: Path | None = None
         self._commit = ""
@@ -3140,6 +3174,7 @@ class _Teller:
         if self._commit and not facts.get("merged"):
             # Something broke after it landed
             facts, said = self._merged(), f"Then: {facts.get('why_not_merged')}. {said}"
+        last_change.settled(self._kept, self._change.branch, facts)
         problem = self._push(facts, said)
         if problem:
             raise OSError(problem)
@@ -3383,8 +3418,10 @@ def give_up(text: str, ctx) -> str:
                 note = f"The person was asked how to go on, and said: {said}"
             return json.dumps({**data, "verdict": "continue", "note": note})
     failing = " ".join(str(data.get("summary") or "").split())[:500]
-    _tell_merge(ctx, _not_merged(("the checks still fail" + (f": {failing}" if failing else "")) if data else
-                                 "the rounds of fixing ran out before it could be checked and merged", branch))
+    facts = _not_merged(("the checks still fail" + (f": {failing}" if failing else "")) if data else
+                        "the rounds of fixing ran out before it could be checked and merged", branch)
+    _tell_merge(ctx, facts)
+    _keep_change(ctx, facts)
     where = f"on branch `{branch}`" if branch else "in the workspace"
     parts = [lead, "---", details, f"The changes were kept {where} (`git diff` shows them), and your next message "
                                    f"here carries on from them. Tell me how to proceed.",
