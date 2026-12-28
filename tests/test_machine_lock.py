@@ -676,8 +676,10 @@ def test_the_agents_chosen_tests_run_on_several_cores_when_there_are_many(repo, 
     assert cores(paths=files) == 1
 
 
-def test_a_failure_only_beside_other_tests_isnt_shown_to_the_agent_as_one(repo, said, ten_cores):
+def test_a_failure_only_beside_other_tests_isnt_shown_to_the_agent_as_one(repo, said, ten_cores, monkeypatch):
     pytest.importorskip("xdist")
+    # When this suite runs on several cores itself, the inner run on one core would inherit it
+    monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
     beside = "import os\n\n\ndef test_alone():\n    assert 'PYTEST_XDIST_WORKER' not in os.environ\n"
     fine = "def test_fine():\n    pass\n"
     files = _test_files(repo, beside, "def test_broken():\n    assert False\n", fine, fine)

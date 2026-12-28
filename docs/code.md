@@ -637,12 +637,13 @@ It doesn't poll or read event streams.
 A worker doesn't wait for its merge.
 Once its change is checked, reviewed and committed on its branch, the request ends with `Queued to merge`, naming the branch, and the worker can take its next part at once, in a new worktree that starts from the origin branch as it is then.
 The merge goes on in the worker's session, which has to stay open for it.
+A change that conflicts with the origin branch at that moment isn't queued: it goes back to the worker's lead agent, with the files named, to settle within the request.
 
 - **The order.**
   Merges into one repository land one at a time, in the order they were queued, whichever session on the machine queued them.
   The whole suite runs once per change here too, when it's that merge's turn.
 - **How it went** comes to the coordinator as a report of its own: merged, with the commit, or why not and where the work is (branch and folder), with the failing tests or the conflict and the command that brings the change into a new request.
-  A failure doesn't go back to the worker's lead agent: the coordinator sends the fix to a worker.
+  A failure of a queued merge, such as a conflict with commits made while it waited, doesn't go back to the worker's lead agent: the coordinator sends the fix to a worker.
   When your checkout is in the way (it's on another branch, or has uncommitted files that conflict), the report says that nothing is wrong with the change.
   A change that needed your uncommitted files is reported as applied to your checkout, uncommitted, and new files left out of the commit are named, with where they are.
 - **Its time.**

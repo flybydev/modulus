@@ -318,6 +318,79 @@ def test_a_conflict_in_a_large_change_names_the_file_and_is_the_changes_own(gate
     assert "Nothing is wrong with the change" not in text and "To go on with a new request" in text
 
 
+SWAPPED, SUMMED = "def add(a, b):\n    return b + a\n", "def add(a, b):\n    return sum((a, b))\n"
+SETTLED = "def add(a, b):\n    return sum((b, a))\n"
+
+
+@pytest.mark.parametrize("snapshot", [False, True])
+def test_a_conflict_that_is_there_already_goes_back_to_the_lead_instead_of_into_the_queue(gated, healthy, worker, snapshot):
+    from code_tools.update import update_branch
+
+    script, agents = gated
+    if snapshot:
+        (healthy / "pkg/mine.py").write_text("x = 1\n")
+    ahead, waiting = Ahead(healthy), []
+
+    def settle():
+        waiting.extend(merge_queue.queued(str(healthy)))
+        assert "pkg/calc.py" in update_branch()
+        _write_in_worktree({"pkg/calc.py": SETTLED})
+        update_branch(action="finish")
+        return "Settled it"
+    result = worker(_change(script, {}, code=[
+        lambda: _write_in_worktree({"pkg/calc.py": SWAPPED, "pkg/n.py": "n = 1\n"})
+        and (move_origin(healthy, "pkg/calc.py", SUMMED) or "Swapped"), settle]), "r1", "@task swap")
+    assert [entry["branch"] for entry in waiting] == ["modulus/other"], "it was queued with its conflict"
+    back = str(agents["code"].llm.messages[1][-1].content)
+    assert "Merge conflict merging" in back and "the change in pkg/calc.py. It wasn't queued" in back
+    assert "Queued to merge" in result.output and reports.pending(BOSS) == []
+    ahead.go.set()
+    [text] = told()
+    assert "Merged into" in text and _on_origin(healthy, "pkg/calc.py") == SETTLED
+    assert _on_origin(healthy, "pkg/mine.py") is None
+
+
+def test_a_conflict_the_lead_never_settles_ends_with_its_rounds(gated, healthy, worker):
+    script, agents = gated
+    result = worker(_change(script, {"pkg/calc.py": SWAPPED}, lambda: move_origin(healthy, "pkg/calc.py", SUMMED)),
+                    "r1", "@task swap")
+    [branch] = _flow_branches(healthy)
+    assert len(agents["code"].llm.messages) == 3 and merge_queue.queued(str(healthy)) == []
+    assert "Merge conflict merging" in result.output and branch in result.output
+    assert _on_origin(healthy, "pkg/calc.py") == SUMMED
+
+
+def test_a_conflict_only_the_person_can_settle_is_queued_and_told_to_the_coordinator(gated, healthy, worker):
+    """update_branch refuses when the person's own uncommitted files conflict: the lead would get nowhere."""
+    script, agents = gated
+    (healthy / "pkg/mine.py").write_text("x = 1\n")
+
+    def then():
+        (healthy / "pkg/calc.py").write_text(SUMMED)
+        _git(healthy, "add", "pkg/calc.py")
+        (healthy / "pkg/mine.py").write_text("x = 2\n")
+        _git(healthy, "add", "pkg/mine.py")
+        _git(healthy, "commit", "-qm", "Use sum")
+    result = worker(_change(script, {"pkg/calc.py": SWAPPED}, then), "r1", "@task swap")
+    assert "Queued to merge" in result.output and len(agents["code"].llm.messages) == 1
+    [text] = told()
+    assert "Not merged: Merge conflict" in text and "pkg/calc.py" in text
+
+
+def test_a_look_for_conflicts_that_breaks_does_not_stop_the_merge(gated, healthy, worker, monkeypatch, capsys):
+    from code_tools import git_flow
+
+    def broken(*_args, **_more):
+        raise RuntimeError("no space left")
+    monkeypatch.setattr(git_flow, "merge_trees", broken)
+    script, agents = gated
+    result = worker(_change(script, {"pkg/n.py": "n = 1\n"}, lambda: move_origin(healthy, "NOTES.md", "notes\n")),
+                    "r1", "@task add n")
+    assert "Queued to merge" in result.output and "Merged into" in told()[0]
+    assert _on_origin(healthy, "pkg/n.py") == "n = 1\n" and len(agents["code"].llm.messages) == 1
+    assert "couldn't tell whether" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("snapshot", [False, True])
 def test_the_command_in_the_report_brings_in_only_the_work_of_a_branch_main_was_merged_into(
         gated, healthy, worker, tmp_path, snapshot):

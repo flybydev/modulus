@@ -56,7 +56,7 @@ from code_tools.state import (
 from code_tools.stopped_work import held_back, no_work_left, on_hold
 from code_tools.suite_watch import NO_PROGRESS
 from modulus.core import machine_lock
-from modulus.core.branches import git, landed_by_hand, work_start
+from modulus.core.branches import already_on, git, is_ancestor, landed_by_hand, merge_trees, work_start
 from modulus.core.resources.human import PausableClock, ask_user, clocks_paused, pause_on_ask
 from modulus.core.resources.tool import function
 from modulus.core.scope import persons_words
@@ -3448,12 +3448,43 @@ def _land(change: _Change, ctx, on_landed: Callable[[str], None] | None = None) 
 QUEUED_MERGE_SECONDS = 2100
 
 
+def _conflicting_files(change: _Change) -> list[str]:
+    """
+    The files in which a committed change conflicts with the origin branch as it is now, for the lead to settle. None
+    when that can't be told, or when it isn't the lead's to settle: then the merge finds out, and says so.
+    """
+    from modulus.core.worktree import _flatten_merges, _replay_after
+
+    folder, branch, base = change.orig_ws, change.branch, change.base
+    try:
+        found = git(folder, "rev-parse", "--verify", "-q", f"refs/heads/{change.orig_br}^{{commit}}")
+        head = found.stdout.strip()
+        if found.returncode != 0 or is_ancestor(folder, head, branch):
+            return []
+        merged = merge_trees(folder, head, branch)
+        files = merged.conflicts if merged is not None else []
+        if base:
+            persons = merge_trees(folder, head, base)
+            if persons is None or persons.conflicts:
+                return []       # update_branch refuses: only the person can settle their own uncommitted files
+            # What lands is the work without those files, so it's replayed as the merge does it
+            start, target, problem = _flatten_merges(folder, change.orig_br, head, branch, base)
+            if not problem:
+                files = _replay_after(folder, head, target, start or base, None)[2]
+        return [] if not files or already_on(folder, head, branch, base) else files
+    except Exception as exc:
+        print(f"[modulus] warning: couldn't tell whether {branch} conflicts with {change.orig_br}, so its merge will: "
+              f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return []
+
+
 def _queue_merge(change: _Change, ctx) -> str | None:
     """
     For a session that reports to a coordinator: queue the merge of a committed change (modulus/core/merge_queue.py),
     which goes on after the request and takes over its worktree. How it ends is told to the coordinator, not to the
-    lead: a failure's fix is a request of its own. The merge step's JSON, or None when the merge belongs in the request:
-    no coordinator, no worktree of its own to leave it, MERGE_APPROVAL = "ask", or a queue that can't be written.
+    lead: a failure's fix is a request of its own. A change that conflicts with the origin branch already isn't queued:
+    it goes back to the lead. The merge step's JSON, or None when the merge belongs in the request: no coordinator, no
+    worktree of its own to leave it, MERGE_APPROVAL = "ask", or a queue that can't be written.
     """
     from modulus.core import merge_queue
     from modulus.core.session_bus import coordinator_of, current_session_context, with_session_context
@@ -3463,6 +3494,13 @@ def _queue_merge(change: _Change, ctx) -> str | None:
     coordinator = coordinator_of() if ctx is not None and session and tree is not None else None
     if coordinator is None or session is None or tree is None or _asks_before_merging():
         return None
+    conflicts = _conflicting_files(change)
+    if conflicts:
+        why = (f"Merge conflict merging {change.branch} into {change.orig_br}: commits made to {change.orig_br} since "
+               f"conflict with the change in {', '.join(conflicts)}. It wasn't queued to merge: bring {change.orig_br} "
+               f"into the branch with update_branch, settle the conflict, and report again.")
+        return json.dumps({"verdict": "fix", "answer": change.answer, "command": "merge", "summary": why,
+                           "new_failures": [], "branch": change.branch, "reason": why})
     # The merge's own copy: it reads whether the full run is due, and notes that run and its flaky tests
     info = copy.deepcopy(_baseline.get(change.root, {}))
     teller = _Teller(change, coordinator.session_id, session, last_change.file_of(ctx))
