@@ -51,7 +51,7 @@ from modulus.core.resources.llm.messages import (
     message_from_dict,
     message_to_dict,
 )
-from modulus.core.resources.llm.prices import cost, money, warn_unpriced
+from modulus.core.resources.llm.prices import cost, warn_unpriced
 from modulus.core.resources.memory import ConversationMemory, Memory, NotesMemory, Turn, VectorMemory
 from modulus.core.resources.tool import PURPOSE, Tool, ToolArgumentError, ToolSpec, split_purpose, with_purpose
 
@@ -104,6 +104,8 @@ ROUNDS_NOTE = ("\n\n[modulus: {left} left for this request, then your tools are 
 CONTINUE_ROUNDS = 80
 CONTINUE_NOTE = ("\n\n[modulus: you reached your limit of {used} rounds of tool calls, and go on with {more} more ({which}). "
                  "If the work is done, answer now; otherwise carry on with what's left.]")
+LIMIT_NOTE = ("\n\n[modulus: {spent} of the {limit} ({what}) of {owner} is used. At the limit it's asked whether you may go on, "
+              "and your tools can be switched off. Finish what matters most, and say in your answer what is still open.]")
 # Why an agent had to answer before it was finished with its tools (Agent.last_cut_short), in words
 CUT_SHORT = {"rounds": "it reached its limit of rounds of tool calls", "budget": "its budget was used up",
              "repeats": "it kept making the same tool call with the same result"}
@@ -1200,10 +1202,10 @@ class Agent:
                     continue
                 if self.cancel is not None and self.cancel.is_set():
                     raise Stopped()
-                more = f"Raise it by {money(broke.step)}"
+                more = f"Raise it by {broke.amount(broke.step)}"
                 try:
-                    answer = ask_user(f"The budget of {broke.owner} ({money(broke.limit)}) is used up: "
-                                      f"{money(broke.spent)} spent, and {self.name} isn't done. Raise the limit?",
+                    answer = ask_user(f"The {broke.what} of {broke.owner} ({broke.amount(broke.limit)}) is used up: "
+                                      f"{broke.amount(broke.spent)} spent, and {self.name} isn't done. Raise the limit?",
                                       [more, "No limit for this request", "Stop here"]).strip().lower()
                 except QuestionWithdrawn:
                     return broke        # this agent stops, but nobody declined: the next one that gets here asks
@@ -1602,8 +1604,12 @@ class Agent:
         spent = self._used_up()
         if spent is not None:
             self.last_cut_short = "budget"
-            return (f"[{self.name} didn't start: the budget of {money(spent.limit)} is used up "
-                    f"({money(spent.spent)} spent)]"), False
+            if self.depth == 0:         # what a helper left is for the agent that called it, which is told
+                self.budget.cut_short(self.name)
+            return (f"[{self.name} didn't start: the {spent.what} of {spent.amount(spent.limit)} is used up "
+                    f"({spent.amount(spent.spent)} spent)]"), False
+        if self.depth == 0:
+            self.budget.runs_again(self.name)
 
         # Up to `limit` rounds of tool use, then one final turn without tools to force an answer
         own_limit = limit = max_turns - 1
@@ -1616,6 +1622,7 @@ class Agent:
             newest = unsent[-1] if unsent else messages[-1]
             newest.content += note
 
+        near: set[tuple[str, float | None]] = set()     # the limits it was told are near
         stuck = None
         broke = None
         cleared = False
@@ -1642,6 +1649,11 @@ class Agent:
                 if left in (1, ROUNDS_AHEAD if own_limit >= LONG_ITER else ROUNDS_AHEAD_SHORT):
                     tell(ROUNDS_NOTE.format(
                         left="1 round of tool calls is" if left == 1 else f"{left} rounds of tool calls are"))
+            for budget in self.budget.nearly_used() if used else ():
+                if (budget.id, budget.limit) not in near:
+                    near.add((budget.id, budget.limit))
+                    tell(LIMIT_NOTE.format(spent=budget.amount(budget.spent), limit=budget.amount(budget.limit),
+                                           what=budget.what, owner=budget.owner))
             used += 1
             unsent = []
             try:
@@ -1843,7 +1855,10 @@ class Agent:
                 break
             broke = self._used_up()
             if broke is not None:
-                warn(f"stopped calling tools: spent {money(broke.spent)} of its {money(broke.limit)} budget (max_cost)")
+                if self.depth == 0:
+                    self.budget.cut_short(self.name)
+                warn(f"stopped calling tools: spent {broke.amount(broke.spent)} of its {broke.amount(broke.limit)} "
+                     f"{broke.what} ({broke.setting})")
                 break
             # Between rounds (never inside one: a tool call and its result stay together)
             size = response.input_tokens or 0
@@ -1876,7 +1891,7 @@ class Agent:
             f"You have made the same {stuck} call {REPEAT_STOP} times with the same result, so tools are "
             "switched off. Answer now with what you have, and say plainly what didn't work and why."
             if stuck else
-            f"The budget for this request ({money(broke.limit)}) is used up, so tools are switched off. Answer "
+            f"The {broke.what} for this request ({broke.amount(broke.limit)}) is used up, so tools are switched off. Answer "
             "now: say what you finished, what's left to do, and how to carry on."
             if broke is not None else
             "You have reached the tool call limit. Do not call any more tools; "
@@ -1892,8 +1907,8 @@ class Agent:
                     response = LLMResponse(text="")
                     break
         text = response.text or (f"[{self.name} stopped: it kept making the same {stuck} call]" if stuck else
-                                 f"[{self.name} stopped: its budget of {money(broke.limit)} is used up "
-                                 f"({money(broke.spent)} spent)]" if broke is not None else
+                                 f"[{self.name} stopped: its {broke.what} of {broke.amount(broke.limit)} is used up "
+                                 f"({broke.amount(broke.spent)} spent)]" if broke is not None else
                                  f"[{self.name} stopped after {limit} rounds of tool calls without answering]")
         if self.output_schema and response.text:
             # No rounds left to correct it: a matching answer is used, anything else fails the step

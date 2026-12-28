@@ -1,0 +1,208 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+What a coordinator gives a worker with a request, as data beside its text:
+
+    {"files": ["modulus/core/brief.py", "docs/*.md"], "max_cost": 3, "max_minutes": 60}
+
+`files` are the worker's own, as paths or globs in the repository. `max_cost` (dollars) and `max_minutes` (working time:
+waits for an answer or a lock don't count) are limits over all requests of the brief. A brief only ever lowers what the
+work may spend: its budgets go above the request's own, which stay in force, and nothing in it allows anything.
+
+    brief, unknown = read(given, text)      # ValueError for a wrong type; `unknown` names the fields it doesn't have
+    work = Work(brief)                      # with what was spent on it, kept from one request to the next
+    with with_brief(work) as budget:        # one request: `budget` goes above the request's own
+        ...
+    work.stopped                            # the limit an agent of the request had to stop at, or ""
+"""
+
+from __future__ import annotations
+
+import contextvars
+import sys
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
+from pathlib import PurePosixPath
+from typing import Any
+
+from modulus.core.resources.agent.budget import Budget, TimeBudget
+from modulus.core.resources.human import PausableClock, pause_on_ask
+
+LIMITS = ("max_cost", "max_minutes")
+FIELDS = ("files", *LIMITS)
+# How much of the text the system prompt repeats
+TEXT_CHARS = 8000
+# The part of a limit from which the agents are told that it's near
+WARN_AT = 0.8
+OWNER = "this brief"
+
+
+@dataclass(frozen=True)
+class Brief:
+    # The request it came with: goal, tests, what to report
+    text: str = ""
+    files: tuple[str, ...] = ()
+    max_cost: float | None = None
+    max_minutes: float | None = None
+
+    def fields(self) -> dict[str, Any]:
+        """The fields it has, as they're sent."""
+        values = {"files": list(self.files), "max_cost": self.max_cost, "max_minutes": self.max_minutes}
+        return {name: value for name, value in values.items() if value}
+
+    def limit(self, name: str) -> str:
+        """One of its LIMITS in words."""
+        if name == "max_cost":
+            return Budget.amount(self.max_cost)
+        return f"{TimeBudget.amount(self.max_minutes)} of working time"
+
+    def as_prose(self) -> str:
+        """The fields as lines of text, or ""."""
+        lines = []
+        if self.files:
+            lines.append(f"Files that are yours in this job: {', '.join(self.files)}")
+        limits = [self.limit(name) for name in LIMITS if getattr(self, name) is not None]
+        if limits:
+            lines.append(f"Limits, over all requests of this brief: {' and '.join(limits)}")
+        return "\n".join(lines)
+
+    def prompt(self) -> str:
+        """The brief for a system prompt. Not what was spent: the provider's prompt cache would be lost each time."""
+        text = self.text.strip()
+        if len(text) > TEXT_CHARS:
+            text = f"{text[:TEXT_CHARS]}\n[... cut at {TEXT_CHARS} characters: the rest is in the request it came with]"
+        return "\n\n".join(part for part in ("## Your brief", text, self.as_prose()) if part)
+
+
+def _files(value: Any) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(isinstance(name, str) for name in value):
+        raise ValueError("a brief's `files` is a list of paths or globs")
+    names = []
+    for name in value:
+        path = PurePosixPath(name.strip())
+        if not path.parts or path.is_absolute() or ".." in path.parts or path.parts[0].startswith("~"):
+            raise ValueError(f"a brief's `files` are paths in the repository, relative to its top folder: {name!r} isn't")
+        names.append(str(path))
+    return tuple(dict.fromkeys(names))
+
+
+def _limit(name: str, value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"a brief's `{name}` is a number, not {value!r}")
+    # An int of hundreds of digits is no float
+    if not 0 < value <= sys.float_info.max:
+        raise ValueError(f"a brief's `{name}` is a number of more than 0, not {str(value)[:20]}")
+    return float(value)
+
+
+def read(given: Any, text: str = "") -> tuple[Brief, list[str]]:
+    """The brief in a message, and the names of the fields it has that mean nothing here. ValueError says what's wrong."""
+    if not isinstance(given, dict):
+        raise ValueError("a brief is an object with files, max_cost and max_minutes, all optional")
+    limits = {name: _limit(name, given[name]) for name in LIMITS if name in given}
+    return Brief(text, _files(given.get("files", [])), **limits), sorted(str(name) for name in given if name not in FIELDS)
+
+
+@dataclass
+class Work:
+    """A brief being worked on: what its requests spent so far, and what was added to its limits."""
+
+    brief: Brief
+    cost: float = 0.0
+    minutes: float = 0.0
+    raised: dict[str, float] = field(default_factory=dict)
+    # The agents of the last request that had to stop at a limit and didn't run again, by the limit's name
+    cut: dict[str, list[str]] = field(default_factory=dict)
+    # The running request's
+    _budgets: dict[str, Budget] = field(default_factory=dict, repr=False, compare=False)
+    _lock: Any = field(default_factory=threading.Lock, repr=False, compare=False)
+
+    @property
+    def now(self) -> Brief:
+        """The brief with its limits as they are now."""
+        added = {name: getattr(self.brief, name) + more for name, more in dict(self.raised).items()}
+        return replace(self.brief, **added)
+
+    @property
+    def stopped(self) -> str:
+        """Which of the LIMITS the last request had to stop at, or ""."""
+        return next((name for name in LIMITS if self.cut.get(name)), "")
+
+    def update(self, ended: bool = False) -> None:
+        """Take over how the running request stands, from any thread. `ended`: for the last time."""
+        with self._lock:
+            budgets = self._budgets
+            if budgets:
+                self.cost, self.minutes = (budgets[name].spent for name in LIMITS)
+                self.cut = {name: sorted(budgets[name].cut) for name in LIMITS if budgets[name].cut}
+            if ended:
+                self._budgets = {}
+
+    def to_dict(self) -> dict[str, Any]:
+        self.update()
+        return {"text": self.brief.text, **self.brief.fields(), "raised": dict(self.raised),
+                "spent": {"cost": self.cost, "minutes": self.minutes}, "cut": dict(self.cut)}
+
+    def _begin(self, resumed: bool) -> tuple[Budget, PausableClock]:
+        def budget(name: str, kind: Any, spent: float, **options: Any) -> Budget:
+            def raised(added: float) -> None:
+                self.raised[name] = self.raised.get(name, 0.0) + added
+            made = kind(limit=getattr(self.now, name), spent=spent, owner=OWNER, step=getattr(self.brief, name),
+                        on_raise=raised, apart=True, warn_at=WARN_AT, **options)
+            made.cut.update(self.cut.get(name, []))
+            return made
+        if not resumed:
+            self.cut = {}
+        clock = PausableClock()
+        minutes = budget("max_minutes", TimeBudget, self.minutes, clock=clock)
+        dollars = budget("max_cost", Budget, self.cost, parent=minutes)
+        self._budgets = {"max_cost": dollars, "max_minutes": minutes}
+        return dollars, clock
+
+
+def from_dict(saved: Any) -> Work | None:
+    """Work saved with `to_dict`, or None."""
+    try:
+        brief, _ = read({name: saved[name] for name in FIELDS if name in saved}, str(saved.get("text") or ""))
+        spent = saved["spent"]
+        raised = {name: _limit(name, more) for name, more in saved["raised"].items() if getattr(brief, name) is not None}
+        cut = {name: [str(agent) for agent in saved["cut"].get(name, [])] for name in LIMITS}
+        return Work(brief, float(spent["cost"]), float(spent["minutes"]), raised, cut)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+
+
+_work: contextvars.ContextVar[Work | None] = contextvars.ContextVar("modulus_brief", default=None)
+
+
+def current_brief() -> Work | None:
+    """The brief of the job this runs in, or None."""
+    work = _work.get()
+    if work is not None:
+        work.update()
+    return work
+
+
+@contextmanager
+def with_brief(work: Work | None, resumed: bool = False) -> Iterator[Budget | None]:
+    """
+    Run one request of a brief: yields the budget that goes above the request's own. None too: what starts inside
+    another job's turn doesn't have that one's. `resumed`: it's a request that was interrupted, so what was cut short in
+    it still is.
+    """
+    token = _work.set(work)
+    try:
+        if work is None:
+            yield None
+            return
+        budget, clock = work._begin(resumed)
+        with pause_on_ask(clock):
+            yield budget
+    finally:
+        if work is not None:
+            work.update(ended=True)
+        _work.reset(token)

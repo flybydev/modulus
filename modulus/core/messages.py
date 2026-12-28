@@ -71,6 +71,8 @@ class Message:
     # The `session` whose agent sent it and its `task`; empty for a person's
     sender: dict[str, Any] = field(default_factory=dict)
     state: str = QUEUED
+    # The fields of the brief it came with (modulus/core/brief.py), if any
+    brief: dict[str, Any] = field(default_factory=dict)
     # One of PRIORITIES, or ""
     priority: str = ""
     # The run that has it, once started, and whether that was going already and took it in on the way
@@ -86,7 +88,7 @@ class Message:
 
 _TYPES: dict[str, type | tuple[type, ...]] = {
     **dict.fromkeys(("id", "type", "text", "state", "priority", "run", "why", "moved_to"), str),
-    "task": int, "sender": dict, "joined": bool, "tries": int, "created": (int, float), "protocol": int}
+    "task": int, "sender": dict, "brief": dict, "joined": bool, "tries": int, "created": (int, float), "protocol": int}
 
 
 def new_id() -> str:
@@ -181,8 +183,8 @@ def queue_again(session: str, message_id: str, home: Path | None = None) -> bool
 
 def settle(session: str, message_id: str, state: str = DONE, why: str = "", home: Path | None = None) -> bool:
     """The message is over. The first to say so counts. Only its state stays, for a sender that asks or sends again."""
-    return _change(session, message_id, (QUEUED, STARTED), lambda m: replace(m, state=state, why=why, text=""),
-                   home) is not None
+    return _change(session, message_id, (QUEUED, STARTED), lambda m: replace(
+        m, state=state, why=why, text="", brief={}), home) is not None
 
 
 def withdraw(session: str, message_id: str, sender: str, home: Path | None = None) -> dict[str, Any]:
@@ -197,7 +199,7 @@ def withdraw(session: str, message_id: str, sender: str, home: Path | None = Non
         if str(there.sender.get("session") or "") != sender:
             raise ValueError(f"message {message_id} is from another sender: only who sent it can take it back")
         at = holder(session, message_id, home)
-        _change(at, message_id, (QUEUED,), lambda m: replace(m, state=WITHDRAWN, text=""), home)
+        _change(at, message_id, (QUEUED,), lambda m: replace(m, state=WITHDRAWN, text="", brief={}), home)
     return status(session, message_id, home)
 
 
@@ -217,7 +219,7 @@ def move(session: str, to: str, leave: Collection[str] = (), home: Path | None =
                 # It was there before: what says so gives way to the message itself
                 _change(to, message.id, (MOVED,), lambda _, back=message: back, home)
             _change(session, message.id, (QUEUED, STARTED),
-                    lambda m: replace(m, state=MOVED, moved_to=to, text=""), home)
+                    lambda m: replace(m, state=MOVED, moved_to=to, text="", brief={}), home)
 
 
 def status(session: str, message_id: str, home: Path | None = None) -> dict[str, Any]:

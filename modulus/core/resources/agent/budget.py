@@ -5,9 +5,11 @@
 import threading
 import uuid
 from collections.abc import Callable, Iterator
-from typing import Optional
+from typing import Any, Optional
 
 from modulus.core.invariants import invariant
+from modulus.core.resources.human import PausableClock
+from modulus.core.resources.llm.prices import money
 
 # A request's max_cost that lifts every max_cost under it, of its flows and their agents (the terminal
 # chat's `/budget off`), where None keeps them
@@ -20,10 +22,19 @@ class Budget:
     the flow's, and an agent it hands a task to spends from both. Every model call is charged all
     the way up, so a limit anywhere in the chain stops the work under it. A lifted budget (its limit is
     NO_LIMIT, or `lift` was called) has no limit, and neither do the budgets under it.
+
+    One that is `apart` (a brief's, see modulus/core/brief.py) stands by itself: lifting it leaves the others in force,
+    and lifting another leaves it.
     """
 
+    # Whether it counts what model calls cost, what it's a limit of in words, and the setting it comes from
+    dollars = True
+    what = "budget"
+    setting = "max_cost"
+
     def __init__(self, limit: float | None = None, parent: Optional["Budget"] = None, owner: str = "this request",
-                 step: float | None = None, on_raise: Callable[[float], None] | None = None):
+                 step: float | None = None, on_raise: Callable[[float], None] | None = None, spent: float = 0.0,
+                 apart: bool = False, warn_at: float | None = None):
         self.id = uuid.uuid4().hex
         self.lifted = limit == NO_LIMIT
         self.limit = None if self.lifted else limit
@@ -33,27 +44,46 @@ class Budget:
         self.parent = parent
         # Whose limit it is, for the person asked to raise it
         self.owner = owner
-        self.spent = 0.0
+        self._spent = spent
+        self.apart = apart
+        # The part of the limit from which the agents under it are told that it's near (`nearly_used`)
+        self.warn_at = warn_at
+        # The agents that had to stop at this limit and haven't run again since. Raising it doesn't finish their work
+        self.cut: set[str] = set()
         self._lock = threading.Lock()
         # One question about a used-up limit at a time, and none after the person said to stop
         self.ask_lock = threading.Lock()
         self.declined = False
+
+    @property
+    def spent(self) -> float:
+        return self._spent
+
+    @spent.setter
+    def spent(self, value: float) -> None:
+        self._spent = value
+
+    @staticmethod
+    def amount(value: float | None) -> str:
+        """A limit or what was spent, in words."""
+        return money(value)
 
     def charge(self, dollars: float) -> None:
         invariant(dollars >= 0, "budget charge must not be negative", lambda: f"dollars={dollars}")
         chain: list[Budget] = []
         budget: Budget | None = self
         while budget is not None:
-            chain.append(budget)
+            if budget.dollars:
+                chain.append(budget)
             budget = budget.parent
         # Charge from root down to self so every ancestor's spent is updated before its child's,
         # guaranteeing parent.spent >= child.spent under concurrent charges.
         for b in reversed(chain):
             with b._lock:
                 before = b.spent
-                b.spent += dollars
+                b._spent += dollars
                 invariant(b.spent >= before, "budget spending decreased", lambda b=b, before=before: f"{before} -> {b.spent}")
-        parent = self.parent
+        parent = chain[1] if len(chain) > 1 else None
         if parent is not None:
             invariant(
                 parent.spent + 1e-12 >= self.spent,
@@ -62,23 +92,23 @@ class Budget:
             )
 
     def _in_force(self) -> Iterator["Budget"]:
-        """The budgets whose limits apply, innermost first: those above the outermost lifted one, or all."""
+        """The budgets whose limits apply, innermost first: those above the outermost lifted one, or all, and those apart."""
         chain: list[Budget] = []
         budget: Budget | None = self
         while budget is not None:
-            if budget.lifted:
-                chain.clear()
-            else:
+            if budget.lifted and not budget.apart:
+                chain = [b for b in chain if b.apart]
+            elif not budget.lifted:
                 chain.append(budget)
             budget = budget.parent
         return iter(chain)
 
     def has_limit(self) -> bool:
         """Whether this budget or any enclosing budget has a max_cost limit."""
-        return any(b.limit is not None for b in self._in_force())
+        return any(b.limit is not None and b.dollars for b in self._in_force())
 
     def raise_limit(self) -> None:
-        """Allow `step` dollars more, on top of what's spent."""
+        """Allow `step` more, on top of what's spent."""
         with self._lock:
             if self.limit is None:
                 return
@@ -89,19 +119,64 @@ class Budget:
             self.on_raise(added)
 
     def lift(self) -> None:
-        """Drop this budget's limit and every one under it, for work that's already running too."""
+        """Drop this budget's limit and every one under it (not those apart), for work that's already running too."""
         self.lifted = True
 
     def root(self) -> "Budget":
-        budget = self
-        while budget.parent is not None:
+        """The outermost budget of the request this one is part of. One that's apart is its own."""
+        root = budget = self
+        while not self.apart and budget.parent is not None:
             budget = budget.parent
-        return budget
+            if not budget.apart:
+                root = budget
+        return root
+
+    def nearly_used(self) -> list["Budget"]:
+        """The budgets in force that are past their `warn_at`."""
+        return [b for b in self._in_force()
+                if b.warn_at is not None and b.limit is not None and b.spent >= b.warn_at * b.limit]
+
+    def used_up(self) -> Iterator["Budget"]:
+        """The budgets in force that are used up, innermost first."""
+        for budget in self._in_force():
+            with budget._lock:
+                used = budget.limit is not None and budget.spent >= budget.limit
+            if used:
+                yield budget
 
     def exceeded(self) -> Optional["Budget"]:
         """The innermost budget that's used up, or None."""
-        for budget in self._in_force():
-            with budget._lock:
-                if budget.limit is not None and budget.spent >= budget.limit:
-                    return budget
-        return None
+        return next(self.used_up(), None)
+
+    def cut_short(self, agent: str) -> None:
+        """An agent has to stop: note it at every limit that's used up, not only the one it was asked about."""
+        for budget in self.used_up():
+            budget.cut.add(agent)
+
+    def runs_again(self, agent: str) -> None:
+        budget: Budget | None = self
+        while budget is not None:
+            budget.cut.discard(agent)
+            budget = budget.parent
+
+
+class TimeBudget(Budget):
+    """Minutes of work, on a clock that stands still while the work waits (human.PausableClock), in place of dollars."""
+
+    dollars = False
+    what = "working time"
+    setting = "max_minutes"
+
+    def __init__(self, clock: PausableClock, limit: float | None = None, spent: float = 0.0, **options: Any):
+        super().__init__(limit, spent=spent, **options)
+        self.clock = clock
+
+    @property
+    def spent(self) -> float:
+        return self._spent + self.clock.elapsed() / 60
+
+    @staticmethod
+    def amount(value: float | None) -> str:
+        minutes = round(value or 0.0, 1)
+        return f"{minutes:g} minute{'' if minutes == 1 else 's'}"
+

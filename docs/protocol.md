@@ -67,6 +67,7 @@ A `message` and an attached `input` are kept until the turn that got them has en
 | `task` | The number of the task it's for |
 | `text` | The message, until it's over |
 | `state` | How it stands, see below |
+| `brief` | Reserved for the files and limits a worker gets with a request, until it's over. Always empty: no session takes one yet |
 | `priority` | The [priority](#priority) it was sent with, or empty |
 | `run` | The run of the flow that has it, once it's started |
 | `joined` | True when a request that was running already took it in |

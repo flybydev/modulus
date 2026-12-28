@@ -3255,6 +3255,11 @@ def _merge(text: str, ctx, rejected: dict | None = None, files: list[str] | None
 
     since = work_start(root, orig_br, base)
     files += _own_files(orig_br, since if base else None)
+    if limit := _stopped_at():
+        _hand_over(held, caches, orig_ws)
+        said = f"Stopped at {limit}: left on branch {branch}, not merged into {orig_br}."
+        return json.dumps({"verdict": "nothing", "answer": "\n\n".join(part for part in (_with_checks(answer), said) if part),
+                           "merge": _not_merged(f"the work stopped at {limit}", branch)})
     if ASKS_NOT_TO_COMMIT.search(request) and _asks_not_to_commit(request, files):
         said, facts = _leave_uncommitted(_with_checks(answer), branch, orig_ws, orig_br, base, root, held, caches)
         return json.dumps({"verdict": "nothing", "answer": said, "merge": facts})
@@ -3782,6 +3787,17 @@ def _asks_before_merging() -> bool:
     return (_var("MERGE_APPROVAL") or "off").lower() == "ask"
 
 
+def _stopped_at() -> str:
+    """
+    The limit of its brief that the request had to stop at, in words, or "". Such work is never merged, whatever passes.
+    Without the amount: it may have been raised since.
+    """
+    from modulus.core.brief import current_brief
+
+    work = current_brief()
+    return f"its brief's limit ({work.stopped})" if work is not None and work.stopped else ""
+
+
 def _merge_decision(branch: str, origin_branch: str, since: str) -> tuple[str, str] | None:
     """
     With MERGE_APPROVAL = "ask", the person decides before a change merges into their branch: None to merge,
@@ -3877,6 +3893,8 @@ def merge_to_origin() -> str:
         return "Not running in an isolated flow worktree; nothing to merge."
     if not _is_git():
         return "Workspace is not a git repository."
+    if limit := _stopped_at():
+        return f"Not merged: the work stopped at {limit}. It stays on its branch."
     branch = _run(["git", "branch", "--show-current"], 10)[1].strip()
     if branch == orig_br:
         return f"Current branch ({branch}) is not a separate flow branch."

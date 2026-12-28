@@ -26,6 +26,7 @@ from code_tools.state import (
     session_folder,
     workspace,
 )
+from modulus.core.brief import current_brief
 from modulus.core.resources.human import NoOneToAsk, QuestionWithdrawn, ask_later, can_ask_now, question_summary
 from modulus.core.resources.human import ask_user as ask_person
 from modulus.core.resources.inbox import KeptQuestion, current_inbox
@@ -215,7 +216,7 @@ def environment() -> str:
     repo = repo_map_brief()
     if repo:
         parts.append(repo)
-    return "\n\n".join(parts)
+    return "\n\n".join(parts + _brief())
 
 
 def environment_brief() -> str:
@@ -237,7 +238,14 @@ def environment_brief() -> str:
     notes = planning_notes_brief()
     if notes:
         parts.append(notes)
-    return "\n\n".join(parts)
+    return "\n\n".join(parts + _brief())
+
+
+def _brief() -> list[str]:
+    """The brief of the job this runs in, for the system prompt: it stays there when the conversation is shortened."""
+    work = current_brief()
+    return [work.now.prompt()] if work is not None else []
+
 
 def read_crash_log(crash_id: str = "latest", list_recent: bool = False) -> str:
     """Inspect crash logs saved by previous Modulus runs.
