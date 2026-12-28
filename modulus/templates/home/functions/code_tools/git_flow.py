@@ -7,6 +7,7 @@ import contextvars
 import copy
 import io
 import json
+import math
 import os
 import re
 import shlex
@@ -1525,271 +1526,60 @@ def _parametrize_case_count(source: str) -> int | None:
     return total
 
 
-_OPPOSITE: dict[type[ast.cmpop], type[ast.cmpop]] = {
-    ast.Eq: ast.NotEq, ast.NotEq: ast.Eq, ast.Is: ast.IsNot, ast.IsNot: ast.Is, ast.In: ast.NotIn, ast.NotIn: ast.In}
+def _given(name: str, module: ast.Module) -> list[ast.expr]:
+    """The values the module gives `name`, with `=` or `+=`."""
+    return [one.value for one in module.body if isinstance(one, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and one.value
+            and name in map(ast.unparse, one.targets if isinstance(one, ast.Assign) else [one.target])]
 
 
-def _claims(test: ast.expr, holds: bool = True) -> list[str]:
-    """What is claimed by saying that `test` holds, or that it doesn't: `a is b` and the opposite of `a is not b` are the same."""
-    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
-        return _claims(test.operand, not holds)
-    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And if holds else ast.Or):
-        return [claim for value in test.values for claim in _claims(value, holds)]
-    if not holds and isinstance(test, ast.Compare) and len(test.ops) == 1 and type(test.ops[0]) in _OPPOSITE:
-        test, holds = ast.Compare(test.left, [_OPPOSITE[type(test.ops[0])]()], test.comparators), True
-    return [f"{'holds' if holds else 'fails'}: {ast.dump(test)}"]
-
-
-def _own_nodes(body: Iterable[ast.AST]) -> Iterator[ast.AST]:
-    """The nodes of `body` without what is inside the functions and classes it defines."""
-    for node in body:
-        yield node
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
-            yield from _own_nodes(ast.iter_child_nodes(node))
-
-
-def _assigned(node: ast.stmt) -> tuple[str, ast.expr] | None:
-    """The name and value of a statement that only gives one name a value."""
-    target = node.targets[0] if isinstance(node, ast.Assign) and len(node.targets) == 1 else \
-        node.target if isinstance(node, ast.AnnAssign) else None
-    value = node.value if isinstance(node, (ast.Assign, ast.AnnAssign)) else None
-    return (target.id, value) if isinstance(target, ast.Name) and value is not None else None
-
-
-def _table_rows(table: ast.expr, *scopes: list[ast.stmt]) -> Counter[str] | None:
-    """
-    The rows of a table that is written out, as lists, their sum or the lines of a text, or of a name given one in the first
-    of `scopes` that has it. None when they can't be told for sure: a row that uses a name (pytest.param too), or a list
-    that something else than a loop or a table uses, and so may change.
-    """
-    rows: Counter[str] = Counter()
-    if isinstance(table, ast.BinOp) and isinstance(table.op, ast.Add):
-        left, right = _table_rows(table.left, *scopes), _table_rows(table.right, *scopes)
-        return left + right if left is not None and right is not None else None
-    if isinstance(table, ast.Call):
-        text = next((node.value for node in ast.walk(table) if isinstance(node, ast.Constant)), None)
-        return Counter(ast.dump(ast.Constant(line)) for line in text.strip().splitlines()) \
-            if isinstance(text, str) and ast.unparse(table) == ast.unparse(ast.parse(f"{text!r}.strip().splitlines()")) else None
+def _row_count(table: ast.expr, module: ast.Module) -> int:
+    """How many rows a table has. ValueError when the source doesn't tell."""
     if isinstance(table, (ast.List, ast.Tuple, ast.Set)):
-        for row in table.elts:
-            if isinstance(row, ast.Starred):
-                more = _table_rows(row.value, *scopes)
-                if more is None:
-                    return None
-                rows += more
-            elif any(isinstance(node, ast.Name) for node in ast.walk(row)):
-                return None
-            else:
-                rows[ast.dump(row)] += 1
-        return rows
-    if not isinstance(table, ast.Name):
-        return None
-    for body in scopes:
-        bound = sum(isinstance(node, ast.Name) and node.id == table.id and not isinstance(node.ctx, ast.Load)
-                    for node in _own_nodes(body))
-        if not bound:
-            continue
-        # Given a value once, and more with `+=` only before anything uses it
-        first = next((place for place, one in enumerate(body) if (_assigned(one) or [None])[0] == table.id), None)
-        if first is None:
-            return None
-        values = [(_assigned(body[first]) or ("", table))[1]]
-        last = first
-        for place, one in enumerate(body):
-            if place > first and isinstance(one, ast.AugAssign) and isinstance(one.op, ast.Add) \
-                    and ast.unparse(one.target) == table.id:
-                values.append(one.value)
-                last = place
-        early = any(isinstance(node, ast.Name) and node.id == table.id and isinstance(node.ctx, ast.Load)
-                    for one in body[:last] for node in ast.walk(one))
-        nodes = [node for one in body for node in ast.walk(one)]
-        only_read: list[ast.expr] = []
-        for node in nodes:
-            if isinstance(node, (ast.For, ast.comprehension)):
-                only_read.append(node.iter)
-            elif isinstance(node, ast.Starred):
-                only_read.append(node.value)
-            elif isinstance(node, ast.BinOp):
-                only_read += [node.left, node.right]
-            elif isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] in ("parametrize", "product", "sampled_from"):
-                only_read += node.args
-        changed = any(isinstance(node, ast.Global) and table.id in node.names
-                      or isinstance(node, ast.Name) and node.id == table.id and isinstance(node.ctx, ast.Load)
-                      and not any(node is one for one in only_read) for node in nodes)
-        if early or changed or bound != len(values):
-            return None
-        for value in values:
-            more = _table_rows(value, *scopes)
-            if more is None:
-                return None
-            rows += more
-        return rows
-    return None
+        return sum(_row_count(row.value, module) if isinstance(row, ast.Starred) else 1 for row in table.elts)
+    if isinstance(table, ast.Name) and (given := _given(table.id, module)):
+        return sum(_row_count(value, module) for value in given)
+    if isinstance(table, ast.BinOp) and isinstance(table.op, ast.Add):
+        return _row_count(table.left, module) + _row_count(table.right, module)
+    if isinstance(table, ast.ListComp) and not any(loop.ifs for loop in table.generators):
+        return math.prod(_row_count(loop.iter, module) for loop in table.generators)
+    return len(ast.literal_eval(ast.unparse(table).removesuffix(".strip().splitlines()")).strip().splitlines())
 
 
-def _tables(test: ast.FunctionDef | ast.AsyncFunctionDef,
-            *scopes: list[ast.stmt]) -> tuple[dict[tuple[str, ...], Counter[str]], list[str]] | None:
-    """The rows of a test's parametrize decorators by the arguments they fill, and its other decorators. None: can't tell."""
-    tables: dict[tuple[str, ...], Counter[str]] = {}
-    others: list[str] = []
-    for decorator in test.decorator_list:
-        if not (isinstance(decorator, ast.Call) and ast.unparse(decorator.func).split(".")[-1] == "parametrize"):
-            others.append(ast.dump(decorator))
-            continue
-        if len(decorator.args) != 2 or any(keyword.arg != "ids" for keyword in decorator.keywords):
-            return None
-        try:
-            names = ast.literal_eval(decorator.args[0])
-        except (ValueError, TypeError):
-            return None
-        names = names.split(",") if isinstance(names, str) else names if isinstance(names, (list, tuple)) and len(names) > 1 else []
-        rows = _table_rows(decorator.args[1], *scopes)
-        if not rows or not names or not all(isinstance(name, str) for name in names):
-            return None        # with one name in a list, pytest unpacks each row
-        tables[tuple(name.strip() for name in names)] = rows
-    return tables, others
+def _rows_kept(table: ast.expr, before: ast.Module, after: ast.Module) -> bool:
+    """Whether `after` still has every row of `table` in one list, and the values of the names in it."""
+    if isinstance(table, ast.Name):
+        return all(_rows_kept(value, before, after) for value in _given(table.id, before))
+    if isinstance(table, (ast.List, ast.Tuple, ast.Set)):
+        rows = Counter(map(ast.dump, table.elts))
+        kept = any(rows <= Counter(map(ast.dump, node.elts)) for node in ast.walk(after)
+                   if isinstance(node, (ast.List, ast.Tuple, ast.Set)))
+    else:
+        kept = ast.dump(table) in map(ast.dump, ast.walk(after))
+    return kept and all(_rows_kept(node, before, after) for node in ast.walk(table) if isinstance(node, ast.Name))
 
 
-def _loops_over(loops: list[tuple[ast.expr, ast.expr]], tables: dict[tuple[str, ...], Counter[str]],
-                *scopes: list[ast.stmt]) -> bool:
-    """Whether nested loops, each a target and what it goes over, go over every row of each table once, and nothing else."""
-    pairs: list[tuple[ast.expr, ast.expr]] = []
-    for target, over in loops:
-        if isinstance(over, ast.Call) and ast.unparse(over.func) in ("product", "itertools.product") and not over.keywords \
-                and isinstance(target, ast.Tuple) and len(target.elts) == len(over.args):
-            pairs += zip(target.elts, over.args, strict=True)
-        else:
-            pairs.append((target, over))
-    left = dict(tables)
-    for target, over in pairs:
-        if isinstance(target, ast.Tuple) and len(target.elts) == 1:
-            return False
-        names = tuple(ast.unparse(name) for name in (target.elts if isinstance(target, ast.Tuple) else [target]))
-        rows, wanted = _table_rows(over, *scopes), left.pop(names, None)
-        if rows is None or wanted is None or not wanted <= rows:
-            return False
-    return not left
-
-
-class _WithoutWalrus(ast.NodeTransformer):
-    """`(got := f(x))` as `f(x)`, unless the old test used that name for something."""
-
-    def __init__(self, used: set[str]) -> None:
-        self.used = used
-
-    def visit_NamedExpr(self, node: ast.NamedExpr) -> ast.AST:
-        return self.generic_visit(node) if node.target.id in self.used else self.visit(node.value)
-
-
-def _became_loop(old: ast.FunctionDef | ast.AsyncFunctionDef, new: ast.FunctionDef | ast.AsyncFunctionDef,
-                 old_scopes: tuple[list[ast.stmt], ...], new_module: list[ast.stmt]) -> int | None:
+def _made_loops(old: str, new: str) -> Iterator[tuple[ast.FunctionDef, int]]:
     """
-    How many cases the parametrized test `old` had, when `new` surely checks the same in a loop over the same rows. Its
-    statements and assertions have to be the old ones, in their order. Only an assertion may be written the other way
-    round, as the condition that collects a wrong case in a list the test asserts to be empty after the loop. All of it
-    has to be in the loop, without fixtures: what the cases share now, one of them could hide from the next.
+    The parametrized tests of a file, as they were, that have a loop and an assertion now while every row is still in the
+    file, with their number of cases. Whether the loop checks each row is for the reviewer to see.
     """
-    read = _tables(old, *old_scopes)
-    if read is None or not read[0] or type(old) is not type(new) or [ast.dump(one) for one in new.decorator_list] != read[1]:
-        return None
-    tables = read[0]
-    # Leaving early ended one case, and would end them all
-    if any(isinstance(node, (ast.Return, ast.Yield, ast.YieldFrom))
-           or isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] in ("skip", "importorskip", "xfail", "exit")
-           for node in _own_nodes(old.body)):
-        return None
-    used = {node.id for node in ast.walk(old) if isinstance(node, ast.Name)}
-    params = {name for names in tables for name in names}
-    if used & {node.arg for node in ast.walk(old.args) if isinstance(node, ast.arg)} - params - {"self"}:
-        return None
-    scopes = (new.body, new_module)
-    over = {node.id for loop in ast.walk(new) if isinstance(loop, (ast.For, ast.comprehension))
-            for node in ast.walk(loop.iter) if isinstance(node, ast.Name)}
-    if over & {node.arg for node in ast.walk(new.args) if isinstance(node, ast.arg)}:
-        return None
-
-    def said(statement: ast.stmt) -> list[str]:
-        return _claims(statement.test) if isinstance(statement, ast.Assert) else [ast.dump(statement)]
-
-    def unless(wrong: ast.expr) -> list[str]:
-        return _claims(_WithoutWalrus(used).visit(copy.deepcopy(wrong)), False)
-
-    def is_prose(statement: ast.stmt) -> bool:
-        return isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant)
-
-    imports = {ast.dump(one) for one in old.body if isinstance(one, (ast.Import, ast.ImportFrom))}
-    if not imports <= {ast.dump(one) for one in (*ast.walk(new), *new_module) if isinstance(one, ast.stmt)}:
-        return None
-    expected = [one for statement in old.body if not is_prose(statement) and ast.dump(statement) not in imports
-                for one in said(statement)]
-    found: list[str] = []
-    looped = ""
-    # Lists of wrong cases: the empty ones, and the ones filled but not yet asserted to be empty
-    empty: set[str] = set()
-    pending: set[str] = set()
-    for statement in new.body:
-        if is_prose(statement) or ast.dump(statement) in imports:
-            continue
-        name, value = _assigned(statement) or ("", None)
-        if isinstance(statement, ast.Assert) and isinstance(statement.test, ast.UnaryOp) and isinstance(statement.test.op, ast.Not):
-            value = statement.test.operand
-            if isinstance(value, ast.Name) and value.id in pending:
-                pending.remove(value.id)
-                continue
-        if isinstance(value, ast.ListComp) and name not in used:
-            conditions = [condition for loop in value.generators for condition in loop.ifs]
-            if looped == "for" or name in pending or len(conditions) != 1 or not value.generators[-1].ifs \
-                    or not _loops_over([(loop.target, loop.iter) for loop in value.generators], tables, *scopes):
-                return None
-            looped = "list"
-            found += unless(conditions[0])
-            pending |= {name} - {""}
-        elif name and name not in used and not looped and isinstance(value, ast.List) and not value.elts:
-            empty.add(name)
-        elif name in over - used and not looped and value is not None and _table_rows(value, *scopes) is not None:
-            continue
-        elif isinstance(statement, ast.For):
-            loops, body = [], [statement]
-            while len(body) == 1 and isinstance(body[0], ast.For) and not body[0].orelse:
-                loops.append((body[0].target, body[0].iter))
-                body = body[0].body
-            if looped or not _loops_over(loops, tables, *scopes):
-                return None
-            looped = "for"
-            for one in body:
-                does = one.body[0] if isinstance(one, ast.If) and len(one.body) == 1 and not one.orelse else None
-                into = ast.unparse(does.value.func).removesuffix(".append") \
-                    if isinstance(does, ast.Expr) and isinstance(does.value, ast.Call) else ""
-                if isinstance(one, ast.If) and into in empty:
-                    found += unless(one.test)
-                    pending.add(into)
-                elif ast.dump(one) not in imports:
-                    found += said(one)
-        else:
-            return None        # it ran for each case, and now runs once
-    if not looped or pending or found != expected:
-        return None
-    cases = 1
-    for rows in tables.values():
-        cases *= rows.total()
-    return cases
-
-
-def _consolidated(before: str, after: str) -> list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, int]]:
-    """The parametrized tests of a file that became a loop over the same rows, as they were, with their number of cases."""
     try:
-        modules = ast.parse(before), ast.parse(after)
-        tests: list[dict[str, list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, list[ast.stmt]]]]] = [{}, {}]
-        for module, named in zip(modules, tests, strict=True):
-            for owner in (module, *(node for node in module.body if isinstance(node, ast.ClassDef))):
-                for node in owner.body:
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
-                        named.setdefault(f"{getattr(owner, 'name', '')}.{node.name}", []).append((node, owner.body))
-        # A decorator in a class sees the class's names, and the test's body doesn't
-        return [(old[0][0], cases) for name, old in tests[0].items() if len(old) == len(new := tests[1].get(name, [])) == 1
-                and (cases := _became_loop(old[0][0], new[0][0], (old[0][1], modules[0].body), modules[1].body)) is not None]
-    except (SyntaxError, ValueError, RecursionError):
-        return []
+        before, after = ast.parse(old), ast.parse(new)
+    except (SyntaxError, ValueError):
+        return
+    tests, now = ([one for one in ast.walk(tree) if isinstance(one, ast.FunctionDef)] for tree in (before, after))
+    for test in tests:
+        tables = [one.args[1] for one in test.decorator_list if isinstance(one, ast.Call) and len(one.args) > 1
+                  and ast.unparse(one.func).endswith("parametrize")]
+        same = [one for one in now if one.name == test.name]
+        if not tables or len(same) != 1 or "parametrize" in "".join(map(ast.unparse, same[0].decorator_list)):
+            continue
+        has = {type(node) for node in ast.walk(same[0])}
+        try:
+            if ast.Assert in has and has & {ast.For, ast.comprehension} and all(_rows_kept(one, before, after) for one in tables):
+                yield test, math.prod(_row_count(table, before) for table in tables)
+        except (ValueError, SyntaxError, AttributeError, RecursionError):
+            continue
 
 
 def _code_lines(source: str) -> list[str] | None:
@@ -1891,7 +1681,7 @@ def _test_weakening(diff_command: str | None, before_count: int | None, after_co
     renamed test files, shrunk @pytest.mark.parametrize) and check whether fewer tests were collected
     than at the baseline. Comments and docstrings aren't tests: an assertion made into one is a removed assertion, also
     when its own line stayed as it was, between new quotes. Tests are compared by name (see _settle_gone). A parametrized
-    test that became a loop over the same rows lost nothing (see _became_loop).
+    test that became a loop is one finding (see _made_loops).
     """
     findings: list[str] = []
     # Tests whose first line went, by name: (place in findings, file, name). Whether the test did is known at the end
@@ -1900,21 +1690,7 @@ def _test_weakening(diff_command: str | None, before_count: int | None, after_co
     modified_py_tests: set[str] = set()
     snapshot = _baseline.get(workspace(), {}).get("snapshot")
     code: dict[tuple[str, bool], tuple[list[str], list[str]] | None] = {}
-    loops: dict[str, list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, int]]] = {}
-
-    def became_loops(name: str) -> list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, int]]:
-        if name not in loops:
-            got, before = _run(["git", "show", f"{snapshot}:{name}"], 10) if name.endswith(".py") else (1, "")
-            try:
-                loops[name] = _consolidated(before, (workspace() / name).read_text(encoding="utf-8")) if got == 0 else []
-            except (OSError, UnicodeDecodeError):
-                loops[name] = []
-        return loops[name]
-
-    def in_a_loop_now(name: str, number: int) -> bool:
-        """Whether line `number` from before the change is of a test that became a loop. Its `def` is compared by name."""
-        return any(min(node.lineno for node in (test, *test.decorator_list)) <= number <= (test.end_lineno or 0)
-                   and number != test.lineno for test, _ in became_loops(name))
+    loops: dict[str, list[tuple[ast.FunctionDef, int]]] = {}
 
     def as_code(name: str | None, number: int, line: str, removed: bool) -> str:
         """Line `number` of a test file, from before the change when `removed`, without its comments and docstrings."""
@@ -1961,6 +1737,9 @@ def _test_weakening(diff_command: str | None, before_count: int | None, after_co
                 current_file = line[6:]
                 if current_file.endswith(".py") and is_test_file(current_file):
                     modified_py_tests.add(current_file)
+                    got, old = _run(["git", "show", f"{snapshot}:{current_file}"], 10)
+                    if got == 0 and (target := workspace() / current_file).is_file():
+                        loops[current_file] = [*_made_loops(old, target.read_text(encoding="utf-8", errors="replace"))]
             elif line.startswith("+++ /dev/null"):
                 current_file = old_file
             elif line.startswith("@@ "):
@@ -1974,7 +1753,9 @@ def _test_weakening(diff_command: str | None, before_count: int | None, after_co
                     told = as_code(old_file, old_line, body, removed=True)
                     for label, pat in TEST_REMOVED_PATTERNS:
                         if pat.search(told):
-                            if old_file != current_file or not in_a_loop_now(current_file, old_line):
+                            # The `def` line is compared by name
+                            if not any(test.decorator_list[0].lineno <= old_line <= (test.end_lineno or 0)
+                                       and old_line != test.lineno for test, _ in loops.get(current_file, [])):
                                 went(current_file, old_line, label, body, told)
                             break
                     old_line += 1
@@ -1998,6 +1779,7 @@ def _test_weakening(diff_command: str | None, before_count: int | None, after_co
                     new_line += 1
     if gone:
         _settle_gone(findings, gone, added)
+    in_loops = 0
     if snapshot and modified_py_tests:
         root = workspace()
         for rel in sorted(modified_py_tests):
@@ -2009,15 +1791,15 @@ def _test_weakening(diff_command: str | None, before_count: int | None, after_co
                 continue
             old_n = _parametrize_case_count(old_src)
             new_n = _parametrize_case_count(target.read_text(encoding="utf-8", errors="replace"))
-            if old_n is not None:
-                old_n -= sum(_parametrize_case_count("\n".join(map(ast.unparse, test.decorator_list))) or 0
-                             for test, _ in became_loops(rel))
+            for test, cases in loops.get(rel, []):
+                findings.append(f"{rel}: {test.name}: {cases} cases became a loop, every row is still there: "
+                                "see that each is still checked")
+                in_loops += cases - 1
+                old_n = (old_n or 0) - (_parametrize_case_count("\n".join(map(ast.unparse, test.decorator_list))) or 0)
             if old_n is not None and new_n is not None and new_n < old_n:
                 findings.append(f"{rel}: shrunk @pytest.mark.parametrize ({new_n} vs {old_n} cases)")
-    in_loops = sum(cases - 1 for name in modified_py_tests for _, cases in became_loops(name))
     if before_count is not None and after_count is not None and after_count < before_count - in_loops:
-        findings.append(f"fewer tests collected than at baseline ({after_count} vs {before_count}"
-                        + (f", of which {in_loops} are in loops now)" if in_loops else ")"))
+        findings.append(f"fewer tests collected than at baseline ({after_count} vs {before_count})")
     return findings
 
 
