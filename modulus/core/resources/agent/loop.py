@@ -107,6 +107,16 @@ CONTINUE_NOTE = ("\n\n[modulus: you reached your limit of {used} rounds of tool 
                  "If the work is done, answer now; otherwise carry on with what's left.]")
 LIMIT_NOTE = ("\n\n[modulus: {spent} of the {limit} ({what}) of {owner} is used. At the limit it's asked whether you may go on, "
               "and your tools can be switched off. Finish what matters most, and say in your answer what is still open.]")
+# After a provider shortened the conversation it keeps itself (LLMResponse.compacted): its summary doesn't hold the request
+# word for word
+RESTATED = "[modulus: the conversation was shortened, so "
+RESTATED_NOTE = ("\n\n" + RESTATED + "what you were asked for in this request follows again, "
+                 "word for word. It isn't a new request: carry on where you were.]\n\n{asked}")
+# Before what the person added at the same time
+RESTATED_NEW = "\n\n[modulus: and this is new:]\n\n"
+# The most of it that's given again (characters): with a long tool result before it, Claude Code's adapter keeps only the
+# last 20,000 of both (claude_code_llm._fit)
+RESTATED_CHARS = 16_000
 # Why an agent had to answer before it was finished with its tools (Agent.last_cut_short), in words
 CUT_SHORT = {"rounds": "it reached its limit of rounds of tool calls", "budget": "its budget was used up",
              "repeats": "it kept making the same tool call with the same result"}
@@ -565,6 +575,9 @@ class Agent:
         # Where a flow step saves this agent's progress after each round of tool calls (runs.Checkpoint)
         self._checkpoint: Any = None
         self._original_input = ""
+        # After the provider shortened its conversation: "due" until the request is given to the model again, "told" until
+        # a reply shows that it arrived
+        self._restate = ""
 
     def fork(self) -> "Agent":
         """
@@ -584,6 +597,7 @@ class Agent:
         twin.depth, twin.chain, twin.caller, twin.busy = 0, (), None, False
         twin._loaded, twin._tool_specs = [], []
         twin._timings = {}
+        twin._restate = ""
         twin.budget = Budget()
         return twin
 
@@ -648,7 +662,14 @@ class Agent:
                                    for t in turns)
         return {"system": tokens(len(system)), "tools": tokens(tool_chars), "tool_count": len(sent),
                 "deferred": len(self.deferred), "history": tokens(history),
-                "compact_at": None if getattr(self.llm, "manages_context", False) else self.compact_at}
+                "compact_at": self.compact_limit()}
+
+    def compact_limit(self) -> int | None:
+        """The tokens at which its requests are really shortened: a model that does that itself has limits of its own."""
+        if not getattr(self.llm, "manages_context", False):
+            return self.compact_at
+        limit = getattr(self.llm, "compact_limit", None)
+        return None if limit is None else limit(self.compact_at)
 
     def _system_prompt(self, injected_prompt: str | None, memory_context: str | None = None) -> str | None:
         # The date only, not the time, so the prompt (and a provider's prompt cache) changes once a day
@@ -912,6 +933,7 @@ class Agent:
         saved = self._checkpoint.load() if self._checkpoint is not None else None
         saved = saved if saved and not saved.get("done") and saved.get("input") == input_text else None
         self._original_input = input_text
+        self._restate = ""
         self.budget = Budget(self.max_cost, self.parent_budget, owner=f"the agent {self.name}")
         self.last_tool_calls = []
         self._timings = {}
@@ -980,6 +1002,8 @@ class Agent:
             state["request"] = {"text": request.text, "earlier": request.earlier}
         if pending_wait is not None:
             state["pending_wait"] = pending_wait
+        if self._restate:
+            state["restate"] = self._restate
         self._checkpoint.save(state)
 
     def _continue(self, saved: dict[str, Any]) -> str:
@@ -1005,6 +1029,7 @@ class Agent:
         self.last_turns = list(saved.get("last_turns", []))
         self.last_tool_calls = [ToolCallRecord(**c) for c in saved.get("tool_calls", [])]
         self.last_thinking = list(saved.get("thinking", []))
+        self._restate = saved.get("restate", "")
         pw = saved.get("pending_wait")
         if isinstance(pw, dict):
             wait_key = pw.get("wait_key", "")
@@ -1061,6 +1086,11 @@ class Agent:
                 content="\n".join(r.content for r in results),
                 tool_results=results,
             ))
+        if self._restate and messages[-1].role == "tool":
+            # The provider's process may be gone, and a new one gets long tool results cut: as a message of its own
+            messages.append(Message(role="user", content=""))
+            _give_again(messages, saved["start"])
+            self._restate = "told"
         reply, self.last_answered = self._answer(saved["input"], saved.get("system"), messages, saved["start"],
                                                  continuing=True)
         return reply
@@ -1455,6 +1485,8 @@ class Agent:
                 call = dict(extra)
                 if effective_cancel is not None and _accepts(llm.chat, "cancel"):
                     call["cancel"] = effective_cancel
+                if self.compact_at and _accepts(llm.chat, "compact_at"):
+                    call["compact_at"] = self.compact_at
                 try:
                     response = run_guarded(lambda: llm.chat(messages, system=self._system_for(llm, system), tools=tool_specs or None, **call))
                     break
@@ -1562,6 +1594,10 @@ class Agent:
             asked_for = llm.get_model() if hasattr(llm, "get_model") else None
             if response.model and asked_for and response.model != asked_for and not response.model.startswith(asked_for):
                 turn["served_by"] = response.model
+            if response.compacted is not None:
+                turn["compacted"] = response.compacted
+                at = f" at {response.compacted / 1000:.0f}k tokens" if response.compacted else ""
+                warn(f"Claude Code shortened the conversation{at}")
             if response.thinking:
                 self.last_thinking.append(response.thinking)
             self.last_stop_reason = response.stop_reason
@@ -1664,9 +1700,16 @@ class Agent:
                 response = chat()
             except _SteerNow:
                 if interject():
+                    # Told with results that the interrupted call got (after a person's message, it goes on whole)
+                    if self._restate == "told" and messages[-2].role == "tool":
+                        _give_again(messages, start)
                     continue
                 raise
             messages.append(response.to_message())
+            if response.compacted is not None:
+                self._restate = "due"
+            elif self._restate == "told":
+                self._restate = ""
 
             if not response.tool_calls:
                 if interject():
@@ -1854,6 +1897,9 @@ class Agent:
             messages.append(Message(role="tool", tool_results=results))
             unsent = results
             interject()
+            if self._restate:
+                _give_again(messages, start)
+                self._restate = "told"
             if stuck:
                 warn(f"stopped calling tools: it made the same {stuck} call {REPEAT_STOP} times with the same result")
                 break
@@ -1922,6 +1968,36 @@ class Agent:
                     f"{self.name}'s last answer didn't match its output schema: {problem}")
             return structured.as_text(value), True
         return text, bool(response.text)
+
+
+def _asked(messages: list[Message]) -> str:
+    """What a request was asked: its own message and what was added while it ran, the middle left out when it's too long."""
+    said = (m.content.partition(RESTATED_NEW)[2] if m.content.startswith(RESTATED) else m.content
+            for m in messages if m.role == "user")
+    text = "\n\n".join(s for s in said if s)
+    if len(text) <= RESTATED_CHARS:
+        return text
+    keep = RESTATED_CHARS // 2
+    return f"{text[:keep]}\n\n[... {len(text) - 2 * keep} characters left out here]\n\n{text[-keep:]}"
+
+
+def _give_again(messages: list[Message], start: int) -> None:
+    """
+    Put what the request (from `start` on) was asked with the newest message: after its tool results, or before what the
+    person says in it, which stays last. A copy that went with the tool results before that message moves there: a
+    provider that starts over gets long results cut.
+    """
+    newest = messages[-1]
+    if newest.role == "tool":
+        newest.tool_results[-1].content += RESTATED_NOTE.format(asked=_asked(messages[start:]))
+        return
+    if newest.content.startswith(RESTATED):
+        return
+    for result in messages[-2].tool_results[-1:]:
+        before, found, _ = result.content.rpartition("\n\n" + RESTATED)
+        result.content = before if found else result.content
+    again = RESTATED_NOTE.format(asked=_asked(messages[start:-1])).strip()
+    newest.content = again + (RESTATED_NEW + newest.content if newest.content else "")
 
 
 def _rebuild(messages: list[Message]) -> None:

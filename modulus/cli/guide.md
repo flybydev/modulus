@@ -139,7 +139,8 @@ coordinator that is a Modulus chat; from any other program, use the commands abo
   work stays on its branch, and the conversation's next request carries on from it.
 - At a budget cap, or when the tests still fail after the last round of fixing, it asks how to go on
   (a `question`) rather than ending. Answer it, or the task waits.
-- Long requests are shortened at an agent's `compact_at` (tokens); the chat says so with a `warning`.
+- Long requests are shortened at an agent's `compact_at` (tokens; 0 for never); the chat says so with a `warning`.
+  With `claude_code`, Claude Code does it: at 200000 or a higher `compact_at`, and when it likes with 0.
 - Commands the code agent may run without asking are listed in `~/.modulus/permissions.toml`. For the
   rest, `CODE_APPROVALS` decides: `auto` (the default) has a cheap model allow what was asked for and
   asks the person otherwise, `ask` always asks, `allow` runs ordinary commands. An approval's choices are

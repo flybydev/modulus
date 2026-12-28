@@ -158,6 +158,9 @@ class LLMResponse:
     raw: dict[str, Any] | None = None
     # The model that wrote the reply, when the provider says (a server-side fallback can answer with another)
     model: str | None = None
+    # When the provider shortened the conversation it keeps itself since the last reply: the tokens it had before
+    # (0 when it doesn't say)
+    compacted: int | None = None
 
     def to_message(self) -> Message:
         return Message(role="assistant", content=self.text, tool_calls=list(self.tool_calls), raw=self.raw)

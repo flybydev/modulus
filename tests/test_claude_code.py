@@ -73,6 +73,7 @@ if "--no-session-persistence" not in args:
     open("sessions", "a").write(session + "\n")
 server = json.load(open(args[args.index("--mcp-config") + 1]))["mcpServers"]["modulus"]
 url = server["url"]
+entry["window"] = os.environ.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
 entry["tool_limits"] = [os.environ.get("MCP_TOOL_TIMEOUT"), server.get("timeout")]
 model = args[args.index("--model") + 1]
 
@@ -179,7 +180,8 @@ def fake_claude(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_CLAUDE_AUTH", SUBSCRIPTION)
     monkeypatch.setenv("FAKE_CLAUDE_KEY_SOURCE", "none")
     monkeypatch.setenv("FAKE_CLAUDE_USAGE", "")
-    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+                 "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"):
         monkeypatch.delenv(name, raising=False)
 
     def run(*runs):
@@ -192,6 +194,7 @@ def fake_claude(tmp_path, monkeypatch):
 @pytest.fixture(autouse=True)
 def no_program_refused_yet(monkeypatch):
     monkeypatch.setattr(claude_code_llm, "_without_partial", set(), raising=False)
+    monkeypatch.setattr(claude_code_llm, "_unreported", {}, raising=False)
 
 
 def adder():
@@ -702,6 +705,181 @@ def test_a_request_past_compact_at_is_left_to_claude_code(fake_claude):
     agent = Agent("a", llm, tools={"add": tool}, max_iter=10, compact_at=1000)
     assert agent.message("add them up") == "done"
     assert len(ran) == 6 and not agent.last_warnings and len(runs()) == 1
+
+
+@pytest.mark.parametrize("compact_at, window", [(250_000, "283000"), (60_000, "233000"), (0, None), (None, None)])
+def test_compact_at_sets_when_claude_code_shortens_its_session(fake_claude, compact_at, window):
+    llm, runs = fake_claude([{"answer": "one"}], [{"answer": "two"}])
+    agent = Agent("a", llm, memories=[LocalConversationMemory("chat")], compact_at=compact_at)
+    for text in ("first", "second"):
+        agent.message(text, session_id="s")
+    # Also for a request that resumes the session: it's a new process
+    assert _resumed(runs()[1]) and [run["window"] for run in runs()] == [window] * 2
+    assert agent.context_report()["compact_at"] == (int(window) - 33_000 if window else None)
+
+
+@pytest.mark.parametrize("env, params", [
+    ({"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "150000"}, {}),
+    ({"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}, {}),
+    ({"DISABLE_AUTO_COMPACT": "1"}, {}),
+    ({"DISABLE_COMPACT": "1"}, {}),
+    ({}, {"extra_args": ["--autocompact", "150000"]}),
+    ({}, {"extra_args": ["--settings=mine.json"]}),
+    ({}, {"extra_args": ["--setting-sources", "user"]}),
+    ({}, {"setting_sources": "user"}),
+])
+def test_the_persons_own_limit_for_claude_code_wins_over_compact_at(fake_claude, monkeypatch, env, params):
+    llm, runs = fake_claude([{"answer": "ok"}])
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    llm.params = params
+    agent = Agent("a", llm, compact_at=250_000)
+    agent.message("go")
+    assert runs()[0]["window"] == env.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+    assert agent.context_report()["compact_at"] is None
+
+
+def _boundary(**about):
+    return {"raw": [{"type": "system", "subtype": "compact_boundary", "compact_metadata": {"trigger": "auto", **about}}]}
+
+
+def test_after_claude_code_shortened_its_session_the_request_is_given_again_once(fake_claude):
+    llm, runs = fake_claude([{"call": _adds(1)}, _boundary(pre_tokens=201_234), {"call": _adds(2)}, {"call": _adds(3)},
+                             {"answer": "done"}])
+    tool, ran = adder()
+    agent = Agent("a", llm, tools={"add": tool}, max_iter=10, compact_at=200_000)
+    assert agent.message("add them, code word heron") == "done" and len(ran) == 3
+    before, after, later = [result for [result] in runs()[0]["results"]]
+    # With the next tool result the model gets, after the result itself, and not with the ones after that
+    assert before == "2" and later == "6"
+    assert after.startswith("4\n\n[modulus: the conversation was shortened") and after.endswith("add them, code word heron")
+    # The saved run has it: a warning, and the size on the turn it came before
+    assert agent.last_warnings == ["Claude Code shortened the conversation at 201k tokens"]
+    assert [t.get("compacted") for t in agent.last_turns] == [None, 201_234, None, None]
+    assert agent.last_tool_calls[1].result == "4"
+
+
+def test_a_shortening_without_its_size_still_brings_the_request_back(fake_claude):
+    llm, runs = fake_claude([_boundary(), {"call": _adds(1)}, {"answer": "done"}])
+    tool, _ = adder()
+    agent = Agent("a", llm, tools={"add": tool})
+    agent.message("code word heron")
+    assert runs()[0]["results"][0][0].endswith("code word heron")
+    assert agent.last_warnings == ["Claude Code shortened the conversation"] and agent.last_turns[0]["compacted"] == 0
+
+
+def test_a_long_request_given_again_after_a_long_result_keeps_its_start_and_end(fake_claude):
+    llm, runs = fake_claude([_boundary(pre_tokens=200_000), {"call": [{"name": "read", "arguments": {}}]}, {"answer": "done"}])
+    agent = Agent("a", llm, tools={"read": Function("read", lambda: "r" * 100_000)})
+    agent.message("FIRST " + "x" * 100_000 + " LAST")
+    [[result]] = runs()[0]["results"]
+    assert "what you were asked for" in result and "FIRST" in result and result.endswith("LAST")
+    assert len(result) < MAX_RESULT_CHARS + 500
+
+
+def test_what_the_person_added_comes_back_too_after_a_shortening(fake_claude, monkeypatch):
+    from modulus.core.resources.agent import loop
+
+    queued = []
+
+    def drain():
+        said = queued[:]
+        queued.clear()
+        return said
+    monkeypatch.setattr(loop, "drain_interjections", drain)
+    llm, runs = fake_claude([_boundary(pre_tokens=200_000), {"call": [{"name": "look", "arguments": {}}]}, {"answer": "never"}])
+    looks = []
+
+    def look() -> str:
+        # The person's words replace the request that waits by a new process, for which these are the first steps: the
+        # stand-in logs a run at its end, which the first never reaches
+        looks.append(1)
+        if len(looks) == 1:
+            queued.append("use bigger numbers")
+            fake_claude([_boundary(pre_tokens=210_000), {"call": [{"name": "look", "arguments": {}}]}, {"answer": "ok"}])
+        return "seen"
+    agent = Agent("a", llm, tools={"look": Function("look", look)}, compact_at=200_000)
+    assert agent.message("add them") == "ok" and len(looks) == 2
+    [second] = runs()
+    # The request goes before the person's new words, which stay last
+    said = second["prompt"]
+    assert "shortened" in said and said.index("add them") < said.index("this is new") and said.endswith("use bigger numbers")
+    # At the next shortening those words are part of what was asked
+    [[result]] = second["results"]
+    assert result.startswith("seen\n\n[modulus") and result.endswith("add them\n\nuse bigger numbers")
+    assert result.count("add them") == 1 and result.count("was shortened") == 1
+
+
+@pytest.mark.parametrize("parked", [True, False], ids=["waiting for an answer", "stopped after the round"])
+def test_a_resumed_round_after_a_shortening_still_brings_the_request_back(fake_claude, parked):
+    from modulus.core.resources.agent.loop import Stopped
+    from modulus.core.resources.human import Waiting
+
+    class Checkpoint:
+        record = SimpleNamespace(data={"wait_answers": {"w": "yes"}})
+        state = None
+
+        def load(self):
+            return self.state
+
+        def save(self, state):
+            self.state = json.loads(json.dumps(state))
+            if not parked and "messages" in state and stop:
+                stop.clear()
+                raise Stopped()
+
+    stop = [1]
+
+    def ask() -> str:
+        if parked:
+            raise Waiting("w", "May I?")
+        return "r" * 5000       # a resumed session gets only the start of it
+    # What was asked is longer than a transcript keeps of a tool result, too
+    asked = "code word heron " + "x" * 3000 + " LAST"
+    checkpoint, tool = Checkpoint(), Function("ask", ask)
+    llm, _ = fake_claude([_boundary(pre_tokens=200_000), {"call": [{"name": "ask", "arguments": {}}]}, {"answer": "never"}])
+    with pytest.raises(Waiting if parked else Stopped):
+        Agent("a", llm, tools={"ask": tool}).message(asked, checkpoint=checkpoint)
+    llm, runs = fake_claude([{"answer": "ok"}])
+    assert Agent("a", llm, tools={"ask": tool}).message(asked, checkpoint=checkpoint) == "ok"
+    [resumed] = runs()
+    assert _resumed(resumed) and resumed["prompt"].count("heron") == 1 and resumed["prompt"].count("was shortened") == 1
+    assert resumed["prompt"].endswith("LAST")
+
+
+def test_a_shortening_before_an_interrupted_reply_is_said_by_the_next_one(fake_claude):
+    tool, _ = adder()
+    llm, _ = fake_claude([{"call": _adds(1)}, _boundary(pre_tokens=200_000), {"answer": "a long answer"}])
+    messages = [Message(role="user", content="go")]
+    asked = llm.chat(messages, tools=[tool.spec()])
+    messages += [asked.to_message(), Message(role="tool", tool_results=[ToolResult(asked.tool_calls[0].id, "add", "2")])]
+
+    def steer(kind, text):
+        raise InterruptedError
+    with pytest.raises(InterruptedError):
+        llm.chat(messages, tools=[tool.spec()], on_delta=steer)
+    # The interrupted run may or may not have been logged before it was killed: the same steps for either
+    llm, _ = fake_claude(*[[{"call": _adds(2)}, {"answer": "ok"}]] * 2)
+    messages.append(Message(role="user", content="wait"))
+    reply = llm.chat(messages, tools=[tool.spec()])
+    assert reply.compacted == 200_000
+    messages += [reply.to_message(), Message(role="tool", tool_results=[ToolResult(reply.tool_calls[0].id, "add", "4")])]
+    assert llm.chat(messages).compacted is None and claude_code_llm._unreported == {}
+
+
+def test_the_request_given_again_survives_the_person_steering_the_next_reply():
+    from modulus.core.resources.agent.loop import RESTATED, _give_again
+
+    result = ToolResult("1", "add", "4")
+    messages = [Message(role="user", content="add them"), Message(role="assistant", content=""),
+                Message(role="tool", tool_results=[result])]
+    _give_again(messages, 0)
+    assert result.content.startswith("4\n\n" + RESTATED) and result.content.endswith("add them")
+    # The new process gets the result cut, so the request goes with the person's words instead
+    messages.append(Message(role="user", content="faster"))
+    _give_again(messages, 0)
+    assert result.content == "4"
+    assert messages[-1].content.count("add them") == 1 and messages[-1].content.endswith("faster")
 
 
 def test_earlier_turns_go_in_as_a_transcript():

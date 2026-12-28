@@ -32,6 +32,9 @@ still has every tool result it saw. It resumes into a copy (`--fork-session`): t
 past that reply, so /undo, a retry, or two requests that carry on from the same reply don't see each other's work.
 Without a session to resume, earlier turns go in as a transcript at the start of the request: Claude Code can't be
 given an assistant's earlier tool calls.
+
+Claude Code shortens that session itself. An agent's compact_at says when (compact_limit), unless the person set it for
+Claude Code themselves; its stream says when it did (LLMResponse.compacted).
 """
 import json
 import os
@@ -76,6 +79,16 @@ MAX_RESULT_CHARS = 40_000
 PARTIAL = "--include-partial-messages"
 # How Claude Code refuses an option it doesn't know, before it reads the prompt
 NO_PARTIAL = re.compile(rf"unknown option\W+{PARTIAL}")
+# When Claude Code shortens its session: at this many tokens under the window it's given (its docs: about 367k for 400k,
+# 967k for 1M). It caps the window at the model's context
+WINDOW = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+WINDOW_MARGIN = 33_000
+# The least it's told: shortening earlier costs more than it saves, because reading from the cache is cheap, and the lower
+# compact_at of many agents was chosen for providers that don't shorten by themselves
+MIN_COMPACT_AT = 200_000
+# The person's own ways to set that, which win
+OWN_WINDOW_ENV = (WINDOW, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT")
+OWN_WINDOW_ARGS = ("--autocompact", "--settings", "--setting-sources")
 USAGE = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
 SIGN_IN = re.compile(r"/login|invalid api key|oauth token|authentication_error|not logged in|"
                      r"credentials? (?:have |has )?expired|please log ?in", re.IGNORECASE)
@@ -96,6 +109,9 @@ class _PartialRefused(RuntimeError):
 
 # The `claude` programs that refused PARTIAL, for every agent in this process
 _without_partial: set[str] = set()
+# Sessions shortened in a request that ended before a reply could say so (the person steered, it was stopped), with the
+# tokens they had: said by the first reply of a request that resumes one
+_unreported: dict[str, int] = {}
 
 
 class _Request:
@@ -112,11 +128,12 @@ class _Request:
         self.counted: dict[str, dict[str, int]] = {}       # API message id -> its usage counted so far
         self.text: list[str] = []
         self.thinking: list[str] = []
+        self.compacted: int | None = None     # the tokens its session had when it was shortened since the last reply
         self.partial_id: str | None = None    # the message whose text is streaming in
         self.partial: list[str] = []          # its text blocks shown so far that haven't come whole yet
         self.model: str | None = None
         self.session: str | None = None    # Claude Code's session id, as its stream names it
-        self.resumed = False               # it carries on from an earlier request's session
+        self.resumed: str | None = None    # the earlier request's session it carries on from
         self.stderr: list[str] = []
         self.touched = time.monotonic()
         self.owner = caller_thread()
@@ -366,9 +383,20 @@ class ClaudeCodeLLM(LLM):
     def accepts_images(self) -> bool:
         return True
 
+    def compact_limit(self, compact_at: int | None) -> int | None:
+        """
+        The tokens at which Claude Code is told to shorten its session for an agent's `compact_at`; None when that's
+        left to Claude Code: without one (or 0), or when the person set it for Claude Code themselves.
+        """
+        args = [str(a).split("=", 1)[0] for a in self.params.get("extra_args") or []]
+        if not compact_at or any(os.environ.get(name) for name in OWN_WINDOW_ENV) \
+                or any(a in OWN_WINDOW_ARGS for a in args) or str(self.params.get("setting_sources") or "").strip():
+            return None
+        return max(compact_at, MIN_COMPACT_AT)
+
     def chat(self, messages: list[Message], system: str | None = None, tools: list[ToolSpec] | None = None,
              on_delta: Callable[[str, str], None] | None = None, timeout: float | None = None,
-             cancel: threading.Event | None = None) -> LLMResponse:
+             cancel: threading.Event | None = None, compact_at: int | None = None) -> LLMResponse:
         server = _the_server()
         last = messages[-1] if messages else None
         pending = [r.tool_call_id for r in (last.tool_results or [])] if last is not None and last.role == "tool" else []
@@ -388,7 +416,7 @@ class ClaudeCodeLLM(LLM):
             def start(session: str | None) -> _Request:
                 return self._start(server, _since(since) if session else _prompt(messages), system, tools or [], session,
                                    _new_images(since, every=True) if session else _new_images(messages),
-                                   partial=on_delta is not None)
+                                   partial=on_delta is not None, compact_at=compact_at)
             request = start(session)
             # Each can happen once, and only before the model wrote anything
             for _ in range(2):
@@ -407,26 +435,29 @@ class ClaudeCodeLLM(LLM):
             return self._next(server, request, on_delta, timeout, cancel)
         except BaseException:
             # Failed, stopped or timed out: nothing will call back for this request
+            if request.compacted is not None and request.session:
+                _unreported[request.session] = request.compacted
             server.finish(request)
             raise
 
     def _start(self, server: _Server, prompt: str, system: str | None, tools: list[ToolSpec],
-               session: str | None = None, images: list[Image] | None = None, partial: bool = False) -> _Request:
+               session: str | None = None, images: list[Image] | None = None, partial: bool = False,
+               compact_at: int | None = None) -> _Request:
         """
         Run Claude Code on `prompt` and the person's `images`, carrying on from `session` when there is one, with
-        its text as it's written when `partial`.
+        its text as it's written when `partial`, shortening its session at `compact_at` (see compact_limit).
         """
         request = _Request(secrets.token_hex(12), tools)
         server.add(request)
         try:
-            self._launch(server, request, prompt, system, session, images or [], partial)
+            self._launch(server, request, prompt, system, session, images or [], partial, compact_at)
         except BaseException:
             server.finish(request)
             raise
         return request
 
     def _launch(self, server: _Server, request: _Request, prompt: str, system: str | None,
-                session: str | None, images: list[Image], partial: bool) -> None:
+                session: str | None, images: list[Image], partial: bool, compact_at: int | None) -> None:
         # Claude Code gives up on a call after 5 minutes without output, and one waiting for the person or for a lock
         # another session holds can well take longer. Its error message says to set the server's own timeout for that
         # (not confirmed against a real Claude Code yet)
@@ -444,7 +475,8 @@ class ClaudeCodeLLM(LLM):
         if partial and program not in _without_partial:
             args.append(PARTIAL)
         if session:
-            request.resumed = True
+            request.resumed = session
+            request.compacted = _unreported.get(session)
             args += ["--resume", session, "--fork-session"]
         else:
             request.session = str(uuid.uuid4())
@@ -467,6 +499,9 @@ class ClaudeCodeLLM(LLM):
                        for i in images] + [{"type": "text", "text": prompt}]
             prompt = json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
         env = {**os.environ, "MCP_TOOL_TIMEOUT": str(TOOL_TIMEOUT_MS)}
+        limit = self.compact_limit(compact_at)
+        if limit is not None:
+            env[WINDOW] = str(limit + WINDOW_MARGIN)
         request.process = subprocess.Popen(args, cwd=_session_folder(self.model), env=env, stdin=subprocess.PIPE,
                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         assert request.process.stdin is not None
@@ -528,6 +563,10 @@ class ClaudeCodeLLM(LLM):
             if kind == "system" and event.get("subtype") == "init":
                 request.session = event.get("session_id") or request.session
                 self._key_pays = str(event.get("apiKeySource") or "none") not in NO_KEY
+            elif kind == "system" and event.get("subtype") == "compact_boundary":
+                about = event.get("compact_metadata")
+                before = about.get("pre_tokens") if isinstance(about, dict) else None
+                request.compacted = before if isinstance(before, int) else 0
             elif kind == "rate_limit_event":
                 self.provider.note_rate_limit(event.get("rate_limit_info"))
             elif kind == "stream_event":
@@ -570,10 +609,12 @@ class ClaudeCodeLLM(LLM):
                                input_tokens=sum(usage[key] for key in USAGE[:3]) if usage else None,
                                output_tokens=usage["output_tokens"] if usage else None,
                                cached_input_tokens=read, cache_write_tokens=written,
-                               model=request.model,
+                               model=request.model, compacted=request.compacted,
                                raw={"provider": PROVIDER, "session": request.session, "model": self.model}
                                if request.session else None)
-        request.usage, request.text, request.thinking = None, [], []
+        request.usage, request.text, request.thinking, request.compacted = None, [], [], None
+        if request.resumed:
+            _unreported.pop(request.resumed, None)
         return response
 
 

@@ -356,12 +356,22 @@ def _agent_command(chat: Any, command: str, args: list[str]) -> None:
     if word in DEFAULT_WORDS:
         settings.set_agent_param(param, None)
     else:
-        value = settings.parse_size(word)
+        value = settings.parse_size(word, zero=param == "compact_at")
         settings.set_agent_param(param, value)
     if _rebuild(chat):
         value = settings.all_agent_params().get(param)
         shown = (_size(value) if param == "compact_at" else str(value)) if value is not None else "each agent's own"
-        _done(chat, f"{param} = {shown}", live=False)
+        _done(chat, f"{param} = {shown}{_managed_limit(chat, param, value)}", live=False)
+
+
+def _managed_limit(chat: Any, param: str, value: Any) -> str:
+    """What a `compact_at` comes to for the agents whose model shortens its conversation itself, when that's another size."""
+    if param != "compact_at" or not value:
+        return ""
+    real = [getattr(getattr(agent, "llm", None), "compact_limit", None) for agent in _agents(chat).values()]
+    limits = {limit(value) for limit in real if callable(limit)} - {value}
+    shown = " or ".join(sorted("its own limit" if n is None else _size(n) for n in limits))
+    return f" (under Claude Code: {shown})" if shown else ""
 
 
 def _set(chat: Any, args: list[str]) -> None:
@@ -383,9 +393,10 @@ def _set(chat: Any, args: list[str]) -> None:
     if not value:
         _show_agent_param(chat, param, param, only=agent or None)
         return
-    settings.set_agent_param(param, None if value.lower() in DEFAULT_WORDS else _parse_value(value), agent or None)
+    parsed = None if value.lower() in DEFAULT_WORDS else 0 if param == "compact_at" and value == "0" else _parse_value(value)
+    settings.set_agent_param(param, parsed, agent or None)
     if _rebuild(chat):
-        _done(chat, f"{name} = {value}", live=False)
+        _done(chat, f"{name} = {value}{_managed_limit(chat, param, parsed)}", live=False)
 
 
 def _parse_value(text: str) -> Any:
@@ -429,7 +440,8 @@ def _agent_values(chat: Any, param: str, only: str | None = None) -> str:
     for name, agent in sorted(_agents(chat).items()):
         if only and name != only:
             continue
-        value = getattr(agent, attribute, None)
+        limit = getattr(agent, "compact_limit", None) if param == "compact_at" else None
+        value = limit() if callable(limit) else getattr(agent, attribute, None)
         if value is None:
             continue
         rows.append(f"{name} {_size(value) if param == 'compact_at' else value}")

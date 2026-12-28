@@ -42,14 +42,14 @@ _effort: dict[str, Any] = {"level": None, "vars": [], "agents": []}
 _profile: str | None = None
 
 
-def parse_size(text: str) -> int:
-    """A token count as people write it: 2000000, 2m, 200k, 1.5M, 60_000. Raises ValueError otherwise."""
+def parse_size(text: str, zero: bool = False) -> int:
+    """A token count as people write it: 2000000, 2m, 200k, 1.5M, 60_000, and 0 with `zero`. Raises ValueError otherwise."""
     m = re.fullmatch(r"\s*([0-9][0-9_,]*(?:\.[0-9]+)?)\s*([kKmM]?)\s*", text or "")
     if not m:
         raise ValueError(f"not a size: {text!r} (use a number like 200000, 200k or 2m)")
     number = float(m.group(1).replace("_", "").replace(",", ""))
     number *= {"": 1, "k": 1_000, "m": 1_000_000}[m.group(2).lower()]
-    if number <= 0:
+    if number <= 0 and not zero:
         raise ValueError("the size must be more than 0")
     return int(number)
 

@@ -111,6 +111,45 @@ def test_compact_with_a_size_sets_compact_at_and_rebuilds_without_compacting():
     assert settings.all_agent_params() == {}
 
 
+def test_compact_0_turns_shortening_off_and_turns_0_is_still_refused():
+    chat, buf, _ = _settings_chat()
+    chat.handle("/compact 0", task=chat.tasks.current)
+    assert settings.all_agent_params() == {"compact_at": 0}
+    chat.handle("/set code.compact_at 0", task=chat.tasks.current)
+    value = settings.all_agent_params()["code.compact_at"]
+    assert value == 0 and isinstance(value, int)         # modulus verify takes no 0.0
+    chat.handle("/turns 0", task=chat.tasks.current)
+    assert "max_tool_iterations" not in settings.all_agent_params() and "must be more than 0" in buf.getvalue()
+
+
+def test_the_chat_shows_the_limit_claude_code_really_gets(monkeypatch):
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.llm.claude_code_llm import OWN_WINDOW_ENV, ClaudeCodeLLM
+    from modulus.core.resources.provider.claude_code_provider import ClaudeCodeProvider
+
+    for name in OWN_WINDOW_ENV:
+        monkeypatch.delenv(name, raising=False)
+    chat, buf, _ = _settings_chat()
+    agents = chat.deployment.flows["coding"].agents
+    agents["lead"] = Agent("lead", ClaudeCodeLLM(ClaudeCodeProvider(params={}), "claude-opus-5-6"), compact_at=60_000)
+    chat.handle("/settings", task=chat.tasks.current)
+    assert "code 60k · lead 200k" in buf.getvalue()
+    chat.handle("/compact 120k", task=chat.tasks.current)
+    assert "compact_at = 120k (under Claude Code: 200k)" in buf.getvalue()
+    chat.handle("/compact 300k", task=chat.tasks.current)
+    assert "compact_at = 300k for this chat" in buf.getvalue()
+
+
+@pytest.mark.parametrize("value, taken", [(0, True), (1000, True), (999, False), (-1, False), (False, False), ("0", False)])
+def test_verify_takes_0_for_no_shortening(value, taken):
+    from modulus.core.models.agent import AgentConfig
+    from modulus.core.verify.agents import verify_agent
+
+    agent = AgentConfig(name="a", llm="m", prompt="hi", params={"compact_at": value})
+    problems = [p for p in verify_agent(agent, {"llm": {"m": object()}, "agent": agent}) if "compact_at" in p]
+    assert (not problems) == taken
+
+
 def test_add_dir_adds_a_folder_lists_them_and_refuses_broad_or_missing_ones(tmp_path, monkeypatch):
     import tomllib
 

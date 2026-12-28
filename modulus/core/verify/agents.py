@@ -85,8 +85,9 @@ def verify_agent(resource, config, root: Path | None = None) -> Iterator[str]:
             yield f"Agent's {key} = {named!r} isn't an [llm.<name>] block in its file"
 
     compact_at = resource.params.get("compact_at")
-    if compact_at is not None and (not isinstance(compact_at, int) or isinstance(compact_at, bool) or compact_at < 1000):
-        yield "Agent has invalid 'compact_at': expected a number of tokens, like 150000"
+    if compact_at is not None and (not isinstance(compact_at, int) or isinstance(compact_at, bool)
+                                   or (compact_at < 1000 and compact_at != 0)):
+        yield "Agent has invalid 'compact_at': expected a number of tokens, like 150000, or 0 for never"
 
     remember = resource.params.get("remember")
     if remember is not None and remember not in REMEMBER_MODES:

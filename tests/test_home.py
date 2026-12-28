@@ -528,6 +528,7 @@ def test_nothing_outside_the_home_template_is_written_for_the_code():
     """The code agent is an ordinary application of Modulus: only `modulus`, its alias, names it in code."""
     import ast
     import pathlib
+    import re
 
     package = pathlib.Path(__file__).resolve().parents[1] / "modulus"
     allowed = {package / "cli/commands/code.py"}
@@ -543,7 +544,8 @@ def test_nothing_outside_the_home_template_is_written_for_the_code():
             # String constants other than docstrings: names, keys, environment variables
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
                 text = node.value
-                if text in ("code_review",) or "CODE_" in text:
+                # CLAUDE_CODE_ names are the Claude Code program's own settings, not the code agent's
+                if text in ("code_review",) or re.search(r"(?<!CLAUDE_)CODE_", text):
                     found.append(f"{file.relative_to(package)}:{node.lineno}: {text[:60]!r}")
     assert not found, found
 
