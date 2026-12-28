@@ -68,21 +68,10 @@ CASE_LIMIT = 40
 # The tests that had more when the limit came, with their number then. The list may only get shorter: once a test loops
 # over its cases, its entry goes
 CASES_OVER_LIMIT = {
-    "tests/test_brief_sessions.py::test_anything_less_plain_does_not": 45,
-    "tests/test_code.py::test_a_substitution_that_could_do_harm_still_asks": 41,
-    "tests/test_code.py::test_dangerous_reason_detects_destructive_commands": 46,
-    "tests/test_code.py::test_destructive_commands_say_what_they_do": 45,
-    "tests/test_commands_elsewhere.py::test_naming_a_place_outside_the_workspace_asks": 78,
     "tests/test_git_reach.py::test_what_counts_as_staying_really_leaves_the_rest_of_the_repository_alone": 82,
     "tests/test_git_reach.py::test_what_reaches_beyond_a_flow_worktree_asks_whatever_is_allowed": 133,
     "tests/test_git_reach.py::test_what_reads_or_changes_only_the_worktree_is_allowed_as_before": 86,
     "tests/test_merge_origin.py::test_files_not_to_commit_may_be_followed_by_the_change": 448,
-    "tests/test_project_settings_ask.py::test_no_saved_rule_covers_a_command_that_changes_them": 74,
-    "tests/test_read_only_commands.py::test_a_command_that_looks_like_reading_and_isnt_asks": 249,
-    "tests/test_read_only_commands.py::test_a_command_that_only_reads_runs_without_a_question": 63,
-    "tests/test_search.py::test_a_glob_means_the_same_in_every_way": 64,
-    "tests/test_search.py::test_a_pattern_means_the_same_in_every_way": 112,
-    "tests/test_search.py::test_no_glob_brings_in_what_may_hold_secrets": 120,
 }
 
 

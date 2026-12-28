@@ -75,7 +75,7 @@ def found(*args, **options):
     return set() if out == "No matches." else set(out.splitlines())
 
 
-@pytest.mark.parametrize("pattern, options, lines", [
+PATTERNS = [
     (r"def\s+after_edit", {}, ["app.py:3"]),
     (r"def\s+after_\w+", {}, ["app.py:3", "pkg/deep/tool.py:1"]),
     (r"\bafter\b", {}, ["app.py:7", "form.txt:2"]),
@@ -105,17 +105,27 @@ def found(*args, **options):
     (r"^(foo here|foo after)", {}, ["form.txt:2", "\u00fcber.md:1"]),
     (r"SECRET_\w+", {}, []),
     (r"nowhere\b", {}, []),
-])
-def test_a_pattern_means_the_same_in_every_way(way, pattern, options, lines):
-    out = search(pattern, **options)
-    assert ([] if out == "No matches." else [":".join(line.split(":")[:2]) for line in out.splitlines()]) == lines
+]
+
+
+def test_a_pattern_means_the_same_in_every_way(way):
+    wrong = []
+    for pattern, options, lines in PATTERNS:
+        try:
+            out = search(pattern, **options)
+            got = [] if out == "No matches." else [":".join(line.split(":")[:2]) for line in out.splitlines()]
+        except Exception as e:
+            got = repr(e)
+        if got != lines:
+            wrong.append(f"{pattern!r} {options}: {got}, expected {lines}")
+    assert not wrong, f"wrong with {way}:\n" + "\n".join(wrong)
 
 
 PLAIN = {"app.py", "pkg/agent.toml", "pkg/coder.prompt", "web/[id]/page.tsx", "web/i/page.ts", "win.txt", "\u00fcber.md",
          ".hidden/notes.md", "form.txt", "latin.txt"}
 
 
-@pytest.mark.parametrize("glob, path, files", [
+GLOBS = [
     ("", ".", PLAIN),
     ("*.{toml,prompt}", ".", {"pkg/agent.toml", "pkg/coder.prompt"}),
     ("*.{ts,ts{x,y}}", ".", {"web/[id]/page.tsx", "web/i/page.ts"}),
@@ -132,17 +142,38 @@ PLAIN = {"app.py", "pkg/agent.toml", "pkg/coder.prompt", "web/[id]/page.tsx", "w
     ("p?ge.ts", ".", {"web/i/page.ts"}),
     ("pkg", ".", set()),
     ("*.py", "built", {"built/out.py"}),
-])
-def test_a_glob_means_the_same_in_every_way(way, glob, path, files):
-    assert found("foo", path=path, glob=glob) == files
+]
 
 
-@pytest.mark.parametrize("glob", ["", "*", "**", "**/*", ".env", ".*", "*.key", "*.{key,env}", "{.env,pkg/*.key}", "pkg/*",
-                                  "pkg/", "**/secrets.toml", "[.]env", "!*.py", "./.env"])
-@pytest.mark.parametrize("path", [".", "pkg"])
-def test_no_glob_brings_in_what_may_hold_secrets(way, glob, path):
-    assert not found("SECRET_foo", path=path, glob=glob) & SECRETS
-    assert "SECRET" not in search("foo|SECRET", path=path, glob=glob, context=3)
+def test_a_glob_means_the_same_in_every_way(way):
+    wrong = []
+    for glob, path, files in GLOBS:
+        try:
+            got = found("foo", path=path, glob=glob)
+        except Exception as e:
+            got = repr(e)
+        if got != files:
+            wrong.append(f"{glob!r} in {path}: {got}, expected {files}")
+    assert not wrong, f"wrong with {way}:\n" + "\n".join(wrong)
+
+
+SECRET_GLOBS = [(glob, path) for path in (".", "pkg") for glob in (
+    "", "*", "**", "**/*", ".env", ".*", "*.key", "*.{key,env}", "{.env,pkg/*.key}", "pkg/*", "pkg/", "**/secrets.toml",
+    "[.]env", "!*.py", "./.env")]
+
+
+def test_no_glob_brings_in_what_may_hold_secrets(way):
+    wrong = []
+    for glob, path in SECRET_GLOBS:
+        try:
+            secrets = found("SECRET_foo", path=path, glob=glob) & SECRETS
+            out = search("foo|SECRET", path=path, glob=glob, context=3)
+        except Exception as e:
+            wrong.append(f"{glob!r} in {path}: {e!r}")
+            continue
+        if secrets or "SECRET" in out:
+            wrong.append(f"{glob!r} in {path}: found {secrets or 'none of the files'}, and with context:\n{out}")
+    assert not wrong, f"no secret should come out with {way}:\n" + "\n".join(wrong)
 
 
 @pytest.mark.parametrize("glob", ["", "*", "*.{env,key,txt}", "**/.env"])

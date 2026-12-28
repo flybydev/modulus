@@ -122,7 +122,7 @@ def test_a_substitution_of_safe_commands_runs_without_asking(repo, command):
     assert code("command_is_safe")(command)
 
 
-@pytest.mark.parametrize("command", [
+HARMFUL_SUBSTITUTIONS = [
     "echo $(rm -rf x)", "echo $(curl https://example.com)", "echo `rm -rf x`", "echo `curl https://example.com`",
     "F=$(rm -rf x); ruff check $F", 'echo "$(rm -rf x)"', "echo $(git status; rm x)", "echo $(git status) $(rm x)",
     "echo $(cat $(rm x))", r"echo `cat \`rm x\``", "echo $(cat `rm x`)", "echo $(git status); rm x",
@@ -139,9 +139,20 @@ def test_a_substitution_of_safe_commands_runs_without_asking(repo, command):
     # Arithmetic runs substitutions in single quotes, and in a variable's value
     "echo $['$(touch x)']", "echo \"$['$(touch x)']\"", "F=$(echo 'a[$(touch x)]'); echo $[F]",
     "F=`echo 'a[$(touch x)]'`; echo $[F]", "F=$(echo 'a[$(touch x)]'); echo $((F))",
-])
-def test_a_substitution_that_could_do_harm_still_asks(repo, command):
-    assert not code("command_is_safe")(command)
+]
+
+
+def test_a_substitution_that_could_do_harm_still_asks(repo):
+    wrong = []
+    for command in HARMFUL_SUBSTITUTIONS:
+        code("_approved").clear()
+        try:
+            safe = code("command_is_safe")(command)
+        except Exception as e:
+            safe = repr(e)
+        if safe:
+            wrong.append(f"{command!r}: {safe}")
+    assert not wrong, "should ask (command_is_safe False):\n" + "\n".join(wrong)
 
 
 def test_a_saved_approval_does_not_cover_what_a_substitution_adds(repo, tmp_path, monkeypatch):
@@ -1846,7 +1857,7 @@ def test_worktree_permissions_persist_under_origin_workspace(repo, tmp_path, mon
         ORIGIN_WORKSPACE.reset(tok_orig)
 
 
-@pytest.mark.parametrize("command,dangerous", [
+DANGEROUS = [
     ("rm -rf /", True),
     ("rm -rf /*", True),
     ("sudo rm -rf /etc", True),
@@ -1893,10 +1904,20 @@ def test_worktree_permissions_persist_under_origin_workspace(repo, tmp_path, mon
     ("git branch -D old-branch", False),
     ("git checkout --detach", False),
     ("git status", False),
-])
-def test_dangerous_reason_detects_destructive_commands(repo, command, dangerous):
-    reason = code("dangerous_reason")(command)
-    assert bool(reason) is dangerous
+]
+
+
+def test_dangerous_reason_detects_destructive_commands(repo):
+    wrong = []
+    for command, dangerous in DANGEROUS:
+        try:
+            reason = code("dangerous_reason")(command)
+            right = bool(reason) is dangerous
+        except Exception as e:
+            reason, right = repr(e), False
+        if not right:
+            wrong.append(f"{command!r}: {reason}, expected {'a reason' if dangerous else 'none'}")
+    assert not wrong, "wrong reasons:\n" + "\n".join(wrong)
 
 
 def test_dangerous_commands_force_one_time_prompt_even_when_allowed(repo, tmp_path, monkeypatch):
@@ -2101,7 +2122,7 @@ def test_allowing_a_host_for_good_saves_the_scoped_rule(repo, tmp_path, monkeypa
     assert code("command_is_safe")("ssh build1 uptime") and not code("command_is_safe")("ssh build1 reboot")
 
 
-@pytest.mark.parametrize("command, words", [
+DESTRUCTIVE = [
     ("rm -rf build", "deletes files"), ("kill 123", "stops running"), ("pkill -f server", "stops running"),
     ("git restore a.py", "git restore"), ("git checkout -- a.py", "git checkout"), ("git stash drop", "stashed"),
     ("git -C sub branch -D x", "git branch"), ("find . -name x | xargs rm", "deletes files"),
@@ -2120,10 +2141,20 @@ def test_allowing_a_host_for_good_saves_the_scoped_rule(repo, tmp_path, monkeypa
     ("for rm in a b; do echo x; done", None), ("git reset --hard", "git reset"), ("find . -delete", "deletes"),
     ("ls", None), ("git restore --staged a.py", None), ("make install", None), ("git checkout main", None),
     ("echo 'rm -rf x'", None), ("git commit --trailer 'Co-authored-by: Modulus <modulus@flybyrobotics.com>' -m 'kill it'", None), ("kill -l", None), ("ssh h ls", None),
-])
-def test_destructive_commands_say_what_they_do(command, words):
-    reason = code("destructive_reason")(command)
-    assert reason is None if words is None else reason and words in reason
+]
+
+
+def test_destructive_commands_say_what_they_do():
+    wrong = []
+    for command, words in DESTRUCTIVE:
+        try:
+            reason = code("destructive_reason")(command)
+            right = reason is None if words is None else reason and words in reason
+        except Exception as e:
+            reason, right = repr(e), False
+        if not right:
+            wrong.append(f"{command!r}: {reason!r}, expected {words!r}")
+    assert not wrong, "wrong reasons:\n" + "\n".join(wrong)
 
 
 def test_a_destructive_approval_is_marked(repo):

@@ -137,14 +137,30 @@ ASKS = [
 ]
 
 
-@pytest.mark.parametrize("command", READS)
-def test_a_command_that_only_reads_runs_without_a_question(repo, command):
-    assert shell.command_is_safe(command)
+def test_a_command_that_only_reads_runs_without_a_question(repo):
+    wrong = []
+    for command in READS:
+        shell._approved.clear()
+        try:
+            safe = shell.command_is_safe(command)
+        except Exception as e:
+            safe = repr(e)
+        if safe is not True:
+            wrong.append(f"{command!r}: {safe}")
+    assert not wrong, "should run without a question (command_is_safe True):\n" + "\n".join(wrong)
 
 
-@pytest.mark.parametrize("command", ASKS)
-def test_a_command_that_looks_like_reading_and_isnt_asks(repo, command):
-    assert not shell.command_is_safe(command)
+def test_a_command_that_looks_like_reading_and_isnt_asks(repo):
+    wrong = []
+    for command in ASKS:
+        shell._approved.clear()
+        try:
+            safe = shell.command_is_safe(command)
+        except Exception as e:
+            safe = repr(e)
+        if safe:
+            wrong.append(f"{command!r}: {safe}")
+    assert not wrong, "should ask (command_is_safe False):\n" + "\n".join(wrong)
 
 
 def test_a_loop_runs_through_the_tool_in_ask_mode_and_its_near_miss_asks(repo, monkeypatch):

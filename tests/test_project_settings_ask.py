@@ -7,6 +7,7 @@ modulus.toml and hooks.toml of the project a session runs in decide what it asks
 the person's yes to that very change, whichever way it writes them.
 """
 
+import shutil
 import subprocess
 import time
 
@@ -143,15 +144,30 @@ def test_every_redirect_is_read_as_one_operator():
         assert shell._split_for_danger(f"echo x {operator} file") == [["echo", "x"]]
 
 
-@pytest.mark.parametrize("command", WRITES)
-def test_no_saved_rule_covers_a_command_that_changes_them(allowed, asked, command):
+def test_no_saved_rule_covers_a_command_that_changes_them(allowed, asked, tmp_path, monkeypatch):
     (allowed / "change.patch").write_text("--- a/modulus.toml\n+++ b/modulus.toml\n")
-    assert not shell.command_is_safe(command)
-    with pytest.raises(ValueError, match="declined"):
-        shell.run_command(command)
-    (question, choices), = asked
-    assert choices == ["yes", "no"] and command in question and "settings of the project in use" in question
-    assert (allowed / "modulus.toml").read_text() == ASK
+    home, wrong = permissions._user_file().parent, []
+    for number, command in enumerate(WRITES):
+        # A project and a home of its own: a command that does run, or an answer that's kept, reaches no other case
+        project = tmp_path / f"case{number}" / "repo"
+        shutil.copytree(allowed, project, symlinks=True)
+        shutil.copytree(home, project.parent / "home")
+        monkeypatch.setenv("CODE_WORKSPACE", str(project))
+        monkeypatch.setenv("MODULUS_HOME", str(project.parent / "home"))
+        monkeypatch.chdir(project)
+        shell._approved.clear()
+        asked.clear()
+        try:
+            assert shell.command_is_safe("make x"), "the saved rule isn't in force"
+            assert not shell.command_is_safe(command)
+            with pytest.raises(ValueError, match="declined"):
+                shell.run_command(command)
+            (question, choices), = asked
+            assert choices == ["yes", "no"] and command in question and "settings of the project in use" in question
+            assert (project / "modulus.toml").read_text() == ASK
+        except (Exception, pytest.fail.Exception) as e:
+            wrong.append(f"{command!r}: {type(e).__name__}: {e}")
+    assert not wrong, "should ask, and change nothing on a no:\n" + "\n".join(wrong)
 
 
 @pytest.mark.parametrize("command", [

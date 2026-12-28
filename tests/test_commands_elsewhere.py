@@ -69,7 +69,7 @@ def test_a_folder_change_that_may_lead_out_makes_git_and_tests_ask(repo, out, co
     assert not shell.command_is_safe(command.replace("OUT", str(out)))
 
 
-@pytest.mark.parametrize("command", [
+OUTSIDE = [
     "pytest OUT/test_x.py", "pytest ../out/test_x.py", "pytest link/test_x.py", "pytest pkg OUT/test_x.py::test_a", "pytest ~/x",
     "pytest --rootdir OUT", "pytest --rootdir=OUT", "pytest -c OUT/x.ini", "pytest -cOUT/x.ini", "pytest -qcOUT/x.ini",
     "pytest --config-file=OUT/x.ini", "pytest --confcutdir=OUT", "pytest -o pythonpath=OUT", "pytest -o 'addopts=-c OUT/x.ini'",
@@ -87,9 +87,20 @@ def test_a_folder_change_that_may_lead_out_makes_git_and_tests_ask(repo, out, co
     "~/pytest", "$UNSET/pytest", "li*k/pytest", "pytest li*k/test_x.py", "pytest .?/out/test_x.py", "pytest $(pwd)/../out",
     "pytest --rootdir='li nk'", "pytest 'li nk'", "pytest circle/x", "PYTHONPATH=OUT python -m ruff check .",
     "python -m unittest discover -s..", "python -m unittest discover -slink", "python -m unittest discover -vslink",
-    "pytest -clink.ini", "pytest -qclink.ini", "pytest -qc.."])
-def test_naming_a_place_outside_the_workspace_asks(repo, out, command):
-    assert not shell.command_is_safe(command.replace("OUT", str(out)))
+    "pytest -clink.ini", "pytest -qclink.ini", "pytest -qc.."]
+
+
+def test_naming_a_place_outside_the_workspace_asks(repo, out):
+    wrong = []
+    for command in OUTSIDE:
+        shell._approved.clear()
+        try:
+            safe = shell.command_is_safe(command.replace("OUT", str(out)))
+        except Exception as e:
+            safe = repr(e)
+        if safe:
+            wrong.append(f"{command!r}: {safe}")
+    assert not wrong, "should ask (command_is_safe False):\n" + "\n".join(wrong)
 
 
 @pytest.mark.parametrize("command", [

@@ -568,7 +568,7 @@ def test_a_plain_request_to_merge_counts(text):
     assert says_to_merge(text, "modulus/coding-1", "main")
 
 
-@pytest.mark.parametrize("text", [
+NOT_A_PLAIN_MERGE = [
     "", "go on", "don't merge it", "don\u2019t merge it", "Do not merge it", "never merge it", "merge it?", "should I merge it?",
     "merge it once the tests pass", "if it's fine, merge it", "merge it tomorrow", "merge it, but not yet",
     "Merge it. But only the docs.", "Merge it. Wait for the review.", "Merge it. Don't merge the tests though.",
@@ -581,11 +581,21 @@ def test_a_plain_request_to_merge_counts(text):
     "Merge it. The tests have to pass first.", "Merge it. I want to see the review before that.",
     "Wait for the tests. Then merge it.", "Fix the typo in the docs. Then merge it", "The rest can go.\n\nMerge everything.",
     "Merge it\nonce it's reviewed", "the merge it did was wrong", "merge the changes of the other branch", "merge it with the parser",
-])
-def test_anything_less_plain_does_not(text):
+]
+
+
+def test_anything_less_plain_does_not():
     from code_tools.stopped_work import says_to_merge
 
-    assert not says_to_merge(text, "modulus/coding-1", "main")
+    wrong = []
+    for text in NOT_A_PLAIN_MERGE:
+        try:
+            merges = says_to_merge(text, "modulus/coding-1", "main")
+        except Exception as e:
+            merges = repr(e)
+        if merges:
+            wrong.append(f"{text!r}: {merges}")
+    assert not wrong, "should not count as a request to merge:\n" + "\n".join(wrong)
 
 
 @pytest.mark.parametrize("asked, said, merges", [
