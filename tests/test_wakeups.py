@@ -406,7 +406,103 @@ def test_auto_limits_reads_deployment_vars():
     dep2 = type("_D", (), {"project": type("_P", (), {"vars": VarsConfig(values={"AUTO_MAX_COST": "1.25"})})()})()
     chat.source = type("_S", (), {"deployment": dep2})()
     turns, cost, tasks = chat._auto_limits()
-    assert turns == 30 and cost == 1.25 and tasks == 4
+    assert turns == 0 and cost == 1.25 and tasks == 4
+
+
+def _flow_chat(llm, vars=None):
+    """A chat on a real deployment, whose flow runs one agent with this model and a `look` tool."""
+    import io
+    from types import SimpleNamespace
+
+    from rich.console import Console
+
+    from modulus.core.parser import TomlParser
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.deployment import Deployment
+    from modulus.core.resources.flow import Flow
+    from modulus.core.resources.runtime.terminal.chat import TerminalChat
+    from modulus.core.resources.tool import Function
+
+    parser = TomlParser()
+    agent = Agent("a", llm, tools={"look": Function("look", lambda page: f"page {page}", "look")}, max_iter=50)
+    flows = {"f": Flow(parser.parse_flow_text("f", '[node.a]\nagent = "a"'), {"a": agent})}
+    config = parser.parse_deployment_text("d", '[terminal.t]\ninput = "f"\n[flow.f]\ninput = "t"')
+    return TerminalChat(SimpleNamespace(deployment=Deployment(config, flows, vars=vars)), "t",
+                        console=Console(file=io.StringIO(), width=100, color_system=None))
+
+
+def _wake(chat, times):
+    """Wake the chat's task this many times, and run each wake-up that gets through, as the chat's app does."""
+    task = chat.tasks.current
+    inbox = chat._ensure_task_inbox(task)
+
+    def work():
+        for i in range(times):
+            inbox.deliver(f"[automatic] wake-up: {i}")
+            while task.queued:
+                chat.run_request(task, task.queued.popleft())
+    # Not on the main thread: that's the plain loop's path, which has no automatic turns
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(timeout=30.0)
+    assert not thread.is_alive()
+    return inbox
+
+
+def test_many_automatic_turns_in_an_hour_are_not_paused_by_default(monkeypatch):
+    from tests.fakes import ScriptedLLM
+
+    monkeypatch.delenv("AUTO_MAX_TURNS_PER_HOUR", raising=False)
+    llm = ScriptedLLM()
+    inbox = _wake(_flow_chat(llm), 45)
+    assert len(llm.messages) == 45
+    assert inbox.check_auto_limit() is None
+
+
+@pytest.mark.parametrize("vars, env", [({"AUTO_MAX_TURNS_PER_HOUR": 3}, None), ({"AUTO_MAX_TURNS_PER_HOUR": "3"}, None),
+                                       ({}, "3")])
+def test_an_hourly_limit_that_is_set_pauses_automatic_turns(monkeypatch, vars, env):
+    from tests.fakes import ScriptedLLM
+
+    monkeypatch.delenv("AUTO_MAX_TURNS_PER_HOUR", raising=False)
+    if env is not None:
+        monkeypatch.setenv("AUTO_MAX_TURNS_PER_HOUR", env)
+    llm = ScriptedLLM()
+    chat = _flow_chat(llm, vars)
+    inbox = _wake(chat, 6)
+    assert len(llm.messages) == 3
+    assert inbox.check_auto_limit() == "3 per hour reached"
+    assert "automatic wake-ups paused: 3 per hour reached" in "\n".join(map(str, chat.tasks.current.transcript))
+    # An hour later they go on
+    assert inbox.check_auto_limit(now=time.monotonic() + 3601) is None
+
+
+def _thirty_cents_a_call(*replies):
+    from tests.test_cost import PricedLLM
+
+    llm = PricedLLM(*replies)
+    llm.price = {"input": 0.3, "output": 0.0}
+    return llm
+
+
+def test_the_default_cost_cap_stops_repeated_automatic_turns_on_a_priced_model(monkeypatch):
+    for name in ("AUTO_MAX_TURNS_PER_HOUR", "AUTO_MAX_COST"):
+        monkeypatch.delenv(name, raising=False)
+    llm = _thirty_cents_a_call()
+    inbox = _wake(_flow_chat(llm), 20)
+    assert len(llm.messages) == 7       # the seventh turn takes it from $1.80 to $2.10
+    assert inbox.auto_cost == pytest.approx(2.1)
+    assert inbox.check_auto_limit() == "$2 automatic cost cap reached"
+
+
+def test_the_default_cost_cap_stops_one_long_automatic_turn_on_a_priced_model(monkeypatch):
+    from tests.fakes import tool_call
+
+    monkeypatch.delenv("AUTO_MAX_COST", raising=False)
+    llm = _thirty_cents_a_call(*(tool_call("look", page=str(i)) for i in range(20)))
+    inbox = _wake(_flow_chat(llm), 1)
+    assert len(llm.messages) == 8       # seven calls go over $2, and one more wraps up
+    assert inbox.check_auto_limit() == "$2 automatic cost cap reached"
 
 
 def test_within_turn_auto_cost_cap_stops_overspending():
@@ -805,6 +901,25 @@ def test_pending_timer_survives_restart_and_shows_restored_in_watchers(tmp_path,
     assert delivered_after[0][0] == 1
     assert "check staging build" in delivered_after[0][1]
     assert "overdue" not in delivered_after[0][1]
+
+
+def test_a_session_an_older_version_paused_at_30_an_hour_is_not_paused_when_resumed(tmp_path, monkeypatch):
+    from modulus.core.sessions import record_session
+
+    monkeypatch.delenv("AUTO_MAX_TURNS_PER_HOUR", raising=False)
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+    now = time.time()
+    record_session("code", str(tmp_path), "sess-paused", tasks=[{
+        "id": 1, "title": "", "session_id": "sess-paused",
+        "auto_limits": {"turn_times": [now - 60 * i for i in range(30)], "cost": 0.5}}])
+
+    delivered: list[tuple[int, str]] = []
+    chat = _make_persistent_chat(tmp_path, monkeypatch, "sess-paused", delivered)
+    chat._restore_tasks()
+    inbox = chat.tasks.tasks[1].inbox
+    assert len(inbox.export_state()["auto_turn_times"]) == 30 and inbox.auto_cost == 0.5     # they were restored
+    inbox.deliver("[automatic] go on")
+    assert delivered == [(1, "[automatic] go on")]
 
 
 def test_overdue_timer_fires_once_on_startup_with_overdue_note(tmp_path, monkeypatch):

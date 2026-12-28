@@ -35,7 +35,8 @@ MAX_PENDING_WAKEUPS = 20
 MAX_KEPT_QUESTIONS = 20
 # Monitors that ended and shells that exited, kept to be listed; the oldest go first
 MAX_ENDED = 20
-DEFAULT_MAX_AUTO_TURNS_PER_HOUR = 30
+# 0: no limit. A session that coordinates several workers needs many, and DEFAULT_MAX_AUTO_COST_USD bounds the spending
+DEFAULT_MAX_AUTO_TURNS_PER_HOUR = 0
 DEFAULT_MAX_AUTO_COST_USD = 2.0
 DEFAULT_MAX_AGENT_TASKS = 4
 
