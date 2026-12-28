@@ -2336,12 +2336,46 @@ def _secrets_allowed(what: str) -> None:
         raise ValueError(refused)
 
 
+def _changes_stash(command: str, depth: int = 0) -> bool:
+    """Whether a command changes this repository's stash, also in a loop, a substitution or a shell it starts."""
+    if depth > 4:
+        return False
+    text = (_strip_heredocs(command) or command).replace("\\\n", "")
+    # In single quotes, $(...) and backticks are only text
+    found = _take_substitutions(text)
+    text, inner = found[:2] if found else (text, [m.group(1) or m.group(2) for m in _SUBSHELL_CMD.finditer(text)])
+    for words in map(_unwrapped, _split_for_danger(text)):
+        program, args = (os.path.basename(words[0]), words[1:]) if words else ("", [])
+        if program == "eval":
+            inner.append(" ".join(args))
+        elif program in SHELLS:
+            at = next((i for i, arg in enumerate(args) if _has_short_flag(arg, "c")), len(args))
+            inner += args[at + 1:at + 2]
+        elif program == "git":
+            while args and args[0].startswith("-"):
+                args = args[2 if args[0] in _GIT_VALUES else 1:]
+            # Alone or with only options it's `push`
+            if args[:1] == ["stash"] and args[1:2] not in (["list"], ["show"], ["create"], ["-h"], ["--help"]):
+                return True
+    return any(_changes_stash(part, depth + 1) for part in inner)
+
+
 def _refuse_denied(command: str) -> None:
-    """Raise when a deny rule forbids a command. permit() checks too; this is for commands that run without it."""
+    """
+    Raise when a deny rule forbids a command (permit() checks too; this is for commands that run without it), or when it
+    changes the stash from a flow's worktree, which no rule, answer or mode allows.
+    """
+    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE
+
     rule = denied_by(command)
     if rule:
         raise ValueError(f"the permission rule deny = {rule!r} forbids this command. Don't try to get around it: "
                          f"do without it, or ask the person")
+    if ORIGIN_WORKSPACE.get() and ORIGIN_BRANCH.get() and _changes_stash(command):
+        raise ValueError("not run: the git stash is shared by all worktrees of the repository, so this could take or "
+                         "change an entry of the person or another session. To put edits aside, use checkpoint and "
+                         "undo_to_checkpoint; to try the code from before, run_tests with before_change=true, or "
+                         "`git archive <commit>` into a temporary folder")
 
 
 def _sandbox_or_approve(command: str) -> str | None:
