@@ -32,7 +32,10 @@ OUTCOME = "outcome"
 ANSWER = "answer"
 REPORTS = (QUESTION, OUTCOME, ANSWER)
 
-CAPABILITIES = (*REQUESTS, *ATTACH_REQUESTS, *(f"report.{kind}" for kind in REPORTS))
+# An outcome's `data` and text have the answers of the request's earlier rounds, when its flow tells them
+OUTCOME_ROUNDS = "outcome.rounds"
+
+CAPABILITIES = (*REQUESTS, *ATTACH_REQUESTS, *(f"report.{kind}" for kind in REPORTS), OUTCOME_ROUNDS)
 
 
 def spoken() -> dict[str, Any]:

@@ -12,6 +12,8 @@ undo = "functions/code.undo"
 diff = "functions/code.changes"
 # /review goes through it hunk by hunk, and takes back the ones you choose
 revert = "functions/code.revert"
+# The answers a request gave before its last one (the review or the tests sent it back), for the session this one reports to
+rounds = "functions/code.rounds"
 # The status line starts with who gets the next message, when it isn't the first agent
 listening = "functions/code.listening"
 # What is left of the coordinator's plan, for the session this one reports to

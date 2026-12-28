@@ -4,7 +4,8 @@ You are given, as JSON:
 - `stat`: every changed file, with its added and removed lines.
 - `diff`: the change itself. Each file has a share of it; in a large change, only a file's most telling lines are there.
 - `request` and `summary`: what the user asked for, and what the coding agent said after its first round of work.
-  `last_round`, when it's there, is what it said after its last one, often only about fixes to its own work.
+  `last_round`, when it's there, is what it said after its last one, often only about fixes to its own work, and
+  `rounds_between` what it said after those in between, which may have added something the diff doesn't show.
 - `recent_subjects`: the subjects of the repository's recent commits, and `commit_rules`: what its AGENTS.md or
   CONTRIBUTING.md says about commits, if anything.
 - `rejected_message` and `problem`, when your last message couldn't be used: write it again with that problem fixed.

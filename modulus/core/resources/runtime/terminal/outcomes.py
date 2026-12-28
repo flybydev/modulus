@@ -6,7 +6,8 @@
 What became of a request, told to the session this one reports to (`modulus --reports-to`): that it finished, failed or
 was stopped, whether its work was merged, and whether anything follows or the session is idle now. The chat sends it,
 not the agent, so a worker can't forget to. A merge that goes on after its request (modulus/core/merge_queue.py) has a
-report of its own, `push_merge`.
+report of its own, `push_merge`. A request that took several rounds is told with the answers of the earlier ones too
+(rounds.py).
 
 A request that's over isn't a job that's done: while the task coordinates workers that are at it (jobs.py), the outcome
 says that the job is open. What such a task does with its workers' reports is told only when something changed for the
@@ -18,7 +19,6 @@ coordinator, because each report costs it a turn.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import time
@@ -37,6 +37,7 @@ from modulus.core.resources.llm.prices import money
 from modulus.core.resources.runtime.terminal.formatting import duration
 from modulus.core.resources.runtime.terminal.host import ChatHost
 from modulus.core.resources.runtime.terminal.jobs import Job, busy
+from modulus.core.resources.runtime.terminal.rounds import Round, ask_flow, cut_to, earlier, json_size, told
 from modulus.core.resources.runtime.terminal.task import Task, _TaskConsole
 
 # What a flow's `merge` event says of a request's work, passed on in `task_done`
@@ -45,6 +46,8 @@ MERGE_FIELDS = ("merged", "queued", "commit", "branch", "worktree", "why_not_mer
 MAX_RESULT_BYTES = 24 * 1024
 # The same for the whole message, whose reasons and queued messages have no limit of their own
 MAX_OUTCOME_BYTES = 30 * 1024
+# For why work wasn't merged, which comes before how the job stands: that must not be what's cut
+MAX_REASON_BYTES = 4 * 1024
 
 
 def push_outcome(coordinator: str, text: str, *, session_id: str, task_id: int, report_id: str | None = None,
@@ -90,13 +93,7 @@ def _merge_fields(facts: dict[str, Any]) -> dict[str, Any]:
 
 def capped(text: str, room: int = MAX_RESULT_BYTES) -> str:
     """`text`, or as much of its start as fits in `room` bytes of JSON, saying that it was cut."""
-    if len(json.dumps(text)) <= room:
-        return text
-    low, high = 0, len(text)
-    while low < high:
-        middle = (low + high + 1) // 2
-        low, high = (middle, high) if len(json.dumps(text[:middle])) <= room else (low, middle - 1)
-    return f"{text[:low]}\n[cut here: the first {low} of {len(text)} characters]"
+    return cut_to(text, room)
 
 
 def quoted(text: str, limit: int = 160) -> str:
@@ -119,7 +116,7 @@ def merge_line(facts: dict[str, Any]) -> str:
     where = " in ".join(part for part in (f"on branch {branch}" if branch else "", str(worktree or "")) if part)
     if where and not branch:
         where = f"in {where}"
-    why = str(facts.get("why_not_merged") or "no reason was given").rstrip(".")
+    why = capped(str(facts.get("why_not_merged") or "no reason was given").rstrip("."), MAX_REASON_BYTES)
     return f"Not merged: {why}{f'. The work is {where}' if where else ''}."
 
 
@@ -136,8 +133,12 @@ def kept_work(event: Any) -> dict[str, Any]:
             "why_not_merged": f"the request {how} before its work was merged"}
 
 
-def _outcome_text(done: dict[str, Any], request: str, after: list[str], job: Job | None = None) -> str:
-    """An outcome in words. The facts come first, so a cut answer never hides them."""
+def _outcome_text(done: dict[str, Any], request: str, after: list[str], job: Job | None = None,
+                  rounds: list[Round] | None = None) -> tuple[str, list[dict[str, Any]]]:
+    """
+    An outcome in words, and the earlier answers in it as data. The facts come first, so a cut answer never hides them,
+    and the earlier ones of the request's `rounds` last, in the room the rest leaves.
+    """
     status = done.get("status")
     head = {"done": "finished (done)", "error": "failed (error)"}.get(str(status), str(status))
     if job is not None and job.state != "done":
@@ -151,10 +152,14 @@ def _outcome_text(done: dict[str, Any], request: str, after: list[str], job: Job
     lines = [f"{head}: {quoted(request)}", merge_line(done), " · ".join(spent), *after]
     said = str(done.get("result") or done.get("error") or "").strip()
     if said:
-        lines += ["", "Error:" if status == "error" else "Result:", capped(said)]
+        left = MAX_OUTCOME_BYTES - json_size("\n".join(lines)) - 200
+        lines += ["", "Error:" if status == "error" else "Result:", capped(said, max(0, min(MAX_RESULT_BYTES, left)))]
     elif status == "done":
         lines += ["", "It gave no answer."]
-    return "\n".join(line for n, line in enumerate(lines) if line or n > 2)
+    text = "\n".join(line for n, line in enumerate(lines) if line or n > 2)
+    before = earlier(rounds or [], str(done.get("result") or ""))
+    also, data = told(before, str(status), len(rounds or []), MAX_OUTCOME_BYTES - json_size(text) - 10)
+    return (f"{text}\n\n{also}" if also else text), data
 
 
 class OutcomesMixin(ChatHost):
@@ -182,6 +187,7 @@ class OutcomesMixin(ChatHost):
         with self._input_lock:
             task.elapsed = time.monotonic() - task.started
             task.merge = task.merge or left
+            task.trace = list(getattr(event, "trace", None) or [])
             if event.cancel.is_set() or (event.error and event.error.get("stopped")):
                 task.status = "stopped"
             elif event.error:
@@ -239,6 +245,7 @@ class OutcomesMixin(ChatHost):
         """Tell the coordinator a request ended: `done` is its `task_done` message."""
         with self._input_lock:
             request, task.untold = task.untold, None
+            trace, task.trace = task.trace, []
             if not self.reports_to or done is None or request is None:
                 return
             # Until it's told, others see the task as running
@@ -254,8 +261,15 @@ class OutcomesMixin(ChatHost):
                     task.more_to_come = False
                     return
                 after = [*lost, *self._follows(task, job)]
-            data = {"status": done.get("status"), **({"merge": _merge_fields(done)} if "merged" in done else {})}
-            self._push(task, _outcome_text(done, request, after, job), data, job)
+            rounds, problem = ask_flow(lambda: self._hook("rounds"), trace) if trace else ([], "")
+            if problem:
+                _TaskConsole(self, task).print(Text(
+                    f"  Session {self.reports_to[:8]} was told without the request's earlier answers: the flow's `rounds` "
+                    f"function failed: {problem}", style="yellow"))
+            text, before = _outcome_text(done, request, after, job, rounds)
+            data = {"status": done.get("status"), **({"merge": _merge_fields(done)} if "merged" in done else {}),
+                    **({"rounds": before} if before else {})}
+            self._push(task, text, data, job)
         finally:
             task.telling = False
 

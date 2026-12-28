@@ -221,6 +221,38 @@ def test_after_a_review_the_commit_agent_gets_the_whole_change_and_what_it_was_f
     assert "+def f0" in sent["diff"] and "+def f19" in sent["diff"] and "return 100" in sent["diff"]
 
 
+def test_the_commit_agent_hears_of_what_a_middle_round_changed(gated, repo):
+    """Of a change too large to show whole, the diff has the declarations: what is new inside one, only the answer says."""
+    script, agents = gated
+    menu = "".join(f"def item_{n}():\n    return 'item {n}'\n\n\n" for n in range(800))
+
+    def write(text, test, said):
+        def step():
+            _write_in_worktree({"pkg/more.py": text, "tests/test_more.py": test})
+            return said
+        return step
+    cached = menu.replace("return 'item 400'", "return CACHE.get(400)")
+    passes = "def test_menu():\n    assert True\n"
+    revise = ('{"verdict": "revise", "problems": [{"where": "pkg/more.py:2", "problem": "wrong", "fix": "x"}], '
+              '"checked": "the diff"}')
+    script(code=[write(menu, "def test_menu():\n    assert False\n", "Added the menu"),
+                 write(cached, passes, "Fixed the test. Item 400 comes from the cache now"),
+                 write(cached.replace("'item 0'", "'first'"), passes, "Fixed the first item")],
+           code_review=[revise, APPROVED], code_commit=["Add a cached menu"]).run("@task add a menu", session_id="s")
+    content = agents["code_commit"].llm.messages[0][-1].content
+    sent, _ = json.JSONDecoder().raw_decode(content, content.index('{"needed"'))
+    assert sent["summary"] == "Added the menu" and sent["last_round"] == "Fixed the first item"
+    assert "CACHE" not in sent["diff"], "the diff shows it by itself: this proves nothing"
+    assert sent["rounds_between"] == ["Fixed the test. Item 400 comes from the cache now"]
+
+
+def test_many_rounds_between_stay_small_for_the_commit_agent():
+    between = load_function(f"{HOME_TEMPLATE}/functions/code.prepare_commit").__globals__["_rounds_between"]
+    said = between([f"{n} " + "x" * 5000 for n in range(40)])
+    assert sum(map(len, said)) <= 3000 and said[0].startswith("1 ") and said[-1].startswith("38 ")
+    assert between(["one"]) == between(["one", "two"]) == []
+
+
 def test_files_left_out_of_the_commit_are_not_shown_to_the_commit_agent(gated, repo):
     script, agents = gated
 

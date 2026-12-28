@@ -48,6 +48,13 @@ function_path = true
 hint = "For a chat that reports to another session and has workers of its own: a function called with the task's session id that says what is left of its job when no worker is at it, or \"\" when it's done"
 
 [[field]]
+key = "rounds"
+kind = "string"
+placeholder = "functions/file.fn"
+function_path = true
+hint = "For a chat that reports to another session, with a flow that answers in rounds: a function called with a run's trace that returns every round's answer, oldest first, as [{\"answer\": ..., \"why\": what sent it back}]. The report then has the earlier answers too"
+
+[[field]]
 key = "settings"
 kind = "dict"
 hint = "Setting commands for the chat: {review = {var = \"REVIEW_LINES\", number = true, help = \"...\"}} adds /review. One with values and status = \"{value} mode\" shows in the status line, and shift+tab cycles it"

@@ -2285,6 +2285,8 @@ def _flaky_note() -> str:
 # What the commit agent sees of the diff (some 8,000 tokens): every changed file gets a share
 COMMIT_DIFF_CHARS = 24_000
 COMMIT_RULES_CHARS = 1500
+# For what the rounds between the first and the last said, all together
+COMMIT_BETWEEN_CHARS = 3000
 _UNUSABLE_SUBJECT_STARTS = ("#", "@", "-", "*", "`")
 # A subject's length limit: the usual one, or up to the second where the repository's own subjects run longer
 SUBJECT_CHARS, LONGEST_SUBJECT_CHARS = 72, 120
@@ -2592,6 +2594,7 @@ def prepare_commit(text: str, ctx) -> str:
         "request": request[:2000],
         # The first round says what the change is for; a later one, only what the tests or the reviewer had it fix
         "summary": said[0][:2000],
+        **({"rounds_between": _rounds_between(said)} if len(said) > 2 else {}),
         **({"last_round": said[-1][:1000]} if len(said) > 1 else {}),
         "stat": commit_message.stat(files),
         "diff": commit_message.digest(files, COMMIT_DIFF_CHARS),
@@ -2614,6 +2617,64 @@ def _lead_rounds(ctx) -> list[str]:
         elif entry.get("step") in ("merge", "merge_quick") and '"verdict": "recheck"' not in str(output)[:40]:
             rounds = []         # what came before is in a commit
     return rounds
+
+
+def _rounds_between(said: list[str]) -> list[str]:
+    """
+    What the rounds after the first and before the last said, for the commit message: what one of them changed inside a
+    function isn't in the diff of a large change, which has only its most telling lines.
+    """
+    between = said[1:-1]
+    return [one[:min(1000, COMMIT_BETWEEN_CHARS // len(between))] for one in between]
+
+
+def _coding_steps(trace: list[dict]) -> list[dict]:
+    """The steps of the last run of the coding flow (flows/coding.toml) in a run's trace, wherever it's nested."""
+    if any(step.get("step") == "route" for step in trace):
+        return trace
+    for entry in reversed(trace):
+        steps = _coding_steps(entry.get("steps") or entry.get("trace") or [])
+        if steps:
+            return steps
+    return []
+
+
+def _sent_back(step: dict) -> str:
+    """Why a step of the coding flow sent the change back to its agent, "" when it didn't."""
+    name, data = str(step.get("step") or ""), _json(step.get("output"))
+    verdict = data.get("verdict")
+    said = next((line for line in str(data.get("summary") or "").splitlines() if line.strip()), "")
+    if name == "review" and verdict == "revise":
+        count = len(data.get("problems") or [])
+        return f"the review asked for changes ({count} problem{'' if count == 1 else 's'})"
+    if name in ("check", "check_quick"):
+        if verdict == "fix":
+            return f"the checks failed: {said}" if said else "the checks failed"
+        if name == "check_quick" and verdict == "review":
+            return "the check found weakened tests"
+    if name in ("merge", "merge_quick") and verdict == "fix":
+        return f"{said[:1].lower()}{said[1:]}" if data.get("command") == "merge approval" else f"it couldn't be merged: {said}"
+    if name == "give_up" and verdict == "continue":
+        return "the person had it go on"
+    return ""
+
+
+def rounds(trace: list[dict]) -> list[dict[str, str]]:
+    """
+    The chat's `rounds` function: what the quick and the lead agent answered in each round of a request, oldest first,
+    and why it went back to work after it. Those whose work is in a commit already too (unlike _lead_rounds).
+    """
+    found: list[dict[str, str]] = []
+    for step in _coding_steps(trace):
+        output = step.get("output")
+        if step.get("step") in ("quick", "lead"):
+            if isinstance(output, str) and output.strip() and not re.match(r"\s*ESCALATE:", output):
+                found.append({"answer": output.strip(), "why": ""})
+        elif found:
+            why = _sent_back(step)
+            if why and (step.get("step") != "give_up" or not found[-1]["why"]):
+                found[-1]["why"] = why
+    return found
 
 
 def _unfold_leftovers(base: str) -> int:

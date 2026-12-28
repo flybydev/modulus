@@ -17,7 +17,7 @@ Messaging Claude Code sessions isn't part of this. That uses [Claude Code's own 
 | --- | --- |
 | `session_id` | The session's id. `/new` gives a chat another one |
 | `protocol` | The version the session speaks |
-| `capabilities` | What it takes: the types of [requests](#requests) and [attached requests](#attached-requests), and `report.<kind>` for each kind of [report](#reports) it knows |
+| `capabilities` | What it takes: the types of [requests](#requests) and [attached requests](#attached-requests), `report.<kind>` for each kind of [report](#reports) it knows, and `outcome.rounds` when its outcomes can have `rounds` |
 | `deployment` | The name of the flow it runs |
 | `folder` | The folder it was started in |
 | `pid` | Its process |
@@ -102,7 +102,7 @@ A session that [reports to another](running.md#messaging-between-sessions) puts 
 | Kind | What it is | `standing` | `data` |
 | --- | --- | --- | --- |
 | `question` | Something in the worker waits for an answer. It's answered with an `answer` on the worker's socket, and the report's `id` is the question's | true | `task`, `task_title`, `person_only`, `chain`, `passed_to` |
-| `outcome` | A request or a queued merge of the worker ended, or a message sent to it never ran | false | `task`, `status`, `merge`, `job` |
+| `outcome` | A request or a queued merge of the worker ended, or a message sent to it never ran | false | `task`, `status`, `merge`, `rounds`, `job` |
 | `answer` | A question that [went up](#questions-that-go-up) from this session was answered, by a session or the person. It doesn't wake the agent, which reads it with the next report that does | false | `question` (its id), `by` (the session that answered, empty for the person or when it wasn't said), `answer`, `chain` |
 
 | Field | What it is |
@@ -136,7 +136,10 @@ Files in the mailbox's `if-gone` folder have the same fields and a `lock`: the p
 - `task`: the number of the worker's task.
 - `status`: how the request ended (`done`, `error` or `stopped`). `closed` is for a session that closed with its job open, and `died` for one whose process ended without closing it.
 - `merge`: what became of the work, an object with `merged`, `queued`, `commit`, `branch`, `worktree` and `why_not_merged`, as in [`task_done`](running.md#watching-answering-and-sending-from-a-program).
+- `rounds`: the answers the request gave before its last one, oldest first, when its flow went round a loop: a list of objects with `round` (from 1), `answer` and `why` (what sent that answer back, such as the review, or empty). For a request that failed or was stopped, all it had answered by then. They're cut where the `text` cuts them.
 - `job`: how the task's [job](#jobs) stands. A worker without workers of its own has none.
+
+**Earlier answers in the `text`** come last, after the result, and are marked as earlier, since a later round may have corrected them. The result and what became of the work go first when room is short: the earlier answers get what is left, and of those the middle ones are cut first, then the first one. A session without `outcome.rounds` (Modulus 0.60.0 and earlier) tells the last answer only, and one that gets such an outcome needs nothing new: its agent reads the `text`.
 
 ## Questions that go up
 
@@ -197,6 +200,7 @@ These rules hold between sessions that follow them: `from`, `from_session` and a
 | Lines waiting for a client that reads too slowly | 512; the client is then dropped, and told so in `closed` if it can still be reached |
 | Lines of output in one `output` request | 200 |
 | The text of an `outcome` | 30 KB; a longer one is cut, and says so |
+| The earlier answers in it, together | 12 KB, or what the rest of the text leaves; the same for `rounds` |
 
 ## How it changes
 
