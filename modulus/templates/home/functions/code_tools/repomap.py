@@ -83,7 +83,7 @@ GO = [r"^func\s+(?:\([^)]*\)\s*)?(?P<name>\w+)", r"^type\s+(?P<name>\w+)\s+(?:st
 RUST = [r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?(?:fn|struct|enum|trait|mod|type)\s+(?P<name>\w+)",
         r"^\s*(?:unsafe\s+)?impl(?:<[^>]*>)?\s+(?:[\w:<>, ]+\s+for\s+)?(?P<name>\w+)"]
 JAVA = [r"^\s*(?:(?:public|protected|private|abstract|static|final|sealed)\s+)*(?:class|interface|enum|record|@interface)\s+(?P<name>\w+)",
-        r"^\s+(?:(?:public|protected|private|static|final|abstract|synchronized|default)\s+)+[\w<>\[\],.? ]+?\s+(?P<name>\w+)\s*\([^;]*$"]
+        r"^\s+(?:(?:public|protected|private|static|final|abstract|synchronized|default)\s+)+[\w<>\[\],.? ]+?\s+(?P<name>\w+)\s*\((?:[^;]*$|[^;{]*\)[^;{]*\{)"]
 C_KEYWORDS = r"(?:if|for|while|switch|return|else|do|typedef|using|case|goto|sizeof|define|include)"
 C = [r"^(?:class|struct|enum|union|namespace)\s+(?P<name>\w+)",
      r"^#\s*define\s+(?P<name>\w+)",

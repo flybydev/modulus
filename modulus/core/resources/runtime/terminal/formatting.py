@@ -323,11 +323,11 @@ def _workspace_files(root: str) -> list[str]:
     import subprocess
     try:
         res = subprocess.run(
-            ["git", "-C", root, "ls-files", "--cached", "--others", "--exclude-standard"],
+            ["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
             capture_output=True, text=True, timeout=2.0,
         )
         if res.returncode == 0:
-            return [line.replace(os.sep, "/") for line in res.stdout.splitlines() if line]
+            return [line.replace(os.sep, "/") for line in res.stdout.split("\0") if line]
     except Exception:
         pass
     files: list[str] = []

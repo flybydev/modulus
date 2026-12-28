@@ -299,9 +299,11 @@ def _changed_lines(folder: Path) -> int:
         parts = line.split("\t")
         if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
             total += int(parts[0]) + int(parts[1])
-    untracked = subprocess.run(["git", "ls-files", "--others", "--exclude-standard"],
+    untracked = subprocess.run(["git", "ls-files", "-z", "--others", "--exclude-standard"],
                                cwd=folder, capture_output=True, text=True)
-    for rel in untracked.stdout.splitlines():
+    for rel in untracked.stdout.split("\0"):
+        if not rel:
+            continue
         p = folder / rel
         if p.is_file():
             try:
