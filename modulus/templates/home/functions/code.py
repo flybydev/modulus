@@ -209,6 +209,9 @@ from code_tools.git_flow import (
     is_test_file as is_test_file,
 )
 from code_tools.git_flow import (
+    judge_commit as judge_commit,
+)
+from code_tools.git_flow import (
     merge as merge,
 )
 from code_tools.git_flow import (

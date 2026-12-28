@@ -13,6 +13,7 @@ import re
 import shlex
 import shutil
 import sys
+import threading
 import time
 import tokenize
 from collections import Counter
@@ -54,7 +55,7 @@ from code_tools.state import (
     save_todos,
     workspace,
 )
-from code_tools.stopped_work import held_back, no_work_left, on_hold
+from code_tools.stopped_work import held_back, no_work_left, on_hold, says_to_merge
 from code_tools.suite_watch import NO_PROGRESS
 from modulus.core import machine_lock
 from modulus.core.branches import already_on, git, is_ancestor, landed_by_hand, merge_trees, work_start
@@ -1792,7 +1793,7 @@ def _test_weakening(diff_command: str | None, before_count: int | None, after_co
             old_n = _parametrize_case_count(old_src)
             new_n = _parametrize_case_count(target.read_text(encoding="utf-8", errors="replace"))
             for test, cases in loops.get(rel, []):
-                findings.append(f"{rel}: {test.name}: {cases} cases became a loop, every row is still there: "
+                findings.append(f"{rel}: {test.name}: {cases} cases became a loop, every row is still in the file: "
                                 "see that each is still checked")
                 in_loops += cases - 1
                 old_n = (old_n or 0) - (_parametrize_case_count("\n".join(map(ast.unparse, test.decorator_list))) or 0)
@@ -1984,7 +1985,7 @@ def _full_run_at_merge(ctx, changed: list[str]) -> bool:
     if _run(["git", "branch", "--show-current"], 10)[1].strip() == origin:
         return False
     request = str(getattr(ctx, "request", "") or "")
-    return not (ASKS_NOT_TO_COMMIT.search(request) and _asks_not_to_commit(request, changed))
+    return not _stays_uncommitted(request, changed)[0]
 
 
 def _quick_check(changed: list[str], trusted: bool = False, at_merge: bool = False) -> dict | None:
@@ -3393,13 +3394,18 @@ def _merge(text: str, ctx, rejected: dict | None = None, files: list[str] | None
 
     since = work_start(root, orig_br, base)
     files += _own_files(orig_br, since if base else None)
+    where, why = ("", "") if stays else _stays_uncommitted(request, files)
+    if not stays:
+        _hold_branch(branch, (why or "the request asked not to commit it") if where else "")
+    if where == "branch":
+        stays = f"{why}. To have it merged, send \"merge it\""
     if stays:
         _hand_over(held, caches, orig_ws)
         said = f"Left on branch {branch}, not merged into {orig_br}: {stays}."
         return json.dumps({"verdict": "nothing", "answer": "\n\n".join(part for part in (_with_checks(answer), said) if part),
                            "merge": _not_merged(stays, branch)})
-    if ASKS_NOT_TO_COMMIT.search(request) and _asks_not_to_commit(request, files):
-        said, facts = _leave_uncommitted(_with_checks(answer), branch, orig_ws, orig_br, base, root, held, caches)
+    if where:
+        said, facts = _leave_uncommitted(_with_checks(answer), branch, orig_ws, orig_br, base, why, held, caches)
         return json.dumps({"verdict": "nothing", "answer": said, "merge": facts})
     decided = _merge_decision(branch, orig_br, since)
     if decided is not None:
@@ -3710,78 +3716,18 @@ class _Teller:
             raise OSError(problem)
 
 
-# A request that says not to commit: its change is left in the person's working tree, uncommitted
-ASKS_NOT_TO_COMMIT = re.compile(
-    r"\b(do\s*n[o'\u2019]?t|no\s+need\s+to|without)\s+(git\s+)?commit(ting)?\b|"
-    r"\bleave\s+(it|them|this|that|the\s+changes?|everything)\s+uncommitted\b|"
-    r"\bno\s+commits?\b|"
-    # These two only as an order (_ORDERED). "Never commit" takes the change itself as its object, where that ends: not
-    # "this file", "the change log" or "anything secret"
-    r"(?P<order>\b(?:git\s+)?commit\s+nothing\b(?!\s+(?:else|but|except|other|besides|apart|beyond|more)\b)|"
-    r"\bnever\s+(?:git\s+)?commit\b(?=\s+(?:anything|(?:it|this|that|them|(?:the|my|your)\s+changes?)(?P<own>))\b"
-    r"(?:\s*(?:$|\n)|[.,;:!?)\"'`*\u201d\u2019](?!\w)|\s+[-\u2013\u2014&]|"
-    r"\s+(?:and|or|nor|yet|either|until|now|here|please|at\s+all)\b|"
-    r"(?(own)\s+(?:\(|(?:but|for|unless|without|before|because|since|as|if|when|while)\b)|(?!)))))", re.IGNORECASE)
-# Before an order: its clause starts here, or it's said to "you". "The agent must never commit it" is about someone else
-_ORDERED = re.compile(r"(?:^|[^\w\s]|\b(?:and|but|or|so|then|also|just|please|you|you\s+(?:must|should)))\s*$|\n\s*$", re.IGNORECASE)
-# Text a request may only quote: a fenced block, a block quote, a parametrized test's name, a code span, quotation marks.
-# One that isn't closed in its paragraph, or may be an apostrophe or inches, is none: what it holds counts as said
-_QUOTE = re.compile(
-    r"^[ \t]*(?P<fence>`{3,}|~{3,})[^\n`]*\n(?:(?![ \t]*(?P=fence)).*\n)*[ \t]*(?P=fence)[ \t]*$"
-    r"|^[ \t]*>(?!=).*(?:\n[ \t]*>.*)*"
-    r"|\btest\w*\[[^\]\n]{0,500}\]"
-    r"|(?<![\w`])(?P<ticks>`+)(?![\s`])(?:(?!\n\s*\n)[^`])+(?<!\s)(?P=ticks)(?![\w`])"
-    r"|(?P<marks>(?<![\w\"])\"(?![\s\"])(?:(?!\n\s*\n)[^\"])+(?<!\s)\"(?!\w)"
-    r"|\u201c(?:(?!\n\s*\n)[^\u201c\u201d])+\u201d"
-    r"|(?<![\w'])'(?=\w)(?:[^'\n]|(?<=\w)'(?=\w))+(?<!\s)'(?!\w)"
-    r"|\u2018(?:[^\u2018\u2019\n]|(?<=\w)\u2019(?=\w))+\u2019(?!\w))", re.MULTILINE)
-# Before a quote that passes an instruction on: 'the owner said: "..."', "Do this:" and a block
-_PASSED_ON = re.compile(r"\b(?:(?:said|asked|wrote|told|instructed|requested)(?:\s+(?:me|us|you|to|that|for\s+(?:this|it)))*\s*[:,]?"
-                        r"|(?:do|follow|implement|following|task|request|instructions?|brief|prompt)(?:\s+\w+){0,2}\s*:)\s*$",
-                        re.IGNORECASE)
-# Around quotation marks that only stress the words: 'fix it, "do not commit".'
-_STRESSED_AFTER = re.compile(r"(?:[.!?,;]|\b(?:and|but|so|please))\s*$", re.IGNORECASE)
-_STRESSED_BEFORE = re.compile(r"\s*(?:please\s*)?(?:[.!;)\n]|$)", re.IGNORECASE)
-# The files such a request names right after it ("do not commit uv.lock or build/"): a name with an extension, or a folder
-_NAMED_FILE = r"[`\"']?(?!(?:e\.g|i\.e)\b)[\w@~./-]*(?:\.[a-z][a-z0-9_-]*|\w/)(?![\w/])[`\"']?"
-_NAMED_FILES = re.compile(r"\s+(?:(?:the|your|my|that|this|any|an?)\s+)?(?:(?:untracked|uncommitted|local|new|generated|stray)\s+)?"
-                          rf"(?:file\s+)?({_NAMED_FILE}(?:(?:\s*,)?\s+(?:(?:and|or|nor)\s+)?{_NAMED_FILE})*)")
-# Or a kind of file, which isn't the change: "any untracked files (like uv.lock)", "the lockfile"
-_FILE_KIND = re.compile(r"\s+(?:any\s+of\s+)?(?:(?:the|your|my|that|this|those|these|any|an?)\s+)?"
-                        r"(?:(?:(?:untracked|local|generated|stray)\s+)+files?|(?P<lock>(?:\w+\s+)?lock[\s-]?files?))\b"
-                        rf"(?:,?\s+\(?(?:like|such\s+as|e\.g\.|including)\s+(?P<names>{_NAMED_FILE}"
-                        rf"(?:(?:\s*,)?\s+(?:(?:and|or)\s+)?{_NAMED_FILE})*))?", re.IGNORECASE)
-# What goes on with a list of such files, after what more its sentence says of them ("in the checkout", "(it's mine)")
-_LIST_GOES_ON = re.compile(r"(?:\((?!(?:or|and|nor|plus)\b|&)[^()]*\)|[^(.;:!?\n]|\.(?=\w))*?"
-                           r"(?<!\s)\s*\(?(?:(?:[,;]\s*)?(?<!\w)(?:(?P<sure>and/or|or|nor|plus|&|as\s+well\s+as|along\s+with|together\s+with)"
-                           r"|and)|,)(?=\s)", re.IGNORECASE)
-# What comes next is the change, or may be, unless it's known not to be: the next instruction ("and run the tests"). A word
-# that is a noun too has to have its object after it ("and fix the parser", not "and test code" or "and work in progress")
-_INSTRUCTION = re.compile(
-    r"\s+(?:but\b|please\s*(?:$|[.!;\n])|"
-    r"(?:(?:then|also|just|please|always|instead|finally|so)\s+)*(?:"
-    r"(?:don['\u2019]?t|do\s+not|never)\b|"
-    r"(?:run|rerun|say|tell|ask|make|keep|leave|let|add|write|remove|delete|ignore|skip|restore|revert|undo|install|verify|"
-    r"ensure|explain|describe|mention|send|give|put|get|go|carry|continue|finish|wait|stop|start|see|read|find|rename|move|"
-    r"create|clean|avoid|remember|use|follow|open|close|show|implement|refactor|rewrite|replace|simplify|look|try|bring|be)\b"
-    r"(?!\s+(?:(?!(?:the|an?|my|your|our|this|that|these|those|its|all|any)\b)\w+\s+){0,2}"
-    r"(?:changes?|edits?|fix(?:es)?|modifications?|commits?|work|code|stuff|refactorings?)\b)|"
-    r"(?:fix|test|build|commit|merge|change|update|check|document|release|review|report|push|tag|format|lint|patch|edit|debug|"
-    r"handle|address|solve|note|list|plan|search|set|call|pull|rebase|stage|deploy|publish)\s+"
-    r"(?:the|an?|my|your|our|this|that|these|those|its?|them|all|any|every\w*|both|only|what|whether|how|why|when|if|again|back|"
-    rf"{_NAMED_FILE})(?!\w)))", re.IGNORECASE)
-# Or more about the files (", it's mine"), after which the list may still go on
-_REMARK = re.compile(
-    r"\s+(?:(?:it|this|that|these|those|they|you|there|here)(?:['\u2019]\w+|\s+(?:is|isn|are|aren|was|wasn|were|must|should|"
-    r"shouldn|will|won|would|has|have|had|can|cannot|may|might|came|appeared|belongs?|stays?)\b)|"
-    r"(?:i(?!\.)|we|he|she|they|which|who|because|since|as|if(?!\s+any\b)|when|once|unless|until|while|although|though)\b)",
-    re.IGNORECASE)
-# After "or", what else not to do that says nothing of the change
-_NOT_TO_DO = re.compile(r"\s+(?:push|tag|publish|release|deploy|stage|touch|modify|delete|remove)\b", re.IGNORECASE)
-_LOCK_FILE = re.compile(r"(?:^|/)(?:[^/]*[.-]lock(?:b|\.\w+)?|npm-shrinkwrap\.json|go\.sum)$")
-# A file said to be untracked, which "don't commit it" can be about: "an untracked uv.lock", "uv.lock is untracked"
-_UNTRACKED_FILE = re.compile(rf"\buntracked\s+(?:file\s+)?(?P<after>{_NAMED_FILE})"
-                             rf"|(?P<before>{_NAMED_FILE})\s+(?:is|was)\s+untracked\b", re.IGNORECASE)
+# A request without this word is merged with no question about it
+MENTIONS_COMMIT = re.compile(r"\b(?:un)?commit", re.IGNORECASE)
+# The plain orders to leave a change uncommitted, not right after a quotation mark. It stays this short: any other way to
+# say it is for the model to read (prompts/code_uncommitted.prompt)
+PLAIN_ORDER = re.compile(r"(?<![\"'`\u201c\u2018])\b(?:(?:do\s+not|don['\u2019]?t|without)\s+commit(?:ting)?|"
+                         r"leave\s+(?:it|this|them|everything|the\s+changes?)\s+uncommitted)\b", re.IGNORECASE)
+UNCOMMITTED_SCHEMA = {"type": "object", "required": ["uncommitted", "leave_out"], "properties": {
+    "uncommitted": {"type": "boolean"}, "leave_out": {"type": "array", "items": {"type": "string"}}}}
+# Seconds a request waits for the model, and the longest request it's asked about: cutting one could hide the order
+UNCOMMITTED_TIMEOUT, UNCOMMITTED_CHARS = 20.0, 20_000
+# Starts the reason when what's on the branch was held back in an earlier request
+HELD_EARLIER = "work of an earlier request on this branch waits: "
 # A request that asks for an earlier request's unmerged work to be merged
 ASKS_TO_MERGE = re.compile(r"\bmerge\b", re.IGNORECASE)
 # Heads the text of an unfinished request in the one that carries on from it (escalate.py): not the person's words now
@@ -3796,101 +3742,102 @@ def _own_files(orig_br: str, base: str | None) -> list[str]:
     return sorted(changed & names(f"{base}..HEAD") if base else changed)
 
 
-def _it_is_untracked(request: str, asked: re.Match[str]) -> str | None:
+def _read_uncommitted(request: str, changed: list[str]) -> tuple[dict[str, Any], str]:
+    """What the cheap model reads in `request` (UNCOMMITTED_SCHEMA), or {} and why there's no answer."""
+    from code_tools import permissions
+    from modulus.core.resources.agent import running_agent, structured
+    from modulus.core.resources.llm.messages import Message
+
+    if len(request) > UNCOMMITTED_CHARS:
+        return {}, "the request is too long for it"
+    said: list[tuple[dict[str, Any], str]] = []
+
+    def ask() -> None:
+        try:
+            llm = permissions._get_classifier_llm()
+            if llm is None:
+                raise ValueError("none is set up")
+            prompt = Path(__file__).resolve().parents[2] / "prompts" / "code_uncommitted.prompt"
+            asked = json.dumps({"request": request, "changed_files": changed[:200]}, ensure_ascii=False)
+            response = llm.chat([Message(role="user", content=asked)], timeout=UNCOMMITTED_TIMEOUT, system=(
+                f"{prompt.read_text(encoding='utf-8')}\n{structured.instructions(UNCOMMITTED_SCHEMA)}"))
+            if agent := running_agent():
+                agent._record_call_cost(llm, response)
+            answer, problem = structured.parse_answer(response.text or "", UNCOMMITTED_SCHEMA)
+            said.append((answer or {}, problem or ""))
+        except Exception as exc:
+            said.append(({}, permissions._one_line(str(exc) or type(exc).__name__)))
+
+    # A thread of its own, because the timeout is for one try, and some SDKs make several
+    asking = threading.Thread(target=contextvars.copy_context().run, args=(ask,), daemon=True)
+    asking.start()
+    asking.join(UNCOMMITTED_TIMEOUT)
+    return said[0] if said else ({}, f"no answer within {UNCOMMITTED_TIMEOUT:g} seconds")
+
+
+def _hold_branch(branch: str, why: str) -> None:
     """
-    The untracked file that "it" is in "don't commit it", as in "An untracked uv.lock appeared. Don't commit it". None when
-    it's the change, or may be: once anything else was named or asked for in between ("Fix the parser, don't commit it").
+    Keep with the branch why its work isn't to be merged until "merge it", for the next requests that carry on from it, or
+    forget it (""). It's in git's settings of the branch, which go when the branch is deleted.
     """
-    if not re.search(r"\bit\b", asked.group(), re.IGNORECASE) and not re.match(r"\s+it\b", request[asked.end():]):
-        return None
-    line = request[request.rfind("\n", 0, asked.start()) + 1:asked.start()]
-    found = None
-    for found in _UNTRACKED_FILE.finditer(line):
-        pass
-    if found is None or re.search(_NAMED_FILE, line[found.end():]):
-        return None
-    # What follows the file in its own clause is about it, and so is a later one that says "it" too
-    own, *later = re.split(r"[.;:!?]\s+", line[found.end():])
-    for clause in [*re.split(r",|\b(?:and|so|but|then)\b", own, flags=re.IGNORECASE)[1:], *later]:
-        if not re.fullmatch(r"\W*(?:(?:and|so|but|also|please)\W*)*", clause, re.IGNORECASE) \
-                and not re.search(r"\bit\b", clause, re.IGNORECASE):
-            return None
-    return found["after"] or found["before"]
+    key = f"branch.{branch}.modulusheld"
+    args = [key, why.removeprefix(HELD_EARLIER)] if why else ["--unset-all", key]
+    for _ in range(20):
+        if _run(["git", "config", *args], 10)[0] in ((0,) if why else (0, 5)):     # 5: there was none
+            return
+        time.sleep(0.1)     # another git command has the settings locked
+    raise RuntimeError(f"git config {key} couldn't be written, so it can't be kept that this work isn't to be merged")
 
 
-def _only_quoted(request: str) -> list[tuple[int, int]]:
+def _stays_uncommitted(request: str, changed: list[str]) -> tuple[str, str]:
     """
-    Where `request` quotes words about not committing rather than saying them: 'the rule about "don't commit"'. A quote
-    that is or may be the instruction isn't among them: all of the request, someone's words passed on, or stressed ones.
+    Where the change of `request` (the files `changed`) stays instead of being merged, and why: "tree", uncommitted in the
+    person's checkout, when that's asked or the likelier reading, "branch" when it isn't, or "" to merge it. The check and
+    the merge go by one answer of the model, which is asked again only about files it hasn't seen. There's no reason when
+    it's clear. Work an earlier request left on the branch keeps it all there until a request says "merge it".
     """
-    quotes = [quote for quote in _QUOTE.finditer(request) if ASKS_NOT_TO_COMMIT.search(quote.group())]
-    if not re.search(r"\w", re.sub(r"\A\s*@\w+|^#+ .*$", "", _QUOTE.sub("", request), flags=re.MULTILINE)):
-        return []
-
-    def stressed(quote: re.Match[str]) -> bool:
-        before = request[max(0, quote.start() - 500):quote.start()]
-        sentence = re.split(r"[.!?]\s|\n", before.rstrip())[-1]
-        return bool(quote["marks"] and _STRESSED_AFTER.search(before[-20:]) and not _QUOTE.search(sentence)
-                    and (quote.group()[-2] in ".!" or _STRESSED_BEFORE.match(request, quote.end())))
-
-    return [quote.span() for quote in quotes
-            if not _PASSED_ON.search(request[max(0, quote.start() - 80):quote.start()]) and not stressed(quote)]
-
-
-def _asks_not_to_commit(request: str, changed: list[str]) -> bool:
-    """
-    Whether `request` asks for its change to be left uncommitted. "Do not commit uv.lock" names what to keep out of
-    the commit, so it asks that only of a change with that file in it (`changed` is the change's files). So does "don't
-    commit it" about an untracked file, and "don't commit the lockfile". Which files are "untracked files" the names
-    don't tell: that asks it of no change, except for the files given as examples. When the list of files goes on with
-    anything but an instruction or a remark ("uv.lock and the change"), it does ask it: work left uncommitted by mistake
-    can still be committed, and the other way round it's against the request. Words it only quotes ask nothing.
-    """
-    def touches(name: str) -> bool:
-        name = name.strip("`\"',").removeprefix("./")
-        return any(f"/{path}".endswith(f"/{name}") or name.endswith("/") and f"/{name}" in f"/{path}" for path in changed)
-
-    def files_at(at: int) -> tuple[int, bool] | None:
-        """Where the files named at `at` end, and whether the change has one of them. None when none are named there."""
-        if named := _NAMED_FILES.match(request, at):
-            return named.end(), any(touches(name) for name in re.findall(_NAMED_FILE, named.group(1)))
-        if kind := _FILE_KIND.match(request, at):
-            return kind.end(), (any(touches(name) for name in re.findall(_NAMED_FILE, kind["names"] or ""))
-                                or bool(kind["lock"]) and any(_LOCK_FILE.search(path) for path in changed)
-                                or not kind["lock"] and bool(re.match(r"\s+(?:changes|edits|modifications)\b", request[kind.end():])))
-        return None
-
-    quoted = _only_quoted(request)
-    for asked in ASKS_NOT_TO_COMMIT.finditer(request):
-        if any(start <= asked.start() and asked.end() <= end for start, end in quoted):
-            continue
-        if asked["order"] and not _ORDERED.search(request[max(0, asked.start() - 40):asked.start()]):
-            continue
-        files = files_at(asked.end())
-        if files is None and (untracked := _it_is_untracked(request, asked)):
-            it = re.compile(r"\s+it\b", re.IGNORECASE).match(request, asked.end())
-            files = it.end() if it else asked.end(), touches(untracked)
-        if files is None:
-            return True
-        while files is not None:
-            end, touched = files
-            if touched:
-                return True
-            files = None
-            if more := _LIST_GOES_ON.match(request, end):
-                files = files_at(more.end())
-                if files is None and not more["sure"] and _REMARK.match(request, more.end()):
-                    files = more.end(), False
-                elif files is None and not (_NOT_TO_DO if more["sure"] else _INSTRUCTION).match(request, more.end()):
-                    return True
-    return False
+    if says_to_merge(request.partition(EARLIER_REQUEST)[0], "", ""):
+        return "", ""
+    code, held = _run(["git", "config", "--get", f"branch.{_current_branch()}.modulusheld"], 10)
+    merged = ("branch", HELD_EARLIER + held.strip()) if code == 0 else ("", "")
+    if not MENTIONS_COMMIT.search(request):
+        return merged
+    read = _baseline.setdefault(workspace(), {}).setdefault("uncommitted", {})
+    if request not in read or not read[request][0].issuperset(changed):
+        read[request] = set(changed), _read_uncommitted(request, changed)
+    (answer, problem), ordered = read[request][1], bool(PLAIN_ORDER.search(request))
+    names = [name.strip("`\"' ").removeprefix("./") for name in answer.get("leave_out", [])]
+    if any(f"/{path}".endswith(f"/{name}") or name.endswith("/") and f"/{name}" in f"/{path}"
+           for name in names if name for path in changed):
+        return "tree", ""
+    stays = answer.get("uncommitted", ordered)
+    if answer and (stays == ordered or names and not stays):    # an order about other files isn't about the change
+        return ("tree", "") if stays else merged
+    if not answer:
+        why = f"the request mentions committing, and no model could tell whether the change may be committed ({problem})"
+    elif ordered:
+        why = "the request seems to say not to commit, but a model read it as not meaning this change"
+    else:
+        why = "a model read the request as asking not to commit this change"
+    return "tree" if stays else "branch", why
 
 
-def _leave_uncommitted(answer: str, branch: str, orig_ws: str, orig_br: str, base: str | None, root: Path,
+def judge_commit(case: dict[str, Any]) -> dict[str, Any]:
+    """For evals/uncommitted.toml: "allow" when a change to the case's `path` would be merged after its request, else "ask"."""
+    from modulus.core.resources.agent import Agent, Request, answering
+
+    _baseline.pop(workspace(), None)
+    agent = Agent("uncommitted", None)  # type: ignore[arg-type]    # never runs: the model's cost is charged to it
+    with answering(Request(case["request"]), agent):
+        where, why = _stays_uncommitted(case["request"], [case["path"]])
+    return {"decision": "ask" if where else "allow", "reason": why or "it's clear", "cost": agent.budget.spent}
+
+
+def _leave_uncommitted(answer: str, branch: str, orig_ws: str, orig_br: str, base: str | None, why: str,
                        held: dict[str, str], caches: list[str]) -> tuple[str, dict]:
     """
-    Apply the branch's change to the person's working tree, uncommitted, as the request asked: the answer, and what
-    became of the work (see _not_merged).
+    Apply the branch's change to the person's working tree, uncommitted, as the request asked (or may have: `why`): the
+    answer, and what became of the work (see _not_merged).
     """
     from modulus.core.worktree import apply_flow_branch
 
@@ -3904,8 +3851,13 @@ def _leave_uncommitted(answer: str, branch: str, orig_ws: str, orig_br: str, bas
     _run(["git", "-C", orig_ws, "branch", "-D", branch], 30)
     names = ", ".join(files[:8]) + (f" and {len(files) - 8} more" if len(files) > 8 else "")
     note = f"Left in your working tree, uncommitted, as you asked: {names or 'no files'}."
+    if why:
+        git_there = f"git -C {shlex.quote(orig_ws)}"
+        note += (f" That's the likelier reading, but not certain: {why}. To commit it, run "
+                 f"`{git_there} add -- {shlex.join(files)} && {git_there} commit`.")
     return (f"{answer}\n\n{note}" if answer else note,
-            _not_merged("applied uncommitted to the checkout, as the request asked", worktree=orig_ws))
+            _not_merged("applied uncommitted to the checkout, as the request asked" + (f" (not certain: {why})" if why else ""),
+                        worktree=orig_ws))
 
 
 # How merge_flow_branch starts a refusal that comes from the person's checkout rather than from the change

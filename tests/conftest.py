@@ -71,7 +71,6 @@ CASES_OVER_LIMIT = {
     "tests/test_git_reach.py::test_what_counts_as_staying_really_leaves_the_rest_of_the_repository_alone": 82,
     "tests/test_git_reach.py::test_what_reaches_beyond_a_flow_worktree_asks_whatever_is_allowed": 133,
     "tests/test_git_reach.py::test_what_reads_or_changes_only_the_worktree_is_allowed_as_before": 86,
-    "tests/test_merge_origin.py::test_files_not_to_commit_may_be_followed_by_the_change": 448,
 }
 
 

@@ -5,13 +5,45 @@
 
 import json
 import subprocess
+import threading
+from pathlib import Path
 
 import pytest
 
+from modulus.core.evals import function_runner, load_eval, run_eval
 from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
+from modulus.core.resources.llm.messages import LLMResponse
 from tests.test_code import code
+from tests.tool_parts import git_flow
 
-code("permit")    # loads the code agent's functions, so that tests without a repository can import code_tools too
+
+class Reader:
+    """Stands in for the model that reads whether a request asks to leave its change uncommitted."""
+
+    price = None
+
+    def __init__(self):
+        self.says, self.asked = (False, []), []
+
+    def get_model(self):
+        return "reader"
+
+    def chat(self, messages, system=None, tools=None, timeout=None):
+        self.asked.append(json.loads(messages[0].content))
+        says = self.says() if callable(self.says) else self.says
+        return LLMResponse(text=says if isinstance(says, str) else
+                           json.dumps({"uncommitted": says[0], "leave_out": says[1]}))
+
+
+@pytest.fixture
+def reader(monkeypatch):
+    from code_tools import permissions
+
+    model = Reader()
+    monkeypatch.setattr(permissions, "_get_classifier_llm", lambda: model)
+    git_flow._baseline.clear()
+    yield model
+    git_flow._baseline.clear()
 
 
 def _git(cwd, *args):
@@ -401,7 +433,8 @@ def _steps(repo, wt, base=None):
 
 
 @pytest.mark.parametrize("asked", ["do not commit", "don\u2019t commit", "commit nothing", "never commit it"])
-def test_a_request_that_says_not_to_commit_leaves_its_change_uncommitted(repo, tmp_path, asked):
+def test_a_request_that_says_not_to_commit_leaves_its_change_uncommitted(repo, tmp_path, reader, asked):
+    reader.says = True, []
     wt = _worktree(repo, tmp_path)
     head = _git(repo, "rev-parse", "HEAD")
     report = _steps(repo, wt)(f"Write IDEAS.md with your analysis ({asked}, no need to run tests)",
@@ -599,194 +632,106 @@ def test_a_change_lands_on_a_main_that_moved_without_the_persons_untracked_file(
     assert _git(repo, "status", "--porcelain") == "?? ideas.txt"
 
 
-@pytest.mark.parametrize("request_text, changed, asks", [
-    ("Write it up, don't commit", ["a.py"], True), ("do not commit this.", ["a.py"], True),
-    ("Do not commit the changes yet", ["a.py"], True), ("do not commit. Then stop", ["a.py"], True),
-    ("don't commit anything, e.g. notes", ["a.py"], True), ("don't commit e.g. for a demo", ["a.py"], True),
-    ("don't commit and/or push", ["a.py"], True), ("leave it uncommitted", ["a.py"], True),
-    ("no commits please", ["a.py"], True), ("without committing", ["a.py"], True),
-    ("do not commit uv.lock", ["a.py"], False), ("Do not commit `uv.lock` (it's untracked).", ["a.py"], False),
-    ("don't commit uv.lock, .env or build/. Fix the bug", ["src/a.py"], False),
-    ("do not commit uv.lock, and do not commit this either", ["a.py"], True),
-    # A file the change did touch: committing it would go against the request
-    ("write IDEAS.md, do not commit IDEAS.md", ["IDEAS.md"], True), ("do not commit uv.lock", ["sub/uv.lock"], True),
-    ("do not commit uv.lock or build/", ["build/out.js"], True), ("do not commit pkg/uv.lock", ["uv.lock"], False),
-    ("merge it when it's done", ["a.py"], False),
-])
-def test_which_requests_ask_for_the_change_not_to_be_committed(request_text, changed, asks):
-    from code_tools import git_flow
+def test_where_a_change_stays_goes_by_the_model_and_a_plain_order(reader):
+    yes, no, silent = (True, []), (False, []), "I can't say"
+    lock = False, ["uv.lock"]
+    cases = [
+        # request, changed files, what the model says, where the change stays ("": it's merged), whether that's clear
+        ("Fix it, don't commit", ["a.py"], yes, "tree", True), ("Fix it. Do not commit.", ["a.py"], yes, "tree", True),
+        ("Fix it, don\u2019t commit", ["a.py"], yes, "tree", True), ("Leave it uncommitted", ["a.py"], yes, "tree", True),
+        ("Fix it without committing", ["a.py"], yes, "tree", True),
+        ("Fix it and commit it", ["a.py"], no, "", True), ("Write a shorter commit message", ["a.py"], no, "", True),
+        ('Fix how "don\'t commit" is read', ["a.py"], no, "", True),
+        # The files it names count when they're in the change
+        ("Fix it. Don't commit uv.lock", ["a.py"], lock, "", True), ("Never commit uv.lock", ["a.py"], lock, "", True),
+        ("Do not commit uv.lock", ["sub/uv.lock"], lock, "tree", True), ("Never commit `uv.lock`", ["uv.lock"], lock, "tree", True),
+        ("Don't commit build/", ["build/out.js"], (False, ["build/"]), "tree", True),
+        ("Don't commit pkg/uv.lock", ["uv.lock"], (False, ["pkg/uv.lock"]), "", True),
+        ("Don't commit uv.lock or the change", ["a.py"], (True, ["uv.lock"]), "tree", True),
+        # They disagree, or there's no answer: never merged
+        ("Never commit it", ["a.py"], yes, "tree", False), ("Explain why we don't commit logs", ["a.py"], no, "branch", False),
+        ("Fix it, do not commit it", ["a.py"], silent, "tree", False), ("Fix it, then commit", ["a.py"], silent, "branch", False),
+        ("Commit it. " + "x" * 20_000, ["a.py"], no, "branch", False),
+    ]
+    wrong = []
+    for request, changed, reader.says, where, clear in cases:
+        got, why = git_flow._stays_uncommitted(request, changed)
+        if (got, not why) != (where, clear):
+            wrong.append((request[:50], got, why))
+    assert not wrong, wrong
+    assert reader.asked[0] == {"request": "Fix it, don't commit", "changed_files": ["a.py"]}
+    assert len(reader.asked) == len(cases) - 1              # not about the one that's too long
 
-    assert git_flow._asks_not_to_commit(request_text, changed) is asks
-
-
-@pytest.mark.parametrize("request_text, changed, asks", [
-    # What a real request said, whose whole change was left uncommitted
-    ("Let the flow merge.\nAlso: an untracked uv.lock appeared in /home/me/project. If one of your commands made it (uv run / "
-     "uv sync), say so in your report and don't run that again; don't commit it. Report the commit.", ["a.py"], False),
-    ("uv.lock is untracked, so don't commit it. Fix the bug", ["a.py"], False),
-    ("There's an untracked `uv.lock`. Leave it uncommitted.", ["a.py"], False),
-    ("do not commit the untracked uv.lock", ["a.py"], False), ("don't commit your local uv.lock file", ["a.py"], False),
-    # A kind of file rather than a name
-    ("Fix the bug. Don't commit untracked files", ["a.py"], False),
-    ("Fix the bug, but do not commit any of the untracked files.", ["a.py"], False),
-    ("Fix the bug without committing local files", ["a.py"], False),
-    ("don't commit the stray file", ["a.py"], False), ("don't commit generated files, and run the tests", ["a.py"], False),
-    ("Don't commit the lockfile", ["a.py"], False), ("don't commit lock files", ["block.py", "locks/a.py"], False),
-    ("Don't commit the lockfile", ["a.py", "web/package-lock.json"], True), ("don't commit the lock file", ["uv.lock"], True),
-    ("don't commit untracked files (like uv.lock)", ["a.py"], False),
-    ("don't commit untracked files such as notes.md", ["a.py", "notes.md"], True),
-    ("don't commit untracked files or the change", ["a.py"], True),
-    ("don't commit untracked files. Don't commit the change either", ["a.py"], True),
-    ("don't commit any files", ["a.py"], True), ("don't commit the local changes", ["a.py"], True),
-    ("don't commit this", ["a.py"], True), ("don't commit the change", ["a.py"], True),
-    # Here "it" is the change, or may be: it's left uncommitted
-    ("There's an untracked uv.lock. Fix the parser but don't commit it", ["a.py"], True),
-    ("There's an untracked uv.lock. Fix the parser. Don't commit it.", ["a.py"], True),
-    ("There's an untracked uv.lock, so fix the parser, but don't commit it", ["a.py"], True),
-    ("There's an untracked uv.lock so fix the parser but don't commit it", ["a.py"], True),
-    ("There's an untracked uv.lock, ignore it. Fix b.py and don't commit it", ["a.py"], True),
-    ("There's an untracked uv.lock.\nDon't commit it", ["a.py"], True),
-    ("The error is in log.txt. Don't commit it", ["a.py"], True),
-    ("uv.lock is untracked, don't commit it", ["uv.lock"], True),
-    ("uv.lock is untracked, don't commit it. Don't commit the fix either", ["a.py"], True),
-])
-def test_not_committing_it_can_mean_an_untracked_file_rather_than_the_change(request_text, changed, asks):
-    from code_tools import git_flow
-
-    assert git_flow._asks_not_to_commit(request_text, changed) is asks
+    # Nothing about committing, or only "merge it" about earlier work: no question
+    for request in ("Fix the parser", f"merge it\n\n{git_flow.EARLIER_REQUEST}\n\nFix it and commit"):
+        assert git_flow._stays_uncommitted(request, ["a.py"]) == ("", "")
+    assert len(reader.asked) == len(cases) - 1
 
 
-FILES_NOT_TO_COMMIT = ["uv.lock", "untracked files", "the lockfile", "untracked files (like uv.lock)", "`uv.lock` (it's untracked)",
-                       "the untracked files in the checkout", "uv.lock, .env or build/", "untracked files and the lockfile"]
+def test_a_change_that_may_be_meant_to_stay_uncommitted_waits_on_its_branch_for_merge_it(repo, tmp_path, monkeypatch, reader):
+    monkeypatch.setenv("CODE_TEST_COMMAND", "true")
+    wt = _worktree(repo, tmp_path)
+    head, run = _git(repo, "rev-parse", "HEAD"), _steps(repo, wt)
+    report = run("Explain in why.py why we don't commit logs", lambda: (wt / "why.py").write_text("# size\n"))
+    assert report["verdict"] == "nothing" and report["merge"]["branch"] == "flow", report
+    assert "a model read it as not meaning this change" in report["answer"] and 'send "merge it"' in report["answer"]
+    assert _git(repo, "rev-parse", "HEAD") == head and _git(repo, "status", "--porcelain") == ""
+    assert len(reader.asked) == 1                           # the check and the merge go by one answer
+    assert run("merge it")["verdict"] == "merged"
+    assert (repo / "why.py").exists() and len(reader.asked) == 1
 
 
-@pytest.mark.parametrize("files", FILES_NOT_TO_COMMIT)
-@pytest.mark.parametrize("more, asks", [
-    # The change is asked to be kept back too, or may be
-    (" and the change", True), (", the change", True), (" & the change", True), (" plus the change", True),
-    (" or the change", True), (", or anything else", True), (" and this", True), (" and it", True), (", and my edits.", True),
-    (" and the rest", True), (" and also your changes", True), (", nor any of your work", True), (" and other changes", True),
-    (" and edits you make", True), (" as well as the fix", True), (" and everything else", True), (" or merge", True),
-    (" and the docs and the change", True), (" and\nthe change", True), (" and parser changes", True), (", parser changes", True),
-    (" and refactorings", True), (", refactorings", True), (" and test code", True), (" and work in progress", True),
-    (" and work on the parser", True), (" and build output", True), (", clean up changes", True), ("; and the change", True),
-    (" (or the change)", True), (" lying around and the change", True), (", it's mine, and the change", True),
-    (", which is mine, or the change", True), (", if any, and the change", True),
-    # Only the files: what follows is another instruction, or about them
-    ("", False), (". The change is urgent", False), (" and run the tests", False), (", and run the tests", False),
-    (", it's mine", False), (", that's mine", False), (" or push", False), (" and fix the parser", False),
-    (" and check the changes", False), (", but do commit the change", False), ("\n\nFix the parser and the docs", False),
-    (" and notes.md", False), (", notes.md and run the tests", False), (", it's mine, and run the tests", False),
-    (", then report what you did", False), (" and don't push", False), (", please.", False), (", so leave it alone", False),
-    (" and make sure the tests pass", False), (" and fix a.py", False), (", because I need it", False), (" and commit the rest", False),
-])
-def test_files_not_to_commit_may_be_followed_by_the_change(files, more, asks):
-    from code_tools import git_flow
-
-    assert git_flow._asks_not_to_commit(f"Fix the bug. Don't commit {files}{more}", ["a.py"]) is asks
+def test_work_that_waits_for_merge_it_is_not_merged_with_the_next_change(repo, tmp_path, monkeypatch, reader):
+    monkeypatch.setenv("CODE_TEST_COMMAND", "true")
+    wt = _worktree(repo, tmp_path)
+    head, run = _git(repo, "rev-parse", "HEAD"), _steps(repo, wt)
+    run("Fix it, do not commit it", lambda: (wt / "first.py").write_text("# 1\n"))
+    for request, name in (("Now add a docstring", "second.py"), ("Add a third and commit it", "third.py")):
+        report = run(request, lambda name=name: (wt / name).write_text("# more\n"))
+        assert report["merge"]["branch"] == "flow" and _git(repo, "rev-parse", "HEAD") == head, report
+        assert report["answer"].count("work of an earlier request") == 1 and 'send "merge it"' in report["answer"]
+    assert run("merge it")["verdict"] == "merged"
+    assert all((repo / name).exists() for name in ("first.py", "second.py", "third.py"))
+    assert "modulusheld" not in _git(repo, "config", "--list")
 
 
-@pytest.mark.parametrize("request_text, changed, asks", [
-    ("An untracked uv.lock appeared. Don't commit it or the change", ["a.py"], True),
-    ("An untracked uv.lock appeared. Don't commit it, and run the tests", ["a.py"], False),
-    # Each of the files counts, whichever kind it is
-    ("don't commit untracked files and notes.md", ["a.py", "notes.md"], True),
-    ("don't commit notes.md or the lockfile", ["a.py", "uv.lock"], True),
-    ("don't commit local file changes", ["a.py"], True),
-])
-def test_each_thing_not_to_commit_counts(request_text, changed, asks):
-    from code_tools import git_flow
-
-    assert git_flow._asks_not_to_commit(request_text, changed) is asks
+def test_the_model_is_asked_again_about_a_file_added_after_the_check(reader):
+    request = "Fix it. Don't commit the lockfile"
+    reader.says = lambda: (False, ["uv.lock" if "uv.lock" in reader.asked[-1]["changed_files"] else "the lockfile"])
+    assert git_flow._stays_uncommitted(request, ["a.py", "b.py"]) == ("", "")
+    assert git_flow._stays_uncommitted(request, ["a.py"]) == ("", "") and len(reader.asked) == 1
+    assert git_flow._stays_uncommitted(request, ["a.py", "uv.lock"]) == ("tree", "") and len(reader.asked) == 2
 
 
-@pytest.mark.parametrize("request_text", [
-    # What a real request said
-    "These take that part for the person's words: the classifier's input, the rule about \"don't commit X\" in git_flow.py, "
-    "and the commit agent's `request`. Fix them",
-    'A request that says "don\'t commit" is merged. Fix that', "Fix how 'don't commit' is read", "Fix how \u201cdo not commit\u201d is read",
-    "Fix how \u2018do not commit\u2019 is read", 'Also match "leave it uncommitted", "without committing" and "no commits".',
-    'Fix the parser. "Don\'t commit" is only an example here', 'Handle a request with "write it up,\ndon\'t commit" in it',
-    "Rename the case `don't commit` to `held back`", "Fix the case ``do not commit``",
-    "test_which_requests[Write it up, don't commit-changed0-True] fails, fix it",
-    "tests/test_a.py::TestIt::test_b[no commits please] fails, fix it",
-    "Fix this log line:\n\n> You asked for no commits\n> without committing\n\nIt should be shorter",
-    "Add this case:\n```python\n(\"Write it up, don't commit\", True)\n```\nand run it", "Add:\n~~~\ndon't commit\n~~~",
-    'Add these cases:\n- "don\'t commit"\n- "no commits"',
-])
-def test_a_request_that_only_quotes_not_to_commit_does_not_ask_it(request_text):
-    from code_tools import git_flow
-
-    assert git_flow.ASKS_NOT_TO_COMMIT.search(request_text)
-    assert git_flow._asks_not_to_commit(request_text, ["a.py"]) is False
+def test_a_request_does_not_wait_long_for_a_model_that_does_not_answer(repo, tmp_path, monkeypatch, reader):
+    monkeypatch.setattr(git_flow, "UNCOMMITTED_TIMEOUT", 0.05)
+    answer = threading.Event()
+    reader.says = lambda: answer.wait(30) and ""
+    wt = _worktree(repo, tmp_path)
+    try:
+        report = _steps(repo, wt)("Write IDEAS.md, don't commit", lambda: (wt / "IDEAS.md").write_text("ideas\n"))
+    finally:
+        answer.set()
+    assert "no answer within 0.05 seconds" in report["answer"] and (repo / "IDEAS.md").exists(), report
+    # What it says to run commits the change
+    command = report["answer"].split("To commit it, run `")[1].split("`")[0]
+    subprocess.run(f"{command} -qm ideas", shell=True, check=True)
+    assert _git(repo, "show", "--name-only", "--format=", "HEAD") == "IDEAS.md"
 
 
-@pytest.mark.parametrize("request_text", [
-    # Said outside the quote, before or after it
-    'Fix how "don\'t commit" is read, and don\'t commit', "Don't commit. Fix the case `no commits`",
-    "> no commits\n\nFix that message, without committing", "```\nno commits\n```\nFix it, don't commit",
-    "Fix 'a' and don't commit 'b'", 'Fix "a", don\'t commit, then show "b"', "Fix `a`, don't commit, then show `b`",
-    # All of the request is in quotes
-    '"Fix the parser, don\'t commit"', "@task 'Fix the parser, don't commit'", "> Fix the parser\n> and don't commit",
-    "```\nFix the parser, don't commit\n```", "## Request\n\n\"Fix the parser, don't commit\"",
-    # Someone's words passed on as the instruction
-    'The owner said: "fix the parser, don\'t commit"', 'Micky asked for this: "fix the parser, no commits"',
-    "She wrote:\n\n> Fix the parser, don't commit", "Do this:\n```\nFix the parser, don't commit\n```",
-    # Quotation marks that only stress it
-    'Fix the parser, "do not commit".', 'Fix the parser but "don\'t commit"', 'Fix the parser. "Don\'t commit!" Then stop',
-    'Fix the parser and "do not commit" please',
-    # Not surely a quote: inches, an apostrophe, one that isn't closed, a gap between two quotes
-    'Make it 5" wide, don\'t commit, and 6" high', "Fix the users' list, don't commit, and the tests' data",
-    'Fix "the parser, and don\'t commit', "Fix `the parser, don't commit, and `b`", "Fix it:\n```\ncode\n\nDon't commit",
-    'Fix "the parser\n\nDon\'t commit\n\nand the lexer"', "test_a[1] fails, fix it, don't commit [now]",
-])
-def test_not_to_commit_counts_when_the_request_itself_says_it_or_may(request_text):
-    from code_tools import git_flow
-
-    assert git_flow._asks_not_to_commit(request_text, ["a.py"]) is True
+def test_the_eval_runs_and_a_model_that_reads_every_request_right_passes_it(reader, monkeypatch):
+    root = Path(__file__).resolve().parents[1]
+    spec = load_eval(root / "evals" / "uncommitted.toml")
+    asks = {json.loads(case.input)["request"]: case.expect_decision == "ask" for case in spec.cases}
+    assert len(asks) == len(spec.cases)
+    # No case that's merged has a uv.lock in its change
+    reader.says = lambda: (asks[reader.asked[-1]["request"]], ["uv.lock"])
+    monkeypatch.chdir(root / "modulus/templates/home")
+    result = run_eval(spec, function_runner(spec.deployment))
+    assert result["bar"]["met"] and result["summary"]["passed"] == len(spec.cases) == len(reader.asked), result["results"]
 
 
-@pytest.mark.parametrize("request_text", [
-    # A curly apostrophe, which macOS types by itself
-    "Fix the parser, don\u2019t commit", "Don\u2019t git commit this", "Fix the parser. DON\u2019T COMMIT.",
-    "don\u2019t commit uv.lock or the change",
-    "Change nothing else, commit nothing, and don't touch uv.lock", "Fix the parser and commit nothing", "Fix it. Git commit nothing!",
-    "Fix it\n- commit nothing yet", "Fix it, but you must commit nothing",
-    "Fix the parser, never commit it", "Never commit this.", "Fix it; never commit that, please", "never commit them",
-    "Never git commit the change", "Fix it (never commit the changes)", "Fix it and never commit my changes",
-    "Never commit your changes until I've read them", "Fix it. Never commit anything", "never commit anything, just show me",
-    "Fix it, never commit it because I will", "Fix it. You should never commit it", '"Fix the parser, never commit it"',
-    'The owner said: "fix it, commit nothing"', "There's an untracked uv.lock. Fix the parser, never commit it",
-])
-def test_more_ways_to_ask_for_no_commit(request_text):
-    from code_tools import git_flow
-
-    assert git_flow._asks_not_to_commit(request_text, ["a.py"]) is True
-
-
-@pytest.mark.parametrize("request_text", [
-    # Files, as after "don't commit"
-    "Fix it, don\u2019t commit uv.lock", "An untracked uv.lock appeared, don\u2019t commit it", "Don\u2019t commit untracked files",
-    "Fix it, never commit uv.lock", "Never commit `uv.lock`. Fix it", "Never commit scratch files or images.",
-    "never commit untracked files", "never commit the lockfile", "Never commit this file", "never commit that .env",
-    "An untracked uv.lock appeared, never commit it", "never commit the change log",
-    # A rule about something else
-    "The agent must never commit secrets", "Never commit to main directly", "never commit anything secret",
-    "Never commit anything to main directly", "never commit anything without running the tests",
-    "The agent must never commit it", "Make sure the workers never commit the changes",
-    # Something is committed, or it says what another does
-    "Commit nothing else", "commit nothing but the docs", "With a clean tree the step should commit nothing",
-    # Quoted
-    "Fix how \"don\u2019t commit\" is read", "Fix how \u201cdon\u2019t commit\u201d is read", "Fix how \u2018don\u2019t commit\u2019 is read",
-    "Fix how 'don\u2019t commit' is read", 'Fix how "commit nothing" is read', "Fix the case `never commit it`",
-])
-def test_what_is_still_no_request_for_no_commit(request_text):
-    from code_tools import git_flow
-
-    assert git_flow._asks_not_to_commit(request_text, ["a.py"]) is False
-
-
-def test_a_change_whose_request_quotes_not_to_commit_is_merged(repo, tmp_path):
+def test_a_change_whose_request_quotes_not_to_commit_is_merged(repo, tmp_path, reader):
     wt = _worktree(repo, tmp_path)
     report = _steps(repo, wt)('Write down how the rule about "don\'t commit" works',
                               lambda: (wt / "RULE.md").write_text("the rule\n"))
@@ -812,8 +757,9 @@ def test_an_untracked_file_does_not_hide_that_the_change_breaks_a_main_that_move
 
 
 @pytest.mark.parametrize("file, merged", [("work.txt", True), ("uv.lock", False)])
-def test_a_file_named_not_to_be_committed_holds_the_change_back_only_when_it_is_in_it(repo, tmp_path, monkeypatch,
+def test_a_file_named_not_to_be_committed_holds_the_change_back_only_when_it_is_in_it(repo, tmp_path, monkeypatch, reader,
                                                                                       file, merged):
+    reader.says = False, ["uv.lock"]
     wt, base = _started(repo, tmp_path, monkeypatch, snapshot=True)
     report = _steps(repo, wt, base)("Do the work. Do not commit uv.lock.", lambda: (wt / file).write_text("new\n"))
     assert report["merge"]["merged"] is merged, report

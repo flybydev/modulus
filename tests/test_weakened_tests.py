@@ -60,7 +60,7 @@ def test_more():
 def test_other():
     assert f("y")
 '''
-LOOPS = [f"tests/test_it.py: {test} cases became a loop, every row is still there: see that each is still checked"
+LOOPS = [f"tests/test_it.py: {test} cases became a loop, every row is still in the file: see that each is still checked"
          for test in ("test_size: 4", "test_more: 3")]
 
 
