@@ -1223,6 +1223,41 @@ def test_an_answer_for_the_session_given_from_outside_is_remembered(repo, short_
     assert got == [None, None]
 
 
+@pytest.mark.parametrize("said", ["2", "yes, for this session: messages to session 0123abcd"])
+def test_a_choice_with_what_it_covers_given_from_outside_is_that_choice(repo, short_home, monkeypatch, said):
+    from modulus.cli.commands.attach import answer_question
+    from modulus.cli.commands.init import HOME_TEMPLATE
+    from modulus.core.build import load_function
+    permit = load_function(f"{HOME_TEMPLATE}/functions/code.permit")
+    from code_tools.sessions import message_action
+    monkeypatch.setenv("CODE_APPROVALS", "ask")
+    monkeypatch.setenv("MODULUS_CWD", str(repo))
+    got: list[str | None] = []
+
+    def responder(text: str) -> str:
+        got.append(permit(message_action("session", "0123abcd", "session 0123abcd", "/work", text)))
+        return "ok"
+    chat = make_chat(responder)
+    _attach_live(chat, short_home, monkeypatch, "live-choice")
+
+    async def _run():
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)):
+            task = chat.tasks.current
+            app._dispatch_text("go")
+            assert await _wait_for(lambda: task.questions)
+            assert await asyncio.to_thread(answer_question, "live-choice", task.questions[0]["id"], said) == 0
+            assert await _wait_for(lambda: got and not app._focused_task_busy())
+            app._dispatch_text("again")
+            assert await _wait_for(lambda: len(got) == 2 or task.questions)
+            asked_again = bool(task.questions)
+            app._cancel_all_questions()
+            assert not asked_again, "asked about the same session again"
+
+    asyncio.run(_run())
+    assert got == [None, None]
+
+
 def test_attached_question_race_both_orders(short_home: Path, monkeypatch: pytest.MonkeyPatch):
     from modulus.core.resources.human import ask_user
 

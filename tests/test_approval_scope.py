@@ -11,7 +11,7 @@ import tomllib
 
 import pytest
 
-from modulus.core.resources.human import ALL_SESSION, BatchedAnswer, asking, batch_answers, unattended
+from modulus.core.resources.human import ALL_SESSION, BatchedAnswer, asking, batch_answers, pick, unattended
 from modulus.core.resources.human import batch_item as current_batch_item
 from modulus.core.resources.inbox import TaskInbox, with_inbox
 from tests.test_approvals import (  # noqa: F401  (chat is a fixture)
@@ -275,6 +275,181 @@ def test_a_harmless_setting_is_covered_by_an_answer_or_a_rule_for_the_program(re
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(f'allow = ["{program}"]\n')
         assert shell._approve(command) is None
+
+
+# --- Each kind of action: a choice it offers is that choice, however it's worded ---
+
+def asked_by(monkeypatch, module, call):
+    """The action a tool of `module` asks about."""
+    actions = []
+    with monkeypatch.context() as patched, with_inbox(TaskInbox(lambda text: None)):
+        patched.setattr(module, "permit", lambda action: actions.append(action) or "no")
+        call(patched)
+    [action] = actions
+    return action
+
+
+def listening(repo, monkeypatch):
+    from code_tools import claude
+    return asked_by(monkeypatch, claude, lambda patched: claude.listen_for_claude("Helper"))
+
+
+def files_without_git(repo, monkeypatch):
+    from code_tools import files
+
+    def edit(patched):
+        patched.setattr(files, "_is_git", lambda: False)
+        patched.setattr(files, "_edits_allowed", {})
+        with pytest.raises(ValueError):
+            files._may_edit(repo / "new.txt", creating=True)
+    return asked_by(monkeypatch, files, edit)
+
+
+def anothers_file(repo, monkeypatch):
+    from code_tools import ownership
+    owner = {"session_id": "0123abcd", "name": "Docs", "tasks": [{"files": ["docs/*.md"]}]}
+    (repo / "docs").mkdir(exist_ok=True)
+
+    def edit(patched):
+        patched.setattr(ownership, "_coordinator_and_me", lambda: ("boss", "me"))
+        patched.setattr(ownership, "_owners", lambda repository, coordinator: {"0123abcd": owner})
+        ownership.permit_edit(repo.resolve() / "docs" / "a.md", lambda: "+new")
+    return asked_by(monkeypatch, ownership, edit)
+
+
+def message(kind, target, named, **more):
+    from code_tools import sessions
+    return sessions.message_action(kind, target, named, "/work", "please review", **more)
+
+
+def page(repo, monkeypatch):
+    from code_tools import web
+    return web.fetch_action("https://example.com/x", "example.com")
+
+
+def pane(action, *args):
+    from code_tools import rex
+    return getattr(rex, action)(*args)
+
+
+KINDS = {
+    "command": lambda repo, _: shell.command_action("touch a.txt && mkdir b.d"),
+    "exact command": lambda repo, _: shell.command_action("rm a.txt"),
+    "folder": lambda repo, _: permissions.path_action("write", repo.parent / "notes" / "a.md"),
+    "files without git": files_without_git,
+    "another worker's file": anothers_file,
+    "site": page,
+    "new pane": lambda repo, _: pane("open_action", "touch a.txt", "right"),
+    "other pane": lambda repo, _: pane("send_action", "block:1", "touch a.txt"),
+    "session": lambda repo, _: message("session", "0123abcd", 'session 0123abcd ("Docs: Part B")'),
+    "Claude session": lambda repo, _: message("claude", "one", 'Claude Code session "Docs" (pid 12)'),
+    "unnamed Claude session": lambda repo, _: message("claude", "/tmp/12.sock", "Claude Code session pid 12", lasting=False),
+    "listening": listening,
+}
+
+
+@pytest.fixture(params=KINDS)
+def action(request, repo, tmp_path, monkeypatch):
+    home_project(monkeypatch)
+    (repo.parent / "notes").mkdir(exist_ok=True)
+    return KINDS[request.param](repo, monkeypatch)
+
+
+def remembered(repo, action, choice):
+    """What a choice says is kept: the session's grants, and the saved rules."""
+    keys = list(action.keys)
+    if choice.startswith(EVERYWHERE):
+        return set(keys), {"allow": keys}
+    if choice.startswith(HERE):
+        return set(keys), {"workspace": {str(repo.resolve()): {"allow": keys}}}
+    return set(keys) if choice.startswith(SESSION) or (choice == "yes" and action.yes_lasts) else set(), {}
+
+
+def forget():
+    state._approved.clear()
+    permissions._user_file().unlink(missing_ok=True)
+
+
+def test_each_choice_an_action_offers_does_what_it_says(repo, action):
+    choices = permissions._choices(action)
+    assert action.keys and len(choices) >= 3
+    for number, choice in enumerate(choices, 1):
+        # As the terminal gives it, from a number (`answer_session` too), and typed in capitals
+        for said in (choice, pick(str(number), choices), f" {choice.upper()} "):
+            forget()
+            with asking(lambda question, offered, said=said: said):
+                refused = permissions.permit(action)
+            assert (refused is None) is (choice != "no"), (said, refused)
+            assert (set(state._approved), saved_rules()) == remembered(repo, action, choice), said
+
+
+def test_each_choice_counts_for_a_question_that_waited(repo, action):
+    for choice in permissions._choices(action):
+        forget()
+        got = []
+        box = TaskInbox(got.append)
+        with with_inbox(box), unattended():
+            assert "not done" in (permissions.permit(action) or "")
+            [kept] = box.kept_questions()
+            assert choice in (kept.choices or [])
+            contextvars.Context().run(box.answer_question, kept.id, choice)
+            assert ("allowed this" in got[-1]) is (choice != "no"), got
+            kept_for_later = remembered(repo, action, choice)
+            assert (set(state._approved), saved_rules()) == kept_for_later
+            # A plain yes is for one try, and is used by it
+            assert box.use_allowed(permissions._same_action(action)) is (choice == "yes" and not kept_for_later[0])
+
+
+def test_each_choice_counts_in_a_batch(repo, action):
+    items = []
+
+    def person(said):
+        def answer(question, choices):
+            items.append(current_batch_item())
+            [own] = batch_answers(said, items[-1:]) or []
+            return own
+        return answer
+    once = bool(action.destructive)
+    for said, choice in [*((c, c) for c in permissions._choices(action)), (ALL_SESSION, SESSION)]:
+        forget()
+        with asking(person(said)):
+            assert (permissions.permit(action) is None) is (choice != "no"), said
+        kept = (set(), {}) if once else remembered(repo, action, choice)
+        assert (set(state._approved), saved_rules()) == kept, said
+    assert all(items)
+
+
+def test_words_that_only_begin_like_a_choice_stay_the_persons_own(repo, action):
+    choices = permissions._choices(action)
+    longest = [c for c in choices if c not in ("yes", "no")]
+    for said in [f"{SESSION}: but not for main", f"{HERE}: but not for main", f"{EVERYWHERE}: except this one",
+                 f"{SESSION}: `touch` but not in docs", f"{SESSION}: only this exact command, and not on main",
+                 f"{SESSION}: messages to someone else", *(f"{choice}, but not for main" for choice in longest)]:
+        with asking(lambda question, offered, said=said: said):
+            refused = permissions.permit(action)
+        assert refused and said in refused, said
+        assert not state._approved and not saved_rules()
+
+
+@pytest.mark.parametrize("said, chosen", [
+    (f"{SESSION}: `git add`, `git commit` with any arguments", SESSION),
+    (f"{SESSION}: `git add` with any arguments, `ssh b: read-only commands`", SESSION),
+    (f"{SESSION}: only this exact command", SESSION), (f"{HERE}: `make`", "yes, always"),
+    (f"{EVERYWHERE}: `make` with any arguments", "yes, always"), ("yes, always: `make`", "yes, always"),
+    ("yes, and don't ask again for `make`", SESSION), ("yes, and always allow `make` in this workspace", "yes, always"),
+])
+def test_a_choice_of_an_older_version_still_counts(repo, monkeypatch, said, chosen):
+    """A question asked before an update can be answered after it, with choices this version words otherwise."""
+    home_project(monkeypatch)
+    with asking(answers(said)[0]):
+        assert shell._approve("touch a.txt") is None
+    assert log()[-1]["person"] == chosen and state._approved == {"touch"}
+
+
+def test_a_hard_limit_doesnt_take_a_choice_it_didnt_offer(repo):
+    danger = shell.command_action("git reset --hard")
+    with asking(answers(f"{SESSION}: messages to session 0123abcd")[0]):
+        assert "said: yes, for this session" in (permissions.permit(danger) or "")
 
 
 # --- 4. A yes to a question that waited ---

@@ -735,7 +735,7 @@ def _remembers(action: Action, answer: str) -> bool:
     """Whether a yes covers more than this once."""
     if isinstance(answer, BatchedAnswer) and _alone(action):
         return False
-    return bool(action.keys) and (_choice(answer) != YES or action.yes_lasts)
+    return bool(action.keys) and (_choice(action, answer) != YES or action.yes_lasts)
 
 
 def _choices(action: Action, hard: bool = False) -> list[str]:
@@ -776,7 +776,7 @@ def _batch_item(action: Action) -> BatchItem | None:
 def _answered(action: Action, answer: str, verdict: Verdict | None = None, hard: bool = False,
               question: str = "") -> str | None:
     """Log and remember the person's answer. None when it's a yes, else what to tell the agent."""
-    chosen = _choice(answer)
+    chosen = _choice(action, answer, hard)
     _log(action, verdict, chosen or "other", "declined" if chosen in (None, NO) else "allowed", hard, question,
          batched=isinstance(answer, BatchedAnswer))
     if chosen is None or chosen == NO:
@@ -795,13 +795,24 @@ def _answered(action: Action, answer: str, verdict: Verdict | None = None, hard:
     return None
 
 
-def _choice(answer: str) -> str | None:
-    """The choice an answer is, or None for the person's own words. The longer choices from before 0.51 still count."""
+# What a choice about a command says after its colon, whole: `git add`, `git commit` with any arguments
+_COMMANDS_COVERED = re.compile(r"only this exact command|`[^`]+`( with any arguments)?(, `[^`]+`( with any arguments)?)*")
+
+
+def _choice(action: Action, answer: str, hard: bool = False) -> str | None:
+    """
+    The choice an answer is, or None for the person's own words: one the action offers, or one without what it covers.
+    A question from before an update may have offered other words, so any choice about commands counts, and the longer
+    ones from before 0.51.
+    """
     text = answer.strip().lower()
     if text in (YES, YES_SESSION, YES_ALWAYS, NO):
         return text
+    offered = [choice.strip().lower() for choice in _choices(action, hard)]
     for choice in (YES_SESSION, YES_ALWAYS, YES_WORKSPACE, YES_EVERYWHERE):
-        if text == choice or text.startswith((f"{choice}: `", f"{choice}: only this exact command")):
+        start = f"{choice}: "
+        if text == choice or text.startswith(start) and (
+                text in offered or _COMMANDS_COVERED.fullmatch(text.removeprefix(start))):
             return YES_SESSION if choice == YES_SESSION else YES_ALWAYS
     if text.startswith("yes, and don't ask again"):
         return YES_SESSION
