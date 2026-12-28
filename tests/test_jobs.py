@@ -275,6 +275,25 @@ def test_a_look_that_began_before_a_job_was_told_as_done_doesnt_open_it_again(li
     assert held.is_set() and "".join(got).count("Job done") == 1
 
 
+def test_a_look_that_began_before_a_job_was_left_behind_doesnt_open_it_again(live, monkeypatch):
+    """The look has read a report that waits. Before it gets further, that one is handled and /new leaves the job."""
+    left = ["2 items of its plan not done"]
+    chat = manager_chat([], left=lambda: "".join(left))
+    task, look = chat.tasks.tasks[1], jobs.Jobs(chat, MANAGER, BOSS)
+    waiting = [reports.Report("outcome-1", "outcome", MANAGER, WORKER, "did part 1")]
+    reports.note_job(MANAGER, 1, {"since": 1.0, "told": "", "up": BOSS})
+
+    def pending(session, *_args, **_kwargs):
+        found = list(waiting) if session == MANAGER else []
+        if found:
+            waiting.clear()
+            assert look.left_behind(task, "") == left.pop()
+        return found
+    monkeypatch.setattr(reports, "pending", pending)
+    assert look.of(task) is None and reports.job_note(MANAGER, 1) is None
+    assert not waiting and not left
+
+
 def test_reports_of_a_request_that_fails_after_its_outcome_hold_the_job_open(live):
     """They're given again later, so the job has news waiting once the task isn't busy any more."""
     chat = manager_chat([])

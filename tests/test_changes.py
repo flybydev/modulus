@@ -8,21 +8,33 @@ change, before and after it's merged, whole in parts, and what a redone branch h
 branches are made and merged by the code that does it for a worker.
 """
 
+import asyncio
+import io
 import json
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from rich.console import Console
 
+from modulus.core import session_bus, sessions
 from modulus.core.build import load_function
-from modulus.core.resources.agent import WORKSPACE_OVERRIDE
+from modulus.core.resources.agent import WORKSPACE_OVERRIDE, Agent
+from modulus.core.resources.runtime.terminal.chat import TerminalChat
 from modulus.core.runs import RunStore
 from modulus.core.worktree import _snapshot_working_tree, merge_flow_branch
+from tests.fakes import ScriptedLLM
 from tests.test_code import _template_home as _template_home
 from tests.test_escalation import _home as _home
 from tests.test_escalation import working_flow as working_flow
+from tests.test_outcomes import soon
+from tests.test_reports_to import live as live
+from tests.test_reports_to import running
+from tests.test_reports_to import short_home as short_home
+from tests.test_terminal_tasks import _make_dep
 
 ROOT = Path(__file__).resolve().parent.parent
 CHANGES = load_function(str(ROOT / "modulus/templates/home/functions/code.show_change")).__globals__
@@ -73,10 +85,12 @@ def _on_main(repo, name="b.txt", old="line 9\n", new="line nine\n"):
     _git(repo, "commit", "-qm", "main moves", "--", name)
 
 
-def _record(session, branch, landed=None, run="r1"):
+def _record(session, branch, landed=None, run="r1", address=""):
     record = RunStore(Path("."), "code").create(run, "chat", "do it", session)
     record.finish("done", 0.0, [{"step": "coding", "steps": [{"step": "merge", "output": json.dumps(
         {"verdict": "queued", "merge": {"merged": False, "queued": True, "branch": branch, "worktree": "/gone"}})}]}])
+    if address:
+        record.set(address=address)
     if landed:
         record.set(merged_commit=landed)
 
@@ -159,6 +173,109 @@ def test_a_session_means_its_last_request_that_changed_something(repo):
     assert "- a.txt (+1 -1)" in show("abcd1234")
     with pytest.raises(ValueError, match="no change of 'ffff0000'"):
         show("ffff0000")
+
+
+FIRST, SECOND = "aaaa11112222", "bbbb11112222"
+
+
+def _changes(repo, *names):
+    """Branches with a change each, to a line of its own."""
+    branches = []
+    for n, name in enumerate(names, 11):
+        folder, branch = _worktree(repo, name)
+        _edit(folder, old=f"line {n}\n", new=f"{name}\n")
+        branches.append(branch)
+    return branches
+
+
+def _held(conversation, address, name=""):
+    sessions.record_session("code", "/work", conversation, address=address, chat_name=name or None)
+
+
+def test_a_closed_session_is_found_by_its_address_and_its_name(repo):
+    one, two, older = _changes(repo, "11112222", "33334444", "55556666")
+    _record(FIRST, one, run="r1", address="s-aaaaaa")
+    _held(FIRST, "s-aaaaaa", "worker-b")
+    for wanted in ("s-aaaaaa", "s-aaa", "worker-b"):
+        assert f"{one} (session s-aaaaaa): " in show(wanted), wanted
+    assert f"{one} (session {FIRST}): " in show(FIRST[:6])
+    # After /new its last change is another conversation's, and then the first one's again
+    _record(SECOND, two, run="r2", address="s-aaaaaa")
+    _held(SECOND, "s-aaaaaa", "worker-b")
+    assert f"{two} (session s-aaaaaa, conversation {SECOND}): " in show("worker-b")
+    assert f"{one} (session {FIRST}): " in show(FIRST)
+    _record(FIRST, older, run="r3", address="s-aaaaaa")
+    assert f"{older} (session s-aaaaaa, conversation {FIRST}, not the one it has now, {SECOND}): " in show("s-aaaaaa")
+
+
+def test_an_address_shows_no_change_that_another_session_made(repo):
+    mine, others = _changes(repo, "11112222", "33334444")
+    _record(FIRST, mine, run="r1", address="s-aaaaaa")
+    _record(SECOND, others, run="r2", address="s-bbbbbb")
+    # The conversation went on in this session (/sessions), which changed nothing in it
+    _held(SECOND, "s-bbbbbb")
+    _held(FIRST, "s-aaaaaa")
+    _held(SECOND, "s-aaaaaa")
+    assert f"{mine} (session s-aaaaaa, conversation {FIRST}, " in show("s-aaaaaa")
+    # Nobody has that address any more, but the change was made there
+    assert f"{others} (session s-bbbbbb, conversation {SECOND}): " in show("s-bbbbbb")
+    _held("cccc11112222", "s-cccccc", "idle-one")
+    for wanted in ("s-cccccc", "idle-one"):
+        with pytest.raises(ValueError, match="session s-cccccc"):
+            show(wanted)
+
+
+def test_a_change_from_before_runs_named_the_address_is_found_by_the_conversations(repo):
+    [branch] = _changes(repo, "11112222")
+    _record(f"{FIRST}-p2", branch)
+    _held(FIRST, "s-aaaaaa")
+    _held(SECOND, "s-aaaaaa")
+    assert f"{branch} (session s-aaaaaa, conversation {FIRST}, not the one it has now, {SECOND}): " in show("s-aaaaaa")
+    assert f"{branch} (session {FIRST}-p2): " in show(FIRST)
+
+
+def test_what_could_be_several_sessions_is_never_guessed(repo, monkeypatch):
+    one, two = _changes(repo, "11112222", "33334444")
+    _record(FIRST, one, run="r1", address="s-aaaaaa")
+    _record("aaaa99998888", two, run="r2", address="s-aabbbb")
+    _held(FIRST, "s-aaaaaa", "worker-b")
+    _held("aaaa99998888", "s-aabbbb", "worker-b")
+    for wanted, several in (("s-aa", "s-aaaaaa, s-aabbbb"), ("worker-b", "s-aaaaaa, s-aabbbb"),
+                            ("aaaa", f"{FIRST}, aaaa99998888")):
+        with pytest.raises(ValueError, match=f"several sessions: {several}"):
+            show(wanted)
+    # The one that's open has the name now
+    monkeypatch.setattr(session_bus, "list_live_sessions", lambda: [
+        {"session_id": "s-aabbbb", "conversation": "aaaa99998888", "name": "worker-b"}])
+    assert f"{two} (session s-aabbbb): " in show("worker-b")
+
+
+def test_a_short_name_is_found_and_the_start_of_an_id_needs_four_characters(repo):
+    [branch] = _changes(repo, "11112222")
+    _record(FIRST, branch, address="s-aaaaaa")
+    _held(FIRST, "s-aaaaaa", "w")
+    assert f"{branch} (session s-aaaaaa): " in show("w")
+    with pytest.raises(ValueError, match="no change of 'aaa'"):
+        show("aaa")
+
+
+def test_a_chats_runs_say_its_address_also_after_new(live):
+    llm: Any = ScriptedLLM("did one", "did two")
+    dep = _make_dep(Agent("coder", llm=llm))
+    chat, runs = TerminalChat(dep, "term", session_id=FIRST, console=Console(file=io.StringIO(), width=100)), []
+    sessions.record_session(dep.deployment.name, str(live), FIRST, address="s-aaaaaa")
+
+    async def _run():
+        async with running(chat):
+            for text in ("one", "/new", "two"):
+                chat._textual_app._dispatch_text(text)
+                assert await soon(lambda text=text: chat.conversation != FIRST if text == "/new" else any(
+                    r.data["text"] == text and r.status == "done" for r in dep.deployment.run_store.list()))
+            runs.extend((r.data["address"], r.data["session_id"]) for r in dep.deployment.run_store.list())
+    asyncio.run(_run())
+    assert sorted(runs) == sorted([("s-aaaaaa", FIRST), ("s-aaaaaa", chat.conversation)]) and chat.conversation != FIRST
+    # One that no chat makes (a served trigger, say) has none
+    assert "address" not in RunStore(Path("."), "code").create("r2", "chat", "do it", FIRST).data
 
 
 def test_a_redone_change_is_compared_with_the_one_that_was_checked(repo):

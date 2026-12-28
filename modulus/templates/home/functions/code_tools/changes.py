@@ -7,7 +7,8 @@ itself: not the person's own files the worktree started from (its snapshot), nor
 was merged in. The files first, then a file or a part of one at a time, so that nothing is cut in the middle.
 
 A branch is gone once its change has landed. The run's record (modulus/core/runs.py) has the commit it landed as, and
-the origin branch's reflog where that change begins.
+the origin branch's reflog where that change begins. It also has the session that made the change, by its address and
+its conversation (modulus/core/addresses.py), so one that has closed is found too.
 
 Nothing in a checkout changes: at most git gets a few objects that nothing points to.
 """
@@ -161,24 +162,104 @@ def _of_record(root: Path, record: dict[str, Any], title: str = "") -> _Change |
     return _landed(root, landed, name) if landed and _commit(root, landed) else None
 
 
+def _known_sessions() -> list[dict[str, Any]]:
+    """The sessions that are open or saved: their address, name, and the conversations held there, the present one first."""
+    from modulus.core.session_bus import list_live_sessions
+    from modulus.core.sessions import address_of, every_session
+
+    known = [{"session_id": str(entry.get("session_id") or ""), "name": str(entry.get("name") or ""), "live": True,
+              "held": [str(entry.get("conversation") or entry.get("session_id") or ""), *(entry.get("was") or [])]}
+             for entry in list_live_sessions()]
+    by_address = {one["session_id"]: one for one in known}
+    for entry in every_session():
+        address, held = address_of(entry), [str(entry.get("id") or ""), *(entry.get("was") or [])]
+        if address in by_address:
+            by_address[address]["held"] += held
+        elif address:
+            by_address[address] = {"session_id": address, "name": str(entry.get("chat_name") or ""), "live": False, "held": held}
+    return list(by_address.values())
+
+
+def _conversation(record: dict[str, Any]) -> str:
+    """The conversation of a run's session: a task beside the first has the same id with its number."""
+    return re.sub(r"-p\d+$", "", str(record.get("session_id") or ""))
+
+
+def _several(wanted: str, ids: list[str]) -> ValueError:
+    return ValueError(f"{wanted!r} can be several sessions: {', '.join(sorted(ids))}. Give the whole ID")
+
+
+def _of_session(root: Path, wanted: str) -> tuple[_Change | None, str]:
+    """
+    The last change of the session that `wanted` names, by its address, its name, a conversation, or the start of an ID,
+    and which session that is ("" for none). A conversation stands for the changes made in it, an address or a name for all
+    that this session made. ValueError when it can be several.
+    """
+    from modulus.core.addresses import match
+
+    known = _known_sessions()
+    named = match(({key: one[key] for key in ("session_id", "name")} for one in known), wanted)
+    named = [one for one in known if one["session_id"] in {entry["session_id"] for entry in named}]
+    # An open session has its name now, whoever had it before
+    whole = [one for one in named if wanted in (one["session_id"], one["name"])]
+    whole = [one for one in whole if one["live"]] or whole
+    if len(whole) > 1:
+        raise _several(wanted, [one["session_id"] for one in whole])
+    if whole:
+        address = whole[0]["session_id"]
+    elif len(wanted) < 4:
+        return None, ""
+    else:
+        # Also the ones of which only their runs are left
+        ids = {one["session_id"] for one in named}
+        for record in _records(rf'"(?:session_id|address)":\s*"{re.escape(wanted)}'):
+            ids |= {one for one in (str(record.get("address") or ""), _conversation(record)) if one.startswith(wanted)}
+        if wanted in ids:
+            ids = {wanted}
+        if len(ids) > 1:
+            raise _several(wanted, list(ids))
+        if not ids:
+            return None, ""
+        address = ids.pop()
+    entry = next((one for one in known if one["session_id"] == address), None)
+    held = list(dict.fromkeys(entry["held"])) if entry is not None else [address]
+    among = "|".join(re.escape(one) for one in held)
+    for record in _records(rf'"address":\s*"{re.escape(address)}"|"session_id":\s*"(?:{among})(?:-p\d+)?"'):
+        conversation, made_at = _conversation(record), record.get("address")
+        in_it = entry is None and conversation == address      # it's a conversation that was asked for
+        # An older run doesn't say at which address it was made: then its conversation has to do
+        if not in_it and (made_at != address if made_at else conversation not in held):
+            continue
+        if in_it:
+            title = f" (session {record['session_id']})"
+        else:
+            title = f" (session {address}"
+            if held != [conversation]:
+                title += f", conversation {conversation}"
+            if entry is not None and conversation in held[1:]:
+                title += f", not the one it has now, {held[0]}"
+            title += ")"
+        # A request that changed nothing gives none
+        found = _of_record(root, record, title)
+        if found is not None:
+            return found, address
+    return None, address
+
+
 def _find(root: Path, wanted: str) -> _Change:
-    """The change of a branch (also by the end of its name), a session (its ID or a prefix: its last change) or a commit."""
+    """The change of a branch (also by the end of its name), a session (its last one) or a commit."""
     wanted = wanted.strip()
-    if not re.fullmatch(r"[\w./-]{4,}", wanted) or wanted.startswith("-"):
-        raise ValueError(f"{wanted!r} isn't a branch, a session ID or a commit")
+    if not re.fullmatch(r"[\w./-]+", wanted) or wanted.startswith("-"):
+        raise ValueError(f"{wanted!r} isn't a branch, a session or a commit")
     branches = _out(root, "for-each-ref", "--format=%(refname:short)", "refs/heads").split()
     ending = [name for name in branches if name.endswith(f"-{wanted}")]
     if wanted in branches or len(ending) == 1:
         branch = wanted if wanted in branches else ending[0]
         landed = next((commit for one in _records(re.escape(branch)) for name, commit in [_work_of(one)] if name == branch), "")
         return _on_branch(root, branch, landed if _commit(root, landed) else "")
-    if re.fullmatch(r"[0-9a-z]+", wanted):
-        for record in _records(rf'"session_id":\s*"{wanted}'):
-            # Not another session's that only speaks of this one, nor a request that changed nothing
-            if str(record.get("session_id") or "").startswith(wanted):
-                found = _of_record(root, record, f" (session {record['session_id']})")
-                if found is not None:
-                    return found
+    found, session = _of_session(root, wanted)
+    if found is not None:
+        return found
     for record in _records(re.escape(wanted)):
         branch = _work_of(record)[0]
         if branch and (branch == wanted or branch.endswith(f"-{wanted}")):
@@ -187,8 +268,8 @@ def _find(root: Path, wanted: str) -> _Change:
                 return found
     commit = _commit(root, wanted)
     if not commit:
-        raise ValueError(f"there's no change of {wanted!r} in {root}: no such branch or commit, and none of the last "
-                         f"{RECORDS} runs of a session with that ID changed anything here")
+        raise ValueError(f"there's no change of {wanted!r} in {root}: no such branch or commit, and " + (
+            f"session {session} changed nothing here in the last {RECORDS} runs" if session else "no such session"))
     for record in _records(commit):
         # The commit a change landed as is only its last one
         if _work_of(record)[1] == commit:
@@ -266,7 +347,7 @@ def _listed(root: Path, change: _Change, files: list[_File]) -> str:
           "what the main branch brought in. Without `file` it lists the changed files; then read one at a time, or all of a small "
           "change with file=\"all\". A long diff comes in parts, never cut in the middle. When a change you've checked was done "
           "again on another branch, `compare_with` the earlier one shows only what is different now. Read-only.", read_only=True)
-def show_change(change: Annotated[str, "A branch (modulus/coding-1a2b3c4d, or only 1a2b3c4d), a session ID or its first characters, or a commit"],
+def show_change(change: Annotated[str, "A branch (modulus/coding-1a2b3c4d, or only 1a2b3c4d), a session's address, name or conversation, or the first characters of its ID, or a commit"],
                 file: Annotated[str, "One file of the list, or \"all\" for every file's diff (empty: only the list)"] = "",
                 part: Annotated[int, "Which part, when it has several (the first is 1)"] = 1,
                 compare_with: Annotated[str, "An earlier version of the same change, that you've checked: named like `change`"] = "") -> str:

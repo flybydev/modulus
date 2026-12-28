@@ -144,7 +144,7 @@ class Jobs:
         # The reports each task's last request has handled. They're closed only after its outcome is told, while the task is
         # still busy, and a look at the job in between must not take them for news: a job told as done would be told again
         self._handled: dict[int, frozenset[str]] = {}
-        # How many jobs of each task were told as done: what was read before one was is out of date
+        # How many jobs of each task were told as done or left behind: what was read before that is out of date
         self._ended: Counter[int] = Counter()
         # Held while a job's note on disk is changed: a request's thread and the reports' both do
         self._noting = threading.Lock()
@@ -190,7 +190,7 @@ class Jobs:
             elif note.get("restarting"):
                 reports.note_job(self.session, task.id, {**note, "restarting": None})
         if over:
-            return self.of(task)        # what was read above is from before the job was told as done
+            return self.of(task)        # what was read above is from before the job was over
         waits = [text for n, text in (
             (news, _count(news, "report of a worker not handled yet", "reports of workers not handled yet")),
             (starting, "a worker starting"),
@@ -297,6 +297,7 @@ class Jobs:
         self._seen.pop(task.id, None)
         self.shown.pop(task.id, None)
         with self._noting:
+            self._ended[task.id] += 1
             reports.drop_job(self.session, task.id)
         return left
 

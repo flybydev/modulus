@@ -107,12 +107,14 @@ class CommandsMixin(ChatHost):
                     t.said = []
                     if t.inbox is not None:
                         t.inbox.cancel_all()
-                        t.inbox.reset_auto_limits()
-                        self.drop_kept_questions(t)
                     with self._input_lock:
-                        # The wake-ups go with their watchers, messages from other sessions go along
+                        # The wake-ups go with their watchers, messages from other sessions go along. Before the limits
+                        # are lifted: from then on the app lets go what waits (release_held)
                         for one in t.held.take()[1]:
                             put(t, one)
+                    if t.inbox is not None:
+                        t.inbox.reset_auto_limits()
+                        self.drop_kept_questions(t)
                 if target is None or target.id == 1:
                     addressing.new_conversation(self, target, new_sid)
                     self._announce_restart(again=True)

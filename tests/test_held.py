@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
 from modulus.core import messages, reports, session_bus
+from modulus.core.resources.inbox import TaskInbox
 from modulus.core.resources.runtime.terminal.held import MAX_HELD, Held
 from modulus.core.scope import persons_words
 from modulus.core.session_bus import send_session_message
@@ -167,6 +169,32 @@ def test_new_ends_the_wakeups_that_waited(live):
             await asyncio.sleep(0.3)
     asyncio.run(_run())
     assert turns == [] and not chat.tasks.tasks[1].held
+
+
+def test_new_ends_what_waits_in_every_task_before_it_lifts_the_limit(live, monkeypatch):
+    """The app lets go what waits as soon as the limit allows it, also while /new is still at work."""
+    turns, lift = [], TaskInbox.reset_auto_limits
+    chat = chat_of(turns)
+
+    def slow(self):
+        lift(self)
+        time.sleep(0.5)
+    monkeypatch.setattr(TaskInbox, "reset_auto_limits", slow)
+
+    async def _run():
+        async with running(chat):
+            tasks = [chat.tasks.tasks[1], chat.tasks.new()]
+            for task in tasks:
+                inbox = chat._ensure_task_inbox(task)
+                inbox.record_auto_turn()
+                inbox.deliver(f"[automatic] wake-up: look at CI, task {task.id}")
+            assert all(task.held for task in tasks)
+            chat._textual_app._dispatch_text("/new", task=tasks[0])
+            assert await soon(lambda: chat.conversation != WORKER)
+            await asyncio.sleep(0.3)
+            assert not any(task.held or task.queued for task in tasks)
+    asyncio.run(_run())
+    assert turns == []
 
 
 def test_what_waits_is_still_there_after_a_restart(live, tmp_path, monkeypatch):

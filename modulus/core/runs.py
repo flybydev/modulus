@@ -212,6 +212,10 @@ class RunStore:
             "pid": os.getpid(), "started": now, "updated": now, "flows": {}, "format": FORMAT,
             "reply_to": reply_to,
         }
+        from modulus.core.session_bus import current_session_context
+        # The chat's address: its conversation can go on in another chat (addresses.py)
+        if address := (current_session_context() or {}).get("session_id"):
+            data["address"] = address
         record = RunRecord(f"{self.prefix}{run_id}.json", data, self.store)
         record.save()
         return record

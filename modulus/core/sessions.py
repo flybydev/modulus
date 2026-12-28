@@ -68,6 +68,12 @@ def list_sessions(deployment: str, workspace: str) -> list:
     return _normalize_entries(_load_sessions(deployment).get(workspace))
 
 
+def every_session() -> list[dict]:
+    """What's saved of the conversations of every deployment and folder."""
+    return [entry for file in sorted(_sessions_dir().glob("*.json"))
+            for saved in _load_sessions(file.stem).values() for entry in _normalize_entries(saved)]
+
+
 def record_session(
     deployment: str,
     workspace: str,
