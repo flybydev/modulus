@@ -82,8 +82,8 @@ WITHDRAWN = "not done: the question about it was withdrawn"
 # The key of a command that's only remembered as it is, for the session: one that can't be split into parts, destroys
 # something, or names files that may hold secrets
 ONLY_THIS = "only this command: "
-# How keys that aren't about a command or a folder start: a site, a Rex pane, another session
-OTHER_KEYS = ("web:", "rex:", "message:", "listen:")
+# How keys that aren't about a command or a folder start: a site, a Rex pane, another session, another worker's file
+OTHER_KEYS = ("web:", "rex:", "message:", "listen:", "file:")
 
 
 @dataclass(frozen=True)

@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
 
-from code_tools import diagnostics, rewind
+from code_tools import diagnostics, ownership, rewind
 from code_tools.line_matcher import LineMatcher, TooSlow
 from code_tools.permissions import (
     WITHDRAWN,
@@ -608,12 +608,14 @@ def _proposed(changes: list[dict[str, str]]) -> str:
 
 def _keep(file: Path, before: str | None, after: str) -> Path | None:
     """
-    Before a write: ask about a change to the settings of the project in use, and keep the file as it is, for /undo,
-    and outside the workspace in a backup too (returned).
+    Before a write: ask about a change to the settings of the project in use or to another worker's file, and keep the
+    file as it is, for /undo, and outside the workspace in a backup too (returned).
     """
-    if before != after and project_settings(file):
-        was = file.read_bytes() if file.is_file() else None
-        if refused := permit(settings_action(file, before, after)):
+    was = file.read_bytes() if file.is_file() else None
+    # The bytes too: write_file reads other line endings as \n, and writes them so
+    if before != after or was != after.encode():
+        refused = permit(settings_action(file, before, after)) if project_settings(file) else None
+        if refused := refused or ownership.permit_edit(file, lambda: _diff(_shown(file), before or "", after)):
             raise ValueError(refused)
         if (file.read_bytes() if file.is_file() else None) != was:
             raise ValueError(f"{_shown(file)} changed while the person was asked about your change, so nothing was "
@@ -746,8 +748,8 @@ def write_file(path: Annotated[str, FILE],
     existed = file.is_file()
     _may_edit(file, creating=not existed)
     before = file.read_text(encoding="utf-8", errors="replace") if existed else ""
-    file.parent.mkdir(parents=True, exist_ok=True)
     backup = _keep(file, before if existed else None, content)
+    file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(content, encoding="utf-8")
     from modulus.core.resources.llm.messages import ToolOutput
     return ToolOutput(f"{'Replaced' if existed else 'Created'} {path} ({len(content.splitlines())} lines)"

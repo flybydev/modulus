@@ -10,6 +10,7 @@ import threading
 import time
 from typing import Annotated, Literal
 
+from code_tools.ownership import overlaps
 from code_tools.permissions import Action, _first_lines, permit
 
 # Held while a watch is looked up and added, so two calls at once don't both add one
@@ -153,6 +154,8 @@ def send_to_session(
                         "others that wait, but after the person's; idle: once nothing else waits"] = None,
     brief_files: Annotated[list[str] | None, "For a worker: files to put in the request, such as a design note it can't "
                                              "read itself"] = None,
+    files: Annotated[list[str] | None, "For a worker: the files that are its own in this work, as paths or globs from the "
+                                       "repository's top folder"] = None,
     max_cost: Annotated[float, "For a worker: the dollars its work on this may cost, over all requests until the next "
                                "brief or a fresh conversation (0: no limit)"] = 0,
     max_minutes: Annotated[float, "The same in minutes of working time, without what it waits for answers (0: no "
@@ -171,6 +174,8 @@ def send_to_session(
     used up it asks here whether to raise it, and without a yes it stops. What it has then stays on its branch, also in
     later requests, until the raised work is finished or you send a request that says "Merge it." and nothing else.
     max_cost does nothing on a subscription, where calls have no price: use max_minutes there.
+    files are part of the brief too: while that worker is at work, another worker of yours is asked about before it edits one,
+    and the outcome names what was changed outside them. They allow nothing. Give a file to two workers to let them share it.
     """
     from modulus.core import brief
     from modulus.core.protocol import MESSAGE_BRIEF, SESSION_ADDRESS
@@ -204,14 +209,14 @@ def send_to_session(
     # A request never reaches the agent that's at work, a note from another session does. A command is always a request
     note = priority == "now" and not fresh and not body.startswith(("/", "!")) and _at_work(target, 1 if task is None else task)
 
-    fields = {name: value for name, value in (("max_cost", max_cost), ("max_minutes", max_minutes)) if value}
-    unbriefed = ""
+    fields = {name: value for name, value in (("files", files), ("max_cost", max_cost), ("max_minutes", max_minutes)) if value}
+    unbriefed = shared = ""
     if fields or brief_files:
         if not my_sid or target.get("reports_to") != my_sid:
-            return f"Error: brief_files, max_cost and max_minutes are for a worker, and session {short_target} doesn't " \
+            return f"Error: brief_files, files, max_cost and max_minutes are for a worker, and session {short_target} doesn't " \
                    "report to this one. Nothing was sent."
         if note or body.startswith(("/", "!")):
-            return "Error: brief_files, max_cost and max_minutes come with a request, not with a note or a command. " \
+            return "Error: brief_files, files, max_cost and max_minutes come with a request, not with a note or a command. " \
                    "Nothing was sent."
         try:
             limits = brief.read(fields)[0]
@@ -220,8 +225,12 @@ def send_to_session(
             return f"Error: {exc}. Nothing was sent."
         if fields and MESSAGE_BRIEF not in (target.get("capabilities") or []):
             body += f"\n\n{limits.as_prose()}\nNothing stops you at them: keep to them yourself."
-            fields, unbriefed = {}, (". Its limits are only in the text, and nothing holds it to them: that session runs an "
-                                     "older Modulus, which can't take a brief")
+            what = " and ".join(part for part in ("files" if files else "", "limits" if max_cost or max_minutes else "") if part)
+            unasked = ", nor asks other workers before they edit its files" if files else ""
+            fields, unbriefed = {}, (f". Its {what} are only in the text, and nothing holds it to them{unasked}: that session "
+                                     "runs an older Modulus, which can't take a brief")
+        elif files:
+            shared = overlaps(list(limits.files), target, my_sid)
         if (size := len(body.encode())) > MAX_BRIEF_BYTES:
             return (f"Error: the request has {size:,} bytes with its files, more than the {MAX_BRIEF_BYTES:,} it may have. "
                     "Nothing was sent: send less, or name the files it can read itself.")
@@ -273,7 +282,7 @@ def send_to_session(
                over.get(str(outcome.get("state")), "started"))
         return (f"Sent to session {target_sid[:8]} task #{to_task} as a request ({how})"
                 + (", in a new conversation" if fresh else "") + _kept(outcome) + renamed + _ignored(outcome, priority)
-                + unbriefed + _unknown_fields(outcome)
+                + unbriefed + shared + _unknown_fields(outcome)
                 + (". It reports to this session: how the request ends arrives here by itself."
                    if my_sid and target.get("reports_to") == my_sid else
                    ". watch_session wakes you when it finishes or asks; it follows the pane through /new."))

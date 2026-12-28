@@ -7,9 +7,10 @@ What a coordinator gives a worker with a request, as data beside its text:
 
     {"files": ["modulus/core/brief.py", "docs/*.md"], "max_cost": 3, "max_minutes": 60}
 
-`files` are the worker's own, as paths or globs in the repository. `max_cost` (dollars) and `max_minutes` (working time:
-waits for an answer or a lock don't count) are limits over all requests of the brief. A brief only ever lowers what the
-work may spend: its budgets go above the request's own, which stay in force, and nothing in it allows anything.
+`files` are the worker's own while it's at work, as paths or globs in the repository (code_tools/ownership.py).
+`max_cost` (dollars) and `max_minutes` (working time: waits for an answer or a lock don't count) are limits over all
+requests of the brief. A brief only ever lowers what the work may spend: its budgets go above the request's own, which stay
+in force, and nothing in it allows anything.
 
     brief, unknown = read(given, text)      # ValueError for a wrong type; `unknown` names the fields it doesn't have
     work = Work(brief)                      # with what was spent on it, kept from one request to the next
@@ -46,6 +47,8 @@ WARN_AT = 0.8
 OWNER = "this brief"
 # Heads the contents of the files that a request with a brief has in it: not its sender's words
 FILES_HEAD = "## Files sent with this request"
+# How many files outside the brief an outcome lists
+MAX_OUTSIDE = 50
 # In `Work.held` in place of a limit: a brief was saved, and can't be read
 UNREADABLE = "unreadable"
 
@@ -132,6 +135,9 @@ class Work:
     held: list[str] = field(default_factory=list)
     # The dollars that were spent when the last request began, for when it's resumed (Budget.carry)
     began: float = 0.0
+    # The files the last request changed that aren't the brief's (code_tools/ownership.py): `path`, and `owner`, the
+    # address of the worker whose it is, if any
+    outside: list[dict[str, str]] = field(default_factory=list)
     # The message it came with: given again after a restart, it's the same brief
     id: str = ""
     # Called when it has to be saved, before anything else happens
@@ -204,7 +210,9 @@ class Work:
     def outcome(self) -> dict[str, Any]:
         """What the coordinator is told of it after a request."""
         return {**({"limit_reached": self.stopped} if self.stopped else {}),
-                "spent": {"cost": round(self.cost, 4), "minutes": round(self.minutes, 1)}}
+                "spent": {"cost": round(self.cost, 4), "minutes": round(self.minutes, 1)},
+                **({"outside": self.outside[:MAX_OUTSIDE]} if self.outside else {}),
+                **({"outside_count": len(self.outside)} if len(self.outside) > MAX_OUTSIDE else {})}
 
     def _begin(self, resumed: bool) -> tuple[Budget, PausableClock]:
         def budget(name: str, kind: Any, spent: float, **options: Any) -> Budget:
@@ -218,7 +226,7 @@ class Work:
             made.on_cut = self._changed
             return made
         if not resumed:
-            self.cut_now, self.began = {}, self.cost
+            self.cut_now, self.began, self.outside = {}, self.cost, []
         clock = PausableClock()
         minutes = budget("max_minutes", TimeBudget, self.minutes, clock=clock)
         dollars = budget("max_cost", Budget, self.cost, parent=minutes)
@@ -241,7 +249,7 @@ def from_dict(saved: Any) -> Work | None:
         cut, cut_now = ({name: [str(agent) for agent in saved[key][name]] for name in LIMITS if name in saved[key]}
                         for key in ("cut", "cut_now"))
         return Work(brief, float(spent["cost"]), float(spent["minutes"]), raised, cut, cut_now,
-                    [str(name) for name in saved["held"]], float(saved["began"]), str(saved["id"]))
+                    [str(name) for name in saved["held"]], float(saved["began"]), id=str(saved["id"]))
     except (AttributeError, KeyError, OverflowError, TypeError, ValueError):
         return Work(Brief(), held=[UNREADABLE])
 

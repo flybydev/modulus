@@ -27,7 +27,7 @@ Messaging Claude Code sessions isn't part of this. That uses [Claude Code's own 
 | `folder` | The folder it was started in |
 | `pid` | Its process |
 | `started_at` | When it started, in seconds since 1970 |
-| `tasks` | Its tasks, each with `id`, `title`, `shell_count`, `monitor_count`, `state` (`running`, `blocked` when it waits for an answer, or `idle`), `job` when it has an open [job](#jobs) and, when it listens for Claude Code sessions, `claude_address` |
+| `tasks` | Its tasks, each with `id`, `title`, `shell_count`, `monitor_count`, `state` (`running`, `blocked` when it waits for an answer, or `idle`), `job` when it has an open [job](#jobs), `files` (the paths and globs of its [brief](#briefs) that are its own now, only while it runs, waits, or has messages queued or a merge under way) and, when it listens for Claude Code sessions, `claude_address` |
 | `merging` | How many merges it has queued or going |
 | `socket` | The path of its socket |
 | `rex_block` | The Rex pane it runs in, if any |
@@ -126,11 +126,11 @@ The `brief` of an `input` says what its request may take. Only the session that 
 | --- | --- |
 | `max_cost` | Dollars, more than 0, over all requests of the brief. It does nothing where calls have no price, as with a subscription |
 | `max_minutes` | Minutes of working time, more than 0, over all requests. Waiting for an answer or a lock doesn't count |
-| `files` | Paths or globs in the repository, relative to its top folder. The worker's agents are told that these are theirs; nothing enforces it yet |
+| `files` | Paths, folders or globs in the repository, relative to its top folder: the files that are the worker's own. Another worker of the same coordinator is asked about before its file tools change one ([Files of its own](running.md#files-of-its-own)) |
 
 A value that can't be used is refused, and nothing runs. A field the session doesn't know is ignored, and the reply names it in `brief.ignored`. No field grants a permission.
 
-The brief belongs to the conversation it came to, and is saved with it, with what was spent. Requests without one go on under it, a new one replaces it, and `/new` ends it. [Limits for a worker](running.md#limits-for-a-worker) says what happens at a limit. A session without `message.brief` (Modulus 0.62 and earlier) would ignore the field without a word, so don't send it there: put the limits in the text.
+The brief belongs to the conversation it came to, and is saved with it, with what was spent. Requests without one go on under it, a new one replaces it, and `/new` ends it. [Limits for a worker](running.md#limits-for-a-worker) says what happens at a limit. A session without `message.brief` (Modulus 0.62 and earlier) would ignore the field without a word, so don't send it there: put the files and limits in the text.
 
 ### Withdrawing
 
@@ -229,7 +229,7 @@ Files in the mailbox's `if-gone` folder have the same fields and a `lock`: the p
 - `rounds`: the answers the request gave before its last one, oldest first, when its flow went round a loop: a list of objects with `round` (from 1), `answer`, `why` (what sent that answer back, such as the review, or empty) and `cut_short`, as in `result`, when it applies. For a request that failed or was stopped, all it had answered by then. They're cut where the `text` cuts them.
 - `notes`: what the task said in automatic turns that weren't [reported](#jobs), oldest first: a list of objects with `at` (seconds since 1970) and `answer`.
 - `job`: how the task's [job](#jobs) stands. A worker without workers of its own has none.
-- `brief`: of the [brief](#briefs) the task has, `spent`, an object with `cost` (dollars) and `minutes` so far, over all its requests, and `limit_reached`, only when the request had to stop at a limit: `max_cost` or `max_minutes`.
+- `brief`: of the [brief](#briefs) the task has, `spent`, an object with `cost` (dollars) and `minutes` so far, over all its requests, and `limit_reached`, only when the request had to stop at a limit: `max_cost` or `max_minutes`. When the request's change has files that aren't the brief's, `outside` lists them, those of another worker first: objects with `path` (relative to the repository) and, for another worker's, `owner`, its `session_id`. A brief without `files` lists only another worker's. At most 50 are listed, and `outside_count` says how many there are when that's more.
 
 **Secrets** (keys, tokens, and the values of environment variables named like one) are taken out of an outcome's `text`, `summary` and `data` before anything is cut.
 

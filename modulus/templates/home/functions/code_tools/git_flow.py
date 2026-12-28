@@ -25,6 +25,7 @@ from typing import Annotated, Any
 
 from code_tools import commit_message, impact, last_change, review, rewind, suite_watch
 from code_tools.diagnostics import tells_errors
+from code_tools.ownership import note_outside
 from code_tools.state import (
     SENSITIVE,
     TEST_TIMEOUT,
@@ -3123,6 +3124,7 @@ def merge(text: str, ctx) -> str:
         if data["verdict"] != "queued":      # that one is kept before its merge can end
             _keep_change(ctx, data["merge"])
         data["merge"].update(_proof(files))
+        note_outside(files)
         result = json.dumps(data)
     _tell_merge(ctx, data.get("merge"))
     if rejected:
@@ -3879,7 +3881,9 @@ def give_up(text: str, ctx) -> str:
     failing = " ".join(str(data.get("summary") or "").split())[:500]
     facts = _not_merged(("the checks still fail" + (f": {failing}" if failing else "")) if data else
                         "the rounds of fixing ran out before it could be checked and merged", branch)
-    _tell_merge(ctx, {**facts, **_proof(changed_files_since_baseline() or [])})
+    changed = changed_files_since_baseline() or []
+    note_outside(changed)
+    _tell_merge(ctx, {**facts, **_proof(changed)})
     _keep_change(ctx, facts)
     where = f"on branch `{branch}`" if branch else "in the workspace"
     parts = [lead, "---", details, f"The changes were kept {where} (`git diff` shows them), and your next message "

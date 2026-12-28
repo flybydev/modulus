@@ -852,8 +852,22 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             address = self.claude_address(t)
             if address:
                 entry["claude_address"] = address
+            if files := self._files_of(t, entry["state"]):
+                entry["files"] = files
             out.append(entry)
         return out
+
+    def _files_of(self, task: Task, state: str) -> list[str]:
+        """
+        The files that are this worker's own now: those of the task's brief and of the ones that wait, while it's at work,
+        has messages queued or a merge under way. An idle one's are free.
+        """
+        with self._input_lock:
+            waiting = [text for text in (*task.queued, task.taken) if text is not None]
+            if state == "idle" and not waiting and not merge_queue.going():
+                return []
+            briefs = [task.brief.brief if task.brief is not None else None, *(getattr(text, "brief", None) for text in waiting)]
+        return list(dict.fromkeys(name for one in briefs if one is not None for name in one.files))
 
     def _shown_job(self, task: Task) -> dict[str, Any]:
         """How the job a task coordinates stands, for who reads the session from outside; nothing without an open one."""

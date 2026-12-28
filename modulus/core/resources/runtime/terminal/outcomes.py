@@ -160,6 +160,15 @@ def evidence_line(facts: dict[str, Any]) -> str:
     return f"{'. '.join(said)}." if said else ""
 
 
+def outside_line(files: list[dict[str, str]]) -> str:
+    """The files a request changed that aren't its brief's, in a line; nothing without any."""
+    if not files:
+        return ""
+    names = [one["path"] + (f" (worker {one['owner']}'s)" if one.get("owner") else "") for one in files[:NAMED_FILES]]
+    more = [f"{len(files) - NAMED_FILES} more"] if len(files) > NAMED_FILES else []
+    return f"Changed outside its own files: {', '.join([*names, *more])}."
+
+
 def tokens_of(trace: Any) -> dict[str, int]:
     """The tokens all model calls of a request took, its helpers' too: `input`, `cached_input` of it, and `output`."""
     total = {"input": 0, "cached_input": 0, "output": 0}
@@ -358,6 +367,8 @@ class OutcomesMixin(ChatHost):
                     task.more_to_come = False
                     return
                 after = [*lost, *self._follows(task, job)]
+            if brief is not None and (outside := outside_line(brief.outside)):
+                after.insert(0, outside)
             if brief is not None and (limit := brief.stopped):
                 after.insert(0, f"Its brief's limit was reached: {brief.now.limit(limit)}. Spent on the brief so far: "
                                 f"{money(brief.cost)}, {brief.minutes:.0f} minutes of working time.")
