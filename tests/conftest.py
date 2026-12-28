@@ -238,6 +238,21 @@ def no_tidying_left_running(monkeypatch, isolated_modulus_home):
     wait_for_tidying(timeout=30)
 
 
+@pytest.fixture(autouse=True)
+def no_session_watch_left_running(monkeypatch, isolated_modulus_home):
+    """
+    A watch on a session (watch_session) looks for the session's next conversation for up to 5 seconds after it closed,
+    also when the watching chat has closed too. It ends with the test, while the test's home is still set: in the next
+    one's it would remove the registry entries of sessions that have no socket, as tests write them.
+    """
+    before = set(threading.enumerate())
+    yield
+    left = [t for t in threading.enumerate() if t.name.startswith("watch-session-") and t not in before]
+    for thread in left:
+        thread.join(timeout=15)
+    assert not [t.name for t in left if t.is_alive()], "the test left a watch on a session running"
+
+
 def _code(name):
     return load_function(f"{HOME_TEMPLATE}/functions/code.{name}")
 
