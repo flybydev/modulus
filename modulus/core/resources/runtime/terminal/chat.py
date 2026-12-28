@@ -925,7 +925,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         with self._input_lock:
             kept.request = task.requests[-1]["text"] if task.requests else ""
         line = f"waiting for your answer: {question_summary(kept.question, 120)}"
-        _TaskConsole(self, task).print(Text(f"  {line} (press a key once the task is idle, or /watchers ask)",
+        _TaskConsole(self, task).print(Text(f"  {line} (it shows here once the task is idle and the prompt is empty)",
                                             style="yellow"))
         self._get_notifier().notify_auto(task.id, line, urgency="high")
 
@@ -934,6 +934,11 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         Put the questions automatic turns of a task left to the person, in the order they were asked; with `again`,
         also those they put off. Several approvals are put as one question. Returns how many were added.
         """
+        from modulus.core.resources.runtime.terminal.textual_app import EXPECTED_SECONDS, output_is_captured
+
+        # They asked for them, and here: a command's output is captured when it came from elsewhere. Only for a moment:
+        # one that shows once a long turn has ended comes by itself
+        expected = time.monotonic() + EXPECTED_SECONDS if again and not output_is_captured() else 0.0
         app = self._textual_app
         if app is None or task.inbox is None:
             return 0
@@ -948,6 +953,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             asks: list[dict[str, Any]] = [{
                 "question": kept.question, "choices": kept.choices, "answer": None, "done": threading.Event(),
                 "from": kept.info, "kept": kept.id, "put_at": time.monotonic(), "item": kept.batch,
+                "expected": expected,
                 "then": lambda answer, k=kept: self._kept_answered(task, k, answer),
             } for kept in put]
             self._put_questions(task, asks)
@@ -995,15 +1001,17 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                 "from": {**(whose[0] if all(w == whose[0] for w in whose) else {}),
                          "destructive": any(asked["from"].get("destructive") for asked in asks)},
                 # A key meant for what was there before mustn't answer for all of them
-                "put_at": time.monotonic(), "then": answered, **({"kept": "batch"} if "kept" in asks[0] else {})}
+                "put_at": time.monotonic(), "then": answered,
+                "expected": max(asked.get("expected", 0.0) for asked in asks),
+                **({"kept": "batch"} if "kept" in asks[0] else {})}
 
     def _gather(self, task: Task, asked: dict[str, Any], together: bool) -> bool:
         """
-        Hold an approval back so it's put with others: while another question is open, until that's answered, and for
-        a moment when tools run side by side (`together`). False for one to put at once: nothing else can be waiting.
+        Hold an approval back so it's put with others: while a request waits for another answer, until it has it, and
+        for a moment when tools run side by side (`together`). False for one to put at once: nothing else can be waiting.
         """
         with self._input_lock:
-            if asked.get("item") is None or not (together or task.questions or task.gathering):
+            if asked.get("item") is None or not (together or task.held_by_question()):
                 return False
             task.gathering.append(asked)
             starts = len(task.gathering) == 1
@@ -1014,10 +1022,10 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         return True
 
     def put_gathered(self, task: Task) -> None:
-        """Put the approvals held back, unless a question is still open (they're put once it's answered)."""
+        """Put the approvals held back, unless a request still waits for an answer (they're put once it has it)."""
         with task.putting:
             with self._input_lock:
-                if task.questions or not task.gathering:
+                if task.has_live_question() or not task.gathering:
                     return
                 asks = list(task.gathering)
                 task.gathering.clear()
@@ -1100,9 +1108,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                 if any(one is asked for one in task.questions):
                     shown, first = asked["id"], task.questions[0] is asked
                     rest = [one for one in parts if one is not taken]
-                    task.questions.remove(asked)
-                    if first and task.id == self.tasks.focused:
+                    if app._pending_question is asked:
                         app._question_buf = ""
+                    task.questions.remove(asked)
                     # A key meant for this one mustn't answer what takes its place
                     for one in (*task.questions, *task.gathering):
                         one["put_at"] = time.monotonic()

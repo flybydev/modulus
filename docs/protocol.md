@@ -48,7 +48,7 @@ A client connects to the socket, sends one line of JSON (UTF-8, ending in a newl
 
 A request that isn't taken gets `{"ok": false, "error": "<why>"}`. That includes a `type` the session doesn't know, also when it has a `text`. A request without a `type` is an `attach` when `attach` is true, an `output` when it has that field, and otherwise a `message`: that's how Modulus 0.59 and earlier send them.
 
-**Delivery of a message.** `ok` means it's in the task's queue, in the session's memory. It wakes the task once that is idle and no question is open. It isn't kept on disk, so it's lost if the session closes first. It's refused when the task doesn't exist, when the session is closing, and at a cap on [automatic work](running.md#background-watching-and-automatic-wake-ups).
+**Delivery of a message.** `ok` means it's in the task's queue, in the session's memory. It wakes the task once that is idle and no request waits for an answer. It isn't kept on disk, so it's lost if the session closes first. It's refused when the task doesn't exist, when the session is closing, and at a cap on [automatic work](running.md#background-watching-and-automatic-wake-ups).
 
 ## Attaching
 

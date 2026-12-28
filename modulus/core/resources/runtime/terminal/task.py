@@ -153,8 +153,12 @@ class Task:
         self.view = self.picked = None
 
     def held_by_question(self) -> bool:
-        """Whether a request waits for an answer. A question kept from an automatic turn ("kept") holds up nothing."""
-        return bool(self.gathering) or any("kept" not in asked for asked in self.questions)
+        """Whether a request waits for an answer, to a question that's put or one held back."""
+        return bool(self.gathering) or self.has_live_question()
+
+    def has_live_question(self) -> bool:
+        """Whether a request's question is put. One kept from an automatic turn ("kept") holds up nothing."""
+        return any("kept" not in asked for asked in self.questions)
 
 
 def cancel_asked(asked: dict[str, Any]) -> None:

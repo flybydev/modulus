@@ -82,9 +82,11 @@ _KEY_TO_SEQ: dict[str, str] = {
 
 # Selected text: reversed, so it stays readable whatever its colors (a theme's selection color can match the text's)
 SELECTED = Style(reverse=True)
-# Seconds a question left by an automatic turn takes no keys after a key press brought it up: someone who had
-# started typing doesn't approve something with the next digit
+# Seconds a question left by an automatic turn takes no keys after it came on screen, and after each key it ignored:
+# someone who had started typing doesn't approve something with the next digit
 KEPT_QUESTION_PAUSE = 0.6
+# Seconds after the person asked for a question (/watchers ask, say) in which it counts as expected when it shows
+EXPECTED_SECONDS = 2.0
 
 
 def _highlight(line: Strip, span: tuple[int, int] | None) -> Strip:
@@ -450,12 +452,56 @@ class ModulusTerminalApp(App[bool]):
         else:
             self._fallback_active_event = value
 
+    # The question on screen when it was last drawn or got a key (see _sync_question)
+    _shown_question: dict[str, Any] | None = None
+    # Whether a key is being taken as an answer: the person is reading, so they expect the question that follows it
+    _answering = False
+
     @property
     def _pending_question(self) -> dict[str, Any] | None:
+        """The question to show. One kept from an automatic turn stays open while it can't be shown (_kept_shows)."""
         if getattr(self, "_quit_confirm", None) is not None:
             return self._quit_confirm
-        q = self._task_questions()
-        return q[0] if q else None
+        return next((asked for asked in list(self._task_questions()) if "kept" not in asked or self._kept_shows()), None)
+
+    def _kept_shows(self) -> bool:
+        """Whether there's room for a kept question: no turn runs, and the person isn't writing or on the dashboard."""
+        with self.chat._input_lock:
+            if self.chat._draft or self._focused_task_busy():
+                return False
+        return not any(isinstance(screen, DashboardScreen) for screen in self.screen_stack)
+
+    def _sync_question(self) -> dict[str, Any] | None:
+        """
+        The question to show, noting when it's another one than before: what was typed for that one is put aside until
+        it's back. A kept question that comes on screen by itself (not `expected`, which holds until a time) is `unseen`
+        until a first key.
+        """
+        with self._question_lock:
+            asked, before = self._pending_question, self._shown_question
+            if asked is before:
+                return asked
+            if before is not None:
+                before["typed"] = self._question_buf
+            self._question_buf = asked.pop("typed", "") if asked is not None else ""
+            self._shown_question = asked
+            if asked is not None and ("kept" in asked or (before is not None and "kept" in before)):
+                now = asked["put_at"] = time.monotonic()
+                expected = now < asked.pop("expected", 0.0) or self._answering
+                asked["unseen"] = "kept" in asked and not expected
+        return asked
+
+    def _too_early(self, asked: dict[str, Any]) -> bool:
+        """
+        Whether a key (or paste) may have been meant for something else than this question, and is ignored: the first
+        one after it came by itself, and any that comes within the pause, which each ignored one starts again.
+        """
+        now = time.monotonic()
+        early = bool(asked.get("unseen")) or now - asked.get("put_at", 0.0) < KEPT_QUESTION_PAUSE
+        if early:
+            asked["unseen"], asked["put_at"] = False, now
+            self._refresh_bottom()
+        return early
 
     @_pending_question.setter
     def _pending_question(self, value: dict[str, Any] | None) -> None:
@@ -764,6 +810,7 @@ class ModulusTerminalApp(App[bool]):
                 "choices": asked.get("choices"), "kind": question_kind(asked.get("choices")),
                 "task_title": task.title if task is not None else "", "agent": None, "role": None,
                 "destructive": False, **(asked.get("from") or {}),
+                **({"kept": True} if "kept" in asked else {}),
                 # A question that puts several approvals: each one's own question, in full
                 **({"batch": [one["question"] for one in asked["batch"]]} if asked.get("batch") else {})}
 
@@ -797,8 +844,10 @@ class ModulusTerminalApp(App[bool]):
         asked = asked if asked is not None else self._pending_question
         chat = getattr(self, "chat", None)
         task = chat.tasks.tasks.get(asked.get("task_id")) if chat is not None and asked is not None else None
-        if task is not None and asked is not None and asked.get("batch") and answer.strip().lower() == ONE_BY_ONE:
-            # Until each is put by itself, none of them is on screen: a withdrawal waits for that
+        if task is not None and asked is not None and (
+                "kept" in asked or (asked.get("batch") and answer.strip().lower() == ONE_BY_ONE)):
+            # Until each is put by itself, none of them is on screen: a withdrawal waits for that. A kept one is off the
+            # screen before the inbox has its answer, and mustn't be put again in between
             with task.putting:
                 return self._resolve(answer, asked, sender)
         return self._resolve(answer, asked, sender)
@@ -819,7 +868,7 @@ class ModulusTerminalApp(App[bool]):
                     asked = q[0]
                 if asked.get("answered"):
                     return False
-                was_head = asked in self._task_questions() and self._task_questions()[0] is asked
+                was_shown = self._pending_question is asked
                 asked["answer"], asked["answered_by"] = answer, sender
                 asked["answered"] = True
                 chat = getattr(self, "chat", None)
@@ -828,7 +877,7 @@ class ModulusTerminalApp(App[bool]):
                 for held in holders:
                     if asked in held:
                         held.remove(asked)
-                if was_head:
+                if was_shown:
                     self._question_buf = ""
         if confirm_quit is not None:
             if confirm_quit:
@@ -987,21 +1036,31 @@ class ModulusTerminalApp(App[bool]):
             self._question_buf = ""
         self._repaint_transcript(items)
         self._put_kept_questions()
+        asked = self._pending_question
+        if asked is not None and "kept" in asked and asked is not self._shown_question:
+            asked["expected"] = time.monotonic() + EXPECTED_SECONDS     # they came to this task: the pause is enough
         self._refresh_bottom()
         self.chat._update_task_reports()
         return True
 
     def _put_kept_questions(self) -> bool:
         """
-        The person is here (a key, or a switch to this task): put what automatic turns asked to them, unless the
-        task is busy or they're writing something. True when there was something to put.
+        Put what automatic turns of the focused task asked to the person, as soon as it can be shown. Every tick looks,
+        so it doesn't matter what it waited for. True when there was something to put.
         """
         chat = self.chat
-        with chat._input_lock:
-            if self._pending_question is not None or chat._draft or self._focused_task_busy():
-                return False
-            task = chat.tasks.current
-        return chat.put_kept_questions(task) > 0
+        if self._user_quit or self._pending_question is not None or not self._kept_shows():
+            return False
+        task = chat.tasks.current
+        if task.inbox is None or all(kept.put_off for kept in task.inbox.kept_questions()):
+            return False
+        # Another thread is answering or withdrawing one: the next tick looks again, rather than the screen waiting
+        if not task.putting.acquire(blocking=False):
+            return False
+        try:
+            return chat.put_kept_questions(task) > 0
+        finally:
+            task.putting.release()
 
     def focus_task(self, task_id: int) -> bool:
         """Focus task_id, repaint #transcript from its transcript, and refresh the dock."""
@@ -1162,6 +1221,8 @@ class ModulusTerminalApp(App[bool]):
             hint = "type number or answer · enter submits"
         else:
             hint = "type answer · enter submits"
+        if asked.get("unseen"):
+            hint = f"press any key first, then answer: {hint}"
         if "kept" in asked:
             hint += f" · esc leaves {'them' if asked.get('batch') else 'it'} for later"
         if asked.get("batch"):
@@ -1242,6 +1303,7 @@ class ModulusTerminalApp(App[bool]):
             if imm is not None:
                 self._dispatch_text(chat._pastes.expand(imm).strip())
         self._start_queued()
+        self._put_kept_questions()
         self._refresh_bottom()
         chat.publish_agents()
 
@@ -1263,9 +1325,12 @@ class ModulusTerminalApp(App[bool]):
         except Exception:
             return
         self._sync_view()
-        if self._pending_question is not None:
+        before, asked = self._shown_question, self._sync_question()
+        if asked is not before:
+            self.chat._publish_tasks()      # a viewer goes by the task's status to show a kept question
+        if asked is not None:
             self._btw_layout = None
-            live_area.update(self._render_question_panel(self._pending_question))
+            live_area.update(self._render_question_panel(asked))
             return
         act = self.chat.tasks.current.activity
         # A mouse selection in the input area would be wiped by the next redraw: while idle, hold the redraw
@@ -1351,9 +1416,10 @@ class ModulusTerminalApp(App[bool]):
         text = event.text or ""
         if not text:
             return
-        if self._pending_question is not None:
-            self._question_buf += text
-            self._refresh_bottom()
+        if (asked := self._sync_question()) is not None:
+            if not self._too_early(asked):
+                self._question_buf += text
+                self._refresh_bottom()
             return
         self.chat._edit_key("paste", printable=True)       # a paste replaces the selection, as typing does
         self.chat._feed_key("\x1b[200~" + text + "\x1b[201~")
@@ -1405,11 +1471,9 @@ class ModulusTerminalApp(App[bool]):
         if event.key == "ctrl+q":
             return
 
-        # The first key after an automatic turn left questions brings them up, and does nothing else
-        if event.key not in ("ctrl+c", "ctrl+d") and not isinstance(self.screen, DashboardScreen) \
-                and self._put_kept_questions():
-            event.stop()
-            return
+        # A question that was about to come on screen by itself comes before this key, which it then ignores
+        if event.key not in ("ctrl+c", "ctrl+d"):
+            self._put_kept_questions()
 
         # Handle pending ask_user question
         if self._pending_question is not None:
@@ -1585,11 +1649,16 @@ class ModulusTerminalApp(App[bool]):
 
     def _handle_question_key(self, event: events.Key) -> None:
         # The answer goes to this one, also when it's withdrawn meanwhile and another takes its place
-        asked = self._pending_question
-        if asked is None:
+        asked = self._sync_question()
+        if asked is None or self._too_early(asked):
             return
-        if time.monotonic() - asked.get("put_at", 0.0) < KEPT_QUESTION_PAUSE:
-            return
+        self._answering = True
+        try:
+            self._answer_with_key(event, asked)
+        finally:
+            self._answering = False
+
+    def _answer_with_key(self, event: events.Key, asked: dict[str, Any]) -> None:
         choices = asked.get("choices") or []
         if (
             choices

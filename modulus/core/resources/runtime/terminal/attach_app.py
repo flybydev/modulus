@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import io
 import threading
+import time
 from collections import deque
 from dataclasses import replace
 from typing import Any
@@ -40,6 +41,7 @@ from modulus.core.resources.runtime.terminal.background_pane import (
 from modulus.core.resources.runtime.terminal.chat import TerminalChat
 from modulus.core.resources.runtime.terminal.textual_app import (
     _KEY_TO_SEQ,
+    EXPECTED_SECONDS,
     ModulusTerminalApp,
     _SelectableRichLog,
 )
@@ -76,6 +78,11 @@ class AttachApp(App[None]):
     _fit_question = ModulusTerminalApp._fit_question
     _render_question_panel = ModulusTerminalApp._render_question_panel
     _render_idle_bottom = ModulusTerminalApp._render_idle_bottom
+    _sync_question = ModulusTerminalApp._sync_question
+    _too_early = ModulusTerminalApp._too_early
+    _shown_question: dict[str, Any] | None = None
+    # Until when a kept question that shows is one the person expects: after an answer, or a switch to its task
+    _expects_until = 0.0
     # Attach accepts only some commands and ctrl+d detaches, so the chat's hint would mislead
     _idle_hint = "enter sends · shift+enter newline · tab switch task · ctrl+c detaches"
 
@@ -315,8 +322,16 @@ class AttachApp(App[None]):
 
     @property
     def _pending_question(self) -> dict[str, Any] | None:
-        found = self._focused_questions()
-        return found[0] if found else None
+        return next((q for q in self._focused_questions() if not q.get("kept") or self._kept_shows()), None)
+
+    def _kept_shows(self) -> bool:
+        """As in the chat: a question kept from an automatic turn isn't shown while a turn runs or over a draft."""
+        status = next((t.get("status") for t in self.tasks if t.get("id") == self.focus_task), "")
+        return status not in ("running", "waiting") and (self.read_only or not self.chat._draft)
+
+    @property
+    def _answering(self) -> bool:
+        return time.monotonic() < self._expects_until
 
     @property
     def _question_queue(self) -> deque[dict[str, Any]]:
@@ -336,7 +351,7 @@ class AttachApp(App[None]):
             live = self.query_one("#live-area", Static)
         except Exception:
             return
-        asked = self._pending_question
+        asked = self._sync_question()
         if self.read_only:
             if asked is None:
                 live.update(background_bar(self._background_counts(), self._background_chosen()) or "")
@@ -350,6 +365,7 @@ class AttachApp(App[None]):
 
     def _answer(self, asked: dict[str, Any], text: str) -> None:
         self.conn.answer(str(asked["id"]), text)
+        self._expects_until = time.monotonic() + EXPECTED_SECONDS
         self._question_buf = ""
         self._refresh_bottom()
 
@@ -379,10 +395,11 @@ class AttachApp(App[None]):
     def on_key(self, event: events.Key) -> None:
         if self.read_only or event.key in ("ctrl+c", "ctrl+d", "tab", "shift+tab"):
             return
-        asked = self._pending_question
+        asked = self._sync_question()
         if asked is not None:
             event.stop()
-            self._question_key(event, asked)
+            if not self._too_early(asked):
+                self._question_key(event, asked)
             return
         if event.key in ("left", "right") and not self.chat._draft:
             return
@@ -417,8 +434,10 @@ class AttachApp(App[None]):
         if self.read_only or not event.text:
             return
         event.stop()
-        asked = self._pending_question
+        asked = self._sync_question()
         if asked is not None:
+            if self._too_early(asked):
+                return
             self._question_buf += event.text
         else:
             self.chat._feed_key("\x1b[200~" + event.text + "\x1b[201~")
@@ -430,6 +449,7 @@ class AttachApp(App[None]):
             return
         index = ids.index(self.focus_task) if self.focus_task in ids else 0
         self.focus_task = ids[(index + step) % len(ids)]
+        self._expects_until = time.monotonic() + EXPECTED_SECONDS
         self._refresh_tasks()
         self._redraw()
         self._refresh_agents()

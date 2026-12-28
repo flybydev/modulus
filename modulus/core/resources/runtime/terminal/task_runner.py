@@ -362,7 +362,7 @@ class TaskRunnerMixin(ChatHost):
             for t in all_tasks:
                 self.put_kept_questions(t, again=True)
             where = ", ".join(f"#{n}" for n in kept)
-            self.console.print(Text(f"  Questions are waiting in task {where}: answer them there." if kept
+            self.console.print(Text(f"  Questions are waiting in task {where}: answer them there, once it's idle." if kept
                                     else "  No questions are waiting for you.", style="dim"))
             return
 

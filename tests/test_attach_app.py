@@ -86,6 +86,39 @@ def test_interactive_view_sends_input_and_answers():
     asyncio.run(run())
 
 
+def test_a_kept_question_shows_between_turns_and_ignores_the_first_key(monkeypatch):
+    from modulus.core.resources.runtime.terminal import textual_app
+
+    monkeypatch.setattr(textual_app, "KEPT_QUESTION_PAUSE", 0.0)
+    conn = FakeConn(_snap([{"id": "q1", "task_id": 1, "question": "Pick one", "choices": ["a", "b"], "kept": True}]))
+
+    def status(now: str) -> None:
+        conn.inbox.put({"type": "tasks", "tasks": [{"id": 1, "status": now, "title": "fix the bug"}]})
+
+    async def run():
+        app = AttachApp(conn, read_only=False)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await until(lambda: "enter sends" in _screen(app), "the prompt shows while a turn runs")
+            assert "Pick one" not in _screen(app)
+            status("done")
+            await until(lambda: "Pick one" in _screen(app), "the question shows once the turn ended")
+            await pilot.press("2")
+            assert conn.answers == []
+            await pilot.press("2")
+            await until(lambda: conn.answers, "the answer is sent")
+            assert conn.answers == [("q1", "b")]
+            # The next one follows their answer: they're reading, so its first key counts
+            conn.inbox.put({"type": "question_answered", "id": "q1"})
+            conn.inbox.put({"type": "question", "id": "q2", "task_id": 1, "question": "And then", "choices": ["c", "d"],
+                            "kept": True})
+            await until(lambda: "And then" in _screen(app), "the next question shows")
+            await pilot.press("1")
+            await until(lambda: len(conn.answers) == 2, "the second answer is sent")
+            assert conn.answers[1] == ("q2", "c")
+
+    asyncio.run(run())
+
+
 def test_question_on_another_task_shows_only_after_switching():
     snap = _snap()
     snap["tasks"].append({"id": 2, "status": "running", "title": "other"})
