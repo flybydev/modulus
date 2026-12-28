@@ -191,7 +191,7 @@ _SHELL_PART = re.compile(rf"(?P<skip>(?:[ \t]|\\\n)+|\#[^\n]*|(?:\d+|&)?(?:>>?|<
 _BEFORE_PROGRAM = {"exec", "env", "command", "time", "nohup", "{", "then", "else", "do"}
 # `modulus` options with a value of their own, which isn't a subcommand
 _MODULUS_VALUES = {"--project", "--resume", "-r", "--output-format", "--max-cost", "--profile", "--image",
-                   "--message", "-m"}
+                   "--message", "-m", "--approvals"}
 # The ones that start no chat, and the link the caller wrote itself
 _NO_LINK = {"--print", "--help", "--version", "-V", "--all", "--reports-to"}
 

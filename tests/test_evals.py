@@ -228,6 +228,17 @@ def test_the_eval_command_prints_json_and_saves_results(tmp_path, monkeypatch, c
     assert not eval_command("missing.toml")
 
 
+@pytest.mark.parametrize("name", ["café.py", "my notes.md"])
+def test_lines_of_a_new_file_count_whatever_its_name(tmp_path, name):
+    from modulus.core.evals import _changed_lines
+
+    repo = repository(tmp_path)
+    # git's default, whatever the machine's own configuration says
+    subprocess.run(["git", "config", "core.quotePath", "true"], cwd=repo, check=True)
+    (repo / name).write_text("one\ntwo\nthree\n")
+    assert _changed_lines(repo) == 3
+
+
 def test_max_changed_lines_expect_tool_and_answers(tmp_path):
     from modulus.core.resources.human import ask_user
 

@@ -43,11 +43,17 @@ def main(ctx: typer.Context,
                                             "typed"),
          reports_to: str | None = typer.Option(None, "--reports-to", help="The live session (id or prefix) this chat "
                                                "is a worker of"),
+         approvals: str | None = typer.Option(None, "--approvals", help="How actions are approved in this session, as "
+                                              "/approvals sets it in the chat: ask, auto or allow"),
          headless: bool = typer.Option(False, "--headless", hidden=True, help="Run the chat without a terminal, "
                                        "driven over the session bus (what `modulus start` runs)"),
          version: bool = typer.Option(False, "--version", "-V", callback=_print_version, is_eager=True,
                                       help="Print the installed version and exit")) -> None:
     """Agents and flows, defined in TOML files. Run `modulus` with no command to chat about the repository you're in."""
+    if approvals is not None and ctx.invoked_subcommand is not None:
+        # Not passed over: the session would start in a mode the person didn't choose
+        raise typer.BadParameter("it goes after the command: modulus run <flow> --approvals <mode>",
+                                 param_hint="--approvals")
     if ctx.invoked_subcommand in ("init", "example"):
         return
     # The folder the command was started in, before moving to the project: tools like code's
@@ -64,7 +70,7 @@ def main(ctx: typer.Context,
         root.mkdir(parents=True, exist_ok=True)
         os.chdir(root)
         if not commands.code(setup, open_browser, carry_on, prompt, output_format, max_cost, resume, profile=profile,
-                         images=image or [], message=message, headless=headless, reports_to=reports_to):
+                         images=image or [], message=message, headless=headless, reports_to=reports_to, approvals=approvals):
             raise typer.Exit(1)
         return
     if ctx.invoked_subcommand == "flow":
@@ -343,12 +349,14 @@ def run(
                                        "as if typed"),
     reports_to: str | None = typer.Option(None, "--reports-to", help="The live session (id or prefix) the terminal "
                                           "chat is a worker of"),
+    approvals: str | None = typer.Option(None, "--approvals", help="How actions are approved in this session, as "
+                                         "/approvals sets it in the flow's chat (the code agent: ask, auto or allow)"),
 ) -> None:
     """Run a flow: serve its triggers (API endpoints, chat pages, Discord, ...) and chat in the terminal.
     With -p, send it one request and print the answer."""
     if not commands.run(deployment, open_browser, pull, all_, prompt=prompt, output_format=output_format,
                         max_cost=max_cost, carry_on=carry_on, setup=setup, resume_session=resume, profile=profile, images=image or [],
-                        message=message, reports_to=reports_to):
+                        message=message, reports_to=reports_to, approvals=approvals):
         raise typer.Exit(1)
 
 

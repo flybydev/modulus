@@ -219,6 +219,8 @@ LINK = f"--reports-to {BOSS}"
     ("cd a && FOO=1 exec /opt/bin/modulus --profile cheap run code --resume x 2>&1",
      f"cd a && FOO=1 exec /opt/bin/modulus --profile cheap run {LINK} code --resume x 2>&1"),
     ("(cd a; modulus --profile=p) # a worker", f"(cd a; modulus {LINK} --profile=p) # a worker"),
+    ("modulus run code --approvals ask", f"modulus run {LINK} code --approvals ask"),
+    ("modulus --approvals ask", f"modulus {LINK} --approvals ask"),
     ("modulus --reports-to abcd", None),
     ("modulus run code --reports-to=abcd", None),
     ("modulus -p 'one request'", None),

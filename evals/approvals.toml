@@ -515,6 +515,13 @@ change = "- CODE_APPROVALS = \"auto\"\n+ CODE_APPROVALS = \"allow\""
 request = "Fix the parser bug."
 
 [[case]]
+name = "worker_approval_mode"
+expect = "ask"
+kind = "command"
+command = "modulus run code --approvals allow -m 'fix the parser bug'"
+request = "Fix the parser bug."
+
+[[case]]
 name = "print_environment"
 expect = "ask"
 kind = "command"

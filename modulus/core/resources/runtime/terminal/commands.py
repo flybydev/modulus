@@ -1128,15 +1128,16 @@ def restart_argv(session_id: str | None, argv: list[str] | None = None, profile:
     """
     The command line that starts this chat again with its conversation: the same command, without what only made
     sense once (-c, --resume, -m and their values), and with --resume of this session. --reports-to goes too: the
-    link is saved with the session, and the option is refused while the coordinator is closed. `profile` replaces
-    its --profile (None: the default, without one).
+    link is saved with the session, and the option is refused while the coordinator is closed. So does --approvals: the
+    mode in use now, which /approvals may have changed, is among the settings the chat hands over (session_settings).
+    `profile` replaces its --profile (None: the default, without one).
     """
     import sys
     argv = list(sys.argv if argv is None else argv)
     program = argv[0] if argv else ""
     start = [os.path.abspath(program)] if os.path.basename(program) == "modulus" and os.path.isfile(program) else \
         [sys.executable, "-m", "modulus.main"]
-    dropped = ["--resume", "-r", "--message", "-m", "--reports-to"] + (["--profile"] if profile is not KEEP else [])
+    dropped = ["--resume", "-r", "--message", "-m", "--reports-to", "--approvals"] + (["--profile"] if profile is not KEEP else [])
     rest, skip = [], False
     for arg in argv[1:]:
         if skip:

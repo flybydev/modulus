@@ -514,25 +514,25 @@ def test_within_turn_auto_cost_cap_stops_overspending():
     from modulus.core.resources.tool import Function
     from tests.fakes import ScriptedLLM
 
-    # claude-opus-4-6: 100k input tokens costs > $0.05 auto cap on the first call
-    llm = ScriptedLLM(
+    class Pinging(ScriptedLLM):
+        """Goes on calling its tool until it's told that tools are switched off."""
+        price = {"input": 1.0, "output": 0.0}
+
+        def chat(self, messages, *args, **kwargs):
+            response = super().chat(messages, *args, **kwargs)
+            if "tools are switched off" in str(messages[-1].content):
+                return LLMResponse(text="wrapped up", stop_reason="end_turn", input_tokens=100, output_tokens=0)
+            return response
+
+    # 100k input tokens at $1 a million: the first call costs $0.10, over the $0.05 cap
+    llm = Pinging(*(
         LLMResponse(
             text="",
-            tool_calls=[ToolCall(id="c1", name="ping", arguments={})],
+            tool_calls=[ToolCall(id=call, name="ping", arguments={})],
             stop_reason="tool_use",
             input_tokens=100_000,
             output_tokens=0,
-        ),
-        LLMResponse(text="wrapped up", stop_reason="end_turn", input_tokens=100, output_tokens=0),
-        LLMResponse(
-            text="",
-            tool_calls=[ToolCall(id="c2", name="ping", arguments={})],
-            stop_reason="tool_use",
-            input_tokens=100_000,
-            output_tokens=0,
-        ),
-    )
-    llm.get_model = lambda: "claude-opus-4-6"
+        ) for call in ("c1", "c2", "c3")))
 
     pings: list[int] = []
 
@@ -555,7 +555,8 @@ def test_within_turn_auto_cost_cap_stops_overspending():
 
         def push(self, node_id, value, session_id, on_event=None, event=None):
             seen_max_costs.append(event.max_cost)
-            agent.budget = Budget(event.max_cost) if event.max_cost is not None else None
+            # As a flow does: the agent makes its own budget for each request, under this one
+            agent.parent_budget = Budget(event.max_cost)
             out = agent.message(value, session_id=session_id)
             event.response = out
 

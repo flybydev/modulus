@@ -91,6 +91,39 @@ def _subcommands(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
             if isinstance(extra, dict) and extra.get("function")}
 
 
+def declared_setting(params: dict[str, Any], name: str) -> dict[str, Any] | None:
+    """The setting a terminal.chat node with these `params` declares as `name`, or None."""
+    declared = params.get("settings")
+    spec = declared.get(name) if isinstance(declared, dict) else None
+    return spec if isinstance(spec, dict) and isinstance(spec.get("var"), str) else None
+
+
+def set_at_start(params: dict[str, Any], name: str, value: str) -> None:
+    """
+    Set a flow's setting before its chat starts (`modulus run --approvals`), with the values and checks of the chat's
+    own command. ValueError for a value the command wouldn't take, or a flow without the setting.
+    """
+    spec = declared_setting(params, name)
+    if spec is None:
+        raise ValueError(f"--{name}: this flow has no terminal chat with a /{name} setting")
+    settings.set_var(spec["var"], _taken(f"--{name}", spec, value.strip().lower()))
+
+
+def _taken(command: str, spec: dict[str, Any], word: str) -> str | None:
+    """What `word` sets a flow's setting to (None: the file's value back). ValueError when it isn't one it takes."""
+    allowed = [str(v) for v in spec.get("values") or []]
+    if word in DEFAULT_WORDS:
+        return None
+    if word == "off" and "off" in spec:
+        word = str(spec["off"])
+    if spec.get("number") and not allowed:
+        if not word.isdigit():
+            raise ValueError(f"{command} takes a number{', off' if 'off' in spec else ''}, or default")
+    elif allowed and word not in allowed:
+        raise ValueError(f"{command} takes {', '.join(allowed)} or default")
+    return word
+
+
 def _run_subcommand(chat: Any, command: str, spec: dict[str, Any], args: list[str]) -> None:
     """Run a function the flow declares as a subcommand, and print what it returns."""
     from modulus.core.build import load_function
@@ -281,18 +314,7 @@ def _var_command(chat: Any, command: str, args: list[str]) -> None:
                                          (f"  ({name}; " + (" | ".join(allowed) if allowed else "a number")
                                           + " | default)", "dim")))
         return
-    word = args[0].lower()
-    if word in DEFAULT_WORDS:
-        settings.set_var(name, None)
-    else:
-        if word == "off" and "off" in spec:
-            word = str(spec["off"])
-        if spec.get("number") and not allowed:
-            if not word.isdigit():
-                raise ValueError(f"{command} takes a number{', off' if 'off' in spec else ''}, or default")
-        elif allowed and word not in allowed:
-            raise ValueError(f"{command} takes {', '.join(allowed)} or default")
-        settings.set_var(name, word)
+    settings.set_var(name, _taken(command, spec, args[0].lower()))
     if _rebuild(chat):
         _done(chat, f"{name} = {_value(chat, spec) or '(not set)'}", live=True)
 

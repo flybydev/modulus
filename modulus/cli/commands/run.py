@@ -460,12 +460,29 @@ def take_restart_settings() -> dict[str, Any]:
     return saved if isinstance(saved, dict) else {}
 
 
-def start_flows(runner: Any, names: list[str]) -> list[str]:
+def _chat_params(project: Any, name: str) -> dict[str, Any]:
+    """The settings of a flow's terminal.chat node ({} without one)."""
+    return next((step.params for step in project.flows[name].steps.values() if step.type == "terminal.chat"), {})
+
+
+def _set_approvals(project: Any, name: str, value: str) -> bool:
+    """Take --approvals for this session, as /approvals in flow `name`'s chat would. False (and says why) when it can't."""
+    from modulus.core.resources.runtime.terminal.settings_commands import set_at_start
+    try:
+        set_at_start(_chat_params(project, name), "approvals", value)
+    except ValueError as e:
+        print(f"{Fore.RED}{e}{Style.RESET_ALL}")
+        return False
+    return True
+
+
+def start_flows(runner: Any, names: list[str], keep: str | None = None) -> list[str]:
     """
     Start the flows, and return those that did. When none does with the settings kept from before a /restart (one
-    may not suit the new version), they are dropped and the flows start with the files' own.
+    may not suit the new version), they are dropped and the flows start with the files' own. The [vars] name `keep`
+    stays: it says how actions are approved, which mustn't become looser than the person chose.
     """
-    changed = bool(settings.all_vars() or settings.all_agent_params())
+    changed = bool(settings.all_vars().keys() - {keep} or settings.all_agent_params())
     try:
         started = [name for name in names if runner.start(name)["ok"]]
     except Exception as e:
@@ -476,7 +493,10 @@ def start_flows(runner: Any, names: list[str]) -> list[str]:
     if started or not changed:
         return started
     print(f"{Fore.YELLOW}Trying again without the settings changed in the chat before it restarted{Style.RESET_ALL}")
+    kept = settings.var(keep) if keep else None
     settings.clear()
+    if keep:
+        settings.set_var(keep, kept)
     return [name for name in names if runner.start(name)["ok"]]
 
 
@@ -485,7 +505,8 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
         output_format: str = "text", max_cost: float | None = None, carry_on: bool = False,
         setup: bool = False, resume_session: bool | str | None = False, profile: str | None = None,
         images: list[str] | None = None, message: str | None = None, headless: bool = False,
-        reports_to: str | None = None, notes: Callable[[], list[str]] | None = None) -> bool:
+        reports_to: str | None = None, notes: Callable[[], list[str]] | None = None,
+        approvals: str | None = None) -> bool:
     """
     Serve a flow's triggers (the named flow, or one the user picks from those with triggers; with
     `everything`, all of them): pull the Ollama models its agents need, serve its HTTP triggers on
@@ -504,9 +525,13 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
 
     `reports_to` (--reports-to) is the id, or a unique prefix, of the live session the terminal chat reports to.
     `notes` gives the lines the terminal chat shows the person as it opens (called when it does); in the home project,
-    what its last update left to say unless given.
+    what its last update left to say unless given. `approvals` (--approvals) is what /approvals would set in the flow's
+    chat, for this session.
     """
     kept = take_restart_settings()
+    if approvals is not None and everything:
+        print(f"{Fore.RED}--approvals is for one flow's session: name the flow instead of --all{Style.RESET_ALL}")
+        return False
     if reports_to is not None:
         from modulus.core.session_bus import find_live_session
         coordinator, problem = (find_live_session(reports_to) if reports_to.strip()
@@ -543,6 +568,9 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
             error = project.errors.get(relative_path("flow", deployment_name))
             print(error or f"There's no flow {deployment_name} (flows/{deployment_name}.toml)", file=sys.stderr)
             return False
+        with contextlib.redirect_stdout(sys.stderr):
+            if approvals is not None and not _set_approvals(project, deployment_name, approvals):
+                return False
         session_id = session_id or session_for(deployment_name, ws, carry_on)
         piped = piped_input()
         if piped.strip():
@@ -556,6 +584,8 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
         if not project.flow_triggers(chosen):
             print(f"{Fore.RED}Flow {chosen} has no triggers, so there's nothing to serve: add a trigger node, "
                   f"or send it one request with -p{Style.RESET_ALL}")
+            return False
+        if approvals is not None and not _set_approvals(project, chosen, approvals):
             return False
         names = [chosen]
         if resume_session and session_id is None:
@@ -583,7 +613,11 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
 
     runner = Runner(pull, profile=profile)
     settings.restore(kept.get("settings") or {})
-    started = start_flows(runner, names)
+    approvals_var = None
+    if len(names) == 1 and settings.all_vars():
+        from modulus.core.resources.runtime.terminal.settings_commands import declared_setting
+        approvals_var = (declared_setting(_chat_params(project, names[0]), "approvals") or {}).get("var")
+    started = start_flows(runner, names, keep=approvals_var)
     if not started:
         return False
     if len(started) < len(names):

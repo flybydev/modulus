@@ -89,6 +89,21 @@ def test_workspace_files_respects_gitignore(tmp_path):
     assert "build/out.bin" not in files
 
 
+def test_workspace_files_keeps_names_with_accents_and_spaces(tmp_path):
+    import subprocess
+
+    from modulus.core.resources.runtime.terminal import _workspace_files
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    # git's default, whatever the machine's own configuration says
+    subprocess.run(["git", "-C", str(tmp_path), "config", "core.quotePath", "true"], check=True)
+    for name in ("café.py", "my notes.md"):
+        (tmp_path / name).write_text("x\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "café.py"], check=True)
+
+    assert sorted(_workspace_files(str(tmp_path))) == ["café.py", "my notes.md"]
+
+
 def test_input_history_uses_modulus_home(tmp_path, monkeypatch):
     import pytest
     pytest.importorskip("prompt_toolkit")

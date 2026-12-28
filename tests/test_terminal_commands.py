@@ -1107,6 +1107,110 @@ def test_a_restarted_chats_agents_use_the_kept_profiles_provider(tmp_path, monke
     assert used == [{("AnthropicProvider", "claude-haiku-5-5")}, switched, switched]
 
 
+@pytest.fixture
+def modes(tmp_path, monkeypatch):
+    """A project with a chat that has /approvals: modes(*args) runs `modulus run app` with them, and gives the result."""
+    from typer.testing import CliRunner
+
+    from modulus.cli.main import app
+
+    (tmp_path / "modulus.toml").write_text('[vars]\nMODE = "auto"\n')
+    (tmp_path / "flows").mkdir()
+    chat = ('[node.chat]\ntype = "terminal.chat"\nnext = ["say"]\n{settings}'
+            '[node.say]\ntype = "template"\ntemplate = "{{input}}"\nnext = ["answer"]\n'
+            '[node.answer]\ntype = "terminal.reply"\n')
+    (tmp_path / "flows" / "app.toml").write_text(chat.format(
+        settings='[node.chat.settings]\napprovals = { var = "MODE", values = ["ask", "auto", "allow"] }\n'))
+    (tmp_path / "flows" / "plain.toml").write_text(chat.format(settings=""))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+    monkeypatch.setattr(run_cmd.signal, "signal", lambda *a: None)
+
+    def run(*args, flow="app"):
+        argv = ["--project", str(tmp_path), "run", flow, *args]
+        monkeypatch.setattr("sys.argv", ["modulus-test", *argv])
+        return CliRunner().invoke(app, argv)
+    return run
+
+
+def test_approvals_at_the_start_set_the_mode_of_that_session_only(modes, tmp_path, monkeypatch):
+    from modulus.core import settings
+
+    seen = []
+    monkeypatch.setattr(TerminalChat, "run", lambda chat: seen.append((settings.var("MODE"), chat.deployment.vars["MODE"])))
+    before = (tmp_path / "modulus.toml").read_text()
+    for given in ("ask", "Allow"):
+        assert modes("--approvals", given).exit_code == 0
+        settings.clear()    # the process ends
+    assert modes("--approvals", "default").exit_code == 0 and modes().exit_code == 0
+    assert seen == [("ask", "ask"), ("allow", "allow"), (None, "auto"), (None, "auto")]
+    assert (tmp_path / "modulus.toml").read_text() == before
+
+
+@pytest.mark.parametrize("prompt", [[], ["-p", "hi"]])
+def test_an_unknown_approvals_value_is_refused_with_the_valid_ones(modes, monkeypatch, prompt):
+    from modulus.core import settings
+
+    started = []
+    monkeypatch.setattr(TerminalChat, "run", lambda chat: started.append(chat))
+    monkeypatch.setattr(run_cmd, "headless_flow", lambda *a, **kw: started.append(a))
+    for value in ("yolo", ""):
+        refused = modes("--approvals", value, *prompt)
+        assert refused.exit_code == 1 and "--approvals takes ask, auto, allow or default" in refused.output
+    # Where it would set nothing, it isn't passed over either
+    other = modes("--approvals", "ask", *prompt, flow="plain")
+    assert other.exit_code == 1 and "no terminal chat with a /approvals setting" in other.output
+    assert modes("--approvals", "ask", "--all").exit_code == 1
+    assert started == [] and settings.all_vars() == {}
+
+
+def test_approvals_before_the_command_is_refused():
+    from typer.testing import CliRunner
+
+    from modulus.cli.main import app
+
+    refused = CliRunner().invoke(app, ["--approvals", "ask", "run", "app"])
+    assert refused.exit_code == 2 and "it goes after the command" in refused.output
+
+
+def test_a_single_request_runs_with_the_approvals_it_was_given(modes, monkeypatch):
+    from modulus.core import settings
+
+    seen = []
+    monkeypatch.setattr(run_cmd, "headless_flow", lambda *a, **kw: seen.append(settings.var("MODE")) or True)
+    assert modes("-p", "hi", "--approvals", "ask").exit_code == 0 and seen == ["ask"]
+
+
+@pytest.mark.parametrize("typed, after", [([], "ask"), (["/approvals allow"], "allow"), (["/approvals default"], None)])
+def test_a_restart_keeps_the_approvals_in_use(modes, monkeypatch, typed, after):
+    from modulus.core import settings
+
+    started, seen = [], []
+    monkeypatch.setattr(run_cmd.os, "execv", lambda program, argv: started.append((argv, dict(os.environ))))
+
+    def first(chat):
+        for command in (*typed, "/restart"):
+            chat.handle(command)
+    monkeypatch.setattr(TerminalChat, "run", first)
+    assert modes("--approvals", "ask").exit_code == 0
+    argv, environment = started[0]
+    settings.clear()    # the new process: only its command line and environment
+    for name in set(environment) - set(os.environ):
+        monkeypatch.setenv(name, environment[name])
+    monkeypatch.setattr(TerminalChat, "run", lambda chat: seen.append(settings.var("MODE")))
+    assert modes(*argv[argv.index("app") + 1:]).exit_code == 0 and seen == [after]
+
+
+def test_the_approval_mode_stays_when_other_settings_stop_a_chat_from_starting():
+    from modulus.core import settings
+
+    settings.set_var("PROVIDER", "nonsense")
+    settings.set_var("MODE", "ask")
+    runner = SimpleNamespace(start=lambda name: {"ok": settings.var("PROVIDER") is None})
+    assert run_cmd.start_flows(runner, ["app"], keep="MODE") == ["app"]
+    assert settings.all_vars() == {"MODE": "ask"}
+
+
 @pytest.mark.parametrize("raises", [False, True])
 def test_settings_that_stop_a_restarted_chat_from_starting_are_dropped(capsys, raises):
     from modulus.core import settings

@@ -426,12 +426,40 @@ def _handed_settings(program: str, args: list[str]) -> list[str]:
     return [a for a in before if ASSIGNMENT.match(a) and _changes_what_runs(a)]
 
 
+def _modulus_args(tokens: list[str]) -> list[str] | None:
+    """The arguments of the Modulus command that a part of a command runs, also through env, `uv run` or `python -m`."""
+    words = _unwrapped(tokens)
+    program = os.path.basename(words[0]) if words else ""
+    for i, word in enumerate(words):
+        named = os.path.basename(word) in ("modulus", "modulus.main")
+        if named and (i == 0 or program in ("uv", "uvx", "pipx")
+                      or (_INTERPRETER.fullmatch(program) and words[i - 1] == "-m")):
+            return words[i + 1:]
+    return None
+
+
+def _sets_approvals(tokens: list[str]) -> bool:
+    """
+    Whether a part of a command says how a Modulus session it starts gets its approvals (`modulus run code --approvals
+    allow`), or may say so in an argument that isn't there to read. As with CODE_APPROVALS=... before it, an answer for
+    `modulus run` doesn't cover that.
+    """
+    if any(token.partition("=")[0] == "--approvals" for token in tokens):
+        return True
+    args = _modulus_args(tokens)
+    if args is None:
+        return False
+    # A pattern can find a file that's named like the option (text with a space in it, a message, is no pattern)
+    return not _sure_options(args) or any(re.search(r"[*?\[]", arg) and not re.search(r"\s", arg) for arg in args)
+
+
 def _grant(tokens: list[str]) -> Grant | None:
     """
     What "yes, for this session" covers for a part of a command: its program and subcommand or script, with any
     arguments. Harmless settings (CI=1) before it don't matter; another (PATH=...) can make it run something else,
     so it's part of the key, and never saved for good. A destructive form is covered only as it is, and not saved
-    either: a rule also matches more arguments, and a * in it anything. None when what it runs isn't certain.
+    either: a rule also matches more arguments, and a * in it anything. So is one that sets a session's approvals
+    (_sets_approvals). None when what it runs isn't certain.
     """
     risky = _program(tokens)[0] is None
     settings, tokens = _without_settings(tokens)
@@ -440,6 +468,8 @@ def _grant(tokens: list[str]) -> Grant | None:
     program, args = os.path.basename(tokens[0]), tokens[1:]
     if (risky and program == "ssh") or not all(map(_fixed_setting, settings)):
         return None
+    if program == "xargs" and _modulus_args(tokens) is not None:
+        return None    # what it reads can be --approvals
     whole = _joined([program, *args])
     handed = _handed_settings(program, args)
     if not all(map(_fixed_setting, handed)):
@@ -458,6 +488,8 @@ def _grant(tokens: list[str]) -> Grant | None:
         grant = Grant(key, exact=_approval_key(program, [*args, "x"]) != key)
     if program != "ssh" and destructive_reason(shlex.join([program, *args])) and not destructive_reason(grant.key):
         grant = Grant(whole, exact=True, lasting=False, destroys=True)
+    if _sets_approvals(tokens):
+        grant = Grant(whole, exact=True, lasting=False, destroys=grant.destroys)
     if re.search(r"[*?]", grant.key):
         grant = grant._replace(lasting=False)
     if settings:
@@ -1256,8 +1288,10 @@ def denied_by(command: str) -> str | None:
 def _saved_rule_covers(tokens: list[str], grant: Grant, allow: list[str]) -> bool:
     """
     Whether a saved rule covers a part of a command, with or without its harmless settings (FOO=1). Not with one that
-    changes what runs, unless the rule names it or has a *.
+    changes what runs, unless the rule names it or has a *. Never one that sets a session's approvals.
     """
+    if _sets_approvals(tokens):
+        return False
     settings, plain = _without_settings(tokens)
     handed = _handed_settings(os.path.basename(plain[0]), plain[1:]) if plain else []
     if _program(tokens)[0] is None:

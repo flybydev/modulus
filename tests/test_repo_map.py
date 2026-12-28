@@ -54,6 +54,26 @@ def test_symbols_per_language(rm, path, source, expected):
     assert got == expected
 
 
+def test_a_java_method_on_one_line_is_found(rm):
+    source = ("public class Box {\n    public int size() { return size; }\n"
+              "    public void stop() throws IOException { close(); }\n}\n")
+    assert names(rm.extract("Box.java", source)) == [(0, "Box"), (1, "size"), (1, "stop")]
+
+
+def test_java_fields_and_abstract_methods_are_not_taken_for_methods(rm):
+    source = ("public abstract class Box {\n    private final int size = count(3);\n"
+              "    private Runnable job = () -> { run(); };\n"
+              "    private final Runnable task = new Runnable() { public void run() {} };\n"
+              "    public abstract int area(int scale);\n}\n")
+    assert names(rm.extract("Box.java", source)) == [(0, "Box")]
+
+
+def test_a_java_method_over_several_lines_is_found_once(rm):
+    source = ("public class Box {\n    public int add(int a,\n                   int b) {\n        return a + b;\n"
+              "    }\n}\n")
+    assert names(rm.extract("Box.java", source)) == [(0, "Box"), (1, "add")]
+
+
 def test_unknown_files_and_bad_python_have_no_symbols(rm):
     assert rm.extract("notes.txt", "def x(): pass") == []
     assert rm.extract("bad.py", "def (:\n") == []
