@@ -21,6 +21,7 @@ from typing import Any
 from rich.text import Text
 
 from modulus.core.resources.runtime.terminal.background_pane import BackgroundPane, Entry
+from modulus.core.resources.runtime.terminal.held import Held
 from modulus.core.resources.runtime.terminal.views import AgentLine, AgentView, View, is_quiet, trim, unwrap, whole
 from modulus.core.scope import Scope
 
@@ -61,6 +62,8 @@ class Task:
     queued: deque[str] = field(default_factory=deque)
     steer_now: threading.Event = field(default_factory=threading.Event)
     selected_queued: int | None = None
+    # Automatic messages that came while automatic turns were paused at a limit
+    held: Held = field(default_factory=Held)
     questions: deque[dict[str, Any]] = field(default_factory=deque)
     # Approvals asked but not put to the person yet, so those that wait at the same moment become one question
     gathering: list[dict[str, Any]] = field(default_factory=list)

@@ -1313,6 +1313,8 @@ class ModulusTerminalApp(App[bool]):
         its queue, and so does one whose queued message is being edited.
         """
         with self.chat._input_lock:
+            for task in self.chat.tasks.tasks.values():
+                self.chat.release_held(task)
             waiting = [t for t in self.chat.tasks.tasks.values()
                        if t.queued and t.status != "stopped" and t.selected_queued is None]
         for task in waiting:

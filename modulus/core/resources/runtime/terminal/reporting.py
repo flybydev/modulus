@@ -36,9 +36,10 @@ from rich.text import Text
 from modulus.core import messages, protocol, reports
 from modulus.core.reports import Report
 from modulus.core.resources.human import question_summary
+from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.runtime.terminal.formatting import clip
 from modulus.core.resources.runtime.terminal.jobs import Job, Jobs
-from modulus.core.resources.runtime.terminal.sent import next_index
+from modulus.core.resources.runtime.terminal.sent import next_index, take_off
 from modulus.core.resources.runtime.terminal.task import _TaskConsole
 from modulus.core.session_bus import _registry_entry, session_alive
 
@@ -80,13 +81,19 @@ class _Failures:
 def next_queued(chat: Any, task: Any) -> str | None:
     """
     Take the message whose turn it is off a task's queue (caller holds the chat's _input_lock). A notice becomes what
-    the reports say now, and is skipped when none waits any more. A chat that closes starts nothing new.
+    the reports say now, and is skipped when none waits any more. An automatic message whose turn would be refused at a
+    limit is held until that's lifted. A chat that closes starts nothing new.
     """
     while task.queued and not chat.sent.quitting():
         at = next_index(task.queued)
-        text = task.queued[at]
-        del task.queued[at]
+        text = take_off(chat, task, at)
         if not isinstance(text, ReportNotice):
+            reason = task.inbox.check_auto_limit() if is_automatic(text) and task.inbox is not None else None
+            if reason is not None:
+                task.held.add(text)
+                # On a thread of its own: this one has the lock, which printing may wait for
+                threading.Thread(target=chat.say_paused, args=(task, reason), daemon=True).start()
+                continue
             if not chat.sent.take(task, text):
                 continue
             return text

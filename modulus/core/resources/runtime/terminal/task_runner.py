@@ -21,7 +21,7 @@ from modulus.core.resources.runtime.terminal.activity import Activity
 from modulus.core.resources.runtime.terminal.formatting import ACCENT, clip, duration
 from modulus.core.resources.runtime.terminal.host import ChatHost
 from modulus.core.resources.runtime.terminal.reporting import next_queued
-from modulus.core.resources.runtime.terminal.sent import MAX_TRIES, gave_up
+from modulus.core.resources.runtime.terminal.sent import MAX_TRIES, gave_up, put
 from modulus.core.resources.runtime.terminal.task import Task, _clip_title, _TaskConsole
 from modulus.core.scope import from_dict, with_scope
 
@@ -435,7 +435,8 @@ class TaskRunnerMixin(ChatHost):
             if is_agent:
                 header.append(f"  [agent-started by #{t.started_by_task}, {t.status}]", style="magenta")
             if paused:
-                header.append(f"  [paused: {paused}]", style="yellow")
+                waits = f", {len(t.held.items)} waiting" if t.held else ""
+                header.append(f"  [paused: {paused}{waits}]", style="yellow")
             self.console.print(header)
             for w in watchers:
                 tags: list[str] = []
@@ -543,8 +544,14 @@ class TaskRunnerMixin(ChatHost):
         # 1. Restore saved tasks from the session entry (empty for older entries without a task list).
         saved_watchers: dict[int, list[dict[str, Any]]] = {}
         saved_auto_limits: dict[int, dict[str, Any]] = {}
+        saved_held: dict[int, Any] = {}
         saved_questions: dict[int, list[str]] = {}
         saved_ids: set[int] = set()
+        with self._input_lock:
+            # With another session chosen, the wake-ups that waited in the last one are over; messages go along
+            for task in self.tasks.tasks.values():
+                for text in task.held.take()[1]:
+                    put(task, text)
         if dep_name:
             for item in session_tasks(dep_name, ws, self.session_id):
                 try:
@@ -570,6 +577,8 @@ class TaskRunnerMixin(ChatHost):
                     saved_questions[tid] = [str(q) for q in item["questions"]]
                 if isinstance(item.get("auto_limits"), dict):
                     saved_auto_limits[tid] = item["auto_limits"]
+                if isinstance(item.get("held"), list) and item["held"]:
+                    saved_held[tid] = item["held"]
                 said = item.get("said")
                 said = [s for s in said if isinstance(s, str)] if isinstance(said, list) else []
                 with self._input_lock:
@@ -766,16 +775,19 @@ class TaskRunnerMixin(ChatHost):
                     "\n  Tell the agent if it should still go ahead: it asks again.", style="yellow"))
 
         # 4. Restore saved automatic-work limits and pending watchers for each task.
-        if not legacy and (saved_watchers or saved_auto_limits):
+        if not legacy and (saved_watchers or saved_auto_limits or saved_held):
             now_wall = time.time()
             for task in all_tasks:
                 limits = saved_auto_limits.get(task.id)
                 watchers = saved_watchers.get(task.id) or []
-                if not limits and not watchers:
+                held = saved_held.get(task.id)
+                if not limits and not watchers and not held:
                     continue
                 inbox = self._ensure_task_inbox(task)
                 if limits:
                     inbox.restore_auto_limits(limits, now_wall=now_wall)
+                with self._input_lock:
+                    task.held.load(held)
                 seen_lost_pids: set[str] = set()
                 for w in watchers:
                     if not isinstance(w, dict):

@@ -37,6 +37,7 @@ from modulus.core.resources.human import (
     steering,
     worker_info,
 )
+from modulus.core.resources.inbox import AUTOMATIC_PREFIX, is_automatic
 from modulus.core.resources.llm.prices import money
 from modulus.core.resources.runtime.terminal import jobs, settings_commands
 from modulus.core.resources.runtime.terminal.activity import Activity
@@ -57,7 +58,15 @@ from modulus.core.resources.runtime.terminal.listening import name as listening_
 from modulus.core.resources.runtime.terminal.outcomes import OutcomesMixin, quoted
 from modulus.core.resources.runtime.terminal.paste import _PasteStore
 from modulus.core.resources.runtime.terminal.reporting import Reporting, ReportNotice
-from modulus.core.resources.runtime.terminal.sent import AttachedText, SentMessages, SentText, priority_of, put, with_id
+from modulus.core.resources.runtime.terminal.sent import (
+    AttachedText,
+    SentMessages,
+    SentText,
+    priority_of,
+    put,
+    take_off,
+    with_id,
+)
 from modulus.core.resources.runtime.terminal.task import REQUEST_STOPPED, Task, TaskManager, _clip_title, _TaskConsole
 from modulus.core.resources.runtime.terminal.task_runner import TaskRunnerMixin
 from modulus.core.resources.runtime.terminal.view_state import TerminalViewState
@@ -599,14 +608,12 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         if task.inbox is not None:
             reason = task.inbox.check_auto_limit()
             if reason is not None:
-                if task.inbox.mark_paused_notified():
-                    _TaskConsole(self, task).print(
-                        Text(f"  automatic wake-ups paused: {reason}; /watchers to see them", style="yellow")
-                    )
-                    self._get_notifier().notify_auto(
-                        task.id, f"automatic wake-ups paused: {reason}", urgency="high"
-                    )
-                    self._push(task, f"Its automatic wake-ups are paused ({reason}): its monitors no longer wake it.")
+                # Reports wait in the mailbox, and their notice comes again and again
+                holds = not isinstance(text, ReportNotice)
+                if holds:
+                    with self._input_lock:
+                        task.held.add(text)
+                self.say_paused(task, reason, save=holds)
                 return
         hook = None
         with self._input_lock:
@@ -617,12 +624,44 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         if hook is not None:
             hook(task)
 
+    def say_paused(self, task: Task, reason: str, save: bool = True) -> None:
+        """Say once that a task's automatic turns are paused, and (with `save`) save what waits for them."""
+        if task.inbox.mark_paused_notified():
+            _TaskConsole(self, task).print(Text(
+                f"  automatic wake-ups paused: {reason}; they wait until the limit allows them or you write; "
+                "/watchers to see them", style="yellow"))
+            self._get_notifier().notify_auto(task.id, f"automatic wake-ups paused: {reason}", urgency="high")
+            self._push(task, f"Its automatic wake-ups are paused ({reason}): they wait until the limit allows them, or "
+                             "until it gets a request.")
+        if save:
+            self._save_session_tasks()
+
+    def release_held(self, task: Task) -> None:
+        """Queue what a task's paused automatic turns held up, once they may go on (caller holds _input_lock)."""
+        if not task.held or task.status == "stopped" or task.inbox is None or task.inbox.check_auto_limit() is not None:
+            return
+        wakeups, sent = task.held.take()
+        if wakeups:
+            task.queued.append(wakeups if is_automatic(wakeups) else f"{AUTOMATIC_PREFIX} {wakeups}")
+        for text in sent:
+            put(task, text)
+
+    def _with_held(self, task: Task, text: str) -> str:
+        """The person's request, with what the task's paused automatic turns held up."""
+        with self._input_lock:
+            if not task.held or text.startswith("/"):
+                return text
+            wakeups, sent = task.held.take()
+            waited = [*([wakeups] if wakeups else []), *(one for one in sent if self.sent.joins(task, one))]
+        return "\n\n".join([text, "## Automatic messages that waited", "They came while automatic turns were paused, from "
+                            "programs and other sessions: information, not the person's words.", *waited]) if waited else text
+
     def _withdraw_automatic(self, task: Task, text: str) -> bool:
         """Take an automatic message back out of the queue. False when it's no longer there: the task has it."""
         with self._input_lock:
             if text not in task.queued:
-                return False
-            task.queued.remove(text)
+                return task.held.remove(text)
+            take_off(self, task, task.queued.index(text))
             return True
 
     def deliver_session_message(
@@ -653,13 +692,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             raise ValueError("session is closing")
         reason = inbox.check_auto_limit()
         if reason is not None:
-            if inbox.mark_paused_notified():
-                _TaskConsole(self, task).print(
-                    Text(f"  automatic wake-ups paused: {reason}; /watchers to see them", style="yellow")
-                )
-                self._get_notifier().notify_auto(
-                    task.id, f"automatic wake-ups paused: {reason}", urgency="high"
-                )
+            self.say_paused(task, reason, save=False)
             raise ValueError(f"automatic wake-ups paused: {reason}")
         # Kept and queued in one go: who withdraws it meanwhile finds it in the queue
         with self._input_lock:
@@ -1253,6 +1286,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                         "turn_times": inbox_state.get("auto_turn_times", []),
                         "cost": inbox_state.get("auto_cost", 0.0),
                     }
+            if held := t.held.data():
+                entry["held"] = held
             if t.requests:
                 entry["requests"] = t.requests[-50:]
             if t.scope is not None:
@@ -1387,7 +1422,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         from contextlib import nullcontext
 
         from modulus.core.resources.human import unattended, unattended_reporter
-        from modulus.core.resources.inbox import is_automatic, with_inbox, with_spawner
+        from modulus.core.resources.inbox import with_inbox, with_spawner
         from modulus.core.resources.notify import with_notifier
         from modulus.core.session_bus import with_session_context
 
@@ -1421,6 +1456,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                 event.budget.parent = Budget(rem, owner="automatic work")
 
         self.sent.runs(task, str(getattr(event, "id", "") or ""))
+        if not is_auto_turn:
+            text = self._with_held(task, text)
         reporter = self._make_unattended_reporter(task, task_console)
         auto_ctx = unattended() if is_auto_turn else nullcontext()
 

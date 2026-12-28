@@ -90,6 +90,23 @@ def gave_up(run: Any) -> bool:
     return run.status == "interrupted" and int(run.data.get("restarts") or 0) + 1 >= MAX_TRIES
 
 
+def take_off(chat: Any, task: Task, at: int) -> str:
+    """
+    Take a message out of a task's queue (caller holds _input_lock). The one the person has selected there stays selected,
+    and when it's this one, they're back in the input box, with what they changed in it.
+    """
+    text = task.queued[at]
+    del task.queued[at]
+    selected = task.selected_queued
+    if selected is not None and at < selected:
+        task.selected_queued = selected - 1
+    elif selected == at:
+        task.selected_queued = None
+        if task.id == chat.tasks.focused and chat._draft.strip() == text.strip():
+            chat._draft, chat._saved_draft = chat._saved_draft, ""
+    return text
+
+
 class SentMessages:
     def __init__(self, chat: Any) -> None:
         self.chat = chat
@@ -154,8 +171,10 @@ class SentMessages:
             session = self.chat.session_id
             waits = next(((task, i) for task in self.chat.tasks.tasks.values() for i, text in enumerate(task.queued)
                           if isinstance(text, SentText) and text.message_id == message_id), None)
+            held = any(isinstance(text, SentText) and text.message_id == message_id
+                       for task in self.chat.tasks.tasks.values() for text in task.held.messages())
             found = messages.find(session, message_id)
-            if (waits is None and message_id in self._got and found is not None and found.state == QUEUED
+            if (waits is None and not held and message_id in self._got and found is not None and found.state == QUEUED
                     and str(found.sender.get("session") or "") == sender):
                 # Off the queue: its turn begins right now
                 return {**messages.told(found), "state": STARTED}
@@ -164,23 +183,14 @@ class SentMessages:
             except OSError as exc:
                 raise ValueError(f"that it's withdrawn can't be written to disk, so it still waits: {exc}") from exc
             if waits is not None and stands["state"] == WITHDRAWN:
-                self._take_out(*waits)
+                self._forget(waits[0], take_off(self.chat, *waits))
+            elif stands["state"] == WITHDRAWN:
+                for task in self.chat.tasks.tasks.values():
+                    for text in task.held.messages():
+                        if isinstance(text, SentText) and text.message_id == message_id:
+                            task.held.remove(text)
         self.chat._notify_session_bus_tasks()
         return stands
-
-    def _take_out(self, task: Task, at: int) -> None:
-        """Remove a withdrawn message from a task's queue, also when the person has it selected there."""
-        chat, text = self.chat, task.queued[at]
-        del task.queued[at]
-        self._forget(task, text)
-        selected = task.selected_queued
-        if selected is not None and at < selected:
-            task.selected_queued = selected - 1
-        elif selected == at:
-            task.selected_queued = None
-            # What they changed in it stays in the input box
-            if task.id == chat.tasks.focused and chat._draft.strip() == text.strip():
-                chat._draft, chat._saved_draft = chat._saved_draft, ""
 
     def _forget(self, task: Task, text: str) -> None:
         task.sent = [one for one in task.sent if one is not text]
@@ -278,7 +288,7 @@ class SentMessages:
             self._try(messages.settle, self.chat.session_id, text.message_id, DROPPED, why)
 
     def dismissed(self, task: Task) -> None:
-        for text in task.queued:
+        for text in [*task.queued, *task.held.messages()]:
             self.drop(text, "its task was dismissed")
 
     # ---------- another session, or the same one again ----------

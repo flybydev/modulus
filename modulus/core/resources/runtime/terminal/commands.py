@@ -29,6 +29,7 @@ from modulus.core.resources.runtime.terminal.formatting import (
     tokens,
 )
 from modulus.core.resources.runtime.terminal.host import ChatHost
+from modulus.core.resources.runtime.terminal.sent import put
 from modulus.core.scope import with_scope
 
 
@@ -108,6 +109,10 @@ class CommandsMixin(ChatHost):
                         t.inbox.cancel_all()
                         t.inbox.reset_auto_limits()
                         self.drop_kept_questions(t)
+                    with self._input_lock:
+                        # The wake-ups go with their watchers, messages from other sessions go along
+                        for one in t.held.take()[1]:
+                            put(t, one)
                 if target is not None:
                     target.session_id = new_sid
                 if target is None or target.id == 1:
