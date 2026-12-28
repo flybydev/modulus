@@ -171,6 +171,20 @@ Errors that were there before are left out: the files are checked with the old t
 most; what is found later comes with the result of a following tool. At most 20 other files that mention a changed name
 are checked, and long lists are cut to a count.
 
+Which other files count follows the type checker's own settings. In Python, a file they leave out (pyright's `include` and
+`exclude`, mypy's `exclude`; often the tests) isn't judged for an edit of the code they cover. An edited file is always
+checked, and when the settings leave it out too, so are the other left-out files that use what it changed.
+
+When pyright's language server can't be used (it isn't installed with it, it's too slow or failed, or the repository runs
+pyright with options such as `--project`), the `pyright` command checks the edited files only, and the agent is told of
+errors on the lines it changed, not of errors in other files.
+
+A file outside the workspace is only checked for its syntax (Python, JSON and TOML): it isn't part of the project, whose
+settings say nothing about it.
+
+A check that fails never fails the edit or disturbs the agent. Why it failed is logged, once per workspace and session, in
+`~/.modulus/.modulus/edit-checks.log` (under `$MODULUS_HOME` when that's set).
+
 Nothing is installed for this. It uses what is there, and otherwise edits work as before, without these errors:
 
 | Language | Checked by | Needs |

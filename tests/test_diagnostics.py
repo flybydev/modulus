@@ -9,6 +9,7 @@ or type checker (tests/fake_language_server.py): a call with the wrong number of
 import shutil
 import sys
 import time
+from pathlib import Path
 
 import pytest
 from hypothesis import given
@@ -63,6 +64,7 @@ def diagnostics(servers, monkeypatch):
     monkeypatch.setattr(module, "WAIT", 60.0)
     module._jobs.clear()
     module._found.clear()
+    monkeypatch.setattr(module, "_logged", set(), raising=False)
     yield module
     finish(module)
     module._jobs.clear()
@@ -104,6 +106,22 @@ def test_a_changed_signature_names_the_caller_it_breaks_in_another_file(pyright)
     assert "caused" not in str(tool("read_file")("shop/order.py"))
     assert "caused" not in edit("shop/price.py", "return amount", "return amount + tax")
     assert "caused" not in edit("shop/order.py", "total(1)", "total(1, 2)")
+
+
+REAL_PYRIGHT = Path(sys.executable).with_name("pyright")
+NODE = shutil.which("node")
+
+
+@pytest.mark.skipif(not (REAL_PYRIGHT.exists() and NODE), reason="needs pyright and node")
+@pytest.mark.parametrize("settings", ["", 'include = ["lspdemo"]\n', 'include = ["modulus", "tests"]\n'])
+def test_the_real_pyright_names_the_broken_caller_in_another_file(servers, diagnostics, repo, tmp_path, settings):
+    for program in (REAL_PYRIGHT, REAL_PYRIGHT.with_name("pyright-langserver"), Path(NODE or "")):
+        (tmp_path / "bin" / program.name).symlink_to(program)
+    write(repo, {"pyproject.toml": f"[tool.pyright]\n{settings}", "modulus/__init__.py": "", "lspdemo/__init__.py": "",
+                 "lspdemo/lib.py": 'def greet(name: str) -> str:\n    return "hi " + name\n',
+                 "lspdemo/app.py": 'from lspdemo.lib import greet\nprint(greet("bob"))\n'})
+    out = edit("lspdemo/lib.py", "(name: str)", "(name: str, punctuation: str)")
+    assert "lspdemo/app.py (not edited)\n  line 2: Argument missing for parameter \"punctuation\"" in out
 
 
 def test_every_document_opened_is_closed_again_so_the_server_reads_the_disk(pyright):
@@ -324,6 +342,60 @@ def test_other_files_the_projects_settings_leave_out_are_not_judged(pyright, rep
     pyright()
     out = edit("shop/price.py", "total(amount)", "total(amount, tax)")
     assert "shop/order.py" in out and "test_price" not in out
+
+
+@pytest.mark.parametrize("checker, settings", [
+    ("pyright", '[tool.pyright]\ninclude = ["shop"]\n'), ("mypy", '[tool.mypy]\nexclude = ["^(demo|tools)/"]\n')])
+def test_files_the_settings_leave_out_are_judged_for_an_edit_of_one_of_them(server, diagnostics, repo, checker, settings):
+    write(repo, {**SHOP, "pyproject.toml": settings, "demo/lib.py": "def greet(name):\n    return name\n",
+                 "demo/app.py": "old = 'BAD'\ngreet(1)\ntotal(1)\n", "shop/hello.py": "greet(1)\n"})
+    server()
+    command(server.folder, checker)
+    out = edit("demo/lib.py", "greet(name)", "greet(name, mark)")
+    assert "demo/app.py (not edited)\n  line 2: greet takes 2" in out and "shop/hello.py (not edited)" in out
+    assert "that is bad" not in out
+    # Its use of what the settings do cover stays unjudged
+    assert "demo" not in edit("shop/price.py", "total(amount)", "total(amount, tax)")
+
+
+def test_edits_checked_together_judge_only_the_left_out_files_that_use_a_left_out_one(pyright, diagnostics, repo,
+                                                                                    monkeypatch):
+    write(repo, {"pyproject.toml": '[tool.pyright]\ninclude = ["shop"]\n', "demo/lib.py": "def greet(name):\n    pass\n",
+                 "demo/app.py": "greet(1)\n", "demo/uses.py": "total(1)\n"})
+    pyright()
+    monkeypatch.setattr(diagnostics, "WAIT", 0)
+    (pyright.folder / "wait").touch()
+    edit("shop/price.py", "total(amount)", "total(amount, tax)")
+    edit("demo/lib.py", "greet(name)", "greet(name, mark)")
+    (pyright.folder / "wait").unlink()
+    finish(diagnostics)
+    out = str(tool("list_files")("*.toml"))
+    assert "demo/app.py (not edited)" in out and "shop/order.py (not edited)" in out and "demo/uses.py" not in out
+
+
+def test_a_check_that_fails_is_logged_once_and_the_next_edit_is_checked(pyright, diagnostics, monkeypatch):
+    pyright()
+    check = diagnostics._check
+
+    def fail(*args):
+        raise RuntimeError("no such thing")
+    monkeypatch.setattr(diagnostics, "_check", fail)
+    for number in range(2):
+        out = edit("shop/price.py", f"return amount{' #' * number}", f"return amount{' #' * (number + 1)}")
+        assert "Edited shop/price.py" in out and "no such thing" not in out
+    log = diagnostics.failures_file().read_text()
+    assert log.count("RuntimeError: no such thing") == 1 and "in _work" in log and "/repo " in log
+    monkeypatch.setattr(diagnostics, "_check", check)
+    assert "caused" in edit("shop/price.py", "total(amount)", "total(amount, tax)")
+
+
+def test_a_server_or_checker_that_fails_is_logged(pyright, diagnostics):
+    pyright(dies=True)
+    (pyright.folder / "pyright").write_text(
+        f"#!{sys.executable}\nimport sys\nprint('bad settings', file=sys.stderr)\nsys.exit(3)\n")
+    edit("shop/price.py", "return amount", "return amount + 1")
+    log = diagnostics.failures_file().read_text()
+    assert "exited (the pyright command checks the edited files only)" in log and "pyright: exit code 3: bad settings" in log
 
 
 def test_long_lists_are_cut_with_a_count_and_the_closest_files_come_first(pyright, repo):

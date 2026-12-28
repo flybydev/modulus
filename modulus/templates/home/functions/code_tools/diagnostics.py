@@ -20,6 +20,8 @@ with the next result of any tool that carries them. Which program says what's an
   the errors on changed lines are reported. mypy runs as a command, with the old text as a shadow file.
 - Other languages: their language server, for files of a project that says how it's built (Language.projects).
 
+A check that fails says nothing to the agent and leaves an entry in failures_file().
+
 EDIT_DIAGNOSTICS = "off" turns all of it off.
 """
 
@@ -37,6 +39,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import traceback
 import weakref
 from collections import Counter
 from collections.abc import Callable
@@ -160,6 +163,35 @@ class Job:
 _jobs: dict[tuple[Path, str], Job] = {}
 _found: list[Found] = []
 _found_lock = threading.Lock()
+
+MAX_LOG_BYTES = 200_000
+MAX_LOGGED = 4000
+_logged: set[tuple[Path, str]] = set()      # each failure is logged once per workspace: every edit may repeat it
+
+
+def failures_file() -> Path:
+    """Where checks that failed are logged: beside the home project's sessions and runs."""
+    from modulus.core.project import home
+    return home() / ".modulus" / "edit-checks.log"
+
+
+def _log_failure(root: Path, checker: str, why: str) -> None:
+    """Add a check that failed to the log. A log that can't be written is skipped."""
+    from modulus.core.crash import scrub_secrets
+
+    if (root, why) in _logged:
+        return
+    _logged.add((root, why))
+    try:
+        file = failures_file()
+        file.parent.mkdir(parents=True, exist_ok=True)
+        if file.exists() and file.stat().st_size > MAX_LOG_BYTES:
+            file.replace(file.with_suffix(".log.old"))
+        with open(file, "a", encoding="utf-8", errors="replace") as log:
+            log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {root} {checker}: "
+                      f"{scrub_secrets(why.strip())[-MAX_LOGGED:]}\n")
+    except (OSError, ValueError):
+        pass
 
 
 def _stamp(file: Path) -> tuple[int, int] | None:
@@ -366,10 +398,17 @@ def _by_server(job: Job, before: dict[str, str | None], after: dict[str, str], o
 
 def _run_checker(command: list[str], root: Path) -> tuple[int, dict[str, list[Problem]]] | None:
     """Run a type checker's command: its exit code and the errors by file, or None when it didn't finish."""
+    name = Path(command[_checker_at(command)]).name
     try:
         done = subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=TYPE_TIMEOUT)
-    except (OSError, subprocess.SubprocessError):
+    except subprocess.TimeoutExpired:
+        _log_failure(root, name, f"it didn't finish in {TYPE_TIMEOUT} seconds")
         return None
+    except (OSError, subprocess.SubprocessError) as exc:
+        _log_failure(root, name, f"it didn't run: {exc}")
+        return None
+    if done.returncode not in (0, 1):
+        _log_failure(root, name, f"exit code {done.returncode}: {done.stderr or done.stdout}")
     found: dict[str, list[Problem]] = {}
     for line in done.stdout.splitlines():
         m = TYPE_LINE.match(line)
@@ -406,8 +445,6 @@ def _by_command(checker: list[str], root: Path, before: dict[str, str | None], a
     """Run the type checker's own command: mypy also on the text before, and pyright on the edited files only."""
     name = Path(checker[_checker_at(checker)]).name
     if name == "mypy":
-        excluded = _mypy_excluded(root)
-        others = [other for other in others if not excluded(other)]
         paths = [*after, *others[:MAX_OTHERS]]
         stamps = {other: _stamp(root / other) for other in others[:MAX_OTHERS]}
         ran = _run_checker([*checker, *paths], root)
@@ -459,25 +496,35 @@ def _servers_pyright(checker: list[str], root: Path) -> bool:
     return Path(servers[0][0]) == Path(pyright).with_name("pyright-langserver")
 
 
+def _left_out(checker: list[str], root: Path) -> Callable[[str], bool]:
+    """Which files the project's settings keep the type checker from checking, unless they're named."""
+    if Path(checker[_checker_at(checker)]).name == "mypy":
+        return _mypy_excluded(root)
+    analyzed = language_server.analyzed("pyright", root)
+    return lambda name: analyzed is not None and not analyzed(name)
+
+
 def _check(job: Job, batch: dict[str, str | None], after: dict[str, str]) -> tuple[Checked, set[str]] | None:
     """The errors the edits in `batch` caused, and the names they changed. None when nothing can say."""
     root, language = job.root, job.language
-    names = set().union(*(_changed_names(path, before, after[path]) for path, before in batch.items()
-                          if before is not None))
+    changed = {path: _changed_names(path, before, after[path]) for path, before in batch.items() if before is not None}
+    names = set().union(*changed.values())
     if language is not language_server.PYTHON:
         others = [name for name in _others(root, language, set(batch), names) if _in_project(root, name, language)]
         return _by_server(job, batch, after, others), names
     checker = _type_checker()
     if checker is None:
         return None
-    others = _others(root, language, set(batch), names)
+    # A file the settings leave out (often the tests) isn't judged for an edit of the code they cover. An edited file is
+    # always judged, so when it's left out itself, the others like it that use what it changed are too
+    left_out = _left_out(checker, root)
+    theirs = _others(root, language, set(batch), set().union(*(n for path, n in changed.items() if left_out(path))))
+    others = [name for name in _others(root, language, set(batch), names) if name in theirs or not left_out(name)]
     if _servers_pyright(checker, root):
-        # A file its settings leave out is judged by nobody, unless it's the one that was edited
-        analyzed = language_server.analyzed("pyright", root)
         try:
-            return _by_server(job, batch, after, [name for name in others if analyzed is None or analyzed(name)]), names
-        except ServerError:
-            pass
+            return _by_server(job, batch, after, others), names
+        except ServerError as exc:
+            _log_failure(root, "pyright-langserver", f"{exc} (the pyright command checks the edited files only)")
     checked = _by_command(checker, root, batch, after, others)
     return (checked, names) if checked is not None else None
 
@@ -541,8 +588,10 @@ def _work(job: Job) -> None:
                 stamps |= {path: checked.stamps.get(path) for path in checked.problems if path not in batch}
                 editors = {id(ref): ref for path, ref in agents.items() if path in batch}
                 found = Found(job, _report(job.root, batch, checked, names), batch, stamps, [*editors.values()])
+        except ServerError as exc:      # an edit never fails for its check
+            _log_failure(job.root, f"language server for {job.language.key}", str(exc))
         except Exception:
-            pass        # no server, or one that failed: an edit never fails for its check
+            _log_failure(job.root, "check of an edit", traceback.format_exc())
         started = not warm and language_server.is_running(job.root, job.language.key)
         with _found_lock:
             # Starting the server says nothing about how long the next check takes
