@@ -39,6 +39,7 @@ from modulus.core.resources.agent import CUT_SHORT
 from modulus.core.resources.human import ends_with_question
 from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.llm.prices import money
+from modulus.core.resources.runtime.dashboard.inspector import on_subscription
 from modulus.core.resources.runtime.terminal.formatting import duration
 from modulus.core.resources.runtime.terminal.host import ChatHost
 from modulus.core.resources.runtime.terminal.jobs import Job, busy
@@ -66,6 +67,8 @@ MAX_RESULT_BYTES = 24 * 1024
 MAX_OUTCOME_BYTES = 30 * 1024
 # For why work wasn't merged, which comes before how the job stands: that must not be what's cut
 MAX_REASON_BYTES = 4 * 1024
+
+_SAYS_UNCOMMITTED = re.compile(r"\b(uncommitted|not (yet )?committed|(isn't|aren't) committed)\b", re.IGNORECASE)
 
 T = TypeVar("T")
 
@@ -130,8 +133,8 @@ def merge_line(facts: dict[str, Any]) -> str:
         return ""
     branch, worktree = facts.get("branch"), facts.get("worktree")
     if facts.get("queued"):
-        return (f"Queued to merge: the work is on branch {branch}, in {worktree}. It isn't merged yet: how that goes "
-                f"comes in a report of its own.")
+        return (f"Queued to merge: the work is on branch {branch}, in {worktree}. It's committed there, and isn't merged "
+                f"yet: how that goes comes in a report of its own.")
     if facts["merged"]:
         commit = str(facts.get("commit") or "")[:10]
         return f"Merged into {branch}{f' as commit {commit}' if commit else ''}."
@@ -157,6 +160,39 @@ def evidence_line(facts: dict[str, Any]) -> str:
     return f"{'. '.join(said)}." if said else ""
 
 
+def tokens_of(trace: Any) -> dict[str, int]:
+    """The tokens all model calls of a request took, its helpers' too: `input`, `cached_input` of it, and `output`."""
+    total = {"input": 0, "cached_input": 0, "output": 0}
+    for entry in trace if isinstance(trace, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        for turn in entry.get("turns") or []:
+            for key in total:
+                total[key] += turn.get(f"{key}_tokens") or 0
+        for inner in (entry.get("steps") or entry.get("trace"), entry.get("subagents")):
+            for key, count in tokens_of(inner).items():
+                total[key] += count
+    return total if any(total.values()) else {}
+
+
+def _count(tokens: int) -> str:
+    return f"{tokens / 1e6:.1f}M" if tokens >= 999_500 else f"{tokens / 1000:.0f}k" if tokens >= 1000 else str(tokens)
+
+
+def _spent(done: dict[str, Any], tokens: dict[str, int], covered: bool) -> list[str]:
+    """What a request took. Dollars say nothing when a subscription pays or no price is known: then its tokens do."""
+    said = [] if done.get("cost") is None else [money(done["cost"]) if done["cost"] else
+                                                "$0 (subscription)" if covered else "$0"]
+    if tokens and not done.get("cost"):
+        cached = f" ({tokens['cached_input'] * 100 // tokens['input']}% cached)" if tokens["cached_input"] and tokens["input"] else ""
+        said.append(f"{_count(tokens['input'])} tokens read{cached}, {_count(tokens['output'])} written")
+    if done.get("elapsed"):
+        said.append(duration(done["elapsed"]))
+    if done.get("questions") is not None:
+        said.append(f"{done['questions']} question{'' if done['questions'] == 1 else 's'} asked")
+    return said
+
+
 def kept_work(event: Any) -> dict[str, Any]:
     """Where a failed or stopped request left work that isn't merged: its flow keeps the worktree for resuming it."""
     from modulus.core.worktree import has_work
@@ -177,21 +213,19 @@ def _said_since(notes: list[dict[str, Any]]) -> str:
 
 def _outcome(done: dict[str, Any], request: str, after: list[str], job: Job | None = None,
              rounds: list[Round] | None = None, risks: list[str] | None = None,
-             notes: list[dict[str, Any]] | None = None, cut: str = "") -> tuple[str, dict[str, Any]]:
+             notes: list[dict[str, Any]] | None = None, cut: str = "", tokens: dict[str, int] | None = None,
+             covered: bool = False) -> tuple[str, dict[str, Any]]:
     """
     An outcome in words, and its `result` and `rounds` as data, from a `task_done` without secrets. The facts come first,
     so a cut answer never hides them, and the earlier answers of the request's `rounds` last, in the room the rest leaves.
+    `tokens` is what the request took (tokens_of), and `covered` that a subscription pays for its models.
     """
     status = done.get("status")
     head = {"done": "finished (done)", "error": "failed (error)"}.get(str(status), str(status))
     if job is not None and job.state != "done":
         asks = " with a question" if status == "done" and ends_with_question(str(done.get("result") or "")) else ""
         head = f"request {head}{asks}, but its job is still open"
-    spent = [money(done["cost"])] if done.get("cost") is not None else []
-    if done.get("elapsed"):
-        spent.append(duration(done["elapsed"]))
-    if done.get("questions") is not None:
-        spent.append(f"{done['questions']} question{'' if done['questions'] == 1 else 's'} asked")
+    spent = _spent(done, tokens or {}, covered)
     stopped = f"Cut short: {CUT_SHORT[cut]}, so work may be left open." if cut else ""
     lines = [line for line in (f"{head}: {quoted(request)}", stopped, merge_line(done), evidence_line(done), " · ".join(spent), *after)
              if line]
@@ -200,6 +234,8 @@ def _outcome(done: dict[str, Any], request: str, after: list[str], job: Job | No
     if notes:
         lines += ["", _said_since(notes)]
     result = {key: done[key] for key in ("cost", "elapsed", "questions") if done.get(key) is not None}
+    if tokens:
+        result["tokens"] = tokens
     if cut:
         result["cut_short"] = cut
     if risks:
@@ -209,7 +245,10 @@ def _outcome(done: dict[str, Any], request: str, after: list[str], job: Job | No
         left = MAX_OUTCOME_BYTES - json_size("\n".join(lines)) - 200
         said = capped(said, max(0, min(MAX_RESULT_BYTES, left)))
         result["error" if status == "error" else "answer"] = said
-        lines += ["", "Error:" if status == "error" else "Result:", said]
+        # The agent answers before its flow commits: its "uncommitted" isn't true any more
+        since = (done.get("queued") or done.get("merged")) and _SAYS_UNCOMMITTED.search(said)
+        lines += ["", *(["(Written before its change was committed. How the work stands now is above.)"] if since else []),
+                  "Error:" if status == "error" else "Result:", said]
     elif status == "done":
         lines += ["", "It gave no answer."]
     text = "\n".join(lines)
@@ -322,7 +361,8 @@ class OutcomesMixin(ChatHost):
             risks = self._ask_flow(task, "risks", trace, read_risks, "what the request left open")
             notes = self._notes(task)
             cut = cut_short(rounds, trace) if done.get("status") == "done" else ""
-            text, said = _outcome(scrub_value(done), request, after, job, rounds, risks, notes, cut)
+            text, said = _outcome(scrub_value(done), request, after, job, rounds, risks, notes, cut, tokens_of(trace),
+                                  not done.get("cost") and on_subscription(self.deployment))
             data = {"status": done.get("status"), **({"merge": _merge_fields(done)} if "merged" in done else {}), **said}
             self._push(task, text, data, job, notes)
         finally:

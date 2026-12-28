@@ -98,6 +98,54 @@ def test_a_queued_merge_has_its_evidence_too(live):
     assert report.data["merge"]["tests"] == TESTS and "Tests (related): passed" in report.text
 
 
+QUEUED = {"merged": False, "queued": True, "why_not_merged": "it's queued to merge", "branch": "modulus/coding-1", "worktree": "/w"}
+
+
+@pytest.mark.parametrize("facts, said, noted", [
+    (QUEUED, "All done, uncommitted on the flow branch.", True), ({"merged": True, "branch": "main"}, "It is not committed.", True),
+    (QUEUED, "All done.", False),
+    # Here it's true
+    ({"merged": False, "why_not_merged": "the request asked", "worktree": "/w"}, "Left uncommitted.", False),
+])
+def test_an_answer_that_calls_committed_work_uncommitted_is_put_right(live, facts, said, noted):
+    def answer(_text, _event, on_event):
+        on_event({"event": "merge", "step": "merge", **facts})
+        return said
+    report = report_of(answer)
+    assert ("(Written before its change was committed." in report.text) is noted
+    assert ("It's committed there, and isn't merged yet" in report.text) is bool(facts.get("queued"))
+    assert report.data["result"]["answer"] == said
+
+
+def _turn(read, cached, written):
+    return {"input_tokens": read, "cached_input_tokens": cached, "output_tokens": written}
+
+
+@pytest.mark.parametrize("cost, covered, line", [
+    (0.0, True, "$0 (subscription) · 1.2M tokens read (75% cached), 3k written · "),
+    (0.0, False, "$0 · 1.2M tokens read (75% cached), 3k written · "),
+    (None, False, "\n1.2M tokens read (75% cached), 3k written · "), (1.5, False, "$1.5")])
+def test_tokens_are_given_where_dollars_say_nothing(cost, covered, line):
+    trace = [{"node": "chat", "steps": [{"step": "lead", "turns": [_turn(800_000, 700_000, 2000), {"input_tokens": None}],
+                                         "subagents": [{"turns": [_turn(100_000, 0, 500)],
+                                                        "subagents": [{"turns": [_turn(300_000, 200_000, 500)]}]}]}]}, {"step": "x"}]
+    tokens = outcomes.tokens_of(trace)
+    assert tokens == {"input": 1_200_000, "cached_input": 900_000, "output": 3000}
+    text, data = outcomes._outcome({"status": "done", "cost": cost, "elapsed": 65.0, "questions": 0, "result": "ok"}, "add g", [],
+                                   tokens=tokens, covered=covered)
+    assert line in text and "1m 5s" in text and data["result"]["tokens"] == tokens
+    assert ("tokens read" in text) is not bool(cost)
+
+
+def test_an_outcome_has_the_tokens_of_its_run(live):
+    def answer(_text, event, _on_event):
+        event.trace = [{"step": "a", "agent": "a", "output": "x", "turns": [_turn(1500, 0, 20)]}]
+        return "done"
+    report = report_of(answer)
+    assert report.data["result"]["tokens"] == {"input": 1500, "cached_input": 0, "output": 20}
+    assert "2k tokens read, 20 written" in report.text
+
+
 # ---------- what was left open ----------
 
 def test_what_the_flow_says_is_left_open_is_a_field_and_in_the_text(live):

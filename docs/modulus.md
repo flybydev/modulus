@@ -58,7 +58,7 @@ The coordinator plans a big job, hands out its parts, follows them and checks th
 - **A worker session**, with its own review and merge, for a part that is large and independent of the others.
 - **A subagent** for work inside one change and for anything read-only. Parts that touch the same files go to one worker, which uses helpers of its own, so there is one merge instead of several.
 
-It never changes code itself. Its file tools write in its session folder, where it keeps briefs and notes, and what its own `delegate` helper changes comes back to it as a patch that isn't applied. A command it runs could still change files, and asks you like any other.
+It never changes code itself. It reads a worker's change with `show_change`, by branch, session or commit: the list of files first, then one file at a time in whole parts, also after the change has merged, and what a redone branch changed compared with the one it reviewed before (`compare_with`, which needs git 2.40). Its file tools write in its session folder, where it keeps briefs and notes, and what its own `delegate` helper changes comes back to it as a patch that isn't applied. A command it runs could still change files, and asks you like any other.
 
 **Minor edits** to the repository it makes without a worker, and says so in its report:
 

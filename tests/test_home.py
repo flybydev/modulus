@@ -60,7 +60,7 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
     result = runner.invoke(app, ["update", "--home-only", "--ollama", "http://10.0.0.5:11434"])
     assert result.exit_code == 0, result.output
     codes = ["code", "code_ask", "code_commit", "code_explore", "code_quick", "code_review", "code_triage", "code_worker", "coordinator", "modulus"]
-    code_tools = ["__init__.py", "escalate.py", "job.py", "minor_edits.py", "state.py", "files.py", "line_matcher.py", "permissions.py", "shell.py", "rex.py", "web.py", "git_flow.py", "commit_message.py", "meta.py", "helpers.py", "sessions.py", "claude.py", "repomap.py", "rewind.py", "update.py", "diagnostics.py", "impact.py", "language_server.py", "approval_eval.py", "review.py", "suite_watch.py", "pytest_progress.py", "last_change.py", "risks.py"]
+    code_tools = ["__init__.py", "escalate.py", "job.py", "minor_edits.py", "state.py", "files.py", "line_matcher.py", "permissions.py", "shell.py", "rex.py", "web.py", "git_flow.py", "commit_message.py", "meta.py", "helpers.py", "sessions.py", "claude.py", "repomap.py", "rewind.py", "update.py", "diagnostics.py", "impact.py", "language_server.py", "approval_eval.py", "review.py", "suite_watch.py", "pytest_progress.py", "last_change.py", "risks.py", "changes.py"]
     assert {p.relative_to(home).as_posix() for p in home.rglob("*") if p.is_file() and ".modulus" not in p.parts} == {
         "AGENTS.md", "modulus.toml", "agents/flow.toml", "flows/building.toml", "flows/flow.toml",
         "prompts/flow.prompt", "functions/flow.py", "functions/web.py", "functions/documents.py",
