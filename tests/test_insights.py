@@ -161,6 +161,19 @@ def test_cache_misses_are_explained_by_a_gap_a_changed_prompt_a_fallback_or_comp
     assert report.cache == {} and report.cache_misses == {}
 
 
+def test_a_reply_recorded_as_several_turns_counts_once_in_the_prompt_cache():
+    def turn(prompt, cached, output, at):
+        return {"input_tokens": prompt, "cached_input_tokens": cached, "cache_write_tokens": 0, "output_tokens": output,
+                "at": at, "elapsed": 1, "prompt": "k"}
+    # Before 0.63 each tool call of a Claude Code reply repeated the reply's usage; since, the later ones have none of it
+    old = [turn(10_000, 0, 8, 0), turn(10_000, 0, 8, 5), turn(12_000, 10_000, 8, 10), turn(12_000, 10_000, 8, 15)]
+    new = [turn(10_000, 0, 8, 0), turn(0, 0, 0, 5), turn(12_000, 10_000, 8, 10), turn(0, 0, 4, 15)]
+    for turns in (old, new):
+        report = Report()
+        report.add_runs([{"trace": [{"model": "claude-x", "turns": turns}]}])
+        assert report.cache == {"claude-x": [22_000, 10_000]} and report.cache_misses == {}
+
+
 def test_where_the_time_went_counts_model_calls_tool_kinds_and_waiting_for_the_person():
     step = {"turns": [{"elapsed": 4.0}, {"elapsed": 6.0}], "tool_calls": [
         {"name": "run_command", "arguments": {"command": "pytest -q"}, "elapsed": 300.0, "waited": 60.0},

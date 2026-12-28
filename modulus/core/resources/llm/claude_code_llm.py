@@ -13,11 +13,13 @@ an ordinary tool call; the agent loop runs the tool (with its approvals, sandbox
 call answers the held request with the result. When Claude Code answers without a tool, that is the reply, and
 the process ends. To the agent it is one more model.
 
-Usage comes from Claude Code's stream (one entry per API call; a call's content arrives in several events with the
-same usage, so it is counted once by message id). Signed in with a claude.ai subscription, calls cost nothing here;
-billed to an API key, they cost the model's price (see ClaudeCodeLLM.price). A refused sign-in (an expired login, an
-invalid key) is raised as ClaudeCodeSignInError, which the agent loop treats like any provider's refused credentials:
-it asks the person to run `claude /login` and retry, or waits while unattended.
+Usage comes from Claude Code's stream. A call's content arrives in several events with the same usage, also after some
+of its tool calls were already returned, so it is counted once by message id for the whole request (_Request.count).
+Their output tokens are only a placeholder from the start of the call: the result event has the real number for the
+request, and its last reply gets what was missing (_Request.settle). Signed in with a claude.ai subscription, calls
+cost nothing here; billed to an API key, they cost the model's price (see ClaudeCodeLLM.price). A refused sign-in (an
+expired login, an invalid key) is raised as ClaudeCodeSignInError, which the agent loop treats like any provider's
+refused credentials: it asks the person to run `claude /login` and retry, or waits while unattended.
 
 With someone watching, Claude Code is asked for its partial messages too (`--include-partial-messages`), so text shows
 as it's written: `stream_event` lines carry the API's own streaming events, and each finished block still follows whole,
@@ -74,6 +76,7 @@ MAX_RESULT_CHARS = 40_000
 PARTIAL = "--include-partial-messages"
 # How Claude Code refuses an option it doesn't know, before it reads the prompt
 NO_PARTIAL = re.compile(rf"unknown option\W+{PARTIAL}")
+USAGE = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
 SIGN_IN = re.compile(r"/login|invalid api key|oauth token|authentication_error|not logged in|"
                      r"credentials? (?:have |has )?expired|please log ?in", re.IGNORECASE)
 
@@ -105,7 +108,8 @@ class _Request:
         self.calls: queue.Queue = queue.Queue()            # (call id, name, arguments) Claude Code made
         self.waiting: dict[str, tuple[threading.Event, list]] = {}   # call id -> (answered, [text, is_error])
         self.events: queue.Queue = queue.Queue()           # Claude Code's stream-json events, then None at its end
-        self.usage: dict[str, dict[str, Any]] = {}         # API message id -> its usage, since the last reply
+        self.usage: dict[str, int] | None = None           # the usage since the last reply, None when none came
+        self.counted: dict[str, dict[str, int]] = {}       # API message id -> its usage counted so far
         self.text: list[str] = []
         self.thinking: list[str] = []
         self.partial_id: str | None = None    # the message whose text is streaming in
@@ -149,6 +153,23 @@ class _Request:
         if shown:
             self.partial.remove(shown)
         return "" if same else text[len(shown):]
+
+    def count(self, message_id: str, usage: dict[str, Any]) -> None:
+        """Add what a message's usage has beyond what was counted for it: its events repeat it, or raise it."""
+        self.usage = self.usage or dict.fromkeys(USAGE, 0)
+        counted = self.counted.setdefault(message_id, dict.fromkeys(USAGE, 0))
+        for key in USAGE:
+            more = max(0, int(usage.get(key) or 0) - counted[key])
+            counted[key] += more
+            self.usage[key] += more
+
+    def settle(self, usage: Any) -> None:
+        """Add the output tokens the result event's usage has beyond those counted; its input was counted already."""
+        if not self.counted or not isinstance(usage, dict):
+            return
+        self.usage = self.usage or dict.fromkeys(USAGE, 0)
+        counted = sum(c["output_tokens"] for c in self.counted.values())
+        self.usage["output_tokens"] += max(0, int(usage.get("output_tokens") or 0) - counted)
 
     def hold(self, call_id: str) -> tuple[threading.Event, list] | None:
         """Register a tool call waiting for its result; None once the request has ended."""
@@ -517,7 +538,7 @@ class ClaudeCodeLLM(LLM):
                 message = event.get("message") or {}
                 request.model = message.get("model") or request.model
                 if message.get("id") and isinstance(message.get("usage"), dict):
-                    request.usage[message["id"]] = message["usage"]
+                    request.count(message["id"], message["usage"])
                 for block in message.get("content") or []:
                     if block.get("type") == "text" and block.get("text"):
                         request.text.append(block["text"])
@@ -538,22 +559,21 @@ class ClaudeCodeLLM(LLM):
                     raise RuntimeError(f"Claude Code failed ({event.get('subtype')}): {answer[:300] or 'no answer'}")
                 request.session = event.get("session_id") or request.session
                 request.text = [answer] if answer else request.text[-1:]
+                request.settle(event.get("usage"))
                 return self._response(request, [], "end_turn")
 
     def _response(self, request: _Request, calls: list[ToolCall], stop: str) -> LLMResponse:
-        usage = list(request.usage.values())
-        read = sum(int(u.get("cache_read_input_tokens") or 0) for u in usage)
-        written = sum(int(u.get("cache_creation_input_tokens") or 0) for u in usage)
-        fresh = sum(int(u.get("input_tokens") or 0) for u in usage)
+        usage = request.usage
+        read, written = (usage["cache_read_input_tokens"], usage["cache_creation_input_tokens"]) if usage else (None, None)
         response = LLMResponse(text="\n\n".join(request.text) if stop == "tool_use" else (request.text or [""])[-1],
                                tool_calls=calls, stop_reason=stop, thinking="\n\n".join(request.thinking),
-                               input_tokens=(fresh + read + written) if usage else None,
-                               output_tokens=sum(int(u.get("output_tokens") or 0) for u in usage) if usage else None,
-                               cached_input_tokens=read if usage else None, cache_write_tokens=written if usage else None,
+                               input_tokens=sum(usage[key] for key in USAGE[:3]) if usage else None,
+                               output_tokens=usage["output_tokens"] if usage else None,
+                               cached_input_tokens=read, cache_write_tokens=written,
                                model=request.model,
                                raw={"provider": PROVIDER, "session": request.session, "model": self.model}
                                if request.session else None)
-        request.usage, request.text, request.thinking = {}, [], []
+        request.usage, request.text, request.thinking = None, [], []
         return response
 
 

@@ -128,6 +128,12 @@ for n, step in enumerate(steps):
         continue
     if "limit" in step:
         emit({"type": "rate_limit_event", "rate_limit_info": step["limit"], "session_id": session})
+    elif "outputs" in step:    # one reply whose calls run one after the other: each block repeats its usage, with these output tokens
+        begin(f"m{n}")
+        for i, (c, output) in enumerate(zip(step["call"], step["outputs"], strict=True)):
+            say(f"m{n}", {"type": "tool_use", "id": f"u{n}{i}", "name": "mcp__modulus__" + c["name"], "input": c["arguments"]},
+                {**usage, "output_tokens": output})
+            rpc("tools/call", {"name": c["name"], "arguments": c["arguments"]}, id=10 + i)
     elif "call" in step:
         uses = [{"type": "tool_use", "id": f"u{n}{i}", "name": "mcp__modulus__" + c["name"], "input": c["arguments"]}
                 for i, c in enumerate(step["call"])]
@@ -151,7 +157,7 @@ for n, step in enumerate(steps):
             begin(f"m{n}b")
         say(f"m{n}b" if "cut" in step else f"m{n}", {"type": "text", "text": step["answer"]}, usage, step.get("chunks"))
         emit({"type": "result", "subtype": "success", "is_error": False, "result": step["answer"], "total_cost_usd": 0.01,
-              "session_id": session})
+              "session_id": session, **({"usage": step["total"]} if "total" in step else {})})
 '''
 
 
@@ -214,6 +220,48 @@ def test_claude_code_runs_the_model_and_modulus_runs_the_tools(fake_claude):
     first, second = agent.last_turns
     assert first["input_tokens"] == 1110 and first["output_tokens"] == 20 and first["cached_input_tokens"] == 1000
     assert second["input_tokens"] == 1110
+
+
+def _adds(*numbers):
+    return [{"name": "add", "arguments": {"a": n, "b": n}} for n in numbers]
+
+
+def _used(agent, key):
+    return [t[key] for t in agent.last_turns]
+
+
+def test_a_reply_whose_tool_calls_run_one_by_one_counts_its_usage_once(fake_claude):
+    llm, _ = fake_claude([{"call": _adds(1, 2, 3), "outputs": [20, 20, 20]}, {"answer": "Done"}])
+    tool, ran = adder()
+    agent = Agent("a", llm, tools={"add": tool})
+    assert agent.message("go") == "Done" and ran == [(1, 1), (2, 2), (3, 3)]
+    # The first reply came as three turns; the second has the same usage under an id of its own, and counts in full
+    assert _used(agent, "input_tokens") == [1110, 0, 0, 1110]
+    assert _used(agent, "cached_input_tokens") == [1000, 0, 0, 1000]
+    assert _used(agent, "cache_write_tokens") == [100, 0, 0, 100]
+    assert _used(agent, "output_tokens") == [20, 0, 0, 20]
+
+
+def test_output_that_grew_while_a_reply_ran_counts_only_the_difference(fake_claude):
+    llm, _ = fake_claude([{"call": _adds(1, 2, 3), "outputs": [5, 12, 30]}, {"answer": "Done"}])
+    tool, _ = adder()
+    agent = Agent("a", llm, tools={"add": tool})
+    agent.message("go")
+    assert _used(agent, "output_tokens") == [5, 7, 18, 20] and _used(agent, "input_tokens") == [1110, 0, 0, 1110]
+
+
+def test_the_result_gives_the_real_output_tokens_and_no_input_again(fake_claude):
+    # What an assistant event says of output is a placeholder from the start of the reply; the result has the run's total
+    total = {"input_tokens": 20, "cache_read_input_tokens": 2000, "cache_creation_input_tokens": 200, "output_tokens": 900}
+    llm, _ = fake_claude([{"call": _adds(1, 2), "outputs": [8, 8]}, {"answer": "Done", "total": total}],
+                         [{"answer": "Again", "total": {**total, "output_tokens": 50}}])
+    tool, _ = adder()
+    agent = Agent("a", llm, tools={"add": tool})
+    agent.message("go")
+    assert sum(_used(agent, "output_tokens")) == 900 and sum(_used(agent, "input_tokens")) == 2220
+    # A request that resumes the session starts its own count
+    agent.message("again", resume=agent.last_conversation)
+    assert _used(agent, "output_tokens") == [50] and _used(agent, "input_tokens") == [1110]
 
 
 def _shown(llm, tools=None, **kwargs):
@@ -460,6 +508,26 @@ def test_calls_a_subscription_does_not_cover_cost_the_models_price(fake_claude, 
     agent = Agent("a", llm)
     agent.message("hello")
     assert agent.last_cost == pytest.approx(CALL_COST) and not llm.subscription
+
+
+def test_max_cost_stops_at_its_limit_when_a_reply_makes_several_calls(fake_claude, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    llm, _ = fake_claude([{"call": _adds(1, 2, 3), "outputs": [20, 20, 20]}, {"call": _adds(4)}, {"call": _adds(5)},
+                          {"call": _adds(6)}, {"answer": "never"}])
+    llm.price = PRICE
+    ran = []
+
+    def add(a: int, b: int) -> str:
+        """Add two numbers."""
+        ran.append(a)
+        if a == 5:    # the run stopped by the budget isn't logged, so the one that wraps up takes the first steps
+            fake_claude([{"answer": "Wrapped up"}])
+        return str(a + b)
+    agent = Agent("a", llm, tools={"add": Function("add", add)}, max_iter=10, max_cost=2.5 * CALL_COST)
+    assert agent.message("go") == "Wrapped up"
+    # Three replies pass the limit of two and a half; the first one's three calls don't count as three
+    assert ran == [1, 2, 3, 4, 5] and agent.last_cut_short == "budget"
+    assert agent.last_cost == pytest.approx(4 * CALL_COST)
 
 
 def test_signing_in_again_asks_who_pays_again(fake_claude, monkeypatch):

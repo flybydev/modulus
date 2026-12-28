@@ -428,8 +428,13 @@ class Report:
         How much of each model call's prompt came from the provider's cache, and why a call read little of it when
         the call before had written it: the cache expired in a long gap, the tools or system prompt changed, another
         model answered, or the history was rewritten (compaction). Models whose calls never read the cache are left out.
+        Turns that only carry on a call are too: they have no prompt of their own, or repeat the call's usage (runs
+        through Claude Code from before 0.63).
         """
-        turns = [t for t in step.get("turns") or [] if isinstance(t, dict)]
+        turns = [t for t in step.get("turns") or [] if isinstance(t, dict) and t.get("input_tokens")]
+        usage = [[t.get(k) for k in ("input_tokens", "cached_input_tokens", "cache_write_tokens", "output_tokens")]
+                 for t in turns]
+        turns = [t for k, t in enumerate(turns) if k == 0 or usage[k] != usage[k - 1]]
         if not any(t.get("cached_input_tokens") for t in turns):
             return
         model = str(step.get("model") or "?")
