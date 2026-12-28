@@ -457,7 +457,7 @@ def test_a_viewer_sees_a_background_helpers_view_from_before_it_attached_and_wha
         assert "earlier lines are missing" not in _export_screen_text(app)
         await pilot.press("down", "down")
         _call(activity, behind, "quiet_last", "ok", in_background=True)
-        await pilot.pause(0.3)
+        await until(lambda: "quiet_last" in _shown(app), "the viewer has the helper's last call")
         shown = _shown(app)
         assert "quiet_149" in shown and "quiet_last" in shown and "quiet_0(" not in shown and "lead_tool" not in shown
         assert "worker (h7) · ↓ back to the whole request · earlier lines are missing" in _export_screen_text(app)

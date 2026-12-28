@@ -128,7 +128,8 @@ def test_question_on_another_task_shows_only_after_switching():
         app = AttachApp(conn, read_only=False)
         async with app.run_test(size=(100, 30)) as pilot:
             conn.inbox.put({"type": "question", "id": "q2", "task_id": 2, "question": "Task two asks"})
-            await pilot.pause(0.4)
+            await until(lambda: "q2" in app.questions, "the question has come")
+            await _settle(pilot)
             assert "Task two asks" not in _screen(app)
             await pilot.press(*"hey", "enter")
             await _settle(pilot)
@@ -180,9 +181,10 @@ def test_the_view_says_who_listens_to_the_task_it_shows(read_only: bool):
             await _settle(pilot)
             assert "coordinator" not in _screen(app)
             await pilot.press("tab")
+            await until(lambda: "coordinator · attached" in _screen(app), "the first task is shown again")
             conn.inbox.put({"type": "tasks", "tasks": _snap()["tasks"]})
-            await pilot.pause(0.4)
-            assert "coordinator" not in _screen(app) and "attached" in _screen(app)
+            await until(lambda: "coordinator" not in _screen(app), "the view no longer names it")
+            assert "attached" in _screen(app)
 
     asyncio.run(run())
 
