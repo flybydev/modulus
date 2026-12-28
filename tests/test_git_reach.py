@@ -7,6 +7,8 @@ Git commands that reach beyond a flow's worktree (its refs, settings and objects
 are asked about each time, whatever is allowed. What only reads, or changes only the worktree, is as it was.
 """
 
+import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -276,19 +278,47 @@ def shared(origin):
             git(origin, "status", "--porcelain"), git(origin, "symbolic-ref", "HEAD"), git(origin, "stash", "list"))
 
 
-@pytest.fixture
-def origin(repo, tmp_path, monkeypatch):
-    """The person's checkout on `main`, with a remote that has the branch `there` too, and a branch named like a folder."""
-    monkeypatch.setenv("CODE_APPROVALS", "ask")
+@pytest.fixture(scope="module")
+def _made(tmp_path_factory, _template_repo):
+    """A folder with what `origin` and `tree` describe, copied for each test."""
+    folder = tmp_path_factory.mktemp("made")
+    repo, remote = folder / "repo", folder / "remote.git"
+    shutil.copytree(_template_repo, repo)
     (repo / "pkg/calc.py").write_text("second\n")
     git(repo, "commit", "-qam", "second")
     git(repo, "branch", "-M", "main")
-    remote = tmp_path / "remote.git"
     git(repo, "clone", "-q", "--bare", str(repo), str(remote))
     git(remote, "branch", "there", "main")
     git(repo, "remote", "add", "origin", str(remote))
     git(repo, "fetch", "-q", "origin")
     git(repo, "branch", "pkg")
+    git(repo, "worktree", "add", "-q", "-b", "modulus/coding-12345678", str(folder / "tree"))
+    return folder
+
+
+def copy_checkouts(made, to):
+    """
+    Copy what's in the folder `made` into the folder `to`, in place of what has the same name there. Git writes down where
+    a worktree and a remote are: the copies name each other, so nothing done in them reaches the ones they came from.
+    """
+    was, now = os.fsencode(made), os.fsencode(to)
+    for source in made.iterdir():
+        copy = to / source.name
+        if copy.exists():
+            shutil.rmtree(copy)
+        shutil.copytree(source, copy)
+        for folder, _, names in os.walk(copy):
+            for name in names:
+                file = Path(folder, name)
+                if was in (content := file.read_bytes()):
+                    file.write_bytes(content.replace(was, now))
+
+
+@pytest.fixture
+def origin(repo, _made, tmp_path, monkeypatch):
+    """The person's checkout on `main`, with a remote that has the branch `there` too, and a branch named like a folder."""
+    monkeypatch.setenv("CODE_APPROVALS", "ask")
+    copy_checkouts(_made, tmp_path)
     return repo
 
 
@@ -296,7 +326,7 @@ def origin(repo, tmp_path, monkeypatch):
 def tree(origin, tmp_path):
     """A flow's worktree of that checkout, as the workspace."""
     folder = tmp_path / "tree"
-    git(origin, "worktree", "add", "-q", "-b", "modulus/coding-12345678", str(folder))
+    git(folder, "update-index", "--refresh")     # else some commands take the copied files for changed ones, and fail
     values = [(WORKSPACE_OVERRIDE, str(folder)), (ORIGIN_WORKSPACE, str(origin)), (ORIGIN_BRANCH, "main")]
     tokens = [(var, var.set(value)) for var, value in values]
     yield folder
@@ -310,6 +340,20 @@ def ran(monkeypatch):
     commands = []
     monkeypatch.setattr(shell, "_run_to_the_end", lambda command, *args: commands.append(command) or "exit code 0")
     return commands
+
+
+def test_the_copied_checkouts_belong_together(origin, tree, _made):
+    """Else a command run in them would change the ones they came from, or fail, and look as if it left the rest alone."""
+    assert Path(git(tree, "rev-parse", "--path-format=absolute", "--git-common-dir")) == origin / ".git"
+    assert git(origin, "worktree", "list", "--porcelain").count(f"worktree {tree}\n") == 1
+    assert git(origin, "remote", "get-url", "origin") == str(tree.parent / "remote.git")
+    git(tree, "diff-files", "--quiet")      # before `status`, which would bring the index up to date
+    assert git(tree, "status", "--porcelain") == git(origin, "status", "--porcelain") == ""
+    git(tree, "commit", "-q", "--allow-empty", "-m", "third")
+    git(tree, "push", "-q", "origin", "HEAD:there")
+    head = git(tree, "rev-parse", "HEAD")
+    assert git(origin, "rev-parse", "modulus/coding-12345678") == git(tree.parent / "remote.git", "rev-parse", "there") == head
+    assert head not in git(_made / "repo", "for-each-ref") + git(_made / "remote.git", "for-each-ref")
 
 
 @pytest.mark.parametrize("command", BEYOND)
