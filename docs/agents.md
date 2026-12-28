@@ -47,6 +47,7 @@ An agent that had to answer before it was finished with its tools was cut short:
 | `prompt` | The system prompt, inline or `"@file:prompts/<name>.prompt"`. A file beside it named for the model's family, like `prompts/<name>.gemini.prompt` (or `.claude`, `.gpt`, `.qwen`, `.llama`: the letters the model's name starts with), is added at the end when the agent runs on that family, so one prompt carries what particular models need to be told. |
 | `llm` | The `[llm.<name>]` block it uses. |
 | `tools`, `memory` | The tool and memory blocks it uses. A tool name can be an MCP block, which brings all of the server's tools. |
+| `title` | The name people see for the agent in the terminal chat, when it isn't the file's name: `title = "coder"`. Only for showing: flows, traces, costs and saved runs go by the file's name. |
 | `description` | One line, shown in the editor's library. |
 | `max_tool_iterations` | Rounds of tool calls before it must answer (default 5). |
 | `max_tool_iterations_function` | A function (`"functions/<file>.<fn>"`, without arguments) that returns that number for each request instead, by the size of the work. `max_tool_iterations` counts when it fails, and a limit you set with `/turns` wins over it. |

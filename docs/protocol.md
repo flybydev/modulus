@@ -19,7 +19,7 @@ Messaging Claude Code sessions isn't part of this. That uses [Claude Code's own 
 | --- | --- |
 | `session_id` | The session's id. `/new` gives a chat another one |
 | `protocol` | The version the session speaks |
-| `capabilities` | What it takes: the types of [requests](#requests) and [attached requests](#attached-requests), `report.<kind>` for each kind of [report](#reports) it knows, `outcome.rounds` when its outcomes can have `rounds`, `message.kept` when it [keeps its messages](#kept-messages), and `message.priority` when it goes by their [`priority`](#priority) |
+| `capabilities` | What it takes: the types of [requests](#requests) and [attached requests](#attached-requests), `report.<kind>` for each kind of [report](#reports) it knows, `outcome.rounds` when its outcomes can have `rounds`, `message.kept` when it [keeps its messages](#kept-messages), `message.priority` when it goes by their [`priority`](#priority), and `event.title` when its stream has the [titles](#attaching) of steps |
 | `deployment` | The name of the flow it runs |
 | `folder` | The folder it was started in |
 | `pid` | Its process |
@@ -135,6 +135,8 @@ The first line is the `snapshot`, with `ok` true. After it comes the stream: one
 | `task_done` | A request ended |
 | `tasks` | The task list, or a task's shells or monitors, changed |
 | `closed` | The last line: the session ended, or this client couldn't keep up |
+
+**Titles.** The `step` event and each of the `agents` can have a `title`: the name the project gives that agent or step for people, on one line. It's only for showing, and optional: without one, show the `name` or the step's agent. An empty one is a step that isn't shown itself, only what runs in it. Everything else goes by the real names, which are there as before. A session without `event.title` never sends one.
 
 What happens while the snapshot is made can be both in it and in the stream. Nothing is sent again to a client that attaches later: what it missed is in its snapshot, or gone.
 

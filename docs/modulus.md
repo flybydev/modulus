@@ -15,7 +15,7 @@ modulus -p "where is the retry logic?"  # one request, then print the answer and
 
 | The request | Who takes it | Where |
 | --- | --- | --- |
-| A question, a look at something, a small and clearly specified change | The first agent, on the quick tier | Your checkout: no branch, no worktree |
+| A question, a look at something, a small and clearly specified change | The first agent, which the chat calls `modulus`, on the quick tier | Your checkout: no branch, no worktree |
 | A larger change (several files, a design decision, a bug whose cause isn't clear) | The coder: the coding flow that `modulus run code` runs too | A git worktree, with the tests, the review and the merge. See [the coding agent](code.md) |
 | A big job (several changes, several agents at once) | The coordinator, on the strong tier, which opens other sessions for the parts, follows them and reports | Your checkout, and the workers' sessions. See [Coordinating workers](code.md#coordinating-workers) |
 
@@ -25,7 +25,7 @@ When a request is escalated, the chat says so in one line:
 → The coder takes this over: Add retries to the HTTP client in net/client.py. To keep it here, stop it and say "just do it".
 ```
 
-While one of them works, the status line starts with who it is: `coder › code is thinking  12s`, or `coordinator is thinking  12s`. Whoever takes over has the conversation so far, your message as you wrote it, and what the first agent found.
+While one of them works, the status line starts with who it is: `coder is thinking  12s`, or `coordinator is thinking  12s`. Whoever takes over has the conversation so far, your message as you wrote it, and what the first agent found.
 
 **It's one conversation, whoever answers.** Each of them knows what you were told by the others, so "do all 3" works right after a change of role. In a long chat your last two exchanges stay (up to 8,000 characters of each answer), older ones are shortened, and what tools returned goes first; anything that was cut says so. What was said in a request you stopped, or that failed, counts too. See [conversation memory](memory.md#conversation-memory).
 
@@ -37,7 +37,7 @@ While one of them works, the status line starts with who it is: `coder › code 
 - **The coder, after a request it didn't finish:** you stopped it, it gave up, its work is still on its own branch (the merge failed, or you kept it there), or it ended with a question. It carries on in the same worktree and branch, and is told what it was working on. This holds for one message, and comes before an open coordinator's job. A coordinator's request that was stopped or ended with a question gets your next message too.
 - **The first agent** otherwise, also after a coder's request that finished.
 
-The chat says so once when your messages start going straight to the coordinator or the coder, and when the first agent answers again.
+The chat says so once when your messages start going straight to the coordinator or the coder, and when it's `modulus` again. The names in these lines, the steps and the status line are the `title` of the [agent](agents.md) or of its [node](flows.md) in `~/.modulus`: `modulus`, `coder` and `coordinator`, whatever files are at work.
 
 The line under the prompt says who that is: `coordinator`, `coder`, or nothing extra for the first agent. While a request runs it names only a coordinator whose job is open. It's checked every two seconds, so it can be a moment behind when a worker closes.
 

@@ -146,8 +146,8 @@ def verify_flow_step(flow, step, project: Project, node_types=None) -> Iterator[
                 if not path.is_dir():
                     yield f"has workspace '{resolved}', which isn't an existing folder"
     for key in step.params:
-        if key not in ("input", "workspace"):
-            yield f"has '{key}', which a flow node doesn't take (it takes 'flow', 'input' and 'workspace')"
+        if key not in ("input", "workspace", "title"):
+            yield f"has '{key}', which a flow node doesn't take (it takes 'flow', 'input', 'title' and 'workspace')"
 
 
 def _verify_service_settings(flow) -> Iterator[str]:
@@ -182,6 +182,9 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
     for name, step in flow.steps.items():
         where = f"Node '{name}'"
         kind = node_kind(step, node_types)
+        if (step.is_agent or step.is_flow) and step.params.get("title") is not None and step.title is None:
+            yield (f"{where} has invalid 'title': expected the name people see for it, as text"
+                   + (" (only a node that runs a flow can have \"\")" if step.is_agent else ""))
         if step.is_agent:
             if not isinstance(step.params.get("previous_answer", True), bool):
                 yield f"{where} has invalid 'previous_answer': true (the default) or false"

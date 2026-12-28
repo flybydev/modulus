@@ -318,12 +318,12 @@ def test_the_person_is_told_once_who_has_the_conversation_and_when_modulus_is_ba
     _coordinated(script)
     with _worker():
         [notice] = told("how is it?", coordinator=["Fine"])
-        assert notice == ("The coordinator answers while its workers run. Start a message with @modulus to ask the first "
-                          "agent instead.")
+        assert notice == ("The coordinator answers while its workers run. Start a message with @modulus to ask modulus "
+                          "instead.")
         assert told(REPORT, coordinator=["Noted"]) == told("and now?", coordinator=["Fine"]) == []
         # A message they sent to modulus themselves doesn't end the job
         assert told("@modulus where is add?", modulus=["There"]) == told("go on", coordinator=["Fine"]) == []
-    assert told("thanks", modulus=["Sure"]) == ["The first agent answers again: the coordinator's job is done."]
+    assert told("thanks", modulus=["Sure"]) == ["modulus answers again: the coordinator's job is done."]
     assert told("hi", modulus=["Hello"]) == []
 
 
@@ -475,11 +475,11 @@ def test_the_person_is_told_that_the_coder_has_the_message_after_a_stop(in_workt
     _stopped(request, [])
     monkeypatch.setattr(NodeContext, "notice", lambda self, text: said.append(text))
     request("go on", code=["Finished the notes"])
-    assert ("The coder answers because its last request isn't finished. Start a message with @modulus to ask the first "
-            "agent instead.") in said
+    assert ("The coder answers because its last request isn't finished. Start a message with @modulus to ask modulus "
+            "instead.") in said
     said.clear()
     request("thanks", modulus=["Sure"])
-    assert said == ["The first agent answers again instead of the coder."]
+    assert said == ["modulus answers again instead of the coder."]
 
 
 def test_the_person_isnt_told_that_a_job_is_done_when_there_was_none(working_flow):
@@ -490,7 +490,7 @@ def test_the_person_isnt_told_that_a_job_is_done_when_there_was_none(working_flo
     script(modulus=["Hello"]).run("hi", session_id="s", on_event=events.append)
     assert [notice.partition(".")[0] for notice in _notices(events)] == [
         "The coordinator answers because its last request isn't finished",
-        "The first agent answers again instead of the coordinator"]
+        "modulus answers again instead of the coordinator"]
 
 
 def test_a_message_sent_to_modulus_says_nothing_of_an_open_job_after_the_coder_had_the_last(in_worktrees, monkeypatch):
@@ -996,7 +996,7 @@ def test_a_conversation_through_every_role_reads_as_one_assistant(working_flow):
 
     def lines(message, **replies):
         text, _ = _drawn(lambda watch: script(**replies).run(message, session_id="s", on_event=watch))
-        return [line.strip() for line in text.splitlines() if line.strip().startswith("→ The ")]
+        return [line.strip() for line in text.splitlines() if line.strip().startswith(("→ The ", "→ modulus "))]
 
     assert lines("what is left?", modulus=["The parser, the index"]) == []
     assert lines("do the first", modulus=_escalated("Fix the parser", "coder"), code=["Nothing to change"]) == [
@@ -1006,10 +1006,10 @@ def test_a_conversation_through_every_role_reads_as_one_assistant(working_flow):
         '→ The coordinator takes this over: Two parts. To keep it here, stop it and say "just do it".']
     with _worker():
         assert lines("how is it?", coordinator=["Testing"]) == [
-            "→ The coordinator answers while its workers run. Start a message with @modulus to ask the first agent instead."]
+            "→ The coordinator answers while its workers run. Start a message with @modulus to ask modulus instead."]
         assert lines("@modulus where is add?", modulus=["In pkg/calc.py"]) == []
         assert lines("go on", coordinator=["Both are merged"]) == []
-    assert lines("thanks", modulus=["Sure"]) == ["→ The first agent answers again: the coordinator's job is done."]
+    assert lines("thanks", modulus=["Sure"]) == ["→ modulus answers again: the coordinator's job is done."]
 
 
 def test_the_status_line_says_who_a_request_was_escalated_to(working_flow):
@@ -1018,7 +1018,7 @@ def test_the_status_line_says_who_a_request_was_escalated_to(working_flow):
     text, shown = _drawn(lambda watch: flow.run("fix add", session_id="s", on_event=watch))
     assert "→ The coder takes this over: Fix add" in text
     assert any(line.startswith("modulus is") for line in shown)
-    assert any(line.startswith("coder › code is") for line in shown)
+    assert any(line.startswith("coder is") for line in shown)
 
     flow = script(modulus=[tool_call("escalate", to="coordinator", task="Two parts"), "Big"], coordinator=["Done"])
     text, shown = _drawn(lambda watch: flow.run("migrate it", session_id="t", on_event=watch))

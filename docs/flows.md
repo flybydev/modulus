@@ -68,6 +68,7 @@ The first node gets the request as it is. Every other node gets the request and 
 
 | Node setting | |
 | --- | --- |
+| `title = "coder"` | On a node that runs an agent or a flow: the name people see for it in the terminal chat, before the agent's own `title`. Without either it's the agent's or the node's name. `title = ""` on a node that runs a flow shows only what runs in it. Inside a node with a title, an agent of the same name gets no line of its own for its first round. |
 | `previous_answer = false` | Leave its previous answer out on later rounds: for loops that hand it new work each round. |
 | `keep_context = true` | Carry on its whole conversation across rounds (what it read, the tools it called), sent only what came back since, with the same system prompt so a provider's prompt cache still covers the rest. The coder's lead and Flow work this way. |
 | `escalate_after = 2` | On an agent step with `keep_context` whose agent has `escalate_llm`: once the step has been sent back this many times, its next rounds run on that stronger model, with the same conversation. A cheaper model does most of the work, and a round it's stuck on gets the stronger one. The coder's lead escalates from its third round. |

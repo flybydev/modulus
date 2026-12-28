@@ -1,4 +1,5 @@
 [agent]
+title = "review"
 description = "Reviews the current changes against the request and reports real problems (read-only)"
 prompt = "@file:prompts/code_review.prompt"
 llm = "strong"

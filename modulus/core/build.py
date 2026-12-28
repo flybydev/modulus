@@ -18,6 +18,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from modulus.core.models.flow import clean_title
 from modulus.core.resources.agent.structured import load_schema
 from modulus.core.resources.embedding import EmbeddingModel
 from modulus.core.resources.llm import LLM
@@ -482,6 +483,7 @@ def build_agent(name: str, config_data: dict[str, Any], reuse_memories: dict[str
         deferred_tools=agent_config.params.get("deferred_tools"),
         output_schema=load_schema(agent_config.params.get("output_schema")),
         hooks=_hook_set() if agent_config.params.get("hooks") else None,
+        title=clean_title(agent_config.params.get("title")),
     )
     return agent, memories
 

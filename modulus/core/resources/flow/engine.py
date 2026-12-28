@@ -167,6 +167,15 @@ class Flow:
             visit(name)
         return list(reversed(order))
 
+    def title_of(self, step: StepConfig) -> str | None:
+        """The name the project gives the step for people, or its agent; None without one."""
+        return step.title if step.title is not None else getattr(self.agents.get(step.agent), "title", None)
+
+    def titles(self) -> dict[str, str]:
+        """What people see each step called that runs an agent or a flow; "" for one that isn't shown itself."""
+        named = {name: (self.title_of(step), step) for name, step in self.config.steps.items() if step.is_agent or step.is_flow}
+        return {name: title if title is not None else step.agent or name for name, (title, step) in named.items()}
+
     def agent_names(self, seen: set[str] | None = None) -> list[str]:
         """The agents the steps run, including the ones in flows that flow steps run."""
         seen = (seen or set()) | {self.name}
@@ -351,10 +360,13 @@ class Flow:
             started = time.monotonic()
             where = {"flow": self.name, "step": name, "agent": agent.name if agent else None, "type": step.type,
                      "round": runs.get(name, 0) + 1}
-            emit_one({"event": "step", **where, "from": [a.source for a in inbox if a.source != INPUT],
+            # Only for showing: everything else goes by the names above
+            title = self.title_of(step)
+            titled = {} if title is None else {"title": title}
+            emit_one({"event": "step", **where, **titled, "from": [a.source for a in inbox if a.source != INPUT],
                       **({"subflow": step.flow} if step.is_flow else {})})
             entry: dict[str, Any] = {
-                "step": name, "type": step.type, "agent": agent.name if agent else None,
+                "step": name, "type": step.type, "agent": agent.name if agent else None, **titled,
                 "model": agent.llm.get_model() if agent else None, "round": runs.get(name, 0) + 1,
                 "tool_calls": [], "memory": [], "route": None, "next": [], "skipped": [], "dropped": [], "exit": False,
             }
@@ -438,6 +450,12 @@ class Flow:
             return {"name": name, "step": step, "agent": ran, "shared_agent": agent if ran is not None else None,
                     "where": where, "entry": entry, "reply": reply, "failure": failure}
 
+        shown_names = self.titles()
+
+        def next_shown(entry: dict[str, Any]) -> list[str]:
+            """Where a step's answer goes, for people: only steps whose own lines they see."""
+            return [shown_names[to] for to in entry["next"] if shown_names.get(to)]
+
         finished_rounds: set[tuple[str, int]] = {
             (e["step"], e["round"])
             for e in trace
@@ -491,7 +509,8 @@ class Flow:
                     return self._finished(FlowResult(error, trace), checkpoint)
                 entry["next"] = deliver(name, [step.on_error], error, entry, error=True)
                 emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": None,
-                      "next": entry["next"], "dropped": entry["dropped"], "exit": False, "error": message})
+                      "next": entry["next"], "next_shown": next_shown(entry), "dropped": entry["dropped"],
+                      "exit": False, "error": message})
                 if not entry["next"]:
                     results.append((name, error))
                 return None
@@ -528,7 +547,8 @@ class Flow:
 
             entry["next"] = deliver(name, targets, output, entry)
             emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": entry["route"],
-                  "next": entry["next"], "skipped": entry["skipped"], "dropped": entry["dropped"], "exit": False,
+                  "next": entry["next"], "next_shown": next_shown(entry), "skipped": entry["skipped"],
+                  "dropped": entry["dropped"], "exit": False,
                   "preview": output[:PREVIEW_CHARS], **answer_of(step, output, targets), **cut})
             if not entry["next"]:
                 results.append((name, output))
@@ -887,7 +907,7 @@ class Flow:
             input=self._node_input(inbox), cancel=cancel, reply_to=current_reply_to(),
             more_rounds=more_rounds,
             tool_calls={e["step"]: e.get("tool_calls") or [] for e in trace or [] if e.get("step")},
-            trace=list(trace or []),
+            trace=list(trace or []), titles=self.titles(),
         )
         if step.timeout is None:
             return node_type.run(ctx.input, step.params, ctx)

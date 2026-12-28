@@ -177,17 +177,24 @@ def waiting_for(text: str, before: Collection[str], unfinished: Collection[str] 
     return COORDINATOR if _SESSIONS.match(text) else None
 
 
+def _shown(ctx, step: str) -> str:
+    """The name the person sees for a step of the flow: its or its agent's `title`, else its own."""
+    return (getattr(ctx, "titles", None) or {}).get(step) or step
+
+
 def _tell(ctx, kept: _Kept, to: str | None, text: str, job_open: bool) -> None:
     """Tell the person, once, that their messages go to someone else now, or no longer do."""
     if to is None:
         if not kept.told or (kept.told_job and (STAY.search(text) or TO_FIRST.search(text))):
             return      # one they sent to the first agent themselves changes nothing about an open job
         if not (STAY.search(text) or TO_FIRST.search(text)):
-            ctx.notice("The first agent answers again: the coordinator's job is done." if kept.told_job else
-                       f"The first agent answers again instead of the {kept.told}.")
+            first, told = _shown(ctx, FIRST_STEP), _shown(ctx, kept.told)
+            ctx.notice(f"{first} answers again: the {told}'s job is done." if kept.told_job else
+                       f"{first} answers again instead of the {told}.")
     elif to != kept.told:
         why = "because its last request isn't finished" if to in kept.unfinished else "while its workers run"
-        ctx.notice(f"The {to} answers {why}. Start a message with @modulus to ask the first agent instead.")
+        ctx.notice(f"The {_shown(ctx, to)} answers {why}. Start a message with @modulus to ask "
+                   f"{_shown(ctx, FIRST_STEP)} instead.")
     kept.told, kept.told_job = to or "", to == COORDINATOR and job_open
     _keep(ctx, kept)
 
@@ -318,7 +325,7 @@ def hand_off(text: str, ctx) -> str:
     if len(line) > ANNOUNCED_CHARS:
         line = line[:ANNOUNCED_CHARS - 1].rstrip() + "…"
     end = "" if line.endswith((".", "!", "?", "…")) else "."
-    ctx.notice(f"The {to} takes this over: {line}{end} To keep it here, stop it and say \"just do it\".")
+    ctx.notice(f"The {_shown(ctx, to)} takes this over: {line}{end} To keep it here, stop it and say \"just do it\".")
     parts = [f"@task {task}" if to == CODER else f"Coordinate this job: {task}"]
     request = (getattr(ctx, "request", "") or "").strip()
     if request and to == CODER:

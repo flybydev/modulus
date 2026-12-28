@@ -1,4 +1,5 @@
 [agent]
+title = "explore"
 description = "Searches the code and reports what it found, with file and line references (read-only)"
 prompt = "@file:prompts/code_explore.prompt"
 llm = "cheap"

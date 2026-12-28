@@ -60,6 +60,7 @@ high = { REVIEW_LINES = "30", TEST_SCOPE = "full" }
 # The work itself (flows/coding.toml): other flows can run it too
 [node.coding]
 flow = "coding"
+title = "coder"
 next = ["answer"]
 
 [node.answer]

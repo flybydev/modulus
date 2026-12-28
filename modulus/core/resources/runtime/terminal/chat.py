@@ -1507,7 +1507,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             elif kind == "delta" and ev.get("kind") == "thinking":
                 task.doing = "thinking"
             elif kind == "step":
-                step = ev.get("step") or ""
+                step = ev.get("step") or "" if activity.at_work is None else activity.at_work
                 if step:
                     task.doing = f"step {step}"
             elif kind == "turn":
@@ -1825,8 +1825,11 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                 reply = next((line.strip(" #*") for line in str(event.response or "").splitlines() if line.strip()), "Done")
                 self.reports.status("done", reply, force=True)
         if event.error and event.error.get("stopped"):
+            during = event.error.get("step")
+            if during and activity.at_work:
+                during = f"{activity.at_work}  (flow {event.error['flow']}, step {during})"
             out.print(Text.assemble(("⏺ ", "yellow"), ("Paused", "bold yellow"),
-                                     (f" during {event.error['step']}" if event.error.get("step") else "", "dim"),
+                                     (f" during {during}" if during else "", "dim"),
                                      ("  /resume carries on from there", "dim")))
         elif event.error:
             where = f"  (flow {event.error['flow']}, step {event.error['step']})" if event.error.get("step") else ""

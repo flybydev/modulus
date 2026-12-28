@@ -40,8 +40,11 @@ MESSAGE_KEPT = "message.kept"
 # It goes by the `priority` of a `message` or `input`
 MESSAGE_PRIORITY = "message.priority"
 
+# An `event` of a step and the `agents` have the `title` people see, when the project gives one
+EVENT_TITLE = "event.title"
+
 CAPABILITIES = (*REQUESTS, *ATTACH_REQUESTS, *(f"report.{kind}" for kind in REPORTS), OUTCOME_ROUNDS, MESSAGE_KEPT,
-                MESSAGE_PRIORITY)
+                MESSAGE_PRIORITY, EVENT_TITLE)
 
 
 def spoken(keeps: bool = True) -> dict[str, Any]:

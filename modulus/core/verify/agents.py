@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from modulus.core.build import CONVERSATION_MEMORY_TYPES
+from modulus.core.models.flow import clean_title
 from modulus.core.project import Project, relative_path
 from modulus.core.resources.agent import REMEMBER_MODES
 from modulus.core.resources.agent.structured import load_schema
@@ -94,6 +95,10 @@ def verify_agent(resource, config, root: Path | None = None) -> Iterator[str]:
 
     if not isinstance(resource.params.get("today", True), bool):
         yield "Agent has invalid 'today': true (the default) tells the model today's date, false doesn't"
+
+    title = resource.params.get("title")
+    if title is not None and not clean_title(title):
+        yield "Agent has invalid 'title': expected the name people see for it, as text"
 
     yield from verify_agent_skills(resource)
 

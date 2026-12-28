@@ -1,4 +1,5 @@
 [agent]
+title = "coder"
 description = "Makes small, clearly specified code changes and git operations on the cheap model"
 prompt = "@file:prompts/code_quick.prompt"
 llm = "cheap"

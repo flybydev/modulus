@@ -276,7 +276,7 @@ class AttachApp(App[None]):
             self.views.pop(self.focus_task, None)
         elif chosen:
             entry = entries[chosen]
-            self.views[self.focus_task] = AgentView(entry["id"], entry["name"], entry.get("helper"))
+            self.views[self.focus_task] = AgentView(entry["id"], entry.get("title") or entry["name"], entry.get("helper"))
         else:
             self.views.pop(self.focus_task, None)
         self._redraw()
@@ -299,10 +299,10 @@ class AttachApp(App[None]):
         if on_screen is not None:
             heading.update(on_screen.heading(self.cut.get(self.focus_task, set())))
         if bar.display:
-            text = agents_bar([e["name"] for e in entries], shown if picked is None else None,
+            text = agents_bar([e.get("title") or e["name"] for e in entries], shown if picked is None else None,
                               view.name if view is not None and shown is None else "")
             if shown:
-                text.append(f"\n  {entries[shown]['name']}: {entries[shown].get('status', '')}", style="dim")
+                text.append(f"\n  {entries[shown].get('title') or entries[shown]['name']}: {entries[shown].get('status', '')}", style="dim")
             bar.update(text)
 
     def _refresh_tasks(self) -> None:

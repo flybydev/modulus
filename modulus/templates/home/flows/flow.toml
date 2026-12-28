@@ -13,6 +13,7 @@ next = ["building"]
 # The work itself (flows/building.toml)
 [node.building]
 flow = "building"
+title = "flow"
 next = ["answer"]
 
 [node.answer]

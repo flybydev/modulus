@@ -82,6 +82,13 @@ class RouteConfig:
         return self.condition is not None
 
 
+def clean_title(title: Any) -> str | None:
+    """A display name from a project's file on one line, without control characters. None when it isn't text."""
+    if not isinstance(title, str):
+        return None
+    return " ".join("".join(c if c.isprintable() else " " for c in title).split())
+
+
 @dataclass
 class StepConfig:
     name: str
@@ -112,6 +119,15 @@ class StepConfig:
     @property
     def is_flow(self) -> bool:
         return self.type == FLOW_STEP
+
+    @property
+    def title(self) -> str | None:
+        """
+        The name people see for a step that runs an agent or a flow, None without one. "" is for a flow step that isn't
+        shown itself, only what runs in it. Other node types may have a `title` setting of their own.
+        """
+        title = clean_title(self.params.get("title")) if self.is_agent or self.is_flow else None
+        return title if title or self.is_flow else None
 
 
 @dataclass

@@ -107,6 +107,8 @@ class NodeContext:
     tool_calls: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     # What the steps before this one did, in order: {step, output, ...}, and a flow step's own steps under "trace"
     trace: list[dict[str, Any]] = field(default_factory=list)
+    # The names people see for the flow's steps that run an agent or a flow (`title`, else the agent's or step's name)
+    titles: dict[str, str] = field(default_factory=dict)
 
     def stopped(self) -> bool:
         """Whether the request was stopped. A node that loops or waits should check it and return early."""

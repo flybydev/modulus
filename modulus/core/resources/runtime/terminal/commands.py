@@ -15,6 +15,7 @@ from rich.rule import Rule
 from rich.text import Text
 
 from modulus.core import settings
+from modulus.core.models.flow import clean_title
 from modulus.core.resources.agent.budget import NO_LIMIT
 from modulus.core.resources.llm.prices import money
 from modulus.core.resources.memory import NotesMemory
@@ -1095,8 +1096,11 @@ class CommandsMixin(ChatHost):
         if st.get("step") is None:
             out.print(pad(Text(str(st.get("error")), style="red")))
             return
-        name = st.get("agent") or st["step"]
+        real = st.get("agent") or st["step"]
+        # A run saved before there were titles has none
+        name = clean_title(st.get("title")) or real
         details = [d for d in [
+            real if name != real else None,
             f"as {st['step']}" if st.get("agent") and st["step"] != st.get("agent") else None,
             st.get("model") or (st.get("type") if not st.get("agent") else None),
             f"round {st['round']}" if (st.get("round") or 1) > 1 else None,

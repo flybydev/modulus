@@ -1,5 +1,6 @@
 # Reads what Modulus Flow made against the request before it's reported, and sends it back when it falls short
 [agent]
+title = "review"
 description = "Reviews an application Modulus Flow wrote against the request: design, prompts, tools, routing, cost"
 prompt = "@file:prompts/flow_review.prompt"
 llm = "strong"

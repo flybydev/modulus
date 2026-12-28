@@ -37,6 +37,7 @@ next = [
 # node's name while it runs
 [node.coder]
 flow = "coding"
+title = "coder"
 input = "{input.task}"
 next = ["ended"]
 

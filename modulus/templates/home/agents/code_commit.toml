@@ -2,6 +2,7 @@
 # answer, what was decided on the way, every changed file with its share of the diff, any repository commit rules, and
 # the request as background.
 [agent]
+title = "coder"
 description = "Writes a concise git commit message for the changes about to be merged"
 prompt = "@file:prompts/code_commit.prompt"
 llm = "cheap"

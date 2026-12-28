@@ -42,7 +42,7 @@ from modulus.core.resources.runtime.terminal.formatting import (
     without_route,
 )
 from modulus.core.resources.runtime.terminal.rounds import Round, ask_flow
-from modulus.core.resources.runtime.terminal.state import Running
+from modulus.core.resources.runtime.terminal.state import Running, chain_name
 from modulus.core.resources.runtime.terminal.views import AgentView
 
 if TYPE_CHECKING:
@@ -141,8 +141,10 @@ class Activity:
         # The step of its plan each flow step's agent last reported, for when the flow comes back to it
         self._current_steps: dict[tuple[Any, Any], str] = {}
         # The request's top-level steps so far, for the line of steps above the status: [name, "running" |
-        # "done" | "error"]
-        self.trail: list[list[str]] = []
+        # "done" | "error", its title, whether it's plumbing]
+        self.trail: list[list[Any]] = []
+        # What people see the step that started last called: None when it has no title, "" when it isn't shown itself
+        self.at_work: str | None = None
         # Steps that aren't agents (a flow's functions, templates and replies) are plumbing: people follow the
         # agents, and the answer comes at the end. /trace shows every step; MODULUS_SHOW_STEPS=1 prints them here
         self.show_steps = os.environ.get("MODULUS_SHOW_STEPS") == "1"
@@ -260,7 +262,7 @@ class Activity:
             if head is None:
                 return None
             shown = self.view_index
-            return AgentView(head.id, head.name, head.helper, finished=head.ended is not None,
+            return AgentView(head.id, head.label or head.name, head.helper, finished=head.ended is not None,
                              last=shown == 0 or shown == len(self.entries()) - 1)
 
     def agents(self) -> list[dict[str, Any]]:
@@ -269,6 +271,7 @@ class Activity:
             entries = self.entries()
             # With only the lead there's no bar, so what it's doing would be sent for nothing
             return [{"id": chain[0].id, "name": " › ".join(s.name for s in chain), "helper": chain[0].helper,
+                     **({"title": chain_name(chain) or "request"} if any(s.title is not None for s in chain) else {}),
                      "status": self._status(chain[-1]) if len(entries) > 1 else ""} for chain in entries]
 
     @staticmethod
@@ -350,7 +353,8 @@ class Activity:
                     state = next((s for s in reversed(self.running) if not s.background), None)
                     if state is not None:
                         who = state.shown_name
-                        status_doing = (f"{who}: {state.purpose}" if state.tool and state.purpose else
+                        status_doing = ("Working" if not who else
+                                        f"{who}: {state.purpose}" if state.tool and state.purpose else
                                         f"{who} is calling {state.tool}" if state.tool else
                                         f"{who} is working")
             finally:
@@ -456,13 +460,15 @@ class Activity:
                         background=bool(e.get("background") or e.get("in_background")), parent=self._parent(e),
                         # Only for a later round: another helper of the same tool starts on a task of its own
                         current_step=self._current_steps.get((e.get("flow"), e.get("step")), "")
-                        if (e.get("round") or 1) > 1 else "")
+                        if (e.get("round") or 1) > 1 else "", title=e.get("title"))
         self.running.append(state)
         self._printing = state
         self.steps += 1
-        if hidden:
+        if not state.helper:
+            self.at_work = state.title or (self.at_work or "" if not state.label else None)
+        if hidden or state.title == "":
             if depth == 0:
-                self.trail.append([e.get("step") or name, "running"])
+                self.trail.append([e.get("step") or name, "running", state.title, hidden])
             return
         if not self._quiet:
             if self._held_preview is not None and is_agent:
@@ -470,9 +476,11 @@ class Activity:
                 self._print(held_depth, (clip(held, 110), "dim italic"))
             self._held_preview = None
         details = []
-        if is_agent and e.get("step") != e.get("agent"):
+        if state.title is not None:
+            pass        # what it's called in the project's files is in /trace
+        elif is_agent and e.get("step") != e.get("agent"):
             details.append(f"as {e['step']}")
-        if e.get("subflow"):
+        elif e.get("subflow"):
             details.append(f"runs flow {e['subflow']}")
         elif not is_agent:
             details.append(str(e.get("type")))
@@ -484,16 +492,21 @@ class Activity:
             # A little air between the request's steps
             if self.trail:
                 self._emit()
-            self.trail.append([e.get("step") or name, "running"])
+            self.trail.append([e.get("step") or name, "running", state.title, hidden])
+        if state.repeats and not details:
+            return
         when = time.strftime("%H:%M:%S ") if self.timestamps else ""
         color = ACCENT if is_agent else NODE
-        self._print(depth, (when, "dim"), ("⏺ ", color), (name, f"bold {color}" if is_agent else "bold"),
+        self._print(depth, (when, "dim"), ("⏺ ", color), (state.label, f"bold {color}" if is_agent else "bold"),
                     ("  " + " · ".join(details) if details else "", "dim"))
 
     def _on_resumed(self, e):
         waiting = ", ".join(e.get("pending") or []) or "the end"
-        self._print(e.get("depth", 0), ("↻ ", ACCENT), (f"{e.get('flow')}", "bold"),
-                    (f"  carrying on: {e.get('done', 0)} step{'' if e.get('done') == 1 else 's'} done before, next {waiting}", "dim"))
+        around = next((s for s in reversed(self.running) if s.subflow is not None and s.subflow == e.get("flow")), None)
+        # The steps to come are named only where their own lines are
+        name, then = (str(e.get("flow")), f", next {waiting}") if around is None or around.title is None else (around.title, "")
+        self._print(e.get("depth", 0), ("↻ ", ACCENT), (f"{name}  " if name else "", "bold"),
+                    (f"carrying on: {e.get('done', 0)} step{'' if e.get('done') == 1 else 's'} done before{then}", "dim"))
 
     def _on_delta(self, e):
         state = self._find(e)
@@ -673,17 +686,19 @@ class Activity:
                     item[1] = "error" if e.get("error") else "done"
                     break
         route = e.get("route")
-        targets = e.get("next") or []
-        if state is not None and state.hidden:
+        passed_on = e.get("next") or []
+        # Steps without lines of their own aren't named, unless all steps are shown
+        targets = passed_on if self.show_steps or e.get("next_shown") is None else e["next_shown"]
+        if state is not None and (state.hidden or state.title == ""):
             self._hidden_step_done(state, e)
             return
         if e.get("error"):
             where = " → ended the flow" if e.get("exit") else (f" → {', '.join(targets)}" if targets else "")
             summary = [("✕ " + clip(e["error"], 120) + where, "red")]
         elif route:
-            to = "done" if route.get("to") == "@exit" else route.get("to")
+            to = "done" if route.get("to") == "@exit" else route.get("to") if targets is passed_on else ", ".join(targets)
             label = route.get("label", "")
-            summary = [("→ ", "dim"), (label, f"bold {ACCENT}")] if label == to else \
+            summary = [("→ ", "dim"), (label, f"bold {ACCENT}")] if label == to or not to else \
                 [(label, f"bold {ACCENT}"), (" → ", "dim"), (to, "bold")]
         elif e.get("still_running"):
             summary = [("left running", "dim")]
@@ -691,11 +706,13 @@ class Activity:
             summary = [("done", DONE)]
         elif targets:
             summary = [("→ ", "dim"), (", ".join(targets), "bold")]
+        elif passed_on:
+            summary = [("done", DONE)]
         else:
             summary = [("answered", DONE)]
         if state is not None and state.background and not self._quiet:
             # It comes between the lines of whatever the lead does by then, far from the one that says it started
-            summary.insert(0, (f"{state.name} ({state.helper}) " if state.helper else f"{state.name} ", ""))
+            summary.insert(0, (f"{state.label} ({state.helper}) " if state.helper else f"{state.label} ", ""))
         extra = [duration(e.get("elapsed", 0))]
         if state is not None and state.output_tokens:
             extra.append(f"{tokens(state.output_tokens)} tokens")
@@ -712,8 +729,8 @@ class Activity:
             if first:
                 self._print(depth + 2, (clip(first, 110), "dim"))
         # A step whose answer goes on to another step: the start of that answer, for following along
-        passed_on = targets or (route and route.get("to") != "@exit")
-        if state is not None and state.is_agent and passed_on and without_route(state.text):
+        goes_on = passed_on or (route and route.get("to") != "@exit")
+        if state is not None and state.is_agent and goes_on and without_route(state.text):
             preview = without_route(state.text).splitlines()[0]
             self._held_preview = (depth + 2, inline_markdown(preview).plain)
 
@@ -721,10 +738,14 @@ class Activity:
 
     def _trail(self) -> Text | None:
         """The request's steps so far, done and running: `rules ✓ › triage ✓ › lead ●`."""
-        if len(self.trail) < 2:
+        # With names for people, only what has a line of its own: plumbing has just the name in the project's files
+        titled = any(title is not None for _, _, title, _ in self.trail)
+        named = [(name if title is None else title, status) for name, status, title, hidden in self.trail
+                 if title != "" and not (titled and hidden)]
+        if len(named) < 2:
             return None
-        shown = self.trail[-7:]
-        line = Text("  … › " if len(self.trail) > 7 else "  ", style="dim")
+        shown = named[-7:]
+        line = Text("  … › " if len(named) > 7 else "  ", style="dim")
         for n, (name, status) in enumerate(shown):
             if n:
                 line.append(" › ", style="dim")
@@ -745,7 +766,8 @@ class Activity:
             return Text("Working", style=f"bold {ACCENT}")
         # Each part with its own style: a Text made with a style passes it on to everything added after
         line = Text()
-        name = clip_cells(state.shown_name, max(self.console.width // 3 - 3, 4))
+        who = state.shown_name
+        name = clip_cells(who or "Working", max(self.console.width // 3 - 3, 4))
         line.append(name, style=f"bold {ACCENT if state.is_agent else NODE}")
         if state.ended is not None:
             line.append(" finished", style=ACCENT)
@@ -758,7 +780,7 @@ class Activity:
             about = [state.current_step, state.purpose]
             doing = "" if state.purpose else "running"
         elif not state.is_agent:
-            doing, since = "running", state.started
+            doing, since = "running" if who else "", state.started
         elif state.text and not state.thinking[-1:]:
             doing = "writing its answer"
         elif state.think_started is not None:
@@ -789,7 +811,7 @@ class Activity:
         for text in shown:
             line.append(" · ", style="dim")
             line.append(text)
-        if doing or not shown:
+        if (doing or not shown) and who:
             line.append(" · " if shown else " is ", style="dim" if shown else ACCENT)
             line.append(doing or "working", style=ACCENT)
         line.append(call, style=f"bold {TOOL}")
@@ -819,9 +841,9 @@ class Activity:
         finished = self._finished()
         if len(entries) < 2 and finished is None:
             return None
-        return agents_bar([" › ".join(s.name for s in chain) for chain in entries],
+        return agents_bar([chain_name(chain) or "request" for chain in entries],
                           self.view_index if finished is None and not self.background_chosen else None,
-                          finished.name if finished else "")
+                          (finished.label or finished.name) if finished else "")
 
     def _finished(self) -> Running | None:
         """The agent that's shown, when it has finished."""

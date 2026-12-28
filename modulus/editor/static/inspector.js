@@ -189,7 +189,7 @@ function fieldEditor(b, f) {
           if (!ok) return;
           setValue(b, f.key, t ? { $toml: t } : (required ? { $toml: "0" } : undefined), coalesce);
         } else {
-          setValue(b, f.key, raw === "" && !required && !f.extra ? undefined : raw, coalesce);
+          setValue(b, f.key, raw === "" && !required && !f.extra && !f.empty?.(b.values) ? undefined : raw, coalesce);
         }
       });
       wrap.append(input);

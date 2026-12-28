@@ -222,7 +222,10 @@ def collect_dashboard_items(chat: DashboardChatProtocol | Any) -> list[dict[str,
     # 1. Active agents & subagents
     for idx, state in enumerate(running_agents):
         depth = int(getattr(state, "depth", 0) or 0)
-        name = getattr(state, "name", None) or getattr(state, "step", "agent")
+        label = getattr(state, "label", None)
+        if label == "":
+            continue        # what it runs in, or what runs in it, is shown
+        name = label or getattr(state, "name", None) or getattr(state, "step", "agent")
         tool = getattr(state, "tool", None)
         doing = (getattr(state, "purpose", "") or f"running {tool}") if tool else (f"turn {state.turn}" if getattr(state, "turn", 0) else "working")
         snippet = getattr(state, "text", "") or getattr(state, "thinking", "") or doing

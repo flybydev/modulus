@@ -1,4 +1,5 @@
 [agent]
+title = "delegate"
 description = "Carries out a well-defined change it's handed: edits files, runs commands and tests, reports back"
 prompt = "@file:prompts/code_worker.prompt"
 llm = "cheap"

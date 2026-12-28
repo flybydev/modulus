@@ -464,8 +464,10 @@ class Agent:
                  skills=None, stall_timeout: float | None = None,
                  tool_timeout: float | None = None, hooks=None, deferred_tools: list[str] | None = None,
                  output_schema: dict[str, Any] | None = None, continue_at_limit: int = 0,
-                 rounds_function: Callable[[], int] | None = None):
+                 rounds_function: Callable[[], int] | None = None, title: str | None = None):
         self.name = name
+        # The name people see, when it isn't `name`
+        self.title = title or None
         # A JSON Schema its final answer must match (see structured.py); a flow node can set its own
         self.output_schema = output_schema
         # Lifecycle hooks (modulus.core.hooks.HookSet): shell commands run around tool calls and replies

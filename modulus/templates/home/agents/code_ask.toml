@@ -1,4 +1,5 @@
 [agent]
+title = "coder"
 description = "Answers questions about the code without changing it, on the cheap model"
 prompt = "@file:prompts/code_ask.prompt"
 llm = "cheap"

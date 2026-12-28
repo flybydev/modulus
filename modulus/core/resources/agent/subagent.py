@@ -101,6 +101,11 @@ def _nested(where: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
     return nested
 
 
+def _titled(agent: Any) -> dict[str, Any]:
+    """The name people see for it, for the event that says it starts: the others would pass it on to nested agents."""
+    return {"title": agent.title} if getattr(agent, "title", None) else {}
+
+
 def _answer(reply: str | None) -> dict[str, Any]:
     return {"answer": reply[:MAX_ANSWER]} if reply else {}
 
@@ -184,7 +189,7 @@ class AgentTool(Tool):
         # `helper` tells this call's events from those of another call of the same tool running at the same time
         where = {"step": self.name, "agent": agent.name, "type": "agent", "round": 1, "helper": next_helper_id()}
         if emit and caller is not None:
-            emit({"event": "step", **where, "depth": 1, "from": [caller.name]})
+            emit({"event": "step", **where, **_titled(agent), "depth": 1, "from": [caller.name]})
         # Its events show nested under the caller; ones from agents it hands work to keep their own names.
         # Touch the caller's watchdog on sub-agent progress so an active sub-agent doesn't trip the parent.
         if emit or caller_watchdog is not None:
@@ -378,7 +383,7 @@ class AgentTool(Tool):
             handle.emit_done = lambda how: emit({
                 "event": "step_done", **where, "depth": 1, "background": True,
                 "elapsed": round(time.monotonic() - began, 3), "route": None, "next": [], **how})
-            emit({"event": "step", **where, "depth": 1, "background": True, "from": [caller.name]})
+            emit({"event": "step", **where, **_titled(agent), "depth": 1, "background": True, "from": [caller.name]})
             # What it does in between isn't part of the caller's activity, so it's marked: only a view of this
             # helper itself shows it
             agent.on_event = lambda event: handle.report({**_nested(where, event), "in_background": True})

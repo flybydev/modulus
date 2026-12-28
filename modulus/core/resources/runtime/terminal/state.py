@@ -8,6 +8,12 @@ from dataclasses import dataclass, field
 _ids = itertools.count(1)
 
 
+def chain_name(chain: "list[Running]") -> str:
+    """The names people see for a chain of work, outermost first."""
+    inner = [s.label for n, s in enumerate(chain) if not (n and s.repeats)]
+    return " › ".join(name for name in inner if name)
+
+
 @dataclass
 class Running:
     """A step that's running, and what it's doing now."""
@@ -51,18 +57,36 @@ class Running:
     parent: "Running | None" = None
     # When it finished, for one that's still looked at
     ended: float | None = None
+    # The name the project gives it for people, None without one; "" for a flow step that isn't shown itself
+    title: str | None = None
+
+    @property
+    def label(self) -> str:
+        """What people see it called. "" when it's what it runs in, or what runs in it, that they know."""
+        if self.title is not None:
+            return self.title
+        # The plumbing of a flow that has a name for people is that flow at work
+        return "" if self.hidden and self.parent is not None and self.parent.title is not None else self.name
+
+    @property
+    def repeats(self) -> bool:
+        """Whether it's called what the flow step around it is, so one name says both."""
+        around = self.parent
+        return (around is not None and not around.is_agent and bool(self.label) and self.label == around.label
+                and (self.title is not None or around.title is not None))
 
     @property
     def shown_name(self) -> str:
         """
-        Its name after the flow steps it runs in, `coder › code`, so it's clear which part of a flow is at work. The
+        Its name after the flow steps it runs in, `fixing › fixer`, so it's clear which part of a flow is at work. The
         chat's own step (depth 0) is left out: it's the same for every request.
         """
-        names, step = [self.name], self.parent
+        chain: list[Running] = [self]
+        step = self.parent
         while step is not None and not step.is_agent and step.depth > 0:
-            names.insert(0, step.name)
+            chain.insert(0, step)
             step = step.parent
-        return " › ".join(names)
+        return chain_name(chain)
 
     @property
     def path(self) -> tuple[int, ...]:

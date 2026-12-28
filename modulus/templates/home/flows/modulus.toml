@@ -64,6 +64,8 @@ high = { REVIEW_LINES = "30", TEST_SCOPE = "full" }
 # The work itself (flows/working.toml): who answers, and when it's escalated
 [node.working]
 flow = "working"
+# Not shown itself, only who works in it: modulus, coder or coordinator
+title = ""
 next = ["answer"]
 
 [node.answer]

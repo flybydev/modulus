@@ -1,6 +1,7 @@
 # Picks a route for each request. It answers with JSON only; anything it gets wrong in a way the flow
 # can't read goes to the lead agent, so a mistake costs money rather than a bad answer.
 [agent]
+title = "coder"
 description = "Reads a coding request and picks who handles it: a quick answer, a small change, or the lead agent"
 prompt = "@file:prompts/code_triage.prompt"
 llm = "cheap"

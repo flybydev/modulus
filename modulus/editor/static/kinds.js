@@ -50,6 +50,8 @@ function stepFields() {
     { key: "agent", kind: "lib", lib: "agent", required: isAgent, show: isAgent },
     { key: "previous_answer", kind: "bool", show: isAgent, hint: "In a loop, show the agent its previous answer (the default). Turn off when each round is new work, like the next part of a document" },
     { key: "flow", kind: "lib", lib: "flow", required: isFlow, show: isFlow },
+    { key: "title", kind: "text", show: v => isAgent(v) || isFlow(v), empty: isFlow, placeholder: "Its name, or its agent's",
+      hint: "The name people see for this step. Empty but set, on a step that runs a flow: only what runs in it is shown" },
     { key: "input", kind: "text", show: isFlow, placeholder: "{request}",
       hint: "What the flow gets. Leave empty to send what an agent here would get: the request, and the answers that led here. Fills in {placeholders}" },
   ];
@@ -88,6 +90,7 @@ const KIND_DEFS = {
           { key: "memory", kind: "refs", to: "memory", scalar: true },
           { key: "remember", kind: "enum", options: ["exchanges", "none"], show: v => agentMemories(v).some(isVectorMemoryValues), hint: "exchanges: save each request and answer to the agent's vector memories (the default)" },
           { key: "prompt", kind: "prompt" },
+          { key: "title", kind: "text", placeholder: "Its file's name", hint: "The name people see for it" },
           { key: "description", kind: "text", placeholder: "What this agent does", hint: "Shown in the library and when placing the agent in a flow" },
           { key: "max_tool_iterations", kind: "number", placeholder: "5" },
           { key: "max_tool_iterations_function", kind: "string", placeholder: "functions/file.fn", function_path: true, hint: "A function that returns the limit for each request instead, by the size of the work" },

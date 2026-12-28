@@ -88,8 +88,8 @@ def test_three_rounds_leave_every_earlier_answer_above_what_follows(gated, healt
     chat = chat_with(coding("rounds"))
     three_rounds(script).run("@task add twenty functions", session_id="s", on_event=activity_of(chat).on_event)
     text = printed(chat)
-    places = [text.index(part) for part in (CHECKS, "Added twenty functions", "code  as lead · round 2", REVIEW,
-                                            "Fixed the test", "code  as lead · round 3")]
+    places = [text.index(part) for part in (CHECKS, "Added twenty functions", "coder  round 2", REVIEW,
+                                            "Fixed the test", "coder  round 3")]
     # The review started with the second answer's first line, as before: the whole one is under its label
     places[4] = text.index("Fixed the test", places[3])
     assert places == sorted(places)
