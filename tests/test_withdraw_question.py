@@ -10,6 +10,7 @@ import asyncio
 import importlib
 import re
 import threading
+import time
 from contextvars import copy_context
 
 import pytest
@@ -336,13 +337,14 @@ def test_a_key_meant_for_a_withdrawn_question_doesnt_answer_the_next_one(monkeyp
             pass
 
     def request():
-        threads = [threading.Thread(target=copy_context().run, args=(one, question))
-                   for question in ("Keep the old name?", "Delete the old files?")]
-        for n, thread in enumerate(threads, 1):
-            thread.start()
-            while len(worker.tasks.current.questions) < n:
-                pass
-        for thread in threads:
+        first, second = (threading.Thread(target=copy_context().run, args=(one, question))
+                         for question in ("Keep the old name?", "Delete the old files?"))
+        first.start()
+        # Only the first is waited for: once both are there one is withdrawn, and a wait for two could miss that moment
+        while not worker.tasks.current.questions:
+            time.sleep(0.01)
+        second.start()
+        for thread in (first, second):
             thread.join(10)
         return "over"
     worker, got = worker_that(request)

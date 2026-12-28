@@ -2749,8 +2749,9 @@ def _turn(command: str) -> AbstractContextManager[MachineLock | None]:
     return _share(processes, fixed=True) if processes else nullcontext()
 
 
-@function("Run a shell command in the workspace (bash), e.g. `git diff`, `python -m pytest tests/test_x.py -q`. "
-          "Reading, searching, read-only git, tests and linters run straight away; anything else asks the "
+@function("Run a shell command in the workspace (bash), e.g. `git diff`, `ruff check src`. For tests use run_tests if you "
+          "have it (`paths`, `keyword` or `changed` for some of them): it runs many on several cores, which pytest typed "
+          "here doesn't. Reading, searching, read-only git, tests and linters run straight away; anything else asks the "
           "person first. Output is cut in the middle when it's long.")
 @tells_errors
 def run_command(command: Annotated[str, "The command line"],

@@ -812,7 +812,7 @@
       }
     },
     {
-      "description": "Run a shell command in the workspace (bash), e.g. `git diff`, `python -m pytest tests/test_x.py -q`. Reading, searching, read-only git, tests and linters run straight away; anything else asks the person first. Output is cut in the middle when it's long.",
+      "description": "Run a shell command in the workspace (bash), e.g. `git diff`, `ruff check src`. For tests use run_tests if you have it (`paths`, `keyword` or `changed` for some of them): it runs many on several cores, which pytest typed here doesn't. Reading, searching, read-only git, tests and linters run straight away; anything else asks the person first. Output is cut in the middle when it's long.",
       "name": "run_command",
       "parameters": {
         "additionalProperties": false,
