@@ -228,7 +228,7 @@ Reach for checks in this order: a type or lint rule first, then a test, then an 
   dependency only when it's the provider's own SDK or clearly unavoidable.
 - **Editing TOML.** Enforced by `tests/test_conventions.py::test_toml_writes_go_through_document`.
 - **Docs.** Plain, direct prose in full sentences, written for users; no emojis anywhere (`tests/test_conventions.py::test_no_emojis`). A change in behavior updates the page in `docs/`
-  that describes it (`docs/code.md` for the code agent), and `examples/` if they use it.
+  that describes it (`docs/code.md` for the code agent), and `examples/` if they use it. `docs/code.md` has one sentence per line.
 - **Commits.** One subject line in the imperative ("Add Gemini and Vertex AI providers"), then a
   short body of what changed and why. No emojis, PR attribution lines included. Agents may commit
   finished, checked work without asking. Pushing always needs the owner's go-ahead.
