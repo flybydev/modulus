@@ -398,10 +398,11 @@ def _steps(repo, wt, base=None):
     return run
 
 
-def test_a_request_that_says_not_to_commit_leaves_its_change_uncommitted(repo, tmp_path):
+@pytest.mark.parametrize("asked", ["do not commit", "don\u2019t commit", "commit nothing", "never commit it"])
+def test_a_request_that_says_not_to_commit_leaves_its_change_uncommitted(repo, tmp_path, asked):
     wt = _worktree(repo, tmp_path)
     head = _git(repo, "rev-parse", "HEAD")
-    report = _steps(repo, wt)("Write IDEAS.md with your analysis (do not commit, no need to run tests)",
+    report = _steps(repo, wt)(f"Write IDEAS.md with your analysis ({asked}, no need to run tests)",
                               lambda: (wt / "IDEAS.md").write_text("ideas\n"))
     assert report["verdict"] == "nothing" and "uncommitted, as you asked: IDEAS.md" in report["answer"], report
     assert _git(repo, "rev-parse", "HEAD") == head                  # nothing committed or merged
@@ -741,6 +742,46 @@ def test_not_to_commit_counts_when_the_request_itself_says_it_or_may(repo, reque
     from code_tools import git_flow
 
     assert git_flow._asks_not_to_commit(request_text, ["a.py"]) is True
+
+
+@pytest.mark.parametrize("request_text", [
+    # A curly apostrophe, which macOS types by itself
+    "Fix the parser, don\u2019t commit", "Don\u2019t git commit this", "Fix the parser. DON\u2019T COMMIT.",
+    "don\u2019t commit uv.lock or the change",
+    "Change nothing else, commit nothing, and don't touch uv.lock", "Fix the parser and commit nothing", "Fix it. Git commit nothing!",
+    "Fix it\n- commit nothing yet", "Fix it, but you must commit nothing",
+    "Fix the parser, never commit it", "Never commit this.", "Fix it; never commit that, please", "never commit them",
+    "Never git commit the change", "Fix it (never commit the changes)", "Fix it and never commit my changes",
+    "Never commit your changes until I've read them", "Fix it. Never commit anything", "never commit anything, just show me",
+    "Fix it, never commit it because I will", "Fix it. You should never commit it", '"Fix the parser, never commit it"',
+    'The owner said: "fix it, commit nothing"', "There's an untracked uv.lock. Fix the parser, never commit it",
+])
+def test_more_ways_to_ask_for_no_commit(repo, request_text):
+    from code_tools import git_flow
+
+    assert git_flow._asks_not_to_commit(request_text, ["a.py"]) is True
+
+
+@pytest.mark.parametrize("request_text", [
+    # Files, as after "don't commit"
+    "Fix it, don\u2019t commit uv.lock", "An untracked uv.lock appeared, don\u2019t commit it", "Don\u2019t commit untracked files",
+    "Fix it, never commit uv.lock", "Never commit `uv.lock`. Fix it", "Never commit scratch files or images.",
+    "never commit untracked files", "never commit the lockfile", "Never commit this file", "never commit that .env",
+    "An untracked uv.lock appeared, never commit it", "never commit the change log",
+    # A rule about something else
+    "The agent must never commit secrets", "Never commit to main directly", "never commit anything secret",
+    "Never commit anything to main directly", "never commit anything without running the tests",
+    "The agent must never commit it", "Make sure the workers never commit the changes",
+    # Something is committed, or it says what another does
+    "Commit nothing else", "commit nothing but the docs", "With a clean tree the step should commit nothing",
+    # Quoted
+    "Fix how \"don\u2019t commit\" is read", "Fix how \u201cdon\u2019t commit\u201d is read", "Fix how \u2018don\u2019t commit\u2019 is read",
+    "Fix how 'don\u2019t commit' is read", 'Fix how "commit nothing" is read', "Fix the case `never commit it`",
+])
+def test_what_is_still_no_request_for_no_commit(repo, request_text):
+    from code_tools import git_flow
+
+    assert git_flow._asks_not_to_commit(request_text, ["a.py"]) is False
 
 
 def test_a_change_whose_request_quotes_not_to_commit_is_merged(repo, tmp_path):

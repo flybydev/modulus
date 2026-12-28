@@ -3640,9 +3640,19 @@ class _Teller:
 
 
 # A request that says not to commit: its change is left in the person's working tree, uncommitted
-ASKS_NOT_TO_COMMIT = re.compile(r"\b(do\s*n[o']?t|don't|dont|no\s+need\s+to|without)\s+(git\s+)?commit(ting)?\b|"
-                                r"\bleave\s+(it|them|this|that|the\s+changes?|everything)\s+uncommitted\b|"
-                                r"\bno\s+commits?\b", re.IGNORECASE)
+ASKS_NOT_TO_COMMIT = re.compile(
+    r"\b(do\s*n[o'\u2019]?t|no\s+need\s+to|without)\s+(git\s+)?commit(ting)?\b|"
+    r"\bleave\s+(it|them|this|that|the\s+changes?|everything)\s+uncommitted\b|"
+    r"\bno\s+commits?\b|"
+    # These two only as an order (_ORDERED). "Never commit" takes the change itself as its object, where that ends: not
+    # "this file", "the change log" or "anything secret"
+    r"(?P<order>\b(?:git\s+)?commit\s+nothing\b(?!\s+(?:else|but|except|other|besides|apart|beyond|more)\b)|"
+    r"\bnever\s+(?:git\s+)?commit\b(?=\s+(?:anything|(?:it|this|that|them|(?:the|my|your)\s+changes?)(?P<own>))\b"
+    r"(?:\s*(?:$|\n)|[.,;:!?)\"'`*\u201d\u2019](?!\w)|\s+[-\u2013\u2014&]|"
+    r"\s+(?:and|or|nor|yet|either|until|now|here|please|at\s+all)\b|"
+    r"(?(own)\s+(?:\(|(?:but|for|unless|without|before|because|since|as|if|when|while)\b)|(?!)))))", re.IGNORECASE)
+# Before an order: its clause starts here, or it's said to "you". "The agent must never commit it" is about someone else
+_ORDERED = re.compile(r"(?:^|[^\w\s]|\b(?:and|but|or|so|then|also|just|please|you|you\s+(?:must|should)))\s*$|\n\s*$", re.IGNORECASE)
 # Text a request may only quote: a fenced block, a block quote, a parametrized test's name, a code span, quotation marks.
 # One that isn't closed in its paragraph, or may be an apostrophe or inches, is none: what it holds counts as said
 _QUOTE = re.compile(
@@ -3782,6 +3792,8 @@ def _asks_not_to_commit(request: str, changed: list[str]) -> bool:
     quoted = _only_quoted(request)
     for asked in ASKS_NOT_TO_COMMIT.finditer(request):
         if any(start <= asked.start() and asked.end() <= end for start, end in quoted):
+            continue
+        if asked["order"] and not _ORDERED.search(request[max(0, asked.start() - 40):asked.start()]):
             continue
         files = files_at(asked.end())
         if files is None and (untracked := _it_is_untracked(request, asked)):
