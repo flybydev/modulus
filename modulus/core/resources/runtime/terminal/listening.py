@@ -63,11 +63,11 @@ class Listening:
         if ask is None:
             return
         with self.chat._input_lock:
-            session = self.chat.session_id
+            session, conversation = self.chat.session_id, self.chat.conversation
             tasks = [(t.id, t.session_id, t.status in ("running", "waiting")) for t in self.chat.tasks.tasks.values()]
         folder, now = os.environ.get("MODULUS_CWD") or os.getcwd(), {}
         for tid, task_session, running in tasks:
-            with with_session_context(session, tid, folder):
+            with with_session_context(session, tid, folder, conversation):
                 name = str(ask(task_session, running) or "")
             if name:
                 now[tid] = name

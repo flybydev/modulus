@@ -23,7 +23,7 @@ from modulus.core.resources.runtime.terminal.host import ChatHost
 from modulus.core.resources.runtime.terminal.reporting import next_queued
 from modulus.core.resources.runtime.terminal.sent import MAX_TRIES, gave_up, put
 from modulus.core.resources.runtime.terminal.task import Task, _clip_title, _TaskConsole
-from modulus.core.scope import from_dict, with_scope
+from modulus.core.scope import from_dict, persons_words, with_scope
 
 # Runs that restoring a session carries on
 RESUMED_STATUSES = ("interrupted", "paused", "failed")
@@ -510,7 +510,7 @@ class TaskRunnerMixin(ChatHost):
             return
         task_console = _TaskConsole(self, task)
         for user_text, reply_text in exchanges:
-            if user_text:
+            if user_text := persons_words(user_text):
                 task_console.print(Text.assemble(("> ", "bold " + ACCENT), (user_text, "")))
             if reply_text:
                 grid = Table.grid(padding=(0, 1))
@@ -528,14 +528,14 @@ class TaskRunnerMixin(ChatHost):
         dep_name = getattr(deployment, "name", "")
         ws = os.environ.get("MODULUS_CWD") or os.getcwd()
         if dep_name and self.reports_to:
-            record_session(dep_name, ws, self.session_id, reports_to=self.reports_to)
+            record_session(dep_name, ws, self.conversation, reports_to=self.reports_to)
         elif dep_name:
-            self.reports_to = session_reports_to(dep_name, ws, self.session_id)
+            self.reports_to = session_reports_to(dep_name, ws, self.conversation)
         if self.reports_to and (why := circle(self.session_id, self.reports_to)):
             # The sessions above it changed since the link was saved
             self.reports_to = None
             if dep_name:
-                record_session(dep_name, ws, self.session_id, reports_to="")
+                record_session(dep_name, ws, self.conversation, reports_to="")
             self.console.print(Text(f"  This session no longer reports to another one: {why}. Its questions and results "
                                     "stay here.", style="yellow"))
         self._announce_restart(again=True)
@@ -553,7 +553,7 @@ class TaskRunnerMixin(ChatHost):
                 for text in task.held.take()[1]:
                     put(task, text)
         if dep_name:
-            for item in session_tasks(dep_name, ws, self.session_id):
+            for item in session_tasks(dep_name, ws, self.conversation):
                 try:
                     tid = int(item["id"])
                 except (KeyError, TypeError, ValueError):
@@ -562,7 +562,7 @@ class TaskRunnerMixin(ChatHost):
                     continue
                 saved_ids.add(tid)
                 title = str(item.get("title") or "")
-                sid = str(item.get("session_id") or (self.session_id if tid == 1 else f"{self.session_id}-p{tid}"))
+                sid = str(item.get("session_id") or (self.conversation if tid == 1 else f"{self.conversation}-p{tid}"))
                 raw_parent = item.get("started_by_task")
                 started_by = int(raw_parent) if isinstance(raw_parent, int) else None
                 started_prompt = str(item.get("started_prompt") or "")
@@ -579,6 +579,7 @@ class TaskRunnerMixin(ChatHost):
                     saved_auto_limits[tid] = item["auto_limits"]
                 if isinstance(item.get("held"), list) and item["held"]:
                     saved_held[tid] = item["held"]
+                left_behind = str(item.get("left_behind") or "")
                 said = item.get("said")
                 said = [s for s in said if isinstance(s, str)] if isinstance(said, list) else []
                 with self._input_lock:
@@ -596,6 +597,7 @@ class TaskRunnerMixin(ChatHost):
                             existing.requests = saved_requests
                         existing.scope = from_dict(item.get("scope"))
                         existing.said = said
+                        existing.left_behind = existing.left_behind or left_behind
                     else:
                         self.tasks.tasks[tid] = Task(
                             id=tid,
@@ -607,6 +609,7 @@ class TaskRunnerMixin(ChatHost):
                             requests=saved_requests,
                             scope=from_dict(item.get("scope")),
                             said=said,
+                            left_behind=left_behind,
                         )
 
         # 2. Scan run_store for records belonging to this session or its -pN tasks
@@ -614,7 +617,7 @@ class TaskRunnerMixin(ChatHost):
         run_store = getattr(deployment, "run_store", None)
         records_by_sid: dict[str, list[Any]] = {}
         latest_by_sid: dict[str, Any] = {}
-        prefix = f"{self.session_id}-p"
+        prefix = f"{self.conversation}-p"
         # A task missing from a saved task list was dismissed: its finished runs don't bring it back, only an
         # unfinished one, which still needs resuming
         dismissed: set[int] = set()
@@ -729,14 +732,13 @@ class TaskRunnerMixin(ChatHost):
             ):
                 def _run() -> None:
                     from modulus.core.resources.inbox import with_inbox, with_spawner
-                    from modulus.core.session_bus import with_session_context
 
                     p_inbox = self._ensure_task_inbox(p_task) if self._on_inbox_deliver is not None else None
                     p_spawner = self._make_task_spawner(p_task) if self._on_inbox_deliver is not None else None
 
                     def _invoke() -> None:
                         with (asking(p_ask), steering(p_drain, p_task.steer_now), with_inbox(p_inbox),
-                              with_spawner(p_spawner), with_session_context(self.session_id, p_task.id, ws),
+                              with_spawner(p_spawner), self._session_context(p_task.id),
                               with_scope(p_task.scope, p_task.said)):
                             deployment.resume(rec_id, self._noting_merge(p_task, p_act.on_event), p_event)
 

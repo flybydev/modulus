@@ -15,6 +15,7 @@ from hypothesis import strategies as st
 
 from modulus.core import messages, reports, session_bus
 from modulus.core.resources.runtime.terminal.held import MAX_HELD, Held
+from modulus.core.scope import persons_words
 from modulus.core.session_bus import send_session_message
 from tests.test_messages import chat_of
 from tests.test_messages import quick as quick
@@ -92,8 +93,8 @@ def test_the_persons_request_brings_along_what_waits_and_stays_the_persons(live)
             assert chat.tasks.tasks[1].said == ["how is it going?", "and now?"]
             assert len(inbox._auto_turn_times) == 1
     asyncio.run(_run())
-    assert turns[0].startswith("how is it going?\n\n## Automatic messages that waited\n")
-    assert "not the person's words" in turns[0] and turns[0].endswith("[automatic] wake-up: look at CI")
+    assert persons_words(turns[0]) == "how is it going?" and "## Automatic messages that waited\n" in turns[0]
+    assert "not the person's words" in turns[0] and "[automatic] wake-up: look at CI" in turns[0]
     assert turns[1] == "and now?"
 
 
@@ -162,7 +163,7 @@ def test_new_ends_the_wakeups_that_waited(live):
         async with running(chat):
             paused(chat).deliver("[automatic] wake-up: look at CI")
             chat._textual_app._dispatch_text("/new")
-            assert await soon(lambda: chat.session_id != WORKER)
+            assert await soon(lambda: chat.conversation != WORKER)
             await asyncio.sleep(0.3)
     asyncio.run(_run())
     assert turns == [] and not chat.tasks.tasks[1].held

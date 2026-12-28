@@ -19,7 +19,7 @@ from modulus.core.models.flow import clean_title
 from modulus.core.resources.agent.budget import NO_LIMIT
 from modulus.core.resources.llm.prices import money
 from modulus.core.resources.memory import NotesMemory
-from modulus.core.resources.runtime.terminal import settings_commands
+from modulus.core.resources.runtime.terminal import addressing, settings_commands
 from modulus.core.resources.runtime.terminal.formatting import (
     ACCENT,
     HELP,
@@ -84,7 +84,7 @@ class CommandsMixin(ChatHost):
                                             style="yellow"))
                     return True
                 # The profile in use now (/profile may have changed it), when the source has profiles
-                self.restart_argv = restart_argv(self.session_id, profile=getattr(self.source, "profile", KEEP))
+                self.restart_argv = restart_argv(self.conversation, profile=getattr(self.source, "profile", KEEP))
                 self.update_first = command == "/update"
                 self.console.print(Text("  Updating Modulus, then restarting with this conversation..."
                                         if self.update_first else "  Restarting, keeping this conversation...",
@@ -94,11 +94,10 @@ class CommandsMixin(ChatHost):
                 for name, what in [*HELP, *settings_commands.help_rows(self)]:
                     self.console.print(Text.assemble((f"  {name:<10} ", "bold"), (what, "dim")))
             elif command == "/new":
-                from modulus.core.sessions import record_session
                 new_sid = secrets.token_hex(6)
                 out = self._task_console(target)
-                # Cancel watchers and reset auto limits BEFORE mutating session_id so the old
-                # session keeps its original task session_id and clears its persisted watchers.
+                # Cancel watchers and reset auto limits BEFORE the conversation changes, so the old
+                # one keeps its original task session_id and clears its persisted watchers.
                 if target is None or target.id == 1:
                     tasks_to_clear = list(self.tasks.tasks.values())
                 else:
@@ -114,21 +113,12 @@ class CommandsMixin(ChatHost):
                         # The wake-ups go with their watchers, messages from other sessions go along
                         for one in t.held.take()[1]:
                             put(t, one)
-                if target is not None:
-                    target.session_id = new_sid
                 if target is None or target.id == 1:
-                    with self._input_lock:
-                        self.sent.move(self.session_id, new_sid)
-                        self.session_id = new_sid
-                    ws = os.environ.get("MODULUS_CWD") or os.getcwd()
-                    # A worker's new conversation still reports to the session that started it
-                    record_session(self.deployment.name, ws, self.session_id, reports_to=self.reports_to)
+                    addressing.new_conversation(self, target, new_sid)
                     self._announce_restart(again=True)
-                    app = getattr(self, "_textual_app", None)
-                    if app is not None and hasattr(app, "_restart_session_bus"):
-                        app._restart_session_bus()
                     out.print(Text("  New conversation", style="dim"))
                 else:
+                    addressing.new_task_conversation(self, target, new_sid)
                     out.print(Text(f"  New conversation for task #{target.id}", style="dim"))
             elif command == "/review" and len(text.split()) == 1 and self._hook("revert") is not None:
                 self.review_hunks(task=target)
@@ -408,7 +398,6 @@ class CommandsMixin(ChatHost):
         """
         from modulus.core import hunks
         from modulus.core.resources.runtime.terminal.formatting import DONE, diff_lines
-        from modulus.core.session_bus import with_session_context
 
         target = self._active_task(task)
         out = self._task_console(target)
@@ -419,9 +408,8 @@ class CommandsMixin(ChatHost):
                            style="dim"))
             return
         sid = getattr(target, "session_id", None) or getattr(self, "session_id", None)
-        context = (self.session_id, target.id if target is not None else 1,
-                   os.environ.get("MODULUS_CWD") or os.getcwd())
-        with with_session_context(*context):
+        tid = target.id if target is not None else 1
+        with self._session_context(tid):
             files = hunks.parse(str(diff_fn(float(requests[-1]["started"]), sid) or ""))
         total = sum(len(f.hunks) for f in files)
         if not total:
@@ -461,14 +449,13 @@ class CommandsMixin(ChatHost):
         if not any(f.hunks for f in undo):
             out.print(Text(f"  Kept all {total} hunks", style="dim"))
             return
-        with with_session_context(*context):
+        with self._session_context(tid):
             said = str(revert_fn(hunks.patch(undo)) or "")
         out.print(Text("  " + said.replace("\n", "\n  "), style="dim"))
 
     def show_diff(self, task: Any = None) -> None:
         """/diff: what the focused task's last request changed, file by file, as the chat shows a tool's edits."""
         from modulus.core.resources.runtime.terminal.formatting import DONE, diff_lines
-        from modulus.core.session_bus import with_session_context
 
         target = self._active_task(task)
         out = self._task_console(target)
@@ -483,8 +470,7 @@ class CommandsMixin(ChatHost):
         sid = getattr(target, "session_id", None) or getattr(self, "session_id", None)
         since = float(requests[-1]["started"])
         try:
-            with with_session_context(self.session_id, target.id if target is not None else 1,
-                                      os.environ.get("MODULUS_CWD") or os.getcwd()):
+            with self._session_context(target.id if target is not None else 1):
                 shown = str(fn(since, sid) or "")
         except Exception as e:
             out.print(Text(f"  Couldn't show the changes: {e}", style="yellow"))
@@ -590,14 +576,12 @@ class CommandsMixin(ChatHost):
             hook = node.params.get("undo") if node is not None else None
             if hook:
                 from modulus.core.build import load_function
-                from modulus.core.session_bus import with_session_context
                 try:
                     fn = load_function(str(hook))
                     import inspect
                     takes_session = len(inspect.signature(fn).parameters) >= 2
                     # The hook finds this task's snapshots by the session and task the request ran under
-                    with with_session_context(self.session_id, target.id if target is not None else 1,
-                                              os.environ.get("MODULUS_CWD") or os.getcwd()):
+                    with self._session_context(target.id if target is not None else 1):
                         said = fn(since, sid) if takes_session else fn(since)
                     if said:
                         out.print(Text("  " + str(said).replace("\n", "\n  ")))
@@ -719,7 +703,7 @@ class CommandsMixin(ChatHost):
         """Collapse older turns in every conversation memory for the focused task's session."""
         target = self._active_task(task)
         out = self._task_console(target)
-        sid = target.session_id if target is not None else self.session_id
+        sid = target.session_id if target is not None else self.conversation
         compacted = 0
         seen = set()
         for memories in self.deployment.memories.values():
@@ -746,19 +730,19 @@ class CommandsMixin(ChatHost):
         if args:
             pick = args[0]
             found = find_session(entries, pick)
-            chosen = found["id"] if found else None
-            if chosen is None:
+            if found is None:
                 self.console.print(Text(f"  No session matching {pick!r}", style="yellow"))
                 return
-            from modulus.core.sessions import record_session
-            with self._input_lock:
-                self.sent.move(self.session_id, chosen)
-                self.session_id = chosen
+            chosen = found["id"]
+            if why := addressing.cant_switch(self, found):
+                self.console.print(Text(f"  {why}", style="yellow"))
+                return
+            addressing.switch(self, found)
             self._forget_scopes()
             # Each session has its own link: _restore_tasks reads the chosen one's
             self.reports_to = None
             self._restore_tasks()
-            record_session(self.deployment.name, ws, chosen)
+            addressing.remember(self)
             app = getattr(self, "_textual_app", None)
             if app is not None and hasattr(app, "_restart_session_bus"):
                 app._restart_session_bus()
@@ -766,10 +750,10 @@ class CommandsMixin(ChatHost):
             return
         from modulus.core.session_bus import list_live_sessions
 
-        live_ids = {str(s.get("session_id") or "") for s in list_live_sessions()}
+        live_ids = {str(s.get("conversation") or s.get("session_id") or "") for s in list_live_sessions()}
         for i, e in enumerate(entries[:10], 1):
             live_mark = " [live]" if e["id"] in live_ids else ""
-            mark = " (current)" if e["id"] == self.session_id else ""
+            mark = " (current)" if e["id"] == self.conversation else ""
             when = f"  {e['updated']}" if e.get("updated") else ""
             snip = f"  {session_label(e)}" if session_label(e) else ""
             self.console.print(
@@ -800,18 +784,13 @@ class CommandsMixin(ChatHost):
                 return
             doomed = [found]
         for entry in doomed:
-            delete_session(name, ws, entry["id"])
+            delete_session(name, ws, entry["id"], in_use=self.session_id)
             self._clear_memories(entry["id"])
         self.console.print(Text(f"  Deleted {len(doomed)} session{'s' if len(doomed) != 1 else ''}", style="dim"))
-        if any(e["id"] == self.session_id for e in doomed):
-            from modulus.core.sessions import record_session
-            self.session_id = secrets.token_hex(6)
+        if any(e["id"] == self.conversation for e in doomed):
+            addressing.new_conversation(self, self.tasks.tasks.get(1), secrets.token_hex(6), deleted=True)
             self._forget_scopes()
-            record_session(name, ws, self.session_id, reports_to=self.reports_to)
             self._announce_restart(again=True)
-            app = getattr(self, "_textual_app", None)
-            if app is not None and hasattr(app, "_restart_session_bus"):
-                app._restart_session_bus()
             self.console.print(Text("  That was this conversation: started a new one", style="dim"))
 
     def _forget_scopes(self) -> None:
@@ -831,7 +810,7 @@ class CommandsMixin(ChatHost):
 
     def rename_command(self, name: str, task: Any = None) -> None:
         """/rename <name>: name the focused task (and also rename the saved session on task 1)."""
-        from modulus.core.sessions import record_session, rename_session
+        from modulus.core.sessions import rename_session
         target = self._active_task(task)
         out = self._task_console(target)
         if not name.strip():
@@ -844,8 +823,8 @@ class CommandsMixin(ChatHost):
             self._notify_session_bus_tasks()
         if target is None or target.id == 1:
             ws = os.environ.get("MODULUS_CWD") or os.getcwd()
-            record_session(self.deployment.name, ws, self.session_id)
-            rename_session(self.deployment.name, ws, self.session_id, name)
+            addressing.remember(self)
+            rename_session(self.deployment.name, ws, self.conversation, name)
             out.print(Text(f"  Renamed this conversation to {clean!r}", style="dim"))
         else:
             out.print(Text(f"  Renamed task #{target.id} to {clean!r}", style="dim"))
@@ -1056,7 +1035,7 @@ class CommandsMixin(ChatHost):
                     target.said = []
                 target.session_id = record.data["session_id"]
             if target is None or target.id == 1:
-                self.session_id = record.data["session_id"]
+                addressing.resumed(self, record.data["session_id"])
         deployment = self.deployment
         event = deployment.new_event(record.data["node"])
         if not self._limit(event):
@@ -1147,8 +1126,9 @@ def restart_argv(session_id: str | None, argv: list[str] | None = None, profile:
     """
     The command line that starts this chat again with its conversation: the same command, without what only made
     sense once (-c, --resume, -m and their values), and with --resume of this session. --reports-to goes too: the
-    link is saved with the session, and the option is refused while the coordinator is closed. So does --approvals: the
-    mode in use now, which /approvals may have changed, is among the settings the chat hands over (session_settings).
+    link is saved with the session, and the option is refused while the coordinator is closed. So does --name, which is
+    saved too, and --approvals: the mode in use now, which /approvals may have changed, is among the settings the chat
+    hands over (session_settings).
     `profile` replaces its --profile (None: the default, without one).
     """
     import sys
@@ -1156,7 +1136,8 @@ def restart_argv(session_id: str | None, argv: list[str] | None = None, profile:
     program = argv[0] if argv else ""
     start = [os.path.abspath(program)] if os.path.basename(program) == "modulus" and os.path.isfile(program) else \
         [sys.executable, "-m", "modulus.main"]
-    dropped = ["--resume", "-r", "--message", "-m", "--reports-to", "--approvals"] + (["--profile"] if profile is not KEEP else [])
+    dropped = ["--resume", "-r", "--message", "-m", "--reports-to", "--name", "--approvals",
+               *(["--profile"] if profile is not KEEP else [])]
     rest, skip = [], False
     for arg in argv[1:]:
         if skip:

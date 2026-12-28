@@ -113,10 +113,10 @@ def test_the_link_survives_new(live):
         worker = chat_as(WORKER, BOSS)
         async with running(worker):
             worker.handle("/new")
-            assert worker.session_id != WORKER
+            assert worker.session_id == WORKER != worker.conversation
             assert entry_of(worker.session_id)["reports_to"] == BOSS
         # The new conversation has it saved too
-        again = chat_as(worker.session_id)
+        again = chat_as(worker.conversation)
         async with running(again):
             assert entry_of(again.session_id)["reports_to"] == BOSS
 
@@ -142,7 +142,7 @@ def test_a_session_switched_to_has_its_own_link(live):
         worker = chat_as(WORKER, BOSS)
         async with running(worker):
             worker.handle("/sessions other5556666")
-            assert "reports_to" not in entry_of("other5556666")
+            assert "reports_to" not in entry_of(WORKER) and entry_of(WORKER)["conversation"] == "other5556666"
             worker.handle(f"/sessions {WORKER}")
             assert entry_of(WORKER)["reports_to"] == BOSS
 
@@ -165,7 +165,7 @@ def test_a_restarting_terminal_is_told_the_workers_current_session(live):
     worker.reports = other.reports = reports
     worker._announce_restart()
     worker.handle("/new")
-    assert told == [["--no-open", "--resume", WORKER], ["--no-open", "--resume", worker.session_id]]
+    assert told == [["--no-open", "--resume", WORKER], ["--no-open", "--resume", worker.conversation]]
     # Any other chat is opened again as before
     told.clear()
     other._announce_restart()
@@ -190,7 +190,7 @@ def test_a_worker_is_still_the_coordinators_after_it_restarts(live, monkeypatch)
                     assert "as a request" in send_to_session(WORKER, "task 1")
                     assert await _wait_for(lambda: got == ["task 1"])
                     sent = send_to_session(WORKER, "task 2", fresh=True)
-                    assert "as a request" in sent and f"its new session is {worker.session_id[:8]}" in sent
+                    assert "as a request" in sent and f"Sent to session {WORKER[:8]}" in sent and "its new session" not in sent
                     assert await _wait_for(lambda: got == ["task 1", "task 2"])
 
     asyncio.run(_run())

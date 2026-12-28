@@ -224,8 +224,8 @@ def test_the_terminal_chat_shows_steps_tools_and_the_reply():
 
 def test_terminal_commands():
     chat, out, _ = terminal_chat()
-    session = chat.session_id
-    assert chat.handle("/new") and chat.session_id != session
+    session, conversation = chat.session_id, chat.conversation
+    assert chat.handle("/new") and chat.conversation != conversation and chat.session_id == session
     assert chat.show_thinking
     assert chat.handle("/thinking") and not chat.show_thinking
     assert chat.handle("/help") and "/trace" in out.getvalue()
@@ -870,7 +870,7 @@ def test_default_command_print_mode(monkeypatch):
     """Top-level `modulus --print "..."` runs headless mode without treating the prompt as --project."""
     captured = {}
 
-    def fake_code(setup, open_browser, carry_on, prompt, output_format, max_cost, resume, *, profile=None, images=(), message=None, headless=False, reports_to=None, approvals=None):
+    def fake_code(setup, open_browser, carry_on, prompt, output_format, max_cost, resume, *, profile=None, images=(), message=None, headless=False, reports_to=None, approvals=None, chat_name=None):
         captured["prompt"] = prompt
         captured["output_format"] = output_format
         return True

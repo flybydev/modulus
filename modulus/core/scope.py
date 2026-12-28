@@ -82,6 +82,27 @@ def person_said() -> tuple[str, ...]:
     return tuple(_said.get())
 
 
+# Around what goes along with a person's request without being their words (terminal/held.py)
+_ALSO, _ALSO_END = "<also-came>", "</also-came>"
+
+
+def with_also(text: str, also: str) -> str:
+    """A person's request, with something for the agent to read that they didn't write: `persons_words` leaves it out."""
+    also = also.replace(_ALSO_END, "</also came>")
+    return f"{text.rstrip()}\n\n{_ALSO}\n{also}\n{_ALSO_END}"
+
+
+def persons_words(text: str) -> str:
+    """
+    A request without what `with_also` added: for whatever goes by the person's own words. Up to the last end mark, as
+    what came along can have one in it; without any (the text was cut), nothing after the start counts as theirs.
+    """
+    asked, start, rest = text.partition(f"{_ALSO}\n")
+    if not start:
+        return text
+    return asked.rstrip() + (rest.rpartition(_ALSO_END)[2] if _ALSO_END in rest else "")
+
+
 @contextmanager
 def with_scope(scope: Scope | None, said: Sequence[str] = ()) -> Iterator[None]:
     """

@@ -200,7 +200,7 @@ def _header(waiting: list[Report], coordinator: str = "") -> str:
 class Reporting:
     def __init__(self, chat: Any, app: Any) -> None:
         self.chat, self.app = chat, app
-        # Fixed for its life: a chat that changes its session starts another one
+        # The chat's address, fixed for its life: a chat that gets another one starts another Reporting
         self.session: str = chat.session_id
         self.coordinator: str = chat.reports_to or ""
         self.jobs = Jobs(chat, self.session, self.coordinator)
@@ -425,6 +425,18 @@ class Reporting:
         self._told.update((r.id, float("inf")) for r in given)
         self._reading[task.id] = given
         return "\n\n".join([_header(given, self.coordinator), *(_report_text(r) for r in given)])
+
+    def new_conversation(self, task: Any) -> None:
+        """The task turned to a conversation that knows nothing of its workers: their open questions are given again."""
+        self.jobs.conversation = self.chat.conversation
+        self._failures.pop(task.id, None)
+
+        def again() -> None:
+            for report in reports.pending(self.session):
+                if report.standing and self._task_of(report) == task.id:
+                    self._told.pop(report.id, None)
+        self._try(again)
+        self.wake()
 
     def job_at_end(self, task: Any, handled: bool) -> Job | None:
         """The job a task coordinates, as a request of it ends; `handled`: the news it was given is read."""

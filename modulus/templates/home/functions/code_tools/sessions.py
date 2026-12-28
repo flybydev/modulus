@@ -51,7 +51,7 @@ def list_sessions() -> str:
     for entry in sessions:
         sid = str(entry.get("session_id") or "")
         short_id = sid[:8]
-        mark = " (this session)" if my_sid and sid == my_sid else ""
+        mark = (f" {entry['name']}" if entry.get("name") else "") + (" (this session)" if my_sid and sid == my_sid else "")
         dep = entry.get("deployment") or "unknown"
         folder = entry.get("folder") or ""
         age = _format_age(entry.get("started_at"))
@@ -93,9 +93,9 @@ def _opened_here(entry: dict) -> bool:
 
 
 def _in_pane(worker: dict, other_than: str, wait: float = 5.0, mine: str | None = None) -> dict | None:
-    """The live session now running where `worker` (its registry entry) ran, other than session `other_than`: /new
-    starts a new session (and ID) in the same pane, so a worker is followed by its Rex pane, or by its process when
-    it has none. Waits up to `wait` seconds for it to appear."""
+    """The live session now running where `worker` (its registry entry) ran, other than session `other_than`: before
+    0.63, /new starts a new session (and ID) in the same pane, so a worker is followed by its Rex pane, or by its process
+    when it has none. Waits up to `wait` seconds for it to appear."""
     from modulus.core.session_bus import current_session_context, list_live_sessions
 
     def where(entry: dict) -> tuple[str, object]:
@@ -114,12 +114,11 @@ def _in_pane(worker: dict, other_than: str, wait: float = 5.0, mine: str | None 
 
 
 def _find_session(query: str) -> tuple[dict | None, str]:
-    """The live session `query` names (an ID or a unique prefix), or None and why not."""
+    """The live session `query` names (its ID, name or conversation, or a unique prefix), or None and why not."""
+    from modulus.core.addresses import match
     from modulus.core.session_bus import list_live_sessions
 
-    live = list_live_sessions()
-    exact = [e for e in live if str(e.get("session_id") or "") == query]
-    matches = exact or [e for e in live if str(e.get("session_id") or "").startswith(query)]
+    matches = match(list_live_sessions(), query)
     if not matches:
         return None, f"Error: no live session matching '{query}'."
     if len(matches) > 1:
@@ -160,6 +159,7 @@ def send_to_session(
     For a note about what a worker is doing right now, use priority=now: without it, or with next, the note comes only
     after the task it's about. The reply says when the message is read; withdraw_message takes back one that waits.
     """
+    from modulus.core.protocol import SESSION_ADDRESS
     from modulus.core.session_bus import current_session_context, send_session_message
 
     query = (session or "").strip()
@@ -196,15 +196,21 @@ def send_to_session(
 
         to_task = 1 if task is None else task
 
+        stays = SESSION_ADDRESS in (target.get("capabilities") or [])
+
         def send(sid: str, message: str) -> dict:
             connection = AttachConnection(sid)
             try:
-                return connection.send_and_wait(to_task, message, priority="" if message == "/new" else priority or "")
+                # /new has the priority of the task that follows it, or that could come before it
+                return connection.send_and_wait(to_task, message,
+                                                priority=priority or "" if stays or message != "/new" else "")
             finally:
                 connection.close()
         renamed = ""
         try:
-            if fresh:
+            if fresh and stays:
+                send(target_sid, "/new")
+            elif fresh:
                 try:
                     send(target_sid, "/new")
                 except TimeoutError:
@@ -213,7 +219,7 @@ def send_to_session(
                     # /new ends the session it was sent to, which can close the connection before it confirms:
                     # whether it took is seen next, by the new session appearing in the pane
                     pass
-                # /new starts a new session in the same pane: send the task there
+                # In 0.62 and earlier, /new starts a new session in the same pane: send the task there
                 after = _in_pane(target, other_than=target_sid)
                 if after is None:
                     return (f"Error: session {short_target} started a new conversation, but its new session didn't "
@@ -345,7 +351,8 @@ def answer_session(
             return f"Error: question {asked_id} was withdrawn by its session: {why}. Nothing was answered."
         return (f"Error: no question {asked_id!r} waits for this session: it was answered or withdrawn, or its session "
                 "doesn't report to this one. Nothing was answered.")
-    if not wanted or not report.worker.startswith(wanted):
+    if not wanted or not (report.worker.startswith(wanted) or
+                          str((_find_session(wanted)[0] or {}).get("session_id") or "") == report.worker):
         return f"Error: question {asked_id} is from session {report.worker}, not {wanted!r}. Nothing was answered."
     if report.kind != protocol.QUESTION:
         return (f"Error: {asked_id} can't be answered: {protocol.unknown('report', report.kind)}. Session "
@@ -557,7 +564,7 @@ def watch_session(
                 ended = _follow(current["connection"])
                 current["connection"].close()
                 if "session ended" in ended:
-                    # /new started a new session in the same pane: keep following the worker there
+                    # In 0.62 and earlier, /new starts a new session in the same pane: keep following the worker there
                     after = _in_pane(target, other_than=target_sid, mine=me) if followed else None
                     if after is None:
                         break

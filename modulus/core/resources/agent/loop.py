@@ -54,6 +54,7 @@ from modulus.core.resources.llm.messages import (
 from modulus.core.resources.llm.prices import cost, warn_unpriced
 from modulus.core.resources.memory import ConversationMemory, Memory, NotesMemory, Turn, VectorMemory
 from modulus.core.resources.tool import PURPOSE, Tool, ToolArgumentError, ToolSpec, split_purpose, with_purpose
+from modulus.core.scope import persons_words
 
 # Per-call workspace override (used by AgentTool/Flow isolation = "worktree") so concurrent workers don't share os.environ
 WORKSPACE_OVERRIDE: contextvars.ContextVar[str | None] = contextvars.ContextVar("modulus_workspace", default=None)
@@ -279,7 +280,8 @@ def answering(request: Request, agent: "Agent") -> Iterator[None]:
 
 
 def _said(messages: list[Message]) -> tuple[tuple[str, str], ...]:
-    return tuple((m.role, m.content) for m in messages if m.role in ("user", "assistant") and m.content)
+    return tuple((m.role, persons_words(m.content) if m.role == "user" else m.content)
+                 for m in messages if m.role in ("user", "assistant") and m.content)
 
 
 def report_progress(text: str = "", *, agent: Optional["Agent"] = None) -> None:
@@ -755,7 +757,7 @@ class Agent:
                             memory.name, "save", "skipped (a tool failed)" if failed else "skipped (no answer)"))
                         continue
                     tools = "".join(f"Tool: {record.summary()}\n" for record in self.last_tool_calls)
-                    text = f"User: {query}\n{tools}{self.name}: {reply}"
+                    text = f"User: {persons_words(query)}\n{tools}{self.name}: {reply}"
                     memory.add(text, {"kind": "exchange", "agent": self.name, "session_id": session_id})
                     self.last_memory_events.append(MemoryEvent(memory.name, "save", "saved exchange"))
             except Exception as e:
@@ -778,9 +780,9 @@ class Agent:
         if self.hooks is None:
             return None
         from modulus.core.hooks import HookStopped
-        from modulus.core.session_bus import current_session_context
+        from modulus.core.session_bus import current_conversation, current_session_context
         context = current_session_context() or {}
-        full = {"session_id": context.get("session_id"), "task_id": context.get("task_id"), **payload}
+        full = {"session_id": current_conversation() or None, "task_id": context.get("task_id"), **payload}
         if tool_name is not None:
             full["tool_name"] = tool_name
         try:
@@ -906,6 +908,7 @@ class Agent:
                  query: str | None, save: bool, timeout: float | None,
                  resume: Conversation | None = None) -> str:
         query = query if query is not None else input_text
+        asked_for = persons_words(query)
         saved = self._checkpoint.load() if self._checkpoint is not None else None
         saved = saved if saved and not saved.get("done") and saved.get("input") == input_text else None
         self._original_input = input_text
@@ -925,16 +928,16 @@ class Agent:
             asked = resume.request if resume is not None else None
             if saved is not None and saved.get("request"):
                 asked = Request(saved["request"]["text"], tuple((r, t) for r, t in saved["request"]["earlier"]))
-            _request.set(dataclasses.replace(asked or Request(query, _said(earlier)), session_id=session_id))
+            _request.set(dataclasses.replace(asked or Request(asked_for, _said(earlier)), session_id=session_id))
         if saved is not None:
             return self._continue(saved)
         # Memory searches and saves the request as asked (`query`), without the context added to it
         input_text = self._with_turn_context(input_text)
         if self.hooks is not None:
-            from modulus.core.session_bus import current_session_context
-            sid = (current_session_context() or {}).get("session_id")
+            from modulus.core.session_bus import current_conversation
+            sid = current_conversation() or None
             started = self._run_hooks("session_start", {}) if resume is None and self.hooks.first_start(sid) else None
-            prompted = self._run_hooks("user_prompt", {"prompt": query})
+            prompted = self._run_hooks("user_prompt", {"prompt": asked_for})
             extra = [o.stdout.strip() for run in (started, prompted) if run for o in run.outcomes if o.stdout.strip()]
             if extra:
                 input_text = input_text + "\n\n" + "\n\n".join(extra)
@@ -945,9 +948,9 @@ class Agent:
             reply, self.last_answered = self._answer(input_text, self._system_prompt(injected_prompt))
             return reply
 
-        notes, history = self._recall(query, session_id)
+        notes, history = self._recall(asked_for, session_id)
         if self.depth == 0:
-            _request.set(Request(query, _said(history), session_id))
+            _request.set(Request(asked_for, _said(history), session_id))
         # From the first request of a conversation, not only once there's history: the system prompt then
         # stays the same from one request to the next, and the provider's prompt cache keeps working
         keeps_conversation = session_id and any(isinstance(m, ConversationMemory) for m in self.memories)

@@ -133,7 +133,8 @@ def _run_subcommand(chat: Any, command: str, spec: dict[str, Any], args: list[st
     if extra.get("args") and len(args) < 2:
         raise ValueError(f"{command} {args[0]} takes {extra['args']}: {extra.get('help') or ''}. "
                          f"For the setting: {command} {spec['subcommand']} {' | '.join(map(str, spec.get('values') or []))}")
-    with with_session_context(str(getattr(chat, "session_id", None) or ""), 1, os.environ.get("MODULUS_CWD") or os.getcwd()):
+    with with_session_context(str(getattr(chat, "session_id", None) or ""), 1, os.environ.get("MODULUS_CWD") or os.getcwd(),
+                              str(getattr(chat, "conversation", None) or "")):
         said = load_function(str(extra["function"]))(" ".join(args[1:]))
     chat.console.print(Text("\n".join(f"  {line}" for line in str(said).splitlines())))
 

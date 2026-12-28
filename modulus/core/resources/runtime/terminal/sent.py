@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
+import threading
 from collections.abc import Iterator, Sequence
 from typing import Any
 
@@ -113,6 +114,8 @@ class SentMessages:
         self._warned = False
         # The messages whose command runs now: they're over with it, and stay with their session when it is /new
         self._commands: set[str] = set()
+        # The one of them that runs on this thread: tasks run theirs at the same time
+        self._here = threading.local()
         # All that came in here or were taken up again: this process has them, wherever they are between two steps
         self._got: set[str] = set()
         # Of a restored session: the messages that wait for the run which has them to be resumed
@@ -274,6 +277,7 @@ class SentMessages:
         session = self.chat.session_id      # /new changes it
         if message_id:
             self._commands.add(message_id)
+            self._here.command = message_id
             self._try(messages.start, session, message_id)
         try:
             yield
@@ -281,6 +285,13 @@ class SentMessages:
             if message_id:
                 self._try(messages.settle, session, message_id)
                 self._commands.discard(message_id)
+                self._here.command = ""
+
+    def command_from(self, command: str) -> str:
+        """The session whose message is the `command` that runs now, "" when it's no other session's."""
+        message_id = getattr(self._here, "command", "")
+        found = self._try(messages.find, self.chat.session_id, message_id) if message_id else None
+        return str(found.sender.get("session") or "") if found is not None and found.text.split()[:1] == [command] else ""
 
     def drop(self, text: str, why: str) -> None:
         """A message is off the queue, and won't run."""
@@ -298,6 +309,10 @@ class SentMessages:
         self._try(messages.move, session, to, frozenset(self._commands))
         for task in self.chat.tasks.tasks.values():
             task.handling = [(to if at == session else at, message_id) for at, message_id in task.handling]
+
+    def adopt(self, session: str) -> None:
+        """What waits at the address of a conversation this chat turns to comes along (caller holds _input_lock)."""
+        self._try(messages.move, session, self.chat.session_id)
 
     def restore(self, latest: dict[str, Any], resumed: tuple[str, ...]) -> None:
         """

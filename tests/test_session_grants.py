@@ -311,3 +311,10 @@ def test_the_person_sees_and_drops_what_they_allowed(repo, chat):  # noqa: F811
     assert len(asked) == 1
     assert "Forgot 3" in chat("/permissions forget all") and not session_grants.granted
     assert "/permissions forget <n | all>" in chat("/permissions")
+
+
+def test_a_number_of_the_list_shown_before_new_forgets_nothing(repo, chat):  # noqa: F811
+    session_grants.granted.add("make x")
+    assert "1. make x" in chat("/permissions session")
+    chat("/new")
+    assert "run that first" in chat("/permissions forget 1") and "make x" in session_grants.granted

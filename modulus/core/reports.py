@@ -369,8 +369,8 @@ def tell_if_died(entry: dict[str, Any], home: Path | None = None) -> bool:
 
     try:
         if messages.unsettled(session, home):
-            text += (f" The messages it was sent and hadn't finished are kept, and go on when it's resumed (--resume {session}): "
-                     "don't send them again.")
+            text += (f" The messages it was sent and hadn't finished are kept, and go on when it's resumed "
+                     f"(--resume {entry.get('conversation') or session}): don't send them again.")
         # What it said and hadn't reported yet (terminal/jobs.py), which goes with the job's note below
         notes = [one for task in jobs for one in (job_note(session, task, home) or {}).get("notes") or []]
         if notes:

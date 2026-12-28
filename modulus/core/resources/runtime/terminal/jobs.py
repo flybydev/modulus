@@ -134,6 +134,8 @@ class Jobs:
 
     def __init__(self, chat: Any, session: str, coordinator: str) -> None:
         self.chat, self.session, self.coordinator = chat, session, coordinator
+        # The conversation the jobs belong to
+        self.conversation: str = chat.conversation
         # What the registry entry and the snapshot say of the jobs that aren't done, by task
         self.shown: dict[int, dict[str, Any]] = {}
         # The state each task's job had at the last look
@@ -202,7 +204,7 @@ class Jobs:
         ask = self.chat._hook("job_left")
         if ask is None:
             return []
-        with with_session_context(self.session, task.id, os.environ.get("MODULUS_CWD") or os.getcwd()):
+        with with_session_context(self.session, task.id, os.environ.get("MODULUS_CWD") or os.getcwd(), self.conversation):
             said = str(ask(task.session_id) or "").strip()
         return [said] if said else []
 
@@ -282,6 +284,22 @@ class Jobs:
             if state != "done" or state == before:
                 self.show(task, job)
 
+    def left_behind(self, task: Any, back: str) -> str:
+        """
+        A task turns to another conversation: what the flow says is left of its job, "" for nothing. The coordinator is told,
+        and the job is over here, or the new conversation, which has no plan, would report it done. `back` is the
+        conversation that has the plan, "" when it's deleted.
+        """
+        if reports.job_note(self.session, task.id) is None or not (left := "; ".join(self._left(task))):
+            return ""
+        self.chat._push(task, f"The session turned to another conversation while its job was open: {left}. " + (
+            f"The plan is in the conversation before (--resume {back})." if back else "Its plan was deleted."))
+        self._seen.pop(task.id, None)
+        self.shown.pop(task.id, None)
+        with self._noting:
+            reports.drop_job(self.session, task.id)
+        return left
+
     def leave(self) -> None:
         """
         The session closes, or becomes another one: tell the coordinator about jobs that are open, since their workers
@@ -300,5 +318,5 @@ class Jobs:
                 continue
             job = self.of(task)
             if job is not None and self.coordinator:
-                self.chat._push_job_left(self.coordinator, self.session, task, job, self.notes(task))
+                self.chat._push_job_left(self.coordinator, self.session, task, job, self.notes(task), self.conversation)
             reports.drop_job(self.session, task.id)

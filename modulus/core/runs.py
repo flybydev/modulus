@@ -31,6 +31,7 @@ from typing import Any
 
 from modulus.core.invariants import invariant
 from modulus.core.process import is_pid_alive as _alive
+from modulus.core.scope import persons_words
 from modulus.core.state import Conflict, LocalStateStore, StateStore
 
 RUNS_DIR = Path(".modulus") / "runs"
@@ -161,7 +162,8 @@ class RunRecord:
         return Checkpoint(self, key)
 
     def describe(self) -> dict[str, Any]:
-        return {"id": self.id, "status": self.status, "node": self.data.get("node"), "text": self.data.get("text", ""),
+        return {"id": self.id, "status": self.status, "node": self.data.get("node"),
+                "text": persons_words(str(self.data.get("text", ""))),
                 "started": self.data.get("started"), "updated": self.data.get("updated"),
                 "step": self.data.get("step"), "error": self.data.get("error"), "cost": self.data.get("cost"),
                 "wait": self.data.get("wait")}

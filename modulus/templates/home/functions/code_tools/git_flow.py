@@ -57,6 +57,7 @@ from modulus.core import machine_lock
 from modulus.core.branches import git, landed_by_hand, work_start
 from modulus.core.resources.human import PausableClock, ask_user, clocks_paused, pause_on_ask
 from modulus.core.resources.tool import function
+from modulus.core.scope import persons_words
 
 
 def test_command() -> str | None:
@@ -1206,7 +1207,7 @@ def route_rules(text: str) -> str:
     short read-only git checks go straight to ask, and short commit requests go straight to quick;
     anything else goes to the triage agent. JSON: {"route": "ask" | "quick" | "task" | "triage", "how": ...}.
     """
-    stripped = text.strip()
+    stripped = persons_words(text).strip()
     if (
         stripped.startswith("[automatic]")
         or stripped.startswith("[agent-started")

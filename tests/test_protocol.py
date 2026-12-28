@@ -75,7 +75,7 @@ def test_running_describes_the_fields_of_every_stream_line():
 
 def test_the_page_lists_the_fields_of_a_registry_entry(short_home, monkeypatch):
     monkeypatch.setenv("REX_BLOCK", "block:1")
-    with serving(short_home, reports_to=BOSS):
+    with serving(short_home, reports_to=BOSS, was=["earlier"], name="worker-b"):
         [entry] = list_live_sessions(short_home)
     assert tables(section("Finding sessions")) == [list(entry)]
 

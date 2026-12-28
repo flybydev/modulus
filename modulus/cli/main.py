@@ -43,6 +43,8 @@ def main(ctx: typer.Context,
                                             "typed"),
          reports_to: str | None = typer.Option(None, "--reports-to", help="The live session (id or prefix) this chat "
                                                "is a worker of"),
+         name: str | None = typer.Option(None, "--name", help="What other sessions and commands may call this chat in place "
+                                         "of its id, like worker-b"),
          approvals: str | None = typer.Option(None, "--approvals", help="How actions are approved in this session, as "
                                               "/approvals sets it in the chat: ask, auto or allow"),
          headless: bool = typer.Option(False, "--headless", hidden=True, help="Run the chat without a terminal, "
@@ -70,7 +72,8 @@ def main(ctx: typer.Context,
         root.mkdir(parents=True, exist_ok=True)
         os.chdir(root)
         if not commands.code(setup, open_browser, carry_on, prompt, output_format, max_cost, resume, profile=profile,
-                         images=image or [], message=message, headless=headless, reports_to=reports_to, approvals=approvals):
+                         images=image or [], message=message, headless=headless, reports_to=reports_to, approvals=approvals,
+                         chat_name=name):
             raise typer.Exit(1)
         return
     if ctx.invoked_subcommand == "flow":
@@ -358,6 +361,8 @@ def run(
                                        "as if typed"),
     reports_to: str | None = typer.Option(None, "--reports-to", help="The live session (id or prefix) the terminal "
                                           "chat is a worker of"),
+    name: str | None = typer.Option(None, "--name", help="What other sessions and commands may call the terminal chat in "
+                                    "place of its id, like worker-b"),
     approvals: str | None = typer.Option(None, "--approvals", help="How actions are approved in this session, as "
                                          "/approvals sets it in the flow's chat (the code agent: ask, auto or allow)"),
 ) -> None:
@@ -365,7 +370,7 @@ def run(
     With -p, send it one request and print the answer."""
     if not commands.run(deployment, open_browser, pull, all_, prompt=prompt, output_format=output_format,
                         max_cost=max_cost, carry_on=carry_on, setup=setup, resume_session=resume, profile=profile, images=image or [],
-                        message=message, reports_to=reports_to, approvals=approvals):
+                        message=message, reports_to=reports_to, approvals=approvals, chat_name=name):
         raise typer.Exit(1)
 
 

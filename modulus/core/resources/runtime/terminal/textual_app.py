@@ -38,7 +38,7 @@ from textual.widgets import RichLog, Static
 from modulus.core.resources.human import ONE_BY_ONE, question_kind, question_summary
 from modulus.core.resources.runtime.dashboard.inspector import apply_dashboard_action
 from modulus.core.resources.runtime.dashboard.textual_screen import DashboardScreen
-from modulus.core.resources.runtime.terminal import listening, settings_commands
+from modulus.core.resources.runtime.terminal import addressing, listening, settings_commands
 from modulus.core.resources.runtime.terminal.activity import Activity, background_bar, hint_line
 from modulus.core.resources.runtime.terminal.background_pane import BackgroundView
 from modulus.core.resources.runtime.terminal.formatting import (
@@ -561,6 +561,7 @@ class ModulusTerminalApp(App[bool]):
         self._update_notice = updates.notice()
         self._notice_checked = time.monotonic()
         updates.check_in_background(then=lambda: setattr(self, "_update_notice", updates.notice()))
+        addressing.take(self.chat)
         self.chat._restore_tasks()
         self._start_session_bus()
         # Every task listens for Claude Code sessions from the start (CLAUDE_LISTEN), not only once it has run
@@ -587,6 +588,7 @@ class ModulusTerminalApp(App[bool]):
         if asking is not None:
             asking.stop()
         self._stop_session_bus()
+        addressing.release(self.chat)
         self._cancel_all_inboxes()
         self.chat._on_inbox_deliver = None
         self.chat.console = self._orig_console
@@ -614,6 +616,9 @@ class ModulusTerminalApp(App[bool]):
             reports_to=self.chat.reports_to,
             keeps=True,
             on_withdraw=self.chat.sent.withdraw,
+            conversation=self.chat.conversation,
+            was=addressing.was(self.chat),
+            name=self.chat.name,
         )
         try:
             server.start()

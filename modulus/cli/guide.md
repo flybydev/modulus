@@ -114,7 +114,8 @@ coordinator that is a Modulus chat; from any other program, use the commands abo
 - Start workers with `modulus run code`, not plain `modulus`, whose first agent edits the checkout directly. Where the
   folder has a `modulus.toml` of its own, it's `modulus --project ~/.modulus run code`.
 - The agents' `open_terminal` adds `--reports-to` by itself. The link stays through the worker's `/new` and
-  `--resume`, and holds for a coordinator that is resumed with the same id, but not after the coordinator's own `/new`.
+  `--resume`, and through the coordinator's own. A session's `session_id` is its address and stays the same; its
+  `conversation` changes with `/new`. `--name worker-b` gives it a name that works wherever the id does.
 - Give it work with `send_to_session` (`fresh=true` for a new task).
 - Each question arrives whole. Read all of it, then answer with `answer_session`, or pass it up (`pass_up=true`): to
   the session the coordinator reports to itself, or to the person when it reports to none. It stays open in the worker

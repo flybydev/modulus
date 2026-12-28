@@ -62,7 +62,7 @@ def code(setup: bool = False, open_browser: bool = False, carry_on: bool = False
          output_format: str = "text", max_cost: float | None = None, resume_session: bool | str | None = False,
          profile: str | None = None, images: list[str] | None = None, message: str | None = None,
          headless: bool = False, reports_to: str | None = None, flow: str | None = None,
-         approvals: str | None = None) -> bool:
+         approvals: str | None = None, chat_name: str | None = None) -> bool:
     """
     Set the home project up when it hasn't been (or with `setup`), then start its chat, or one request with `prompt`.
     `flow` is the flow to run instead of the default one. A chat without a terminal (`modulus start`) is a worker
@@ -80,4 +80,4 @@ def code(setup: bool = False, open_browser: bool = False, carry_on: bool = False
     return run(chosen, open_browser=open_browser, pull=True, prompt=prompt, output_format=output_format,
                max_cost=max_cost, carry_on=carry_on, setup=setup, resume_session=resume_session, profile=profile,
                images=images, message=message, headless=headless, reports_to=reports_to, notes=notes,
-               approvals=approvals)
+               approvals=approvals, chat_name=chat_name)

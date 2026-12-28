@@ -60,6 +60,7 @@ from modulus.core.resources.flow.routing import pick_route, route_prompt
 from modulus.core.resources.human import PausableClock, Waiting, asking_as, pause_on_ask, replaying
 from modulus.core.resources.llm.messages import Message
 from modulus.core.resources.memory.conversation import clip
+from modulus.core.scope import persons_words
 from modulus.core.worktree import _flow_worktree, _read_only_checkout, in_flow_worktree
 
 MAX_STEP_RUNS = 200
@@ -812,7 +813,7 @@ class Flow:
             raise NodeError(f"there's no flow '{step.flow}' (flows/{step.flow}.toml)", retry=False)
         template = step.params.get("input")
         if template is not None:
-            ctx = NodeContext(flow=self.name, step=step.name, request=input_text,
+            ctx = NodeContext(flow=self.name, step=step.name, request=persons_words(input_text),
                               inputs=[(a.source, a.text) for a in inbox], outputs=dict(outputs),
                               session_id=session_id, root=self.root, vars=self.vars, input=self._node_input(inbox),
                               reply_to=current_reply_to())
@@ -901,7 +902,7 @@ class Flow:
         if node_type is None:
             raise NodeError(f"there's no node type '{step.type}'")
         ctx = NodeContext(
-            flow=self.name, step=step.name, request=input_text,
+            flow=self.name, step=step.name, request=persons_words(input_text),
             inputs=[(a.source, a.text) for a in inbox], outputs=dict(outputs), session_id=session_id,
             root=self.root, vars=self.vars, timeout=step.timeout, emit=lambda event: emit({**event, **where}),
             input=self._node_input(inbox), cancel=cancel, reply_to=current_reply_to(),

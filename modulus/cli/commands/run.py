@@ -45,14 +45,16 @@ from modulus.core.sessions import (
     _save_sessions as _save_sessions,
 )
 from modulus.core.sessions import (
-    delete_session as delete_session,
-)
-from modulus.core.sessions import (
+    address_of,
     find_session,
     list_sessions,
     record_session,
+    saved_session,
     session_for,
     session_label,
+)
+from modulus.core.sessions import (
+    delete_session as delete_session,
 )
 from modulus.core.sessions import (
     rename_session as rename_session,
@@ -526,7 +528,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
         setup: bool = False, resume_session: bool | str | None = False, profile: str | None = None,
         images: list[str] | None = None, message: str | None = None, headless: bool = False,
         reports_to: str | None = None, notes: Callable[[], list[str]] | None = None,
-        approvals: str | None = None) -> bool:
+        approvals: str | None = None, chat_name: str | None = None) -> bool:
     """
     Serve a flow's triggers (the named flow, or one the user picks from those with triggers; with
     `everything`, all of them): pull the Ollama models its agents need, serve its HTTP triggers on
@@ -546,7 +548,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
     `reports_to` (--reports-to) is the id, or a unique prefix, of the live session the terminal chat reports to.
     `notes` gives the lines the terminal chat shows the person as it opens (called when it does); in the home project,
     what its last update left to say unless given. `approvals` (--approvals) is what /approvals would set in the flow's
-    chat, for this session.
+    chat, for this session. `chat_name` (--name) is what people and other sessions may call the terminal chat.
     """
     kept = take_restart_settings()
     if approvals is not None and everything:
@@ -561,6 +563,11 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
                   file=sys.stderr if prompt is not None else sys.stdout)
             return False
         reports_to = str(coordinator["session_id"])
+    if chat_name is not None:
+        from modulus.core.addresses import name_problem
+        if problem := name_problem(chat_name):
+            print(f"{Fore.RED}--name: {problem}{Style.RESET_ALL}", file=sys.stderr if prompt is not None else sys.stdout)
+            return False
     if not Path(PROJECT_FILE).is_file():
         print(f"No {PROJECT_FILE} in this directory. Run `modulus example <folder>` to create a project.")
         return False
@@ -619,7 +626,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
         session_id = session_id or session_for(chosen, ws, carry_on)
         if reports_to is not None:
             from modulus.core.reports import circle
-            if why := circle(session_id, reports_to):
+            if why := circle(address_of(saved_session(chosen, ws, session_id)) or session_id, reports_to):
                 print(f"{Fore.RED}--reports-to: {why}. It's the conversation being carried on.{Style.RESET_ALL}")
                 return False
     else:
@@ -685,7 +692,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
             if len(terminals) > 1:
                 print(f"{Fore.YELLOW}Several flows have a terminal chat; chatting with {name}.{Style.RESET_ALL}")
             chat = TerminalChat(runner.lives[name], node, session_id=session_id, first_message=message,
-                                headless=headless, reports_to=reports_to, notes=notes)
+                                headless=headless, reports_to=reports_to, notes=notes, name=chat_name or "")
             if kept:
                 chat.restore_session_settings(kept)
             closed = threading.Event()

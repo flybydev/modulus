@@ -4,15 +4,22 @@
 
 """Session persistence and lookup helpers for `modulus run`."""
 
+import contextlib
 import json
+import os
 import secrets
 import sys
+from collections.abc import Iterator
 from datetime import UTC
 from pathlib import Path
 
 # The last conversation of each deployment in each folder, for --continue
 _DEFAULT_SESSIONS = Path(".modulus") / "sessions"
 SESSIONS = _DEFAULT_SESSIONS
+# The earlier conversations at an address that are kept with the last one
+MAX_WAS = 20
+# The conversations of a folder that are kept, and how many more keep only their address: who writes to one still goes by it
+MAX_SESSIONS, MAX_ADDRESSES = 20, 200
 
 
 def _sessions_dir() -> Path:
@@ -22,6 +29,21 @@ def _sessions_dir() -> Path:
         if run_sessions != _DEFAULT_SESSIONS:
             return run_sessions
     return SESSIONS
+
+
+@contextlib.contextmanager
+def _changing(deployment: str) -> Iterator[None]:
+    """Held from reading the saved sessions to writing them, so that two chats don't undo each other's change."""
+    from modulus.core.process import hold_file
+
+    try:
+        held = hold_file(_sessions_dir() / f"{deployment}.lock")
+    except OSError:
+        # A home folder that can't be locked, say: as before 0.63
+        yield
+        return
+    with held:
+        yield
 
 
 def _load_sessions(deployment: str) -> dict:
@@ -53,13 +75,25 @@ def record_session(
     snippet: str | None = None,
     tasks: list[dict] | None = None,
     reports_to: str | None = None,
+    address: str | None = None,
+    chat_name: str | None = None,
 ) -> None:
     """Remember `session_id` as the most recent session for `deployment` in `workspace`. What isn't given (the name,
-    the tasks, the session it reports to) stays as it was saved; `reports_to` "" takes that link off."""
+    the tasks, the session it reports to) stays as it was saved; `reports_to` "" takes that link off.
+
+    `address` is that of the chat the conversation is held in (addresses.py). It's this conversation's from now on, and
+    no longer that of the ones that had it before, which `was` lists. `chat_name` is that chat's name (--name)."""
+    with _changing(deployment):
+        sessions = _load_sessions(deployment)
+        sessions[workspace] = _recorded(_normalize_entries(sessions.get(workspace)), session_id, snippet, tasks, reports_to,
+                                        address, chat_name)
+        _save_sessions(deployment, sessions)
+
+
+def _recorded(entries: list, session_id: str, snippet: str | None, tasks: list[dict] | None, reports_to: str | None,
+              address: str | None, chat_name: str | None) -> list:
+    """A folder's entries with `session_id` as the most recent one (record_session)."""
     from datetime import datetime
-    path = _sessions_dir() / f"{deployment}.json"
-    sessions = _load_sessions(deployment)
-    entries = _normalize_entries(sessions.get(workspace))
     existing = next((e for e in entries if e.get("id") == session_id), None)
     clean_snippet = " ".join(snippet.split())[:60] if snippet else ""
     saved_snippet = (existing.get("snippet") if existing else "") or clean_snippet
@@ -74,10 +108,34 @@ def record_session(
     link = reports_to if reports_to is not None else (existing.get("reports_to") if existing else None)
     if link:
         entry["reports_to"] = link
+    for key, given in (("address", address), ("chat_name", chat_name)):
+        if (kept := given if given is not None else (existing or {}).get(key)) is not None:
+            entry[key] = kept
+    was = list((existing or {}).get("was") or [])
+    if address:
+        for other in entries:
+            if other.get("id") != session_id and address_of(other) == address:
+                was = [other["id"], *(other.pop("was", None) or []), *was]
+                # Not taken out: without one, its own id would be its address
+                other["address"] = ""
+    if was := [one for one in dict.fromkeys(was) if one != session_id][:MAX_WAS]:
+        entry["was"] = was
     entries = [entry] + [e for e in entries if e.get("id") != session_id]
-    sessions[workspace] = entries[:20]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(sessions, indent=1), encoding="utf-8")
+    held = {address_of(e) for e in entries}
+    # One without an address says so only while its id is another's: else the many that /new leaves would push out addresses
+    older = [{k: e[k] for k in ("id", "updated", "address", "chat_name", "reports_to") if k in e}
+             for e in entries[MAX_SESSIONS:] if address_of(e) != e.get("id") and (address_of(e) or e.get("id") in held)]
+    return (entries[:MAX_SESSIONS] + older)[:MAX_ADDRESSES]
+
+
+def address_of(entry: dict) -> str:
+    """The address a saved conversation is reached by, or "" when that went on to a later one."""
+    return str(entry.get("address", entry.get("id")) or "")
+
+
+def saved_session(deployment: str, workspace: str, session_id: str) -> dict:
+    """What's saved of a conversation, or {}."""
+    return next((e for e in list_sessions(deployment, workspace) if e.get("id") == session_id), {})
 
 
 def session_tasks(deployment: str, workspace: str, session_id: str) -> list[dict]:
@@ -104,47 +162,70 @@ def session_label(entry: dict) -> str:
 
 
 def find_session(entries: list, wanted: str) -> dict | None:
-    """A session by its number in `entries`, or by its id or the start of it."""
+    """A session by its number in `entries`, or by its id, its address, its chat's name, or the start of its id."""
     if wanted.isdigit() and 1 <= int(wanted) <= len(entries) and len(wanted) < 4:
         return entries[int(wanted) - 1]
-    return next((e for e in entries if e["id"].startswith(wanted)), None)
+    ways = (lambda e: e["id"] == wanted, lambda e: address_of(e) == wanted, lambda e: e.get("chat_name") == wanted,
+            lambda e: e["id"].startswith(wanted), lambda e: address_of(e).startswith(wanted))
+    return next((e for way in ways if wanted for e in entries if way(e)), None)
 
 
 def _save_sessions(deployment: str, sessions: dict) -> None:
     path = _sessions_dir() / f"{deployment}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(sessions, indent=1), encoding="utf-8")
+    # In one go: who reads it meanwhile gets the whole file, the old or the new one
+    new = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    try:
+        new.write_text(json.dumps(sessions, indent=1), encoding="utf-8")
+        os.replace(new, path)
+    finally:
+        new.unlink(missing_ok=True)
 
 
 def rename_session(deployment: str, workspace: str, session_id: str, name: str) -> bool:
     """Give a session a name (an empty one takes the name off). False when the session isn't remembered."""
-    sessions = _load_sessions(deployment)
-    entries = _normalize_entries(sessions.get(workspace))
-    entry = next((e for e in entries if e.get("id") == session_id), None)
-    if entry is None:
-        return False
-    name = " ".join(name.split())[:60]
-    if name:
-        entry["name"] = name
-    else:
-        entry.pop("name", None)
-    sessions[workspace] = entries
-    _save_sessions(deployment, sessions)
+    with _changing(deployment):
+        sessions = _load_sessions(deployment)
+        entries = _normalize_entries(sessions.get(workspace))
+        entry = next((e for e in entries if e.get("id") == session_id), None)
+        if entry is None:
+            return False
+        name = " ".join(name.split())[:60]
+        if name:
+            entry["name"] = name
+        else:
+            entry.pop("name", None)
+        sessions[workspace] = entries
+        _save_sessions(deployment, sessions)
     return True
 
 
-def delete_session(deployment: str, workspace: str, session_id: str) -> bool:
-    """Forget a session in the list (its conversation memory is the caller's to clear). False when it isn't there."""
-    sessions = _load_sessions(deployment)
-    entries = _normalize_entries(sessions.get(workspace))
-    kept = [e for e in entries if e.get("id") != session_id]
-    if len(kept) == len(entries):
-        return False
-    sessions[workspace] = kept
-    _save_sessions(deployment, sessions)
+def delete_session(deployment: str, workspace: str, session_id: str, in_use: str = "") -> bool:
+    """Forget a session in the list (its conversation memory is the caller's to clear). False when it isn't there.
+    `in_use` is the address of the chat that asks: what was sent there stays."""
+    with _changing(deployment):
+        sessions = _load_sessions(deployment)
+        entries = _normalize_entries(sessions.get(workspace))
+        kept = [e for e in entries if e.get("id") != session_id]
+        if len(kept) == len(entries):
+            return False
+        sessions[workspace] = kept
+        _save_sessions(deployment, sessions)
     from modulus.core import messages
+    from modulus.core.addresses import claim, claim_unlocked
 
-    messages.forget(session_id)
+    # They're kept by address, which a running chat may have, or a later conversation
+    address = address_of(next(e for e in entries if e.get("id") == session_id))
+    if address and address != in_use:
+        try:
+            held = claim(address)
+        except OSError:
+            held = claim_unlocked(address)
+        if held is not None:
+            try:
+                messages.forget(address)
+            finally:
+                held.release()
     return True
 
 
@@ -153,6 +234,8 @@ def session_for(deployment: str, workspace: str, carry_on: bool) -> str:
     entries = list_sessions(deployment, workspace)
     session = entries[0]["id"] if (carry_on and entries) else None
     if session is None:
+        from modulus.core.addresses import new_address
+
         session = secrets.token_hex(6)
-        record_session(deployment, workspace, session)
+        record_session(deployment, workspace, session, address=new_address())
     return session

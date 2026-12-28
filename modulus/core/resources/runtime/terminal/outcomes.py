@@ -422,7 +422,8 @@ class OutcomesMixin(ChatHost):
                 return False        # a request began meanwhile, and tells it itself
         return self._push(task, job.line(), {}, job)
 
-    def _push_job_left(self, coordinator: str, session: str, task: Task, job: Job, notes: list[dict[str, Any]]) -> None:
+    def _push_job_left(self, coordinator: str, session: str, task: Task, job: Job, notes: list[dict[str, Any]],
+                       conversation: str = "") -> None:
         """
         The session `session` closes, or this chat leaves it: tell its coordinator that a job of it isn't done, and what
         the task said that wasn't reported (`notes`: the chat's `reporting` is gone by now).
@@ -432,7 +433,7 @@ class OutcomesMixin(ChatHost):
             push_outcome(coordinator, job.line() + said, session_id=session, task_id=task.id, data=data)
             return
         push_outcome(coordinator, "The session closed, or turned to another conversation, while its job was open. Its "
-                     f"workers' reports wait for it until it's back (--resume {session}).\nThen: {job.line()}{said}",
+                     f"workers' reports wait for it until it's back (--resume {conversation or session}).\nThen: {job.line()}{said}",
                      session_id=session, task_id=task.id, data={"status": "closed", **data})
 
     def _idle_notice(self, task: Task) -> list[str] | None:
@@ -467,7 +468,7 @@ class OutcomesMixin(ChatHost):
         The session is closing: tell the coordinator what it leaves unfinished, and which of it goes on by itself when the
         session is back, so that it isn't sent again. Queued merges stop, and tell it too.
         """
-        left, back = [], f"when the session is resumed (--resume {self.session_id}): don't send it again"
+        left, back = [], f"when the session is resumed (--resume {self.conversation}): don't send it again"
         merge_queue.close()
         with self._input_lock:
             for task in self.tasks.tasks.values():

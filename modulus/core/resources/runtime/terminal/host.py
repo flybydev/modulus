@@ -17,6 +17,7 @@ from __future__ import annotations
 import threading
 from collections import deque
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -39,6 +40,9 @@ class ChatHost:
     console: Console
     read: Callable[[], str | None]
     session_id: str
+    name: str
+    claimed: Any
+    owns_address: bool
     reports_to: str | None
     show_thinking: bool
     interactive: bool
@@ -62,10 +66,13 @@ class ChatHost:
     if TYPE_CHECKING:
         @property
         def deployment(self) -> Any: ...
+        @property
+        def conversation(self) -> str: ...
 
         # TerminalChat (chat.py)
         def send(self, text: str) -> Any: ...
         def run_request(self, task: Task, text: str) -> Any: ...
+        def _session_context(self, task_id: int) -> AbstractContextManager[None]: ...
         def _announce_restart(self, again: bool = False) -> None: ...
         def _drain_task_interjections(self, task: Task) -> list[str]: ...
         def _update_task_reports(self, message: str = "", *, force: bool = False) -> None: ...

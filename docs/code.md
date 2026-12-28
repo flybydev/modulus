@@ -322,7 +322,7 @@ One chat can hand work to others: a coordinator (the one [`modulus`](modulus.md)
 
 **No circles.** A session can't report to one that reports to it, also not through others: `--reports-to` and `open_terminal` refuse that and show the chain. A resumed session whose saved link would close a circle by now starts without it, and says so.
 
-**The link** is saved with the worker's session, so it survives the worker's `/new`, `/restart`, `--continue` and `--resume`. The coordinator keeps its workers when it comes back with the same id (`modulus --resume <id>`), but its own `/new` gives it a new id, which they don't follow. `list_sessions` shows who reports to whom.
+**The link** is saved with the worker's session, so it survives the worker's `/new`, `/restart`, `--continue` and `--resume`. The coordinator keeps its workers through all of these too: they report to [its address](running.md#a-sessions-address-its-conversation-and-its-name), which stays the same. `list_sessions` shows who reports to whom.
 
 **Pending questions.** A question is pending until it's answered or withdrawn, and is kept on disk until then. A coordinator that was closed gets it when it's back, and one whose turn failed or was stopped gets it again. One that was answered or withdrawn is never delivered, even if its wake-up was already queued. `list_sessions` lists the pending ones, with those left to you or passed up marked. Automatic turns count toward the [automatic work caps](running.md#background-watching-and-automatic-wake-ups); at a cap, questions and reports wait. A worker that no longer needs an answer takes its question back (`withdraw_question`): it leaves the mailbox, and an answer that comes late is refused with the reason.
 

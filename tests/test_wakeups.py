@@ -1079,8 +1079,8 @@ def test_new_command_clears_persisted_watchers(tmp_path, monkeypatch):
     old_saved = session_tasks("code", str(tmp_path), "sess-new")
     assert not any(t.get("watchers") for t in old_saved)
     assert old_saved[0]["session_id"] == "sess-new"
-    new_saved = session_tasks("code", str(tmp_path), chat.session_id)
-    assert not any(t.get("watchers") for t in new_saved)
+    new_saved = session_tasks("code", str(tmp_path), chat.conversation)
+    assert chat.conversation != "sess-new" and not any(t.get("watchers") for t in new_saved)
 
 
 def test_a_lost_background_command_points_to_its_log(tmp_path, monkeypatch):

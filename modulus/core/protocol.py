@@ -25,7 +25,7 @@ ATTACH_REQUESTS = ("input", "answer", "stop")
 ATTACH_REPLIES = ("input_result", "answer_result", "stop_result", "error")
 # What every attached client gets
 STREAM = ("snapshot", "event", "line", "agent_line", "agents", "question", "question_answered", "notification",
-          "task_done", "tasks", "closed")
+          "task_done", "tasks", "conversation", "closed")
 # The kinds of reports (reports.Report.kind)
 QUESTION = "question"
 OUTCOME = "outcome"
@@ -42,9 +42,11 @@ MESSAGE_PRIORITY = "message.priority"
 
 # An `event` of a step and the `agents` have the `title` people see, when the project gives one
 EVENT_TITLE = "event.title"
+# Its `session_id` is an address that /new doesn't change (addresses.py)
+SESSION_ADDRESS = "session.address"
 
 CAPABILITIES = (*REQUESTS, *ATTACH_REQUESTS, *(f"report.{kind}" for kind in REPORTS), OUTCOME_ROUNDS, MESSAGE_KEPT,
-                MESSAGE_PRIORITY, EVENT_TITLE)
+                MESSAGE_PRIORITY, EVENT_TITLE, SESSION_ADDRESS)
 
 
 def spoken(keeps: bool = True) -> dict[str, Any]:

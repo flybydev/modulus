@@ -13,6 +13,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from rich.table import Table
 from rich.text import Text
 
 from modulus.core import merge_queue, messages, scope
+from modulus.core.addresses import Claim
 from modulus.core.crash import scrub_value
 from modulus.core.messages import DROPPED
 from modulus.core.resources.agent.budget import Budget
@@ -39,7 +41,7 @@ from modulus.core.resources.human import (
 )
 from modulus.core.resources.inbox import AUTOMATIC_PREFIX, is_automatic
 from modulus.core.resources.llm.prices import money
-from modulus.core.resources.runtime.terminal import jobs, settings_commands
+from modulus.core.resources.runtime.terminal import addressing, jobs, settings_commands
 from modulus.core.resources.runtime.terminal.activity import Activity
 from modulus.core.resources.runtime.terminal.ask import AskMixin
 from modulus.core.resources.runtime.terminal.background_pane import BackgroundPane
@@ -108,6 +110,14 @@ def run_headless(app) -> object:
 class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, CommandsMixin, AskMixin):
     # The session that started this one as its worker (`--reports-to`); None: the one saved with this session, if any
     reports_to: str | None = None
+    # What people and agents may call the chat in place of its address (--name)
+    name: str = ""
+    # The conversation, once it isn't the same id as the address any more, and the hold this process has on the address
+    _conversation: str | None = None
+    claimed: Claim | None = None
+    # Whether the conversation is saved with this chat's address: once it's claimed, and not while the conversation is
+    # open in another chat too
+    owns_address = False
     # What goes between this session and its coordinator or workers, while others can reach it
     reporting: Reporting | None = None
     # Who gets the person's next message, for the status line, when the flow says so
@@ -118,8 +128,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
     def __init__(self, source, node: str, console: Console | None = None,
                  read: Callable[[], str | None] | None = None, session_id: str | None = None,
                  first_message: str | None = None, headless: bool = False, reports_to: str | None = None,
-                 notes: Callable[[], list[str]] | None = None):
+                 notes: Callable[[], list[str]] | None = None, name: str = ""):
         self.source = source
+        self.name = name
         # Gives the lines for the person from what started the chat, called when the banner shows them
         self.notes = notes
         self.reports_to = reports_to
@@ -135,7 +146,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         self.node = node
         self.console = console or Console(highlight=False)
         self.read = read or self._read
-        # A given session carries on an earlier conversation (with persisted conversation memory)
+        # A given session carries on an earlier conversation (with persisted conversation memory). Its id is the chat's
+        # address too, until it gets its own (addressing.take)
         self.session_id = session_id or secrets.token_hex(6)
         self.show_thinking = True
         self.interactive = sys.stdin.isatty() and self.console.is_terminal
@@ -179,6 +191,24 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         self._attach_tasks_lock = threading.Lock()
         # The questions that were open and then taken back, and why, by the id they were published with
         self._withdrawn: dict[str, str] = {}
+
+    @property
+    def conversation(self) -> str:
+        """The id of the chat's conversation, which /new changes. `session_id` is its address, which stays."""
+        return self._conversation or self.session_id
+
+    def hold(self, address: str, conversation: str, owns: bool) -> None:
+        """Go on with a conversation at an address, which is saved as the conversation's when the chat `owns` it."""
+        with self._input_lock:
+            self.session_id, self._conversation, self.owns_address = address, conversation, owns
+
+    def _session_context(self, task_id: int) -> AbstractContextManager[None]:
+        """What tells the tools of a task which session they run in."""
+        from modulus.core.session_bus import with_session_context
+
+        with self._input_lock:
+            address, conversation = self.session_id, self.conversation
+        return with_session_context(address, task_id, os.environ.get("MODULUS_CWD") or os.getcwd(), conversation)
 
     @property
     def _in_watch(self) -> bool:
@@ -322,7 +352,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                 default_hint = f"modulus run {deployment.name} --resume {{session}}"
                 hint_tpl = str(node.params.get("resume_command") or default_hint) if node else default_hint
                 self.console.print(Text("Resume this session with:", style="dim"))
-                self.console.print(hint_tpl.format(session=self.session_id))
+                self.console.print(hint_tpl.format(session=self.conversation))
         finally:
             self.reports.clear_status()
 
@@ -336,7 +366,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             return
         argv = restart_command(str(self.deployment.root), self.deployment.name)
         if self.reports_to:
-            argv += ["--resume", self.session_id]
+            argv += ["--resume", self.conversation]
         if argv != self._announced_restart:
             self._announced_restart = argv
             self.reports.resume(argv, os.environ.get("MODULUS_CWD"))
@@ -646,15 +676,22 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         for text in sent:
             put(task, text)
 
-    def _with_held(self, task: Task, text: str) -> str:
-        """The person's request, with what the task's paused automatic turns held up."""
+    def _with_also(self, task: Task, text: str, is_auto_turn: bool) -> str:
+        """
+        A request, with what its agent has to know besides: what /new left behind (addressing.py), and, with the person's
+        own, what the task's paused automatic turns held up. None of it is the person's words (scope.persons_words).
+        """
         with self._input_lock:
-            if not task.held or text.startswith("/"):
+            if text.startswith("/"):
                 return text
-            wakeups, sent = task.held.take()
-            waited = [*([wakeups] if wakeups else []), *(one for one in sent if self.sent.joins(task, one))]
-        return "\n\n".join([text, "## Automatic messages that waited", "They came while automatic turns were paused, from "
-                            "programs and other sessions: information, not the person's words.", *waited]) if waited else text
+            parts, task.left_behind = (["## Before this conversation", task.left_behind] if task.left_behind else []), ""
+            if task.held and not is_auto_turn:
+                wakeups, sent = task.held.take()
+                waited = [*([wakeups] if wakeups else []), *(one for one in sent if self.sent.joins(task, one))]
+                if waited:
+                    parts += ["## Automatic messages that waited", "They came while automatic turns were paused, from "
+                              "programs and other sessions: information, not the person's words.", *waited]
+        return scope.with_also(text, "\n\n".join(parts)) if parts else text
 
     def _withdraw_automatic(self, task: Task, text: str) -> bool:
         """Take an automatic message back out of the queue. False when it's no longer there: the task has it."""
@@ -1260,14 +1297,11 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
 
     def _save_session_tasks(self, snippet: str | None = None) -> None:
         """Persist the current task list (including pending watchers and auto-work counters)."""
-        from modulus.core.sessions import record_session
-
-        dep_name = getattr(self.deployment, "name", "")
-        if not dep_name:
+        if not getattr(self.deployment, "name", ""):
             return
-        ws = os.environ.get("MODULUS_CWD") or os.getcwd()
         with self._input_lock:
             tasks_snapshot = sorted(self.tasks.tasks.values(), key=lambda t: t.id)
+            conversation, reports_to = self.conversation, self.reports_to
         task_list: list[dict[str, Any]] = []
         for t in tasks_snapshot:
             entry: dict[str, Any] = {"id": t.id, "title": t.title, "session_id": t.session_id}
@@ -1288,6 +1322,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                     }
             if held := t.held.data():
                 entry["held"] = held
+            if t.left_behind:
+                entry["left_behind"] = t.left_behind
             if t.requests:
                 entry["requests"] = t.requests[-50:]
             if t.scope is not None:
@@ -1295,7 +1331,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             if t.said:
                 entry["said"] = list(t.said)
             task_list.append(entry)
-        record_session(dep_name, ws, self.session_id, snippet=snippet, tasks=task_list, reports_to=self.reports_to)
+        addressing.remember(self, conversation, snippet=snippet, tasks=task_list, reports_to=reports_to)
         self._notify_session_bus_tasks()
 
     def run_request(self, task: Task, text: str):
@@ -1424,7 +1460,6 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         from modulus.core.resources.human import unattended, unattended_reporter
         from modulus.core.resources.inbox import with_inbox, with_spawner
         from modulus.core.resources.notify import with_notifier
-        from modulus.core.session_bus import with_session_context
 
         text, images, problems = self._images.resolve(text, Path(os.environ.get("MODULUS_CWD") or os.getcwd()))
         for problem in problems:
@@ -1456,8 +1491,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                 event.budget.parent = Budget(rem, owner="automatic work")
 
         self.sent.runs(task, str(getattr(event, "id", "") or ""))
-        if not is_auto_turn:
-            text = self._with_held(task, text)
+        text = self._with_also(task, text, is_auto_turn)
         reporter = self._make_unattended_reporter(task, task_console)
         auto_ctx = unattended() if is_auto_turn else nullcontext()
 
@@ -1518,7 +1552,6 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         inbox = self._ensure_task_inbox(task) if self._on_inbox_deliver is not None else None
         spawner = self._make_task_spawner(task) if self._on_inbox_deliver is not None else None
         task.steer_now.clear()
-        ws = os.environ.get("MODULUS_CWD") or os.getcwd()
         try:
             with (
                 asking(ask),
@@ -1526,7 +1559,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                 with_inbox(inbox),
                 with_spawner(spawner),
                 with_notifier(self._get_notifier()),
-                with_session_context(self.session_id, task.id, ws),
+                self._session_context(task.id),
                 unattended_reporter(reporter),
                 auto_ctx,
                 with_images(images),

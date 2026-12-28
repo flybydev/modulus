@@ -64,6 +64,8 @@ class Task:
     selected_queued: int | None = None
     # Automatic messages that came while automatic turns were paused at a limit
     held: Held = field(default_factory=Held)
+    # What the agent of a new conversation is told with its first request: the workers that were there (addressing.py)
+    left_behind: str = ""
     questions: deque[dict[str, Any]] = field(default_factory=deque)
     # Approvals asked but not put to the person yet, so those that wait at the same moment become one question
     gathering: list[dict[str, Any]] = field(default_factory=list)

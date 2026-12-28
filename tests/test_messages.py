@@ -526,9 +526,8 @@ def test_new_takes_the_queue_along_and_a_sender_still_finds_its_message(live):
             assert await soon(gate.started.is_set)
             gate.started.clear()
             gate.go.set()
-            assert await soon(lambda: chat.session_id != WORKER and state("m3") == "done")
-            assert messages.status(chat.session_id, "m3")["state"] == "done"
-            assert state("c1") == "done" and messages.status(chat.session_id, "c1")["state"] == "unknown"
+            assert await soon(lambda: chat.conversation != WORKER and state("m3") == "done")
+            assert chat.session_id == WORKER and state("c1") == "done"
     asyncio.run(_run())
     assert turns == ["slow one", "slow two", "three"]
 
@@ -803,7 +802,7 @@ def test_new_keeps_the_priorities(live, person):
             gate.go.set()
             assert await soon(lambda: len(turns) == 3)
             idle = messages.find(chat.session_id, "m1")
-            assert chat.session_id != WORKER and idle is not None and idle.priority == "idle"
+            assert chat.conversation != WORKER and idle is not None and idle.priority == "idle"
     asyncio.run(_run())
     assert turns == ["slow one", "last", "idle"]
 
@@ -991,7 +990,7 @@ def test_a_message_that_went_along_to_a_new_conversation_can_still_be_withdrawn(
             first.go.set()
             # The new conversation is at work, so "three" waits in it
             assert await soon(second.started.is_set)
-            assert chat.session_id != WORKER and state("m3") == "queued"
+            assert chat.conversation != WORKER and state("m3") == "queued"
             stands = await asyncio.to_thread(session_bus.withdraw_message, WORKER, "m3")
             assert stands["state"] == state("m3") == "withdrawn"
             second.go.set()

@@ -63,10 +63,10 @@ def _safe(session: str | None) -> str:
 def _store(session: str | None = None) -> Path:
     """The folder for one session and task. The chat's session and task win, since several tasks of one
     session run at once; `session` (or the one a request began with) is for callers outside a chat."""
-    from modulus.core.session_bus import current_session_context
+    from modulus.core.session_bus import current_conversation, current_session_context
     ctx = current_session_context()
     if ctx:
-        key = f"{_safe(str(ctx.get('session_id') or ''))}/{ctx.get('task_id') or 0}"
+        key = f"{_safe(current_conversation())}/{ctx.get('task_id') or 0}"
     else:
         key = f"{_safe(session or _sessions.get(workspace()))}/0"
     return _origin() / ".modulus" / "rewind" / key

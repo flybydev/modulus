@@ -37,7 +37,7 @@ class BtwMixin(ChatHost):
             in_watch = self._in_watch
             self._view.open_btw(bid, question)
 
-        btw_session = f"{self.session_id}-btw-{bid}"
+        btw_session = f"{self.conversation}-btw-{bid}"
         started = time.monotonic()
 
         def _worker():

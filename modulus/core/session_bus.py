@@ -72,18 +72,28 @@ _session_context: contextvars.ContextVar[dict[str, Any] | None] = contextvars.Co
 
 
 def current_session_context() -> dict[str, Any] | None:
-    """Return the active chat's session metadata (session_id, task_id, folder), or None."""
+    """
+    Return the active chat's session metadata, or None: session_id (its address), task_id, folder, and conversation, the
+    id of the conversation held there now (addresses.py says which is for what).
+    """
     return _session_context.get()
 
 
 @contextlib.contextmanager
-def with_session_context(session_id: str, task_id: int, folder: str) -> Iterator[None]:
+def with_session_context(session_id: str, task_id: int, folder: str, conversation: str = "") -> Iterator[None]:
     """Bind the active chat's session metadata for tools running in this task."""
-    token = _session_context.set({"session_id": session_id, "task_id": task_id, "folder": folder})
+    token = _session_context.set({"session_id": session_id, "task_id": task_id, "folder": folder,
+                                  "conversation": conversation or session_id})
     try:
         yield
     finally:
         _session_context.reset(token)
+
+
+def current_conversation() -> str:
+    """The conversation of the chat whose request is running here, for what is kept per conversation; "" outside one."""
+    context = current_session_context() or {}
+    return str(context.get("conversation") or context.get("session_id") or "")
 
 
 # In the environment of the commands a session's agents run: the id of that session
@@ -291,8 +301,12 @@ class SessionBusServer:
         reports_to: str | None = None,
         keeps: bool = False,
         on_withdraw: Callable[[str, str], dict[str, Any]] | None = None,
+        conversation: str = "",
+        was: list[str] | None = None,
+        name: str = "",
     ) -> None:
         self.reports_to = reports_to
+        self.conversation, self.was, self.name = conversation or session_id, list(was or []), name
         self._on_withdraw = on_withdraw
         # `on_message` and `on_input` take an `id` and a `priority`, and keep what they're given (modulus/core/messages.py)
         self._keeps = keeps
@@ -329,6 +343,9 @@ class SessionBusServer:
     def _entry_dict(self) -> dict[str, Any]:
         entry: dict[str, Any] = {
             "session_id": self.session_id,
+            "conversation": self.conversation,
+            **({"was": self.was} if self.was else {}),
+            **({"name": self.name} if self.name else {}),
             **protocol.spoken(self._keeps),
             "deployment": self.deployment,
             "folder": self.folder,
@@ -374,6 +391,15 @@ class SessionBusServer:
                     self._write_registry()
                 except OSError:
                     pass
+
+    def turned_to(self, conversation: str, was: list[str]) -> None:
+        """The chat holds another conversation now, at the same address: attached clients stay, and are told."""
+        with self._lock:
+            self.conversation, self.was = conversation, list(was)
+            if self._sock is not None and not self._stop.is_set():
+                with contextlib.suppress(OSError):
+                    self._write_registry()
+        self.publish({"type": "conversation", "conversation": conversation})
 
     def _listen(self) -> socket.socket:
         _unlink_quiet(self.socket_path)
@@ -583,7 +609,8 @@ class SessionBusServer:
                 except Exception as exc:
                     _send_json_line(conn, {"ok": False, "error": f"snapshot failed: {exc}"})
                     return
-            snap = {"ok": True, "type": "snapshot", "session_id": self.session_id, **protocol.spoken(self._keeps),
+            snap = {"ok": True, "type": "snapshot", "session_id": self.session_id, "conversation": self.conversation,
+                    **({"name": self.name} if self.name else {}), **protocol.spoken(self._keeps),
                     "folder": self.folder,
                     "deployment": self.deployment, **({"reports_to": self.reports_to} if self.reports_to else {}),
                     **snap}
@@ -1019,11 +1046,10 @@ def shell_output(session_id: str, task: int, shell: str, lines: int, home: Path 
 
 
 def find_live_session(prefix: str, home: Path | None = None) -> tuple[dict[str, Any] | None, str]:
-    """Resolve a session id or unique prefix to a live registry entry, or explain why not."""
-    matches = [e for e in list_live_sessions(home) if str(e.get("session_id", "")).startswith(prefix)]
-    exact = [e for e in matches if e.get("session_id") == prefix]
-    if exact:
-        return exact[0], ""
+    """Resolve a session's address, name, conversation or a unique prefix to a live registry entry, or explain why not."""
+    from modulus.core.addresses import match
+
+    matches = match(list_live_sessions(home), prefix)
     if not matches:
         return None, f"No live session matches '{prefix}'."
     if len(matches) > 1:

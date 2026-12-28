@@ -153,9 +153,9 @@ def session_folder(create: bool = False) -> Path | None:
     A folder of this chat session's own, outside every worktree, kept across its requests (a worktree is made again
     for each one): for briefs, logs and notes the agent keeps for itself. None outside a terminal chat session.
     """
-    from modulus.core.session_bus import current_session_context
+    from modulus.core.session_bus import current_conversation
 
-    session = str((current_session_context() or {}).get("session_id") or "")
+    session = current_conversation()
     if not session or not re.fullmatch(r"[\w.-]+", session):
         return None
     home = Path(os.environ.get("MODULUS_HOME") or Path.home() / ".modulus").expanduser()

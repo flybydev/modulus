@@ -288,7 +288,7 @@ def save_rule(pattern: str, everywhere: bool = False) -> Path:
 # What's allowed for the session
 # ---------------------------------------------------------------------------
 
-# What /permissions session listed last, by session and workspace, so /permissions forget <n> drops the one the person saw
+# What /permissions session listed last, by conversation and workspace, so /permissions forget <n> drops the one the person saw
 _listed_grants: dict[tuple[str, str], list[str]] = {}
 
 
@@ -323,15 +323,15 @@ def forget_approval(args: str) -> str:
 # Rules the log suggests
 # ---------------------------------------------------------------------------
 
-# What /permissions suggest listed last, by session and workspace, so /permissions allow <n> saves the one the person saw
+# What /permissions suggest listed last, by conversation and workspace, so /permissions allow <n> saves the one the person saw
 _listed: dict[tuple[str, str], list[Suggestion]] = {}
 # How much of the log's end a question reads for its hint: a few thousand decisions, in some milliseconds
 _HINT_LOG_BYTES = 1_000_000
 
 
 def _list_key() -> tuple[str, str]:
-    from modulus.core.session_bus import current_session_context
-    return str((current_session_context() or {}).get("session_id") or ""), str(_permission_workspace())
+    from modulus.core.session_bus import current_conversation
+    return current_conversation(), str(_permission_workspace())
 
 
 def suggested(tail: int | None = None) -> list[Suggestion]:
@@ -1109,12 +1109,12 @@ def _log(action: Action, verdict: Verdict | None, person: str | None, outcome: s
     in it allowed the action is `scope`). A log that can't be written is skipped.
     A question that waits for the person is logged when it's asked ("pending") and when it's answered, with its id.
     """
-    from modulus.core.session_bus import current_session_context
+    from modulus.core.session_bus import current_conversation
 
     whole = _scrubbed(action.brief, limit=len(action.brief) + 1000)
     line = json.dumps({
         "at": round(time.time(), 3),
-        "session": (current_session_context() or {}).get("session_id"),
+        "session": current_conversation() or None,
         # The whole path: another repository's folder can have the same name
         "workspace": str(_permission_workspace()),
         "kind": action.kind,

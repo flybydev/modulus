@@ -17,9 +17,12 @@ Messaging Claude Code sessions isn't part of this. That uses [Claude Code's own 
 
 | Field | What it is |
 | --- | --- |
-| `session_id` | The session's id. `/new` gives a chat another one |
+| `session_id` | The session's [address](running.md#a-sessions-address-its-conversation-and-its-name): what every message, report and `reports_to` names it by. It stays through `/new`. Before `session.address`, `/new` gave a chat another one |
+| `conversation` | The conversation it holds now, which `/new` changes. Without the field, it's the `session_id` |
+| `was` | The conversations it held before at this address, the last 20, newest first |
+| `name` | The name it was given with `--name`, if any |
 | `protocol` | The version the session speaks |
-| `capabilities` | What it takes: the types of [requests](#requests) and [attached requests](#attached-requests), `report.<kind>` for each kind of [report](#reports) it knows, `outcome.rounds` when its outcomes can have `rounds`, `message.kept` when it [keeps its messages](#kept-messages), `message.priority` when it goes by their [`priority`](#priority), and `event.title` when its stream has the [titles](#attaching) of steps |
+| `capabilities` | What it takes: the types of [requests](#requests) and [attached requests](#attached-requests), `report.<kind>` for each kind of [report](#reports) it knows, `outcome.rounds` when its outcomes can have `rounds`, `message.kept` when it [keeps its messages](#kept-messages), `message.priority` when it goes by their [`priority`](#priority), `event.title` when its stream has the [titles](#attaching) of steps, and `session.address` when its `session_id` stays through `/new` |
 | `deployment` | The name of the flow it runs |
 | `folder` | The folder it was started in |
 | `pid` | Its process |
@@ -98,7 +101,7 @@ The states a sender is told:
 - A run that the session's end cut off counts its starts too. After 3 it isn't resumed any more, and the message it began with is dropped. Closing the chat pauses a run, which doesn't count; a crash, a killed terminal or a reboot does.
 - A command isn't repeated.
 
-This holds for a session that closes, restarts or crashes. The files aren't forced to the disk, so a power cut can lose the last ones. `/new` takes what isn't over along to the new session. The old one keeps the state `moved`, so a sender that asks there is told how the message stands now.
+This holds for a session that closes, restarts or crashes. The files aren't forced to the disk, so a power cut can lose the last ones. Messages go by the session's address, so `/new` leaves them where they are. When a conversation's messages do go to another address (`/sessions` takes them to the chat it's opened in; `/new` does when a session without `session.address` sent it, which looks for a new `session_id`), the old one keeps the state `moved`, so a sender that asks there is told how the message stands now.
 
 **When no reply comes,** ask `message_status`, or read the file if the session has closed. If the message isn't there, send it again with the same `id`: a busy session that takes both in the end still runs it once. `modulus send` and `send_to_session` do this once by themselves.
 
@@ -135,6 +138,7 @@ The first line is the `snapshot`, with `ok` true. After it comes the stream: one
 | `notification` | The agent called `notify_person` |
 | `task_done` | A request ended |
 | `tasks` | The task list, or a task's shells or monitors, changed |
+| `conversation` | The session turned to another conversation (`/new`). The connection stays open |
 | `closed` | The last line: the session ended, or this client couldn't keep up |
 
 **Titles.** The `step` event and each of the `agents` can have a `title`: the name the project gives that agent or step for people, on one line. It's only for showing, and optional: without one, show the `name` or the step's agent. An empty one is a step that isn't shown itself, only what runs in it. Everything else goes by the real names, which are there as before. A session without `event.title` never sends one.

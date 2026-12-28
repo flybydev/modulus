@@ -82,7 +82,7 @@ def test_sessions_list_switch_and_legacy_format(tmp_path, monkeypatch):
     assert s2 in out and "(current)" in out and "legacy01" in out
 
     assert chat.handle("/sessions 2") is True
-    assert chat.session_id == "legacy01"
+    assert chat.conversation == "legacy01"
 
 
 def test_progress_bar_fills_green_proportionally():
@@ -131,7 +131,7 @@ def test_new_and_resume_update_session_order_and_snippets(tmp_path, monkeypatch)
     chat.session_id = s1
     # /new records the new session so --continue picks it
     assert chat.handle("/new") is True
-    s2 = chat.session_id
+    s2 = chat.conversation
     assert s2 != s1
     assert run_cmd.session_for(dep_name, ws, carry_on=True) == s2
 
@@ -141,7 +141,7 @@ def test_new_and_resume_update_session_order_and_snippets(tmp_path, monkeypatch)
     assert chat.handle("/sessions") is True
     assert "fix the parser bug" in buf.getvalue()
     assert chat.handle(f"/sessions {s1[:4]}") is True
-    assert chat.session_id == s1
+    assert chat.conversation == s1
     assert run_cmd.session_for(dep_name, ws, carry_on=True) == s1
 
 
@@ -220,8 +220,8 @@ def test_rename_and_delete_sessions(tmp_path, monkeypatch):
 
     # deleting the current session starts a new one
     chat.handle("/sessions delete 1")
-    assert chat.session_id != s1
-    assert [e["id"] for e in run_cmd.list_sessions("coder", ws)] == [chat.session_id]
+    assert chat.conversation != s1
+    assert [e["id"] for e in run_cmd.list_sessions("coder", ws)] == [chat.conversation]
 
 
 def test_delete_runs_in_terminal(tmp_path, monkeypatch):
@@ -468,11 +468,12 @@ def test_new_command_is_per_task_and_only_task_1_records_session(tmp_path, monke
     assert chat.session_id == t1_orig_sid
     assert recorded == []
 
-    # /new on task 1 updates task 1, chat.session_id, and records the folder's last session
+    # /new on task 1 updates task 1, chat.conversation, and records the folder's last session
     chat.tasks.focus(1)
     chat.handle("/new")
     assert t1.session_id != t1_orig_sid
-    assert chat.session_id == t1.session_id
+    assert chat.conversation == t1.session_id
+    assert chat.session_id == t1_orig_sid
     assert len(recorded) == 1
     assert recorded[0][2] == t1.session_id
 

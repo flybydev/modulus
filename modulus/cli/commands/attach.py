@@ -31,7 +31,8 @@ from modulus.core.session_bus import (
 def _describe(entry: dict) -> str:
     age = max(0, int(time.time() - float(entry.get("started_at") or time.time())))
     tasks = len(entry.get("tasks") or [])
-    return f"{entry.get('session_id')}  {entry.get('deployment', '')}  {entry.get('folder', '')}  {tasks} task(s)  {age // 60}m"
+    name = f" {entry['name']}" if entry.get("name") else ""
+    return f"{entry.get('session_id')}{name}  {entry.get('deployment', '')}  {entry.get('folder', '')}  {tasks} task(s)  {age // 60}m"
 
 
 def pick_session(ask: Callable[[str], str] = input, interactive: bool | None = None) -> str | None:

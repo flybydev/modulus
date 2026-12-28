@@ -460,8 +460,16 @@ def test_session_message_waits_for_running_background_task(short_home, monkeypat
     asyncio.run(_run())
 
 
-def test_registry_updates_task_titles_and_new_rotates_bus(short_home, monkeypatch):
-    """list_live_sessions() reflects /rename title updates and /new rotates the socket to the new session_id."""
+@pytest.fixture
+def before_addresses(monkeypatch):
+    """Sessions that say what 0.62 said: to those, /new gives a worker another id."""
+    from modulus.core import protocol
+
+    monkeypatch.setattr(protocol, "CAPABILITIES", tuple(c for c in protocol.CAPABILITIES if c != protocol.SESSION_ADDRESS))
+
+
+def test_registry_updates_task_titles_and_new_keeps_the_session(short_home, monkeypatch):
+    """list_live_sessions() reflects /rename title updates, and /new changes the conversation there, not the session_id."""
     home = short_home
     monkeypatch.setenv("MODULUS_HOME", str(home))
     chat = make_chat(lambda text, *a, **kw: "ok")
@@ -475,12 +483,11 @@ def test_registry_updates_task_titles_and_new_rotates_bus(short_home, monkeypatc
             assert len(live) == 1
             assert live[0]["tasks"][0]["title"] == "my renamed task"
 
-            old_sid = chat.session_id
+            before = live[0]["conversation"]
             chat.handle("/new")
-            new_sid = chat.session_id
-            assert new_sid != old_sid
             live_after = list_live_sessions(home=home)
-            assert [s["session_id"] for s in live_after] == [new_sid]
+            assert [s["session_id"] for s in live_after] == [chat.session_id] == ["live-chat-titles"]
+            assert live_after[0]["conversation"] == chat.conversation != before == "live-chat-titles"
 
     asyncio.run(_run())
 
@@ -631,8 +638,8 @@ def test_start_session_bus_prints_warning_on_oserror(short_home, monkeypatch):
     assert any("[modulus] warning: session messaging unavailable: bind failed" in line for line in printed)
 
 
-def test_sessions_switch_rotates_bus_and_dismiss_syncs_tasks(short_home, monkeypatch):
-    """/sessions <n> restarts the bus for the switched session, and dismissing a task updates the registry."""
+def test_sessions_switch_keeps_the_session_and_dismiss_syncs_tasks(short_home, monkeypatch):
+    """/sessions <n> shows the conversation switched to in the registry, under the same session_id, and dismissing a task updates the registry."""
     from modulus.core.sessions import record_session
 
     monkeypatch.setenv("MODULUS_HOME", str(short_home))
@@ -656,9 +663,9 @@ def test_sessions_switch_rotates_bus_and_dismiss_syncs_tasks(short_home, monkeyp
 
             # Switch to sess-b222 via /sessions
             chat.handle("/sessions sess-b222")
-            assert chat.session_id == "sess-b222"
+            assert chat.conversation == "sess-b222"
             live_after = list_live_sessions(home=short_home)
-            assert [s["session_id"] for s in live_after] == ["sess-b222"]
+            assert [(s["session_id"], s["conversation"]) for s in live_after] == [("sess-a111", "sess-b222")]
 
     asyncio.run(_run())
 
@@ -794,8 +801,9 @@ def test_a_coordinator_gives_its_worker_requests_and_is_woken_when_they_finish(s
     asyncio.run(_run())
 
 
-def test_a_watch_that_reattaches_late_still_wakes_once_for_what_finished_meanwhile(short_home, monkeypatch):
-    """After /new, a short request can finish before the watch is attached to the new session: the coordinator is
+def test_a_watch_that_reattaches_late_still_wakes_once_for_what_finished_meanwhile(short_home, monkeypatch,
+                                                                                   before_addresses):
+    """After /new between sessions of 0.62, a short request can finish before the watch is attached to the new session: the coordinator is
     woken for it all the same, once, and not again for what the worker finished before /new."""
     import sys
 
@@ -850,9 +858,9 @@ def test_a_watch_that_reattaches_late_still_wakes_once_for_what_finished_meanwhi
                     reattach.set()
                     assert await _wait_for(lambda: len(woken) == 2, tries=200), woken
                     # Nothing is finished in a new conversation, so reattaching to it wakes no one
-                    before = chat_w.session_id
+                    before = chat_w.conversation
                     app_w._dispatch_text("/new")
-                    assert await _wait_for(lambda: chat_w.session_id != before and chat_w._attach_bus()
+                    assert await _wait_for(lambda: chat_w.conversation != before and chat_w._attach_bus()
                                            and chat_w._attach_bus().session_id == chat_w.session_id
                                            and chat_w._attach_bus().attached, tries=200)
                     code_sessions.send_to_session(chat_w.session_id, "third")
@@ -863,8 +871,9 @@ def test_a_watch_that_reattaches_late_still_wakes_once_for_what_finished_meanwhi
     assert [w.rsplit("answer to ", 1)[-1] for w in woken] == ["first", "second", "third"], woken
 
 
-def test_a_fresh_request_is_sent_when_new_closes_the_connection_before_confirming(short_home, monkeypatch):
-    """/new ends the session it is sent to, so its confirmation can be lost with the connection: the request still
+def test_a_fresh_request_is_sent_when_new_closes_the_connection_before_confirming(short_home, monkeypatch,
+                                                                                  before_addresses):
+    """In 0.62, /new ends the session it is sent to, so its confirmation can be lost with the connection: the request still
     goes to the new session in the pane."""
     import sys
 
