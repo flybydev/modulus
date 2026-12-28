@@ -8,7 +8,8 @@ One permission model for everything the code agent does that a person may want a
 Whatever the action (a command, a path, a terminal pane, the network), the first step that decides wins:
 
 1. a deny rule the person saved refuses it;
-2. hard limits (secrets, dangerous commands) ask the person, with only yes or no;
+2. hard limits (secrets, dangerous commands) ask the person, with only yes or no; what only a person decides
+   (`person_decides`, such as a git command that reaches beyond a flow's worktree) skips 4 and 5, and a mode in 3;
 3. an allow rule the person saved, a folder they added (/add-dir), what their request's @scope names (reading a folder,
    messaging a Claude Code session), or CODE_APPROVALS = "allow" for ordinary actions in the workspace;
 4. the sandbox contains it;

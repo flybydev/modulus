@@ -24,6 +24,7 @@ from typing import Annotated, Any, NamedTuple
 from code_tools import rewind
 from code_tools.diagnostics import tells_errors
 from code_tools.git_flow import _full_suite, _processes_of, _share, test_command
+from code_tools.git_reach import reach
 from code_tools.permissions import (
     LEAVE_SETTINGS,
     ONLY_THIS,
@@ -31,6 +32,7 @@ from code_tools.permissions import (
     Action,
     _folder,
     _matches,
+    _one_line,
     _permission_workspace,
     _rules,
     _scrubbed,
@@ -1553,6 +1555,8 @@ SYSTEM_DIRS = {
 }
 _FORK_BOMB = re.compile(r":\s*\(\s*\)\s*\{.*:\s*\|\s*:.*\}\s*;")
 _RAW_DEVICE_WRITE = re.compile(r">\s*/dev/(sd|hd|nvme|disk|vd|xvd|mmcblk)[a-z0-9]*")
+# A shell that reads its commands from a here-document
+_SHELL_READS_HEREDOC = re.compile(r"\b(?:ba|z|da|k|c|tc)?sh\b[^\n]*<<")
 _PIPE_TO_SHELL = re.compile(r"\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(ba|z|da|k|c)?sh\b")
 
 
@@ -1815,7 +1819,7 @@ def dangerous_reason(command: str, _depth: int = 0) -> str | None:
     # A here-document's body is the program's input; when it can't be read, the whole text is checked
     # A shell reading its commands from the body runs it, so then the original text is scanned
     stripped = _strip_heredocs(command)
-    if stripped and not re.search(r"\b(?:ba|z|da|k|c|tc)?sh\b[^\n]*<<", command):
+    if stripped and not _SHELL_READS_HEREDOC.search(command):
         command = stripped
     if _FORK_BOMB.search(command):
         return "looks like a fork bomb"
@@ -2048,6 +2052,8 @@ def command_is_safe(command: str, _outer: Known | None = None, saved: bool = Tru
         return False
     if saved and settings_changed(command):
         return False
+    if saved and reaches_beyond(command):
+        saved = False    # nothing the person allowed covers it
     if saved and ONLY_THIS + command in _approved:
         return True
     split = _split(command, _outer)
@@ -2349,28 +2355,156 @@ def _secrets_allowed(what: str) -> None:
         raise ValueError(refused)
 
 
-def _changes_stash(command: str, depth: int = 0) -> bool:
-    """Whether a command changes this repository's stash, also in a loop, a substitution or a shell it starts."""
-    if depth > 4:
+class _GitCall(NamedTuple):
+    """A git command found in the text of a command."""
+    # From its subcommand on
+    args: list[str]
+    # As a rule that names it exactly would say it
+    written: str
+    # Whether a `cd` may have led out of the worktree before it
+    elsewhere: bool
+    # Whether its own options, or settings around it, point it at another repository or say what its commands mean
+    pointed: bool
+    # Whether such settings are apart from it, so what's `written` doesn't show them
+    set_apart: bool
+
+
+# Settings that say which repository git works on, that can hold an alias, or that `git init` copies hooks from
+_GIT_PLACES = re.compile(r"(GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|TEMPLATE_DIR|CONFIG\w*))\+?=(.*)",
+                         re.DOTALL)
+# Those `git -c` can give with the same effect, or that have a command reach further than it reads
+_REACHING_SETTINGS = re.compile(r"alias\.|core\.worktree|include(?:if)?\.|rebase\.(?:updaterefs|autostash)|merge\.autostash|"
+                                r"init\.templatedir|core\.sharedrepository",
+                                re.IGNORECASE)
+_RUNS_AFTER = {"-exec", "-execdir", "-ok", "-okdir"}
+
+
+def _led_to(places: Collection[Path] | None, to: str) -> set[Path] | None:
+    """Where a path leads from each of some folders, or None when that can't be told."""
+    to = _PWD.sub(".", to)
+    return None if places is None or _UNREAD.search(to) else {place / os.path.expanduser(to) for place in places}
+
+
+def _all_here(places: Collection[Path] | None) -> bool:
+    """Whether these are surely all in the workspace itself (the checkout a worktree came from is another place)."""
+    if places is None:
         return False
-    text = (_strip_heredocs(command) or command).replace("\\\n", "")
+    try:
+        root = _folder().resolve()
+        return all(path == root or root in path.parents for path in (_no_circle(p).resolve() for p in places))
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _git_calls(command: str, depth: int = 0, start: Collection[Path] | None = (), pointed: bool = False) -> Iterator[_GitCall]:
+    """
+    Every git command in the text of a command, also in a loop, a substitution, a shell it starts, `eval` and `find
+    -exec`. `start` and `pointed` are for one inside another: the folders it may start in, and whether settings around it
+    point git elsewhere.
+    """
+    if depth > 4:
+        if "git" in command:
+            yield _GitCall([command], command, True, True, True)
+        return
+    text = command if _SHELL_READS_HEREDOC.search(command) else _strip_heredocs(command) or command
+    text = text.replace("\\\n", "")
     # In single quotes, $(...) and backticks are only text
     found = _take_substitutions(text)
-    text, inner = found[:2] if found else (text, [m.group(1) or m.group(2) for m in _SUBSHELL_CMD.finditer(text)])
-    for words in map(_unwrapped, _split_for_danger(text)):
+    if found:
+        text, inner = found[:2]
+        marks = iter([_LISTED if _lists_names(part) else SUBSTITUTED for part in inner])
+        text = re.sub(SUBSTITUTED, lambda mark: next(marks, SUBSTITUTED), text)
+    else:
+        inner = [m.group(1) or m.group(2) for m in _SUBSHELL_CMD.finditer(text)]
+    parts = _split_for_danger(text)
+    folders = _folders(text, parts, start)
+    # With what variables hold filled in too: `for c in push; do git $c; done`
+    filled = _split(command)
+    parts += [part for part in (filled[0] if filled else []) if part not in parts]
+
+    def points(words: list[str]) -> bool:
+        return any(m and m[2] != os.devnull and m[1] != "GIT_CONFIG_NOSYSTEM"
+                   and (m[1].startswith(("GIT_CONFIG", "GIT_TEMPLATE")) or not _all_here(_led_to(folders, m[2])))
+                   for m in map(_GIT_PLACES.fullmatch, words))
+    set_in = [points(words) for words in parts]
+    for i, part in enumerate(parts):
+        words = _unwrapped(part)
         program, args = (os.path.basename(words[0]), words[1:]) if words else ("", [])
         if program == "eval":
             inner.append(" ".join(args))
         elif program in SHELLS:
             at = next((i for i, arg in enumerate(args) if _has_short_flag(arg, "c")), len(args))
             inner += args[at + 1:at + 2]
+        elif program == "find":
+            inner += [shlex.join(args[at + 1:]) for at, arg in enumerate(args) if arg in _RUNS_AFTER]
         elif program == "git":
+            bare = list(itertools.dropwhile(_SHELL_KEYWORDS.__contains__, part))
+            written = " ".join(["git", *args] if len(bare) == len(words) else bare)
+            before = part[:max(0, len(part) - len(words))]
+            if any(os.path.basename(word) == "xargs" for word in before):
+                args = [*args, "$1"]    # what it reads can be an option
+            places = None if any(word.startswith(("-C", "--chdir")) for word in before) else folders
+            elsewhere = not _all_here(places)
+            points_out = False
             while args and args[0].startswith("-"):
-                args = args[2 if args[0] in _GIT_VALUES else 1:]
-            # Alone or with only options it's `push`
-            if args[:1] == ["stash"] and args[1:2] not in (["list"], ["show"], ["create"], ["-h"], ["--help"]):
-                return True
-    return any(_changes_stash(part, depth + 1) for part in inner)
+                option, given, value = args[0].partition("=")
+                takes_next = option in _GIT_VALUES and not given
+                value, args = ("".join(args[1:2]), args[2:]) if takes_next else (value, args[1:])
+                if option in ("-C", "--git-dir", "--work-tree"):
+                    led = _led_to(places, value)
+                    points_out = points_out or not _all_here(led)
+                    places = led if option == "-C" else places
+                elif option in ("-c", "--config-env"):
+                    points_out = points_out or bool(_REACHING_SETTINGS.match(value) or _UNREAD.match(value))
+            if args[:2] == ["bisect", "run"]:
+                inner.append(shlex.join(args[2:]))
+            apart = pointed or any(set_in[:i] + set_in[i + 1:])
+            yield _GitCall(args, written, elsewhere, points_out or apart or set_in[i], apart)
+    for part in inner:
+        yield from _git_calls(part, depth + 1, folders, pointed or any(set_in))
+
+
+def _in_flow_worktree() -> bool:
+    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE
+    return bool(ORIGIN_WORKSPACE.get() and ORIGIN_BRANCH.get())
+
+
+def reaches_beyond(command: str) -> str | None:
+    """
+    What a command in a flow's worktree does with git that reaches beyond that worktree, or None: it's asked about each
+    time, whatever is allowed. Only a saved rule that names the git command exactly, with no *, still counts. What a
+    script or another program does with git isn't seen here.
+    """
+    if not _in_flow_worktree():
+        return None
+    for call in _git_calls(command):
+        how = reach(call.args, _folder())
+        shown = _one_line(call.written, 80)
+        if call.pointed:
+            why = f"`{shown}` is pointed at another folder or repository, or given settings that can make it do anything"
+        elif how == "beyond":
+            why = (f"`{shown}` can change more than this worktree: branches, tags, settings or data that the whole repository "
+                   f"shares, or another repository")
+        elif call.elsewhere and how != "reads":
+            why = f"`{shown}` may work outside this worktree, after a cd"
+        else:
+            continue
+        if call.elsewhere or call.set_apart or not _named_exactly(call.written):
+            return why
+    return None
+
+
+def _named_exactly(written: str) -> bool:
+    """Whether a saved rule is this very command, and not one it's an example of."""
+    return not _UNREAD.search(written) and any(
+        " ".join(rule.split()) == written and not re.search(r"[*?]", rule) for rule in _rules()[0])
+
+
+def _changes_stash(command: str) -> bool:
+    """Whether a command changes this repository's stash, also in a loop, a substitution or a shell it starts."""
+    # Alone or with only options it's `push`
+    return any(call.args[:1] == ["stash"] and call.args[1:2] not in (["list"], ["show"], ["create"], ["-h"], ["--help"])
+               for call in _git_calls(command))
 
 
 def _refuse_denied(command: str) -> None:
@@ -2378,13 +2512,11 @@ def _refuse_denied(command: str) -> None:
     Raise when a deny rule forbids a command (permit() checks too; this is for commands that run without it), or when it
     changes the stash from a flow's worktree, which no rule, answer or mode allows.
     """
-    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE
-
     rule = denied_by(command)
     if rule:
         raise ValueError(f"the permission rule deny = {rule!r} forbids this command. Don't try to get around it: "
                          f"do without it, or ask the person")
-    if ORIGIN_WORKSPACE.get() and ORIGIN_BRANCH.get() and _changes_stash(command):
+    if _in_flow_worktree() and _changes_stash(command):
         raise ValueError("not run: the git stash is shared by all worktrees of the repository, so this could take or "
                          "change an entry of the person or another session. To put edits aside, use checkpoint and "
                          "undo_to_checkpoint; to try the code from before, run_tests with before_change=true, or "
@@ -2478,11 +2610,12 @@ def command_action(command: str, contained: bool = False) -> Action:
     `git add x && git commit`, after `git add` was allowed, that's `git commit`), so what's saved is what was
     asked about. One that can't be told apart into parts, destroys something or names files that may hold secrets can
     be allowed for the session as it is, and no further. Dangerous commands have none: they always need approval,
-    each time.
+    each time. Nor do git commands that reach beyond a flow's worktree.
     """
     danger = dangerous_reason(command)
     settings = settings_changed(command)
-    needed = [] if danger or settings else _unapproved(command)
+    beyond = reaches_beyond(command)
+    needed = [] if danger or settings or beyond else _unapproved(command)
     keys = [grant.key for grant in needed or []]
     named = ", ".join(f"`{k}`" for k in keys)
     destroys = destructive_reason(command)
@@ -2497,13 +2630,17 @@ def command_action(command: str, contained: bool = False) -> Action:
     if settings:
         needs += (f"\n\nIt may change {_tilde(settings)}, {SETTINGS}, which decides what runs without a question, so it's "
                   f"asked about each time.")
+    if beyond:
+        needs += f"\n\n{beyond}. That's asked about each time."
     # Split at quotes and commas too, as a Python snippet names files
     secrets = _secrets_in(command) or _secrets_in(command, r"[\s'\"(),=]+")
-    as_it_is = not danger and not settings and (needed is None or bool(destroys or secrets))
+    as_it_is = not danger and not settings and not beyond and (needed is None or bool(destroys or secrets))
     where = _where_shown()
     details = {"command": command, "where": where, "needs": keys}
     if danger or destroys:
         details["danger"] = danger or destroys
+    if beyond:
+        details["hint"] = f"{beyond}. That's asked about each time"
     scripts = _scripts_outside(command) if _reports_to_another() else []
     if scripts:
         details["scripts"] = scripts
@@ -2519,7 +2656,9 @@ def command_action(command: str, contained: bool = False) -> Action:
         otherwise=("Allowed without asking: " + ", ".join(sorted(SAFE_COMMANDS)) + " (read-only git, tests and checks)"),
         details=details)
     if settings is None:
-        return action
+        return action if beyond is None else replace(
+            action, contained=False, person_decides=True,
+            otherwise="From a worktree, a rule for git counts for such a command only when it names it exactly, without a *")
     return replace(action, contained=False, person_decides=True, otherwise=LEAVE_SETTINGS,
                    needs=f"this command may change {settings}, {SETTINGS}, which needs a person's approval, and no one can "
                          f"approve it here")

@@ -483,7 +483,7 @@ Beyond that:
 - **Commands that need approval.**
   Reading, searching, read-only git, tests, linters and type checkers run straight away.
   Git, tests, builds and type checkers run a folder's own code or settings, so they do only in the workspace and the checkout it came from: after a `cd` that leads or may lead elsewhere they ask, and so they do when an option, path or setting points them there (`git -C`, `GIT_DIR=...`, `npm --prefix`, `make -C`, `pytest /tmp/test_x.py`, `--rootdir`, `-c <file>`, `PYTHONPATH=/tmp/x`).
-  A rule or a yes of yours for the program still covers them.
+  A rule or a yes of yours for the program still covers them, except for git in a request's worktree (below).
   The file tools don't write in `.git` (except the commit message) or to a file of permission rules, as those decide what runs without a question; a command that does asks.
   A change to `modulus.toml` or `hooks.toml` of the project Modulus runs in, or to their copy in a worktree of it, is asked about each time, with the change in the question: no mode, saved rule or scope answers for you, and without anyone to ask it's refused.
   Its `agents/`, `functions/` and `nodes/` aren't covered: the coder changes those like any other source, though they decide what runs too.
@@ -492,6 +492,11 @@ Beyond that:
   `ruff check --fix` and `ruff format` without `--check` or `--diff` change files, so they need approval too, and so do the options that make a reading program write a file or run another one (`sed -i` and sed's `w`, `sort -o`, `uniq` with a second file, `find -delete`, `rg --pre`, `git diff --output`, `eslint --fix`), and a script that's only named like one (`./ls`).
   Every part of a chain (`&&`, `||`, `;`, `|`, a line break) is checked, and the question names each part that needs approval.
   In a request's worktree, a command that changes the git stash (`git stash`, `pop`, `drop` and so on, but not `list`, `show` or `create`) is refused whatever you've allowed, as all worktrees of a repository share one stash.
+  There too, since 0.64, a git command that reaches beyond the worktree asks each time, with only `yes` and `no`, whatever rule, earlier answer, mode or sandbox would let it through: `push`, `fetch` and `pull`; making, moving or deleting branches, tags and other refs, or going to another branch; changes to remotes, settings, submodules and worktrees; `gc`, `prune` and `reflog expire`; and `git -C`, `--git-dir`, `--work-tree`, `GIT_DIR` or `GIT_WORK_TREE` that point elsewhere.
+  So does a git command that isn't known to stay in the worktree, such as an alias, and one that changes something after a `cd` out of it.
+  A saved rule counts for these only when it's the whole command, without a `*`: `git push origin main` allows exactly that, and `git push`, `git push *` and `git *` don't.
+  What only reads (`git log`, `git branch --list`, `git config --get`) and what changes only the worktree and its own branch (`git add`, `git restore`, `git commit`, `git checkout -- a.py`, `git rebase main`) is as it was.
+  Git that a script or another program runs (`make release`, `gh`, `npm version`, a hook) isn't seen.
   A command substitution (`$(...)` or backticks) is judged by the commands inside it, so `F=$(git diff --name-only | grep py); ruff check $F` runs straight away and `echo $(curl ...)` asks.
   It still asks when the substitution's output would be the program to run, or an argument to `find`, `sed`, `ps`, `ssh` or a command you allowed yourself, since that output could be an option that changes what the command does.
   For `git`, `ruff`, `sort`, `rg`, `tree`, `eslint` and `pyright` it asks too, unless the text comes after a `--` (`ruff check -- $f`) or from a git command that prints only names, as in the example (`git diff --name-only`, `git ls-files`, `git merge-base`, `git log --format=%h`, through `grep`, `head`, `tail`, `sort` or `uniq`).
