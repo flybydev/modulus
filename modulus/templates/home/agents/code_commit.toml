@@ -1,5 +1,6 @@
-# Writes a git commit message for the changes about to be merged. Cheap tier, no tools: it gets the
-# request, the agent's summary, every changed file with its share of the diff, and any repository commit rules.
+# Writes a git commit message for the changes about to be merged. Cheap tier, no tools: it gets the agent's last
+# answer, what was decided on the way, every changed file with its share of the diff, any repository commit rules, and
+# the request as background.
 [agent]
 description = "Writes a concise git commit message for the changes about to be merged"
 prompt = "@file:prompts/code_commit.prompt"

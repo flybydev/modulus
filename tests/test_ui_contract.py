@@ -128,6 +128,18 @@ def _export_screen_text(app) -> str:
     return c.export_text()
 
 
+async def _question_shown(app) -> str:
+    """
+    The screen once a question's panel is on it and the transcript above has followed to its last line. The panel takes
+    rows from the transcript, which scrolls to its end only after the next refresh: on a busy machine a fixed pause can
+    end in between.
+    """
+    log = app.query_one("#transcript")
+    await until(lambda: "press 1-" in _export_screen_text(app) and log.scroll_y == log.max_scroll_y,
+                "the question is shown below the transcript's last line")
+    return _export_screen_text(app)
+
+
 _HOME_TEMPLATE = pathlib.Path(__file__).resolve().parent.parent / "modulus" / "templates" / "home"
 
 
@@ -281,8 +293,7 @@ def test_ui_contract_command_approval(size, monkeypatch):
                 "answer": None,
             })
             app._refresh_bottom()
-            await pilot.pause(0.05)
-            _assert_golden(f"command_approval_{w}x{h}.txt", _export_screen_text(app))
+            _assert_golden(f"command_approval_{w}x{h}.txt", await _question_shown(app))
 
     _run_with_timeout(_run)
 
@@ -310,15 +321,13 @@ def test_ui_contract_long_command_approval(size, monkeypatch):
                 "answer": None,
             })
             app._refresh_bottom()
-            await pilot.pause(0.05)
-            screen = _export_screen_text(app)
+            screen = await _question_shown(app)
             assert "press 1-" in screen and "1. " in screen
             assert "more lines (ctrl+o to view all)" in screen
             _assert_golden(f"long_command_approval_{w}x{h}.txt", screen)
             await pilot.press("ctrl+o")
-            await pilot.pause(0.05)
-            log_text = "\n".join(strip.text for strip in app.query_one("#transcript").lines)
-            assert "line 30 of the generated script" in log_text
+            await until(lambda: any("line 30 of the generated script" in strip.text
+                                    for strip in app.query_one("#transcript").lines), "ctrl+o shows the whole command")
 
     _run_with_timeout(_run)
 
@@ -346,8 +355,7 @@ def test_ui_contract_rex_approval(size, monkeypatch):
                 "answer": None,
             })
             app._refresh_bottom()
-            await pilot.pause(0.05)
-            _assert_golden(f"rex_approval_{w}x{h}.txt", _export_screen_text(app))
+            _assert_golden(f"rex_approval_{w}x{h}.txt", await _question_shown(app))
 
     _run_with_timeout(_run)
 

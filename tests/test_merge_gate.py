@@ -221,6 +221,63 @@ def test_after_a_review_the_commit_agent_gets_the_whole_change_and_what_it_was_f
     assert "+def f0" in sent["diff"] and "+def f19" in sent["diff"] and "return 100" in sent["diff"]
 
 
+# The request of 231e575, whose approval and change of plan came as the answer to a question. Its message said "Not yet
+# built", for the commit agent had the request and not that answer
+DESIGN_FIRST = ("@task Now the second part: reuse of a complete, passed full test run for identical files. First the design "
+                "only: investigate, change no file, and send it to me with ask_user before you build.")
+DECIDED = ("Leave the reuse out: zero cases in 32 merges settles it. Do B now, with one change: run only the test files the "
+           "revision itself added or changed since the first look.")
+NOT_BUILT = ("Add reuse of passed test runs for identical files\n\nNot yet built: this change is the design of a full-run "
+             "cache. Only the design is proposed for review; no code is changed in this commit.")
+
+
+def _design_then_built(script, *messages):
+    ask = tool_call("ask_user", question="Design for the reuse. Which one shall I do?", choices=["A", "B", "Build it anyway"])
+    flow = script(code=[ask, tool_call("write_file", path="pkg/more.py", content=BIG), "B is built. The reuse is left out."],
+                  code_review=[APPROVED], code_commit=messages)
+    with asking(lambda question, choices: DECIDED):
+        return flow.run(DESIGN_FIRST, session_id="s")
+
+
+def test_the_commit_agent_hears_what_was_decided_and_built_before_the_request(gated, repo):
+    script, agents = gated
+    _design_then_built(script, "Run only a revision's own tests")
+    content = agents["code_commit"].llm.messages[0][-1].content
+    sent, _ = json.JSONDecoder().raw_decode(content, content.index('{"needed"'))
+    assert sent["last_round"] == "B is built. The reuse is left out."
+    assert sent["decisions"] == [{"question": "Design for the reuse. Which one shall I do?", "answer": DECIDED}]
+    told = list(sent)
+    assert told.index("last_round") < told.index("decisions") < told.index("diff") < told.index("request") == len(told) - 1
+    assert "change no file" in sent["request"] and "summary" not in sent
+
+
+def test_questions_nobody_answered_are_no_decisions():
+    flow = load_function(f"{HOME_TEMPLATE}/functions/code.prepare_commit").__globals__
+    away = f"{flow['NOT_ANSWERED']}q1) is waiting for them"
+    # The start of what ask_user says then
+    assert flow["NOT_ANSWERED"] in (HOME_TEMPLATE / "functions/code_tools/meta.py").read_text()
+
+    def asked(answer, step="lead", **more):
+        return {"step": step, "tool_calls": [{"name": "ask_user", "arguments": {"question": "Q"}, "result": answer, **more}]}
+    trace = [asked(away), asked("no one can answer", is_error=True), asked("a reviewer's", step="review"), {"step": "check"},
+             *(asked(f"answer {n}") for n in range(7))]
+    decisions = flow["_decisions"](SimpleNamespace(trace=trace))
+    assert [one["answer"] for one in decisions] == [f"answer {n}" for n in range(2, 7)]
+
+
+@pytest.mark.parametrize("second, subject", [
+    ("Run only a revision's own tests", "Run only a revision's own tests"), (NOT_BUILT, "Add f0, f1 and f2 to more.py")])
+def test_a_message_that_says_nothing_was_built_goes_back_once_and_then_comes_from_the_diff(gated, repo, second, subject):
+    script, agents = gated
+    result = _design_then_built(script, NOT_BUILT, second, "Never asked a third time")
+    assert _git(repo, "log", "-1", "--format=%s") == subject
+    assert "Not yet built" not in _git(repo, "log", "-1", "--format=%b")
+    assert len(agents["code_commit"].llm.messages) == 2
+    again = agents["code_commit"].llm.messages[1][-1].content
+    assert "but this commit changes code in more.py" in again and "Leave the reuse out" in again and NOT_BUILT[:40] in again
+    assert ("Commit message: the commit agent's was rejected" in result.output) is (second == NOT_BUILT)
+
+
 def test_the_commit_agent_hears_of_what_a_middle_round_changed(gated, repo):
     """Of a change too large to show whole, the diff has the declarations: what is new inside one, only the answer says."""
     script, agents = gated

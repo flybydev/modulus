@@ -2460,6 +2460,11 @@ COMMIT_DIFF_CHARS = 24_000
 COMMIT_RULES_CHARS = 1500
 # For what the rounds between the first and the last said, all together
 COMMIT_BETWEEN_CHARS = 3000
+# The last answer, and what was decided on the way: how many answers to questions, and how much of each
+COMMIT_ANSWER_CHARS = 3000
+COMMIT_DECISIONS, COMMIT_QUESTION_CHARS, COMMIT_DECISION_CHARS = 5, 500, 1500
+# How ask_user's result starts when the question waits for a person who is away (meta.py)
+NOT_ANSWERED = "The person is away. Your question ("
 _UNUSABLE_SUBJECT_STARTS = ("#", "@", "-", "*", "`")
 # A subject's length limit: the usual one, or up to the second where the repository's own subjects run longer
 SUBJECT_CHARS, LONGEST_SUBJECT_CHARS = 72, 120
@@ -2557,12 +2562,14 @@ def _cut_off_request(subject: str, request: str) -> bool:
 
 
 def _usable_commit_message(raw: str, rules: str = "", recent: list[str] | None = None, request: str = "",
-                           diff: str = "", last: bool = False) -> tuple[str | None, str]:
+                           diff: str = "", last: bool = False,
+                           files: Iterable[commit_message.Changed] = ()) -> tuple[str | None, str]:
     """
     The commit agent's message ready to use, or None when it can't be, and what was wrong with it ("" for nothing).
     What surrounds the message and a prefix the repository doesn't use are taken off rather than losing the message.
     When the agent won't be asked again (`last`), a subject that's too long is cut where a clause ends, and sentences
-    with internal labels are left out. `diff` tells such a label from what the change is about.
+    with internal labels are left out. `diff` tells such a label from what the change is about, and `files`, the change's,
+    a message that says nothing was built when something was.
     """
     recent = recent or []
     cleaned = commit_message.unwrap(raw or "")
@@ -2603,6 +2610,9 @@ def _usable_commit_message(raw: str, rules: str = "", recent: list[str] | None =
         first, message = shorter, f"{shorter}\n{rest}" if rest else shorter
     if first.endswith(("...", "…")) or _cut_off_request(first, request):
         return None, "its subject is cut off"
+    # Not repaired: one that's wrong about this may be about something else altogether
+    if denial := commit_message.find_denial(message, files):
+        return None, denial
     return message, problem
 
 
@@ -2676,7 +2686,8 @@ def check_message(text: str, ctx) -> str:
     and all the agent had, for its one more try. The run's history keeps both.
     """
     rules, recent = _commit_rules(workspace()), _recent_subjects()
-    message, wrong = _usable_commit_message(text, rules, recent, str(ctx.request or ""), _commit_files()[1])
+    files, diff = _commit_files()
+    message, wrong = _usable_commit_message(text, rules, recent, str(ctx.request or ""), diff, files=files)
     if message is not None:
         return json.dumps({"verdict": "ok", "note": wrong})
     quick = "_quick" if ctx.step.endswith("_quick") else ""
@@ -2697,13 +2708,13 @@ def _choose_message(text: str, ctx, quick: bool, request: str, rejected: dict) -
     attempts, failed = _commit_attempts(text, ctx, quick) if ctx is not None else ([], "")
     message, note, reasons = None, "", []
     for attempt in reversed(attempts):
-        message, note = _usable_commit_message(attempt, rules, recent, request, diff, last=True)
+        message, note = _usable_commit_message(attempt, rules, recent, request, diff, last=True, files=files)
         if message is not None:
             break
         reasons.insert(0, note)
     # As first written, before any repair: the history says what was wrong even when the message could be used after all
     refused = [{"message": attempt[:2000], "why": why} for attempt in attempts for usable, why in
-               [_usable_commit_message(attempt, rules, recent, request, diff)] if usable is None]
+               [_usable_commit_message(attempt, rules, recent, request, diff, files=files)] if usable is None]
     if failed:
         refused.append({"message": "", "why": failed})
         reasons.append(failed)
@@ -2764,11 +2775,13 @@ def prepare_commit(text: str, ctx) -> str:
 
     payload: dict[str, object] = {
         "needed": True,
-        "request": request[:2000],
+        # What was built in the end, then what was decided on the way. The request comes last: it may have asked for
+        # something else at first, such as a design before any code
+        "last_round": said[-1][:COMMIT_ANSWER_CHARS],
+        **({"decisions": decisions} if (decisions := _decisions(ctx)) else {}),
         # The first round says what the change is for; a later one, only what the tests or the reviewer had it fix
-        "summary": said[0][:2000],
+        **({"summary": said[0][:2000]} if len(said) > 1 else {}),
         **({"rounds_between": _rounds_between(said)} if len(said) > 2 else {}),
-        **({"last_round": said[-1][:1000]} if len(said) > 1 else {}),
         "stat": commit_message.stat(files),
         "diff": commit_message.digest(files, COMMIT_DIFF_CHARS),
         "recent_subjects": recent,
@@ -2777,6 +2790,7 @@ def prepare_commit(text: str, ctx) -> str:
     }
     if rules:
         payload["commit_rules"] = rules
+    payload["request"] = request[:2000]
     return json.dumps(payload)
 
 
@@ -2790,6 +2804,22 @@ def _lead_rounds(ctx) -> list[str]:
         elif entry.get("step") in ("merge", "merge_quick") and '"verdict": "recheck"' not in str(output)[:40]:
             rounds = []         # what came before is in a commit
     return rounds
+
+
+def _decisions(ctx) -> list[dict[str, str]]:
+    """
+    What the quick and the lead agent asked in this request and what was answered, by the person or a coordinator, oldest
+    first: the last COMMIT_DECISIONS of them. Questions without an answer yet aren't decisions.
+    """
+    found: list[dict[str, str]] = []
+    for entry in getattr(ctx, "trace", None) or []:
+        for call in entry.get("tool_calls") or [] if entry.get("step") in ("quick", "lead") else []:
+            answer = str(call.get("result") or "").strip()
+            if call.get("name") != "ask_user" or call.get("is_error") or not answer or answer.startswith(NOT_ANSWERED):
+                continue
+            question = str((call.get("arguments") or {}).get("question") or "").strip()
+            found.append({"question": question[:COMMIT_QUESTION_CHARS], "answer": answer[:COMMIT_DECISION_CHARS]})
+    return found[-COMMIT_DECISIONS:]
 
 
 def _rounds_between(said: list[str]) -> list[str]:

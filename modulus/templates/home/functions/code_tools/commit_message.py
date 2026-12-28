@@ -8,6 +8,7 @@ What a commit message is made from and checked against: text in, text out (git_f
 - `read_diff` splits a git diff into changed files, and `digest` fits them into the commit agent's input with a share
   for every file, so a large change isn't described by its first and last files.
 - `unwrap`, `shorten`, `find_label` and `without_labels` repair a message that is nearly right.
+- `find_denial` finds a message that says nothing was built, of a change with code in it.
 - `describe` writes a message from the diff alone, for when the agent's can't be used. It reads definitions, config keys
   and headings line by line, in any language: a name it misses makes the message less specific, never wrong.
 """
@@ -406,6 +407,65 @@ def without_labels(message: str, diff: str = "") -> str | None:
         lines.append(line)
     body = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
     return f"{subject}\n\n{body}" if body else subject
+
+
+# ----------------------------
+# A message the diff contradicts
+# ----------------------------
+
+# Where a claim about this commit ends: "no code changes for users" and "nothing changed since" are about something else
+_CLAIM_ENDS = (r"(?=\s*(?:[.:;,)]|$)|\s+yet\b|\s+(?:in|by|with)\s+(?:this|the)\s+(?:commit|change|patch|diff)\b"
+               r"|\s+(?:here|so far)\s*(?:[.:;,)]|$))")
+_THIS = r"(?:this|the) (?:commit|change|patch)"
+_DENIALS = [re.compile(pattern, re.IGNORECASE) for pattern in (
+    rf"\bno (?:source |production )?code (?:is|was|has been) (?:changed|modified|touched|added|written){_CLAIM_ENDS}",
+    rf"(?:^|[,;:(]\s*|\b(?:and|but|there are|there were|{_THIS} (?:has|makes|contains)) )no (?:source |production )?code "
+    rf"changes{_CLAIM_ENDS}",
+    rf"(?:^|[,;:(]\s*|\b(?:and|but) )nothing (?:is|was|has been) (?:built|implemented|changed){_CLAIM_ENDS}",
+    rf"^(?:(?:it|this|{_THIS}) (?:is|was|has) )?not (?:yet )?(?:been )?(?:built|implemented){_CLAIM_ENDS}",
+    r"\bonly (?:the|a) (?:design|plan|proposal) (?:is|was) (?:proposed|described|added|included|written)\b",
+    rf"\b{_THIS} (?:is|proposes|has only|contains only) (?:only |just )?(?:the|a) (?:design|proposal)\b",
+    rf"(?:^|[,;:(]\s*)(?:design|proposal) only{_CLAIM_ENDS}",
+)]
+# Words that make it a condition, or somebody else's claim, rather than this commit's
+_NOT_A_CLAIM = re.compile(r"\b(?:if|when|whenever|where|unless|until|once|while|after|because|that|which|says?|said|claims?"
+                          r"|claiming|saying)\b", re.IGNORECASE)
+# A line that can only be code: comments and docstrings can change in a commit without code changes
+_CODE_LINE = re.compile(r"^\s*(?:return|raise|yield|import|break|continue|else:|try:|from \S+ import)\b"
+                        r"|[\w\])\"']\s*[-+*/|&:]?=\s*\S|[;{}]\s*$|\)\s*:\s*$|^\s*[\w.]+\(.*\)\s*$")
+_COMMENT = re.compile(r"^\s*(?:#|//|/?\*|<!--|--\s|;|%)")
+
+
+def _changes_code(file: Changed) -> bool:
+    """Whether a file's change has program code in it: not settings, prose, lock files, comments or an unknown format."""
+    suffix = _suffix(file.path)
+    if file.kind != "code" or not suffix or suffix in _DATA | _PROSE | _STYLES or file.name.lower() in _LOCK_FILES:
+        return False
+    lines = (line[1:LINE_CHARS] for hunk in file.hunks for line in hunk.lines if line[:1] in ("+", "-"))
+    return any(not _COMMENT.match(line) and (_defined(line, suffix) or _CODE_LINE.search(line)) for line in lines)
+
+
+def find_denial(message: str, files: Iterable[Changed]) -> str | None:
+    """
+    What is wrong with a message that says nothing was built, or no code changed, when `files` have code changes; None
+    when it says no such thing. Words the change itself has are what it's about, as for `find_label`.
+    """
+    code = [file for file in files if _changes_code(file)]
+    if not code:
+        return None
+    for paragraph in re.split(r"\n\s*\n|\n(?=\s*(?:[-*+]|\d+[.)])\s)", message):
+        for sentence in re.split(r"(?<=[.!?;])\s+", " ".join(re.sub(r"^\s*[-*+]\s", "", paragraph).split())):
+            for pattern in _DENIALS:
+                found = pattern.search(sentence)
+                if not found or _NOT_A_CLAIM.search(sentence[:found.start()]):
+                    continue
+                claim = found[0].strip(" ,;:(")
+                if any(_words(claim) in _words(line) for file in files for hunk in file.hunks for line in hunk.lines):
+                    continue
+                names = _listed([file.name for file in code[:3]])
+                return (f"it says \"{claim}\", but this commit changes code in {names} "
+                        f"(+{sum(f.added for f in code)} -{sum(f.removed for f in code)}): say what it does")
+    return None
 
 
 # ----------------------------

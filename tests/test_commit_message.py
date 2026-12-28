@@ -150,6 +150,60 @@ def test_the_last_try_leaves_labels_out(message, bare):
 
 
 # ----------------------------
+# A message the diff contradicts
+# ----------------------------
+
+# What the commit agent wrote for 231e575, whose request had asked for a design first, and lines of what it changed
+FALSE = ("Add reuse of passed test runs for identical files\n\nNot yet built: this change is the design of a full-run cache "
+         "that would skip a repeated whole-suite run when the files are identical. Only the design is proposed for review; "
+         "no code is changed in this commit.")
+BUILT = (_diff("code_tools/git_flow.py", "+def _tests_changed_since(tree: str, now: str) -> list[str] | None:\n"
+               "+    names = git_names(\"diff\", \"--name-only\", tree, now)\n+    return names")
+         + _diff("code_tools/update.py", '-           "tests_run", "merge_tests")\n+           "tests_run", "first_look")')
+         + _diff("tests/test_merge_gate.py", "+def test_after_a_revision():\n+    assert True") + _diff("docs/code.md", "-a\n+b"))
+
+
+@pytest.mark.parametrize("last", [False, True])
+def test_a_message_that_says_nothing_was_built_is_refused_when_code_changed(last):
+    refused, why = usable(FALSE, "", RECENT, diff=BUILT, files=_files(BUILT), last=last)
+    assert refused is None and 'it says "' in why and "changes code in git_flow.py" in why and "(+3 -0)" in why
+
+
+@pytest.mark.parametrize("claim", [
+    *(s.strip() for s in FALSE.partition("\n\n")[2].replace("; ", ".\n").splitlines()),
+    "No code changes.", "There are no code changes in this commit.", "This is prose, and no code has been\nchanged yet.",
+    "- Nothing is built yet", "Nothing was implemented.", "This commit is only a proposal for the cache.",
+    "Design only.", "It is not implemented yet.",
+])
+def test_each_way_to_say_that_nothing_was_built_is_noticed(claim):
+    assert cm.find_denial(f"Add a cache\n\n{claim}", _files(BUILT)), claim
+
+
+@pytest.mark.parametrize("message", [
+    "Skip the tests when no code is changed", "Skip the review if no code changes", "Callers need no code changes",
+    "Add a cache\n\nPlugins keep working with no code changes.", "Add a cache\n\nNo code changes for users of the API.",
+    "Name providers that are not implemented yet", "Raise an error for a node type not yet built",
+    "Reject a message that says no code is changed in this commit", "Say when nothing was changed",
+    "Add a cache\n\nThe design is in the docs. It has no behavior change.", "Change the design of the settings page",
+    "Add a plan step\n\nOnly the plan's owner may approve it.",
+])
+def test_a_message_about_such_things_passes(message):
+    assert usable(message, "", RECENT, diff=BUILT, files=_files(BUILT)) == (message, "")
+
+
+@pytest.mark.parametrize("diff", [
+    _diff("docs/design.md", "+# Design\n+x = 1", status="new"), _diff("tests/test_a.py", "+def test_a():\n+    pass"),
+    _diff("app.toml", "-timeout = 5\n+timeout = 9"), _diff("uv.lock", '-a = "1"\n+a = "2"'),
+    _diff("a.py", " def f():\n-    # Wait\n+    # Wait for it\n     return 1"),
+    _diff("a.py", ' def f():\n-    """Waits, usualy."""\n+    """Waits, usually."""\n     return 1'),
+    _diff("a.py", '+MESSAGE = "No code changes"'),         # what the change itself is about
+])
+def test_no_code_changes_is_true_of_a_change_without_any(diff):
+    message = "Describe the cache\n\nNo code changes."
+    assert usable(message, "", RECENT, diff=diff, files=_files(diff)) == (message, "")
+
+
+# ----------------------------
 # The commit agent's share of each file
 # ----------------------------
 
