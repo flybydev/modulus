@@ -12,6 +12,7 @@ and size in .modulus/repo_map.json, so a second call only re-reads what changed.
 modification time: there, a file with the very content the checkout's cache describes takes its symbols and words.
 """
 import ast
+import bisect
 import hashlib
 import io
 import json
@@ -45,7 +46,7 @@ from code_tools.state import (
 from modulus.core.resources.tool import function
 
 # One more whenever what's read from a file changes, or files that didn't change keep what was read before
-CACHE_VERSION = 5
+CACHE_VERSION = 6
 MAX_FILE_BYTES = 400_000
 MAX_FILES = 20_000
 RECENT_DAYS = 14
@@ -88,6 +89,15 @@ JAVA = [r"^\s*(?:(?:public|protected|private|abstract|static|final|sealed)\s+)*(
 # Only for .java, and only with the name of a type that's defined above it: a call or an enum constant looks the same
 JAVA_CONSTRUCTOR = re.compile(r"^\s+(?:@\w[\w.]*(?:\([^)]*\))?\s+)*(?:(?:public|protected|private)\s+)?(?:<[^(]*>\s*)?"
                               r"(?P<name>\w+)\s*\((?:[^;]*$|[^;{]*\)[^;{]*\{)")
+# Comments, text blocks, strings and characters. Each part also takes one that isn't closed, so none is read twice
+JAVA_BLANK = re.compile(r'//[^\n]*|/\*.*?(?:\*/|\Z)|"""(?:[^\\]|\\.?)*?(?:"""|\Z)|"(?:[^"\\\n]|\\[^\n])*"?|'
+                        r"'(?:[^'\\\n]|\\[^\n])*'?", re.DOTALL)
+JAVA_ANNOTATION = re.compile(r"@(?!interface\b)[\w.]+")
+JAVA_MODIFIERS = {"public", "protected", "private", "static", "final", "abstract", "synchronized", "default", "sealed",
+                  "non-sealed", "strictfp", "native"}
+JAVA_TYPES = {"class", "interface", "enum", "record", "@interface"}
+JAVA_STATEMENTS = {"return", "throw", "new", "else", "case", "assert", "yield", "do"}
+JAVA_RESULT = re.compile(r"[A-Za-z_$][\w$.,<>\[\]?& ]*(?<=[\w$>\]])")
 C_KEYWORDS = r"(?:if|for|while|switch|return|else|do|typedef|using|case|goto|sizeof|define|include)"
 C = [r"^(?:class|struct|enum|union|namespace)\s+(?P<name>\w+)",
      r"^#\s*define\s+(?P<name>\w+)",
@@ -130,11 +140,15 @@ def _extract_located(path: str, text: str) -> list[list]:
         return []
     # Not in LANGUAGES: files whose suffixes share a list there are searched together for uses
     patterns = [*patterns, JAVA_CONSTRUCTOR] if suffix == ".java" else patterns
+    members = _java_members(text) if suffix == ".java" else {}
     types: set[str] = set()
     found = []
     for lineno, line in enumerate(text.splitlines(), 1):
         if len(line) > 300 or not line.strip():
             continue
+        # What a line alone doesn't tell; a pattern below may find one of them too
+        more = dict(members.get(lineno, ()))
+        types.update(name for name, is_type in more.items() if is_type)
         for pattern in patterns:
             match = pattern.match(line)
             if match and (pattern is not JAVA_CONSTRUCTOR or match["name"] in types):
@@ -143,8 +157,106 @@ def _extract_located(path: str, text: str) -> list[list]:
                 indent = len(line) - len(line.lstrip())
                 depth = 0 if indent == 0 else 1
                 found.append([depth, line.strip().rstrip("{").strip()[:MAX_SIGNATURE], match.group("name"), lineno, None])
+                more.pop(match["name"], None)
                 break
+        for name, is_type in more.items():
+            depth = 0 if is_type and line[0] not in " \t" else 1
+            found.append([depth, line.strip().rstrip("{").strip()[:MAX_SIGNATURE], name, lineno, None])
     return found
+
+
+def _java_members(text: str) -> dict[int, list[tuple[str, bool]]]:
+    """
+    The types and methods of a Java file, as line: [(name, whether it's a type)]. By where the braces put them: right
+    inside a type, where no statement can stand, a method needs no modifier to be told from a call. None at all when the
+    braces don't add up, as halfway through an edit. Constructors and what's inside a method are left to the patterns.
+    """
+    code = JAVA_BLANK.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), text)
+    starts = [0]
+    for line in text.splitlines(keepends=True):
+        starts.append(starts[-1] + len(line))
+    found: dict[int, list[tuple[str, bool]]] = {}
+    # Per open brace: the kind of type it's the body of ("file" around them all, "" for any other), the parentheses
+    # open in it, where the declaration being read starts, and the outermost parentheses in that
+    kind, depth, start, groups = "file", 0, 0, []
+    around: list[tuple[str, int, int, list[list[int]]]] = []
+    for token in re.finditer(r"[{}();]", code):
+        char, at = token[0], token.start()
+        if char == "(":
+            if not depth:
+                groups.append([at, at])
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth < 0:
+                return {}
+            if not depth:
+                groups[-1][1] = at
+        elif char == "}":
+            if depth or not around:
+                return {}
+            kind, depth, start, groups = around.pop()
+            if not depth:
+                start, groups = at + 1, []
+        else:
+            declared = _java_declaration(code, start, at, groups, kind, char == "{") if kind and not depth else None
+            if declared:
+                name, place, inner = declared
+                found.setdefault(bisect.bisect_right(starts, place), []).append((name, bool(inner)))
+            if char == "{":
+                around.append((kind, depth, start, groups))
+                kind, depth, start, groups = declared[2] if declared else "", 0, at + 1, []
+            elif not depth:
+                start, groups = at + 1, []
+    return {} if around or depth else found
+
+
+def _java_declaration(code: str, start: int, end: int, groups: list[list[int]], kind: str,
+                      body: bool) -> tuple[str, int, str] | None:
+    """
+    The type or method that code[start:end] declares in a type of this `kind`: its name, where that ends, and for a type
+    which kind. `body`: a brace follows, not a semicolon. None for anything else, or when it isn't clear.
+    """
+    before, rest, place, declared_at = "", None, end, start
+    for opened, closed in groups:
+        part = code[start:opened].rstrip()
+        place = start + len(part) - 1
+        start = closed + 1
+        before += part + " "
+        if not re.search(r"@[\w.]+$", part[-MAX_SIGNATURE:]):     # else an annotation's own parentheses
+            rest = code[start:end].strip()
+            break
+    else:
+        before += code[start:end]
+    if "=" in before:
+        return None         # a field, whatever its value looks like
+    words = JAVA_ANNOTATION.sub(" ", before).split()
+    first = next((i for i, word in enumerate(words) if word not in JAVA_MODIFIERS), len(words))
+    modifiers, words = words[:first], words[first:]
+    if len(words) > 1 and words[0] in JAVA_TYPES:
+        named = re.match(r"\w+", words[1])
+        if not named or not body or (words[0] == "record") != (rest is not None):
+            return None
+        at = re.compile(rf"{words[0]}\s+{named[0]}\b").search(code, declared_at, end)
+        return (named[0], at.end() - 1, words[0]) if at else None
+    if rest is None or kind == "file" or len(words) < 2 or words[0] in JAVA_STATEMENTS:
+        return None
+    if not re.fullmatch(r"[A-Za-z_$][\w$]*", words[-1]):
+        return None
+    if not body and kind not in ("interface", "@interface") and "abstract" not in modifiers:
+        return None
+    if rest and not re.match(r"throws\b|default\b|\[", rest):
+        return None
+    result = " ".join(words[:-1])
+    if result.startswith("<"):      # the method's own type parameters, before what it returns
+        opened = 0
+        for i, char in enumerate(result):
+            opened += (char == "<") - (char == ">")
+            if not opened:
+                result = result[i + 1:].strip()
+                break
+    # A constructor has no result, and of enum constants the last word before the name ends in a comma
+    return (words[-1], place, "") if JAVA_RESULT.fullmatch(result) else None
 
 
 def candidate_files(root: Path) -> list[str]:

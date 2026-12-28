@@ -4,6 +4,7 @@
 
 """The coder's repo_map tool: symbol extraction per language, ranking, caps, cache and ignore rules."""
 import importlib
+import json
 import os
 import subprocess
 import time
@@ -60,12 +61,144 @@ def test_a_java_method_on_one_line_is_found(rm):
     assert names(rm.extract("Box.java", source)) == [(0, "Box"), (1, "size"), (1, "stop")]
 
 
-def test_java_fields_and_abstract_methods_are_not_taken_for_methods(rm):
+def located(rm, source):
+    """Every definition in a Java file as (name, line): one too many or too few shows."""
+    return [(name, line) for _, _, name, line, _ in rm._extract_located("Demo.java", source)]
+
+
+def test_java_fields_are_not_taken_for_methods_and_abstract_methods_are_found(rm):
     source = ("public abstract class Box {\n    private final int size = count(3);\n"
               "    private Runnable job = () -> { run(); };\n"
               "    private final Runnable task = new Runnable() { public void run() {} };\n"
               "    public abstract int area(int scale);\n}\n")
-    assert names(rm.extract("Box.java", source)) == [(0, "Box")]
+    assert located(rm, source) == [("Box", 1), ("area", 5)]
+
+
+# What stands in a class (or, with "interface", in an interface) from line 2 on, and the line `target` is defined at
+JAVA_METHODS = {
+    "one line": ("public int target(int a) { return a; }", 2),
+    "one line, two statements": ("public int target(int a) { a++; return a; }", 2),
+    "one line, empty": ("private void target() {}", 2),
+    "one line, throws": ("public void target() throws IOException { close(); }", 2),
+    "one line, braces inside": ("public void target() { if (a) { b(); } }", 2),
+    "one line, no modifier": ("int target(int a) { return a; }", 2),
+    "brace on the line": ("public int target(int a) {\n        return a;\n    }", 2),
+    "brace on the line, no modifier": ("int target(int a) {\n        return a;\n    }", 2),
+    "brace on the next line": ("public int target(int a)\n    {\n        return a;\n    }", 2),
+    "brace on the next line, no modifier": ("int target(int a)\n    {\n        return a;\n    }", 2),
+    "parameters over lines, no modifier": ("int target(int a,\n               int b) {\n        return a;\n    }", 2),
+    "semicolon in a comment": ("public int target(int a) { // a; b\n    }", 2),
+    "semicolon in a comment, brace below": ("public int target(int a) // a; b\n    {\n    }", 2),
+    "annotation above": ("@Override\n    public int target(int a) { return a; }", 3),
+    "annotation above, no modifier": ("@Size(max = 3)\n    int target(int a) { return a; }", 3),
+    "annotation on the line": ("@Override public int target(int a) { return a; }", 2),
+    "annotation with arguments": ('@SuppressWarnings("x") public int target(int a) {\n    }', 2),
+    "annotated parameter": ('public int target(@Named("x") int a) { return a; }', 2),
+    "array in a parameter's annotation": ("public int target(@In({1, 2}) int a) { return a; }", 2),
+    "generic result": ("public Map<String, List<Integer>> target(int a) { return m; }", 2),
+    "generic method": ("public <T> List<T> target(T a) { return m; }", 2),
+    "generic method, bound": ("public static <T extends Comparable<T>> T target(T a) { return a; }", 2),
+    "generic method, two bounds": ("public <T extends A & B> T target(T a) { return a; }", 2),
+    "generic method, no modifier": ("<T> T target(T a) { return a; }", 2),
+    "abstract": ("protected abstract int target(int a);", 2),
+    "interface: no body": ("int target(int a);", 2),
+    "interface: no body, public": ("public int target(int a) throws IOException;", 2),
+    "interface: default": ("default int target(int a) { return a; }", 2),
+    "interface: default of an annotation": ("int target() default 3;", 2),
+    "interface: empty array as a default": ("String[] target() default {};", 2),
+    "interface: empty array as a default, generic": ("Class<? extends Payload>[] target() default { };", 2),
+    "interface: array as a default": ('String[] target() default {"a", "b"};', 2),
+    "interface: array as a default, over lines": ('String[] target() default {\n        "a"\n    };', 2),
+}
+JAVA_OTHERS = {
+    "call": ("void run() {\n        target(1);\n    }", [("run", 2)]),
+    "return": ("int run() {\n        return target(1);\n    }", [("run", 2)]),
+    "return over lines": ("int run() {\n        return target(\n            1);\n    }", [("run", 2)]),
+    "return with a brace": ("Box run() {\n        return target(1) {\n        };\n    }", [("run", 2)]),
+    "return new with a brace": ("Box run() {\n        return new target(1) { };\n    }", [("run", 2)]),
+    "return with a brace, out of place": ("return target(1) { }", []),
+    "assignment": ("void run() {\n        int x = target(1);\n    }", [("run", 2)]),
+    "field": ("private final int x = target(1);", []),
+    "field, no modifier": ("int x = target(1);", []),
+    "field, annotated": ("@Size(max = 3) int x = target(1);", []),
+    "field, array and call": ("int[] x = {1, 2}, y = target(1);", []),
+    "field, new with a body": ("private final Box x = new target(1) { };", []),
+    "new with a body": ("void run() {\n        new target(1) { };\n    }", [("run", 2)]),
+    "lambda": ("void run() {\n        target(1, () -> { go(); });\n    }", [("run", 2)]),
+    "if": ("void run() {\n        if (target(1)) { go(); }\n    }", [("run", 2)]),
+    "else": ("void run() {\n        if (a) go();\n        else target(1);\n    }", [("run", 2)]),
+    "throw": ("void run() {\n        throw target(1);\n    }", [("run", 2)]),
+    "case": ("int run(int x) {\n        return switch (x) {\n            case 1 -> target(1);\n"
+             "            default -> target(2);\n        };\n    }", [("run", 2)]),
+    "no body in a class": ("int target(int a);", []),
+    "comment and text": ('/* int target(int a) { } */\n    String s = "}"; char c = \'{\';\n'
+                         '    String t = """\n        int target(int a) { "\n        """;', []),
+    "interface: call over lines": ("default int run() {\n        return go() + target(\n            1,\n"
+                                   "            2);\n    }", [("run", 2)]),
+    "interface: field": ("int SIZE = target(1);\n    Box BOX = new target(1) { };", []),
+    "enum constants": ("enum Kind {\n        A, target(1) { }, B(2);\n    }", [("Kind", 2)]),
+}
+
+
+def java_file(shape, body):
+    return f"{'interface' if shape.startswith('interface') else 'class'} Demo {{\n    {body}\n}}\n"
+
+
+@pytest.mark.parametrize("shape", JAVA_METHODS)
+def test_a_java_method_is_found_at_its_line(rm, shape):
+    body, line = JAVA_METHODS[shape]
+    assert located(rm, java_file(shape, body)) == [("Demo", 1), ("target", line)]
+
+
+@pytest.mark.parametrize("shape", JAVA_OTHERS)
+def test_what_only_looks_like_a_java_method_is_not_found(rm, shape):
+    body, found = JAVA_OTHERS[shape]
+    assert located(rm, java_file(shape, body)) == [("Demo", 1), *found]
+
+
+@pytest.mark.parametrize("constructor", ["public Demo(int a) { this.a = a; }", "Demo(int a) { }",
+                                         "public Demo(int a)\n    {\n    }"])
+def test_a_java_constructor_is_found_at_its_line(rm, constructor):
+    assert located(rm, java_file("class", constructor)) == [("Demo", 1), ("Demo", 2)]
+
+
+def test_java_types_with_an_annotation_on_the_line_and_types_inside_types(rm):
+    source = ("@Entity(name = \"x\") public class Demo<T> {\n    Demo() { }\n    interface Shape {\n        int area();\n    }\n"
+              "    record Point(int x, int y) {\n        int sum() { return x + y; }\n    }\n    int last() { return 1; }\n}\n"
+              "@interface Size { int max(); }\n")
+    assert located(rm, source) == [("Demo", 1), ("Demo", 2), ("Shape", 3), ("area", 4), ("Point", 6), ("sum", 7),
+                                   ("last", 9), ("Size", 11), ("max", 11)]
+
+
+def test_java_braces_that_do_not_add_up_leave_what_a_line_alone_tells(rm):
+    source = "class Demo {\n    void broken() {\n        if (a) {\n    }\n    int plain() { return 1; }\n    public int sure() { return 1; }\n}\n"
+    assert located(rm, source) == [("Demo", 1), ("sure", 6)]
+
+
+@pytest.mark.parametrize("text", ["/*", "(", "{", '"', '"""', '"""\\', "'\\", "@a", "@a(", "@a()", "a<", "a ", "abstract ", " \n", "A(1), "])
+def test_reading_java_takes_no_longer_than_its_length(rm, text):
+    source = "interface Demo {\n" + text * (200_000 // len(text)) + "\n}\n"
+    start = time.perf_counter()
+    rm._java_members(source)
+    assert time.perf_counter() - start < 3      # well under a second; one that reads back over it takes minutes
+
+
+def test_definition_and_references_know_a_java_method_without_a_modifier(rm, repo):
+    make(repo, {"Demo.java": "class Demo {\n    @Override int target(int a) { return a; }\n}\n",
+                "Use.java": "class Use {\n    int x = new Demo().target(1);\n}\n"})
+    assert code("definition")("target").startswith("Demo.java:2\n")
+    out = code("references")("target")
+    assert "defined at Demo.java:2" in out and "\nUse.java:2:" in out and "\nDemo.java:2:" not in out
+
+
+def test_an_index_saved_before_java_methods_without_a_modifier_were_read_is_not_reused(rm, repo):
+    make(repo, {"Demo.java": "class Demo {\n    int target(int a) { return a; }\n}\n"})
+    code("definition")("target")
+    cache = repo / ".modulus" / "repo_map.json"
+    saved = json.loads(cache.read_text())
+    saved["files"]["Demo.java"]["defs"] = [[0, "class Demo", "Demo", 1, None]]
+    cache.write_text(json.dumps({**saved, "version": 5}))
+    assert code("definition")("target").startswith("Demo.java:2\n")
 
 
 def test_a_java_method_over_several_lines_is_found_once(rm):
