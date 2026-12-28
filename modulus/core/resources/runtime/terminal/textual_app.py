@@ -791,6 +791,10 @@ class ModulusTerminalApp(App[bool]):
             if tid is None or tid == self.chat.tasks.focused:
                 if not q:
                     self._question_buf = ""
+            task = chat.tasks.tasks.get(tid) if chat is not None and tid is not None else None
+            if task is not None:
+                # Just after another one went, the rest of that pause holds for this one
+                asked["put_at"] = max(asked.get("put_at", 0.0), task.gone_at)
             if first:
                 q.appendleft(asked)
             else:
@@ -838,12 +842,14 @@ class ModulusTerminalApp(App[bool]):
                           if a.get("id") == question_id), None)
         if found is None:
             return False
-        return self._resolve_pending_question(text, asked=found, sender=sender)
+        return self._resolve_pending_question(text, asked=found, sender=sender, elsewhere=True)
 
-    def _resolve_pending_question(self, answer: str, asked: dict[str, Any] | None = None, sender: str = "") -> bool:
+    def _resolve_pending_question(self, answer: str, asked: dict[str, Any] | None = None, sender: str = "",
+                                  elsewhere: bool = False) -> bool:
         """Answer a question (default: the focused task's current one); whoever gets there first wins.
 
-        Returns False when the question was already answered, so two answerers can't collide.
+        `elsewhere` says that the answer isn't from this chat's keyboard. Returns False when the question was already
+        answered, so two answerers can't collide.
         """
         asked = asked if asked is not None else self._pending_question
         chat = getattr(self, "chat", None)
@@ -853,10 +859,10 @@ class ModulusTerminalApp(App[bool]):
             # Until each is put by itself, none of them is on screen: a withdrawal waits for that. A kept one is off the
             # screen before the inbox has its answer, and mustn't be put again in between
             with task.putting:
-                return self._resolve(answer, asked, sender)
-        return self._resolve(answer, asked, sender)
+                return self._resolve(answer, asked, sender, elsewhere)
+        return self._resolve(answer, asked, sender, elsewhere)
 
-    def _resolve(self, answer: str, asked: dict[str, Any] | None, sender: str = "") -> bool:
+    def _resolve(self, answer: str, asked: dict[str, Any] | None, sender: str = "", elsewhere: bool = False) -> bool:
         confirm_quit: bool | None = None
         with self._question_lock:
             quitting = getattr(self, "_quit_confirm", None)
@@ -883,6 +889,8 @@ class ModulusTerminalApp(App[bool]):
                         held.remove(asked)
                 if was_shown:
                     self._question_buf = ""
+                    if elsewhere and chat is not None:
+                        chat.tasks.current.question_gone()
         if confirm_quit is not None:
             if confirm_quit:
                 self._begin_quit()

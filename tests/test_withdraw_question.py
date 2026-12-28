@@ -520,3 +520,61 @@ def test_a_withdrawn_question_about_a_folder_without_git_is_asked_again(workspac
         assert len(asked) == 2 and (workspace / "a.txt").read_text() == "x"
     finally:
         _edits_allowed.clear()
+
+
+def answer_from_elsewhere(question_id, answer="yes"):
+    """As `modulus answer` does, over the session's socket: its exit code."""
+    return importlib.import_module("modulus.cli.commands.attach").answer_question("wwww", question_id, answer)
+
+
+@pytest.mark.parametrize("waits", [False, True], ids=["arrives after", "waits already"])
+@pytest.mark.parametrize("how", ["withdrawn", "answered elsewhere"])
+def test_a_key_doesnt_answer_a_question_that_takes_the_place_of_one_that_just_went(monkeypatch, how, waits):
+    monkeypatch.setattr(textual_app, "KEPT_QUESTION_PAUSE", 3600.0)
+    worker, got = worker_that(lambda: None)
+
+    async def _run():
+        async with running(worker):
+            task, app = worker.tasks.current, worker._textual_app
+            first, second = live_question("aaaa0001"), live_question("aaaa0002")
+            app.request_user_answer(first, task_id=task.id)
+            if waits:
+                app.request_user_answer(second, task_id=task.id)
+            if how == "withdrawn":
+                assert task.inbox.withdraw_question("aaaa0001", WHY)
+            else:
+                assert await asyncio.to_thread(answer_from_elsewhere, "aaaa0001") == 0
+            went = time.monotonic()
+            if not waits:
+                app.request_user_answer(second, task_id=task.id)
+            app._sync_question()
+            since = second.get("put_at")
+            app._handle_question_key(Key())
+            assert second["answer"] is None and list(task.questions) == [second]
+            assert since is not None and since <= went      # the pause counts from when the first went
+            # Only keys are held up
+            assert await asyncio.to_thread(answer_from_elsewhere, "aaaa0002", "no") == 0
+            assert second["answer"] == "no" and not task.questions
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("before", ["nothing", "answered with a key", "went long ago"])
+def test_a_key_answers_a_question_at_once_when_none_just_went(monkeypatch, before):
+    monkeypatch.setattr(textual_app, "KEPT_QUESTION_PAUSE", 0.0 if before == "went long ago" else 3600.0)
+    worker, got = worker_that(lambda: None)
+
+    async def _run():
+        async with running(worker):
+            task, app = worker.tasks.current, worker._textual_app
+            first, second = live_question("aaaa0001"), live_question("aaaa0002")
+            if before != "nothing":
+                app.request_user_answer(first, task_id=task.id)
+            if before == "answered with a key":
+                app._handle_question_key(Key())
+                assert first["answer"] == "yes"
+            elif before == "went long ago":
+                assert task.inbox.withdraw_question("aaaa0001", WHY)
+            app.request_user_answer(second, task_id=task.id)
+            app._handle_question_key(Key())
+            assert second["answer"] == "yes" and not task.questions
+    asyncio.run(_run())

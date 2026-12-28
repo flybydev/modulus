@@ -73,6 +73,8 @@ class Task:
     # Held while questions are taken off and put again, when they're in neither of these: a withdrawal in between would
     # miss them. Taken before the chat's own lock, never while holding it
     putting: threading.RLock = field(default_factory=threading.RLock, repr=False)
+    # When a question last left the screen without a key pressed here (question_gone)
+    gone_at: float = 0.0
     spent: dict[str, Any] = field(
         default_factory=lambda: {"cost": 0.0, "requests": 0, "input": 0, "output": 0}
     )
@@ -167,6 +169,15 @@ class Task:
     def held_by_question(self) -> bool:
         """Whether a request waits for an answer, to a question that's put or one held back."""
         return bool(self.gathering) or self.has_live_question()
+
+    def question_gone(self) -> None:
+        """
+        A question was withdrawn, or answered elsewhere: a key meant for it mustn't answer what takes its place, be it
+        one that waits already or one put later (request_user_answer). Call it with the chat's lock held.
+        """
+        self.gone_at = time.monotonic()
+        for one in (*self.questions, *self.gathering):
+            one["put_at"] = self.gone_at
 
     def has_live_question(self) -> bool:
         """Whether a request's question is put. One kept from an automatic turn ("kept") holds up nothing."""

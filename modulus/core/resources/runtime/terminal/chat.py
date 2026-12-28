@@ -1250,9 +1250,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                     if app._pending_question is asked:
                         app._question_buf = ""
                     task.questions.remove(asked)
-                    # A key meant for this one mustn't answer what takes its place
-                    for one in (*task.questions, *task.gathering):
-                        one["put_at"] = time.monotonic()
+                    task.question_gone()
                 else:
                     task.gathering.remove(asked)
                 asked["answered"] = True
