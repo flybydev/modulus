@@ -17,7 +17,7 @@ import pytest
 from rich.console import Console
 
 from modulus.core import build
-from modulus.core.build import build_flows
+from modulus.core.build import build_flows, load_function
 from modulus.core.models.flow import FlowConfig, StepConfig
 from modulus.core.nodes import load_node_types
 from modulus.core.project import load_project
@@ -182,6 +182,21 @@ def test_trace_gives_the_real_names_after_the_title(chat_of):
     chat._trace_step(step, 0)       # a run saved before there were titles
     assert [line.rstrip() for line in out.getvalue().splitlines()] == [
         "⏺ coder  code · as lead · m · 1s", "⏺ code  as lead · m · 1s", "⏺ code  as lead · m · 1s"]
+
+
+def test_the_name_of_who_listens_is_the_one_the_next_steps_go_by(chat_of):
+    say, _, _ = chat_of("modulus")
+    listening = load_function("functions/code.listening")
+    assert listening("s") == ""
+    say("do the first", modulus=[tool_call("escalate", to="coder", task="Fix the parser"), "One file"],
+        code=["Which name do you want?"])
+    who = listening("s")
+    assert _named(say("the old one", code=["Nothing to change"]))[-1] == f"⏺ {who}" == "⏺ coder"
+    say("do it all", modulus=[tool_call("escalate", to="coordinator", task="Two parts"), "Two"],
+        coordinator=["Started a worker"])
+    with _worker():
+        who = listening("s")
+        assert _named(say("how is it?", coordinator=["The first is testing"]))[-1] == f"⏺ {who}" == "⏺ coordinator"
 
 
 # ---------- any project ----------

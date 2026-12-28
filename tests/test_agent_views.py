@@ -23,6 +23,7 @@ from modulus.core.resources.tool import Function
 from tests.fakes import ScriptedLLM, tool_call
 from tests.test_attach_app import FakeConn
 from tests.test_textual_ui import _export_screen_text, _make_demo_chat, _run_with_timeout
+from tests.tui_helpers import until
 
 SIZE = (110, 40)
 LEAD = {"flow": "coding", "step": "lead", "agent": "code", "type": "agent", "depth": 0}
@@ -133,7 +134,7 @@ def test_a_helper_that_finishes_stays_on_screen_marked_until_the_person_moves():
         await pilot.press("down", "down")
         activity.on_event({"event": "step_done", **FIRST})
         activity.on_event({"event": "step_done", **SECOND, "answer": "the final answer"})
-        await pilot.pause(0.1)
+        await until(lambda: "[explore · finished]" in _export_screen_text(app), "the bar marks the helper as finished")
         screen = _export_screen_text(app)
         assert "tool_two" in _shown(app) and "the final answer" in _shown(app)
         assert "explore (h2) · finished · ↓ back to the whole request" in screen
@@ -245,11 +246,12 @@ def test_an_entry_that_isnt_an_agent_can_show_lines_of_its_own():
         console = _TaskConsole(chat, chat.tasks.current)
         console.print("the request")
         chat.tasks.current.view = Output("building")
-        await pilot.pause(0.2)
-        assert _shown(app) == "building" and "shell p1" in _export_screen_text(app)
+        await until(lambda: "building" in _shown(app) and "shell p1" in _export_screen_text(app),
+                    "the entry's heading and its own lines are shown")
+        assert _shown(app) == "building"
         console.print("more of the request")
         chat.tasks.current.view = Output("building", "built")
-        await pilot.pause(0.2)
+        await until(lambda: "built" in _shown(app), "its new line is shown")
         assert _shown(app) == "building\nbuilt"
         await pilot.press("down")
         await pilot.pause(0.05)
@@ -407,7 +409,8 @@ def test_an_attached_viewer_switches_between_the_agents_and_back(monkeypatch, re
             _call(activity, who, name, f"{name} result")
         activity.on_event({"event": "turn", **SECOND, "turn": 3, "max": 9})
         chat.publish_agents()
-        await pilot.pause(0.3)
+        # What the agents do is published last
+        await until(lambda: "turn 3/9" in _export_screen_text(app), "the viewer has all that was published")
         shown = _shown(app)
         assert "late_two" in shown and "late_one" not in shown and "late_lead" not in shown
         assert "turn 3/9" in _export_screen_text(app)
@@ -427,7 +430,7 @@ def test_an_attached_viewer_keeps_a_finished_agents_view_until_it_moves(monkeypa
         for who in (FIRST, SECOND):
             activity.on_event({"event": "step_done", **who, "answer": f"answer of {who['helper']}"})
         chat.publish_agents()
-        await pilot.pause(0.3)
+        await until(lambda: "· finished ·" in _export_screen_text(app), "the view says that its agent finished")
         assert "tool_one" in _shown(app) and "answer of h1" in _shown(app)
         assert "explore (h1) · finished · ↓ back to the whole request" in _export_screen_text(app)
         await pilot.press("down")

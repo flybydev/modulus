@@ -27,6 +27,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+from collections import Counter
 from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
@@ -138,13 +139,18 @@ class Jobs:
         # The state each task's job had at the last look
         self._seen: dict[int, str] = {}
         self._looked = 0.0
+        # The reports each task's last request has handled. They're closed only after its outcome is told, while the task is
+        # still busy, and a look at the job in between must not take them for news: a job told as done would be told again
+        self._handled: dict[int, frozenset[str]] = {}
+        # How many jobs of each task were told as done: what was read before one was is out of date
+        self._ended: Counter[int] = Counter()
         # Held while a job's note on disk is changed: a request's thread and the reports' both do
         self._noting = threading.Lock()
 
-    def of(self, task: Any, read: Collection[str] = ()) -> Job | None:
+    def of(self, task: Any, read: Collection[str] | None = None) -> Job | None:
         """
         The job a task coordinates now, None without one. Apart from the task's own request, which the caller knows of;
-        `read` are the reports that request has handled.
+        `read` are the reports that request has handled, given as it ends.
         """
         with self.chat._input_lock:
             tasks = set(self.chat.tasks.tasks)
@@ -152,8 +158,15 @@ class Jobs:
         def mine(owner: int | None) -> bool:
             return (owner if owner in tasks else min(tasks)) == task.id
 
+        with self._noting:
+            ended = self._ended[task.id]
         workers = [w for owner, found in reports.workers_by_task(self.session).items() if mine(owner) for w in found]
-        waiting = [r for r in reports.pending(self.session) if r.id not in read and r.kind != protocol.ANSWER
+        with self._noting:
+            if read is not None:
+                self._handled[task.id] = frozenset(read)
+            # Once the task isn't busy, those that are still there wait for another try: its request failed after all
+            handled = self._handled.get(task.id, frozenset()) if read is not None or busy(self.chat, task) else frozenset()
+        waiting = [r for r in reports.pending(self.session) if r.id not in handled and r.kind != protocol.ANSWER
                    and mine(reports.opened_by(r))]
         # One that was passed up holds up the worker it came through
         asking = {(reports.passed(r) or [r.worker])[-1] for r in waiting if r.kind == protocol.QUESTION}
@@ -166,13 +179,16 @@ class Jobs:
         starting = reports.pane_starting(self.session, task.id, worker=True)
         back = len(reports.restarting(self.session) - set(doing)) if mine(None) else 0
         with self._noting:
-            note = reports.job_note(self.session, task.id)
+            over = self._ended[task.id] != ended
+            note = {} if over else reports.job_note(self.session, task.id)
             if note is None:
                 if not (running or blocked or merging or waiting or starting or stalled):
                     return None
                 reports.note_job(self.session, task.id, {"since": time.time(), "told": "", "up": self.coordinator})
             elif note.get("restarting"):
                 reports.note_job(self.session, task.id, {**note, "restarting": None})
+        if over:
+            return self.of(task)        # what was read above is from before the job was told as done
         waits = [text for n, text in (
             (news, _count(news, "report of a worker not handled yet", "reports of workers not handled yet")),
             (starting, "a worker starting"),
@@ -211,6 +227,7 @@ class Jobs:
         self._seen.pop(task.id, None)
         with self._noting:
             if job.state == "done":
+                self._ended[task.id] += 1
                 reports.drop_job(self.session, task.id)
             elif (note := reports.job_note(self.session, task.id)) is not None and note.get("told") != job.state:
                 reports.note_job(self.session, task.id, {**note, "told": job.state})

@@ -23,6 +23,24 @@ async def until(condition: Callable[[], object], what: str, timeout: float = 10.
         await asyncio.sleep(0.005)
 
 
+async def at_last_line(log) -> None:
+    """
+    Wait until a transcript that was written to is at its last line, and stays there. Each line written scrolls to the end
+    once more after a refresh, which undoes a scroll the test does before that.
+    """
+    await until(lambda: log.max_scroll_y > 0 and log.is_vertical_scroll_end, "the transcript is at its last line")
+    await log.wait_for_refresh()
+    await until(lambda: log.is_vertical_scroll_end, "the transcript is still at its last line")
+
+
+async def resized(app, width: int, height: int) -> None:
+    """Wait until a ModulusTerminalApp has the size it was given, with the transcript drawn again for a new width."""
+    log = app.query_one("#transcript")
+    await until(lambda: app.size == (width, height) and app._last_reflow_width == width and log.size.width == width
+                and log.size.height < height, f"the app is {width}x{height}")
+    await log.wait_for_refresh()
+
+
 async def type_text(app, text: str) -> None:
     """
     Type `text` at the end of a ModulusTerminalApp's draft. The keys go through the driver, as `pilot.press` sends them,

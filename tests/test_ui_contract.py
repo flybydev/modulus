@@ -128,16 +128,20 @@ def _export_screen_text(app) -> str:
     return c.export_text()
 
 
-async def _question_shown(app) -> str:
+async def _panel_shown(app, text: str) -> str:
     """
-    The screen once a question's panel is on it and the transcript above has followed to its last line. The panel takes
+    The screen once a panel with `text` is on it and the transcript above has followed to its last line. The panel takes
     rows from the transcript, which scrolls to its end only after the next refresh: on a busy machine a fixed pause can
     end in between.
     """
     log = app.query_one("#transcript")
-    await until(lambda: "press 1-" in _export_screen_text(app) and log.scroll_y == log.max_scroll_y,
-                "the question is shown below the transcript's last line")
+    await until(lambda: text in _export_screen_text(app) and log.scroll_y == log.max_scroll_y,
+                f"the panel with {text!r} is shown below the transcript's last line")
     return _export_screen_text(app)
+
+
+async def _question_shown(app) -> str:
+    return await _panel_shown(app, "press 1-")
 
 
 _HOME_TEMPLATE = pathlib.Path(__file__).resolve().parent.parent / "modulus" / "templates" / "home"
@@ -552,8 +556,7 @@ def test_ui_contract_btw_panel(size):
             chat._view.open_btw(1, "what port does the editor run on?")
             chat._view.update_btw(1, status="done", answer="Port 8765 by default.")
             app._refresh_bottom()
-            await pilot.pause(0.05)
-            _assert_golden(f"btw_panel_{w}x{h}.txt", _export_screen_text(app))
+            _assert_golden(f"btw_panel_{w}x{h}.txt", await _panel_shown(app, "Port 8765 by default."))
 
     _run_with_timeout(_run)
 
@@ -570,8 +573,7 @@ def test_ui_contract_btw_panel_long(size):
             chat._view.open_btw(1, "list the numbers")
             chat._view.update_btw(1, status="done", answer="\n".join(f"line {i}" for i in range(1, 41)))
             app._refresh_bottom()
-            await pilot.pause(0.05)
-            _assert_golden(f"btw_panel_long_top_{w}x{h}.txt", _export_screen_text(app))
+            _assert_golden(f"btw_panel_long_top_{w}x{h}.txt", await _panel_shown(app, "list the numbers"))
             for _ in range(5):
                 await pilot.press("shift+down")
             await pilot.pause(0.05)

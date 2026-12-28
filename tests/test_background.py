@@ -860,6 +860,7 @@ def test_a_message_or_a_new_conversation_leaves_the_shells_view(live_home, shell
 def test_down_leaves_a_selected_queued_message_before_it_goes_to_a_monitor(live_home, shell):
     async def scenario(chat, app, pilot) -> None:
         chat.tasks.current.inbox.schedule_wakeup(60, "check the build")
+        chat.tasks.current.status = "running"       # an idle task starts what's queued at the app's next tick
         chat._queued.append("later")
         await pilot.press("up")
         assert await _soon(lambda: chat._selected_queued == 0)

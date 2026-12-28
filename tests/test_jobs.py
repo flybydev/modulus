@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import subprocess
 import sys
 import threading
+import time
 from collections import Counter
 
 import pytest
@@ -21,7 +23,7 @@ import pytest
 from modulus.core import merge_queue, reports
 from modulus.core.resources.human import ask_user
 from modulus.core.resources.runtime.terminal import jobs, reporting
-from modulus.core.session_bus import AttachConnection, live_dir
+from modulus.core.session_bus import AttachConnection, list_live_sessions, live_dir
 from tests.test_outcomes import Gate, boss_chat, send, soon, worker_chat
 from tests.test_reports_to import BOSS, WORKER, entry_of, running
 from tests.test_reports_to import live as live
@@ -46,11 +48,23 @@ def quick(monkeypatch):
     monkeypatch.setattr(jobs.Jobs, "look", counted)
 
 
+def read(text):
+    """
+    A manager reads `text` before it answers. A worker's report comes before its entry says that it's idle, and a model
+    takes far longer to answer than that does. One that answers at once has to wait for it.
+    """
+    told, until = set(re.findall(r"Report from session (\w+), task", text)), time.monotonic() + 10
+    while time.monotonic() < until and any(
+            e["session_id"] in told and e["tasks"][0].get("state") == "running" for e in list_live_sessions()):
+        time.sleep(0.02)
+
+
 def manager_chat(turns, parts=(), left=lambda: ""):
     """A manager that hands `parts` to its worker, one per request it gets, and says what it was told."""
     parts = list(parts)
 
     def answer(text, _event, _on_event):
+        read(text)
         turns.append(text)
         if parts:
             send(parts.pop(0))
@@ -153,6 +167,7 @@ def test_a_question_at_the_end_of_an_automatic_turn_goes_up_once_while_the_job_i
     says = ["handed out", "Part 1 changed the API.\nKeep the old name?\n- yes\n- no", "noted", "all checked"]
 
     def answer(text, _event, _on_event):
+        read(text)
         turns.append(text)
         if len(turns) == 1:
             for who in gates:
@@ -177,6 +192,99 @@ def test_a_question_at_the_end_of_an_automatic_turn_goes_up_once_while_the_job_i
     assert "request finished (done) with a question, but its job is still open" in got[1]
     assert "2 workers running" in got[1] and "Keep the old name?" in got[1]
     assert "Job done" in got[2] and "Keep the old name?" not in got[2]
+
+
+def test_a_job_that_was_told_as_done_is_not_told_again_while_its_request_is_still_ending(live, monkeypatch):
+    """The reports a request read are closed only after its outcome is told. A slow machine looks at the job in between."""
+    gate, turns, (boss, got) = Gate(), [], boss_chat()
+    manager, ended = manager_chat(turns, ["part 1"]), reporting.Reporting.turn_ended
+
+    def late(self, task, *args, **kwargs):
+        if self.session == MANAGER and self._reading.get(task.id):
+            looks = LOOKS[MANAGER] + 3
+            while LOOKS[MANAGER] < looks and not self._stopped.wait(0.02):
+                pass
+        ended(self, task, *args, **kwargs)
+    monkeypatch.setattr(reporting.Reporting, "turn_ended", late)
+
+    async def _run():
+        async with running(boss), running(manager), running(worker(gate)):
+            send("the job", MANAGER)
+            assert await soon(lambda: got)
+            gate.go.set()
+            assert await soon(lambda: len(got) == 2)
+            await settled(got, 2)
+            assert job_of(MANAGER) is None and reports.job_note(MANAGER, 1) is None
+    asyncio.run(_run())
+    # Two reports can come in one message
+    assert "".join(got).count("Job done") == 1 and "all checked" in got[1]
+
+
+def test_a_look_that_began_before_a_job_was_told_as_done_doesnt_open_it_again(live, monkeypatch):
+    """The look has read which reports are handled (none yet), and gets no further until the job is told and over."""
+    gate, turns, (boss, got) = Gate(), [], boss_chat()
+    taken, held, over, on_look = threading.Event(), threading.Event(), threading.Event(), threading.local()
+    pending, look, take = reports.pending, jobs.Jobs.look, reporting.Reporting.take
+    at_end, was_told = reporting.Reporting.job_at_end, jobs.Jobs.was_told
+
+    def looking(self):
+        on_look.at = self.session == MANAGER
+        try:
+            look(self)
+        finally:
+            on_look.at = False
+
+    def slow(session, *args, **kwargs):
+        found = pending(session, *args, **kwargs)
+        if getattr(on_look, "at", False) and taken.is_set() and not held.is_set():
+            held.set()
+            over.wait(10)
+        return found
+
+    def taking(self, task):
+        text = take(self, task)
+        if self.session == MANAGER and text:
+            taken.set()
+        return text
+
+    def ending(self, task, handled):
+        if self.session == MANAGER and self._reading.get(task.id):
+            assert held.wait(10)
+        return at_end(self, task, handled)
+
+    def told(self, task, job):
+        was_told(self, task, job)
+        if self.session == MANAGER and job.state == "done":
+            over.set()
+    monkeypatch.setattr(jobs.Jobs, "look", looking)
+    monkeypatch.setattr(reports, "pending", slow)
+    monkeypatch.setattr(reporting.Reporting, "take", taking)
+    monkeypatch.setattr(reporting.Reporting, "job_at_end", ending)
+    monkeypatch.setattr(jobs.Jobs, "was_told", told)
+
+    async def _run():
+        async with running(boss), running(manager_chat(turns, ["part 1"])), running(worker(gate)):
+            send("the job", MANAGER)
+            assert await soon(lambda: got)
+            gate.go.set()
+            assert await soon(over.is_set)
+            await settled(got, 2)
+            assert job_of(MANAGER) is None and reports.job_note(MANAGER, 1) is None
+    asyncio.run(_run())
+    # Two reports can come in one message
+    assert held.is_set() and "".join(got).count("Job done") == 1
+
+
+def test_reports_of_a_request_that_fails_after_its_outcome_hold_the_job_open(live):
+    """They're given again later, so the job has news waiting once the task isn't busy any more."""
+    chat = manager_chat([])
+    task, look = chat.tasks.tasks[1], jobs.Jobs(chat, MANAGER, BOSS)
+    reports.post(reports.Report("outcome-1", "outcome", MANAGER, WORKER, "did part 1"))
+    task.status = "running"
+    assert look.of(task, {"outcome-1"}) is None and look.of(task) is None
+    task.status = "idle"
+    job = look.of(task)
+    assert job is not None and job.state == "open"
 
 
 def test_a_job_is_done_once_when_its_manager_restarts_in_between(live):

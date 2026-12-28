@@ -20,7 +20,7 @@ from modulus.core.resources.runtime.dashboard.textual_screen import DashboardApp
 from modulus.core.resources.runtime.terminal import Activity, TerminalChat
 from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
 
-from .tui_helpers import type_text
+from .tui_helpers import at_last_line, resized, type_text, until
 
 pytestmark = pytest.mark.slow
 
@@ -82,9 +82,9 @@ def test_textual_btw_wheel_routing():
             log = app.query_one("#transcript", RichLog)
             for i in range(120):
                 app.write_transcript(f"output line {i}")
-            await pilot.pause(0.1)
+            await at_last_line(log)
             log.scroll_to(y=20, animate=False)
-            await pilot.pause(0.05)
+            await until(lambda: log.scroll_y == 20, "it's scrolled back")
             live = app.query_one("#live-area", Static)
 
             async def wheel(screen_y: int) -> None:
@@ -455,6 +455,8 @@ def test_textual_chat_resizes_banner_and_has_no_horizontal_scrollbar():
             widths = {}
             for target_w, target_h in [(140, 40), (80, 24), (60, 20), (120, 36)]:
                 await pilot.resize_terminal(target_w, target_h)
+                await resized(app, target_w, target_h)
+                await until(lambda: "╮" in _export_screen_text(app), f"the banner's top is shown at {target_w}x{target_h}")
                 await pilot.pause(0.1)
                 txt = _export_screen_text(app)
                 lines = txt.splitlines()
@@ -571,9 +573,8 @@ def test_textual_worker_progress_events_do_not_deadlock():
             assert done.is_set(), "Worker thread deadlocked while streaming progress events"
             assert not worker_exc, f"Worker raised: {worker_exc[0]}"
             chat._active_activity = None
-            await pilot.pause(0.1)
-            txt = _export_screen_text(app)
-            assert "file_39.py" in txt or "checked 39" in txt
+            await until(lambda: any(last in _export_screen_text(app) for last in ("file_39.py", "checked 39")),
+                        "the last of the worker's lines is shown")
 
     _run_with_timeout(_run, timeout=10.0)
 
@@ -772,8 +773,8 @@ def test_textual_mouse_scroll_scrolls_transcript_not_history():
             await pilot.pause(0.05)
             for i in range(80):
                 app.write_transcript(f"output line {i}")
-            await pilot.pause(0.1)
             log = app.query_one("#transcript")
+            await at_last_line(log)
             bottom_y = log.scroll_y
             assert bottom_y > 0
 
@@ -785,9 +786,8 @@ def test_textual_mouse_scroll_scrolls_transcript_not_history():
                     log, 5, 5, 0, 0, 0, False, False, False
                 )
             )
-            await pilot.pause(0.1)
+            await until(lambda: log.scroll_y < bottom_y, "the wheel scrolls the transcript up")
             after_up = log.scroll_y
-            assert after_up < bottom_y
             assert chat._history_idx is None
             assert chat._draft == ""
 
@@ -803,9 +803,8 @@ def test_textual_mouse_scroll_scrolls_transcript_not_history():
                     live_area, 5, 0, 0, 0, 0, False, False, False
                 )
             )
-            await pilot.pause(0.1)
+            await until(lambda: log.scroll_y < after_up, "the wheel over the dock scrolls the transcript up")
             after_dock_up = log.scroll_y
-            assert after_dock_up < after_up
             assert chat._history_idx is None
             assert chat._draft == ""
 
@@ -815,19 +814,16 @@ def test_textual_mouse_scroll_scrolls_transcript_not_history():
                     live_area, 5, 0, 0, 0, 0, False, False, False
                 )
             )
-            await pilot.pause(0.1)
-            assert log.scroll_y > after_dock_up
+            await until(lambda: log.scroll_y > after_dock_up, "the wheel over the dock scrolls the transcript down")
             assert chat._history_idx is None
             assert chat._draft == ""
 
             # Scrolling back to the bottom resumes auto-scroll on new output
             log.scroll_end(animate=False)
-            await pilot.pause(0.05)
+            await at_last_line(log)
             prev_bottom = log.scroll_y
             app.write_transcript("new output at bottom")
-            await pilot.pause(0.05)
-            assert log.is_vertical_scroll_end
-            assert log.scroll_y > prev_bottom
+            await until(lambda: log.is_vertical_scroll_end and log.scroll_y > prev_bottom, "it follows the new line")
 
     _run_with_timeout(_run, timeout=10.0)
 
@@ -1204,12 +1200,9 @@ def test_textual_background_task_ask_shows_needs_approval_and_unblocks_on_switch
             th = threading.Thread(target=_worker, daemon=True)
             th.start()
 
-            # Wait until task 2 is waiting
-            deadline = time.monotonic() + 2.0
-            while t2.status != "waiting" and time.monotonic() < deadline:
-                await pilot.pause(0.02)
-            assert t2.status == "waiting"
-            await pilot.pause(0.05)
+            await until(lambda: t2.status == "waiting", "task 2 is waiting")
+            await until(lambda: "needs approval" in _export_screen_text(app), "the task list shows it")
+            await until(lambda: "a task needs you" in osc_buf.getvalue(), "the terminal is told")
 
             # Task 1 is focused: no question panel on task 1, task list shows 'needs approval'
             screen1 = _export_screen_text(app)
@@ -1270,17 +1263,12 @@ def test_textual_two_tasks_asking_at_once_route_answers_independently():
             th2 = threading.Thread(target=_w2, daemon=True)
             # Task 1 asks strictly first
             th1.start()
-            deadline = time.monotonic() + 2.0
-            while t1.status != "waiting" and time.monotonic() < deadline:
-                await pilot.pause(0.02)
-            assert t1.status == "waiting"
+            await until(lambda: t1.status == "waiting", "task 1 is waiting")
 
             # Task 2 asks second while task 1 is focused
             th2.start()
-            deadline = time.monotonic() + 2.0
-            while t2.status != "waiting" and time.monotonic() < deadline:
-                await pilot.pause(0.02)
-            assert t2.status == "waiting"
+            await until(lambda: t2.status == "waiting", "task 2 is waiting")
+            await until(lambda: "Question for task 1?" in _export_screen_text(app), "task 1's question is shown")
             await pilot.pause(0.05)
 
             # While task 1 is focused, task 1's question is shown and task 2's never appears
@@ -1445,14 +1433,9 @@ def test_textual_multiple_questions_on_one_task_keeps_waiting_until_all_answered
             th_a = threading.Thread(target=_qa, daemon=True)
             th_b = threading.Thread(target=_qb, daemon=True)
             th_a.start()
-            deadline = time.monotonic() + 2.0
-            while len(t2.questions) < 1 and time.monotonic() < deadline:
-                await pilot.pause(0.02)
+            await until(lambda: len(t2.questions) == 1, "the first question is asked")
             th_b.start()
-            deadline = time.monotonic() + 2.0
-            while len(t2.questions) < 2 and time.monotonic() < deadline:
-                await pilot.pause(0.02)
-            assert len(t2.questions) == 2
+            await until(lambda: len(t2.questions) == 2, "the second question is asked")
 
             # Focus task 2 and answer the first question
             await pilot.press("alt+right")
@@ -1870,8 +1853,8 @@ def test_textual_chat_sends_its_first_message_once_mounted(monkeypatch):
         chat.first_message = "fix the flaky test"
         app = ModulusTerminalApp(chat)
         monkeypatch.setattr(app, "_dispatch_text", lambda text, task=None: sent.append(text))
-        async with app.run_test(size=(100, 36)) as pilot:
-            await pilot.pause(0.2)
+        async with app.run_test(size=(100, 36)):
+            await until(lambda: sent and "> fix the flaky test" in _export_screen_text(app), "the message is sent and shown")
             assert sent == ["fix the flaky test"]
             assert chat.first_message is None
             assert "> fix the flaky test" in _export_screen_text(app)
@@ -1946,13 +1929,17 @@ def test_a_smaller_pane_still_shows_the_end_of_the_transcript_unless_scrolled_ba
         async with app.run_test(size=(80, 24)) as pilot:
             for i in range(100):
                 app.write_transcript(f"line {i}: an answer long enough to wrap in a narrow pane, ending {i}")
-            await pilot.pause(0.2)
             log = app.query_one("#transcript")
+            await at_last_line(log)
             if scrolled_back:
                 log.scroll_to(y=20, animate=False)
-                await pilot.pause(0.1)
+                await until(lambda: log.scroll_y == 20, "it's scrolled back")
             for size in [(80, 12), (50, 12)]:
                 await pilot.resize_terminal(*size)
+                await resized(app, *size)
+                await until(lambda: ("ending 99" in _export_screen_text(app)) is not scrolled_back
+                            and log.is_vertical_scroll_end is not scrolled_back, f"at {size} the transcript is where it was")
+                # And it stays there
                 await pilot.pause(0.2)
                 assert ("ending 99" in _export_screen_text(app)) is not scrolled_back, size
                 assert log.is_vertical_scroll_end is not scrolled_back, size
