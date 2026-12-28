@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -25,7 +26,26 @@ from modulus.core.github_pr import (
     push_branch,
     upstream_ref,
 )
+from modulus.core.models.flow import clean_title
 from modulus.core.project import home
+
+# A terminal's escape sequences, also in their one-character forms (0x80 to 0x9f). One that's never ended stops at the
+# end of its line, so it can't take the rest of a log with it.
+_ESCAPES = re.compile(
+    r"(?:\x1b[\]PX^_]|[\x9d\x90\x98\x9e\x9f])[^\x07\x1b\x9c\r\n]*(?:\x07|\x1b\\|\x9c)?"   # OSC (titles, links), DCS and such
+    r"|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]?"                                              # CSI: colours, cursor movements
+    r"|\x1b[ -/]*[0-~]?")
+_CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def _line(text: str) -> str:
+    """A title, name or link from GitHub as one line that can't control the terminal."""
+    return clean_title(_lines(text)) or ""
+
+
+def _lines(text: str) -> str:
+    """A log or an error from gh without what controls the terminal: its line breaks and tabs stay."""
+    return _CONTROLS.sub("", _ESCAPES.sub("", text).replace("\r\n", "\n").replace("\r", "\n"))
 
 
 def _repo_cwd() -> Path:
@@ -62,25 +82,26 @@ def pr_command(
     try:
         info = inspect_pr(pr, repo=repo, cwd=cwd, log_lines=log_lines)
     except PRError as exc:
-        print(f"{Fore.RED}{exc}{Style.RESET_ALL}", file=err_stream)
+        print(f"{Fore.RED}{_lines(str(exc))}{Style.RESET_ALL}", file=err_stream)
         return False
 
     if not info.failing_checks:
         if text:
-            print(f"PR #{info.number} ({info.title}): no failing checks.")
+            print(f"PR #{info.number} ({_line(info.title)}): no failing checks.")
         else:
             print(json.dumps({**info.to_dict(), "fixed": False, "pushed": False}))
         return True
 
     if not fix:
         if text:
-            print(f"PR #{info.number}: {info.title} ({info.head_branch} -> {info.base_branch})")
-            print(f"URL: {info.url}")
+            print(f"PR #{info.number}: {_line(info.title)} ({_line(info.head_branch)} -> {_line(info.base_branch)})")
+            print(f"URL: {_line(info.url)}")
             print(f"Failing checks ({len(info.failing_checks)}):")
             for check in info.failing_checks:
-                print(f"  - {check.name} [{check.state}]" + (f" ({check.link})" if check.link else ""))
+                print(f"  - {_line(check.name)} [{_line(check.state)}]"
+                      + (f" ({_line(check.link)})" if check.link else ""))
                 if check.log:
-                    for line in check.log.splitlines()[:40]:
+                    for line in _lines(check.log).splitlines()[:40]:
                         print(f"      {line}")
             print(f"\nRun `modulus pr {info.number} --fix` to have the code agent fix these locally (never merges).")
         else:

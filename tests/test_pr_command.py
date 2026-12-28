@@ -5,12 +5,16 @@
 """/pr in the terminal chat, with a stand-in gh on the PATH and a local bare repository as the remote."""
 
 import json
+import re
 import subprocess
 import sys
 from types import SimpleNamespace
 
 import pytest
+from colorama import Fore, Style
 
+from modulus.cli.commands.pr import pr_command
+from modulus.core.github_pr import CheckFailure, PRError, PRInfo
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE
 from modulus.core.runs import RunStore
 from modulus.core.worktree import _flow_worktree, merge_flow_branch
@@ -329,6 +333,53 @@ def test_pr_says_what_to_do_without_gh_a_github_remote_or_any_remote(world, monk
     out, _ = world.pr()
     assert "no remote" in out and "git remote add origin" in out
     assert world.asked == [] and world.remote_branches() == ["main"]
+
+
+# What GitHub's text could do to a terminal, all of it to be gone: a window title, a link, a cursor movement, a colour,
+# two of these in their one-character forms, other sequences, and single control characters
+HOSTILE = ("\x1b]0;owned\x07", "\x1b]8;;https://owned.example\x1b\\", "\x1b[2A", "\x1b[1;31m", "\x9b2J", "\x9d0;owned\x9c",
+           "\x1bPowned\x1b\\", "\x1bc", "\x1b(B", "\x00\x07\x08\x7f\x85")
+CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def _inspect(monkeypatch, found):
+    def inspect_pr(*args, **kwargs):
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    monkeypatch.setattr("modulus.cli.commands.pr.inspect_pr", inspect_pr)
+
+
+@pytest.mark.parametrize("bad", HOSTILE)
+def test_modulus_pr_prints_no_control_characters_from_github(monkeypatch, capsys, bad):
+    check = CheckFailure(name=f"unit{bad}-job\r\nsecond", state=f"FAIL{bad}URE", link=f"https://ci.example/{bad}42",
+                         run_id=None, log=f"one{bad}-a\ttab\r\n{bad}two\rthree\nfour\x1b]0;never ended\nfive")
+    info = PRInfo(number=12, title=f"Fix{bad}-add\nnow\rplease", url=f"https://github.example/{bad}12",
+                  head_branch=f"fea{bad}ture", base_branch=f"ma{bad}in", state="OPEN", repo=None, checks=[],
+                  failing_checks=[check])
+    _inspect(monkeypatch, info)
+    assert pr_command("12") is True
+    out = capsys.readouterr().out
+    assert not CONTROLS.search(out)
+    assert out.splitlines()[:9] == [
+        "PR #12: Fix-add now please (feature -> main)", "URL: https://github.example/12", "Failing checks (1):",
+        "  - unit-job second [FAILURE] (https://ci.example/42)", "      one-a\ttab", "      two", "      three",
+        "      four", "      five"]
+
+    info.failing_checks = []
+    assert pr_command("12") is True
+    assert not CONTROLS.search(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("output_format", ["text", "json"])
+@pytest.mark.parametrize("bad", HOSTILE)
+def test_modulus_pr_prints_no_control_characters_from_an_error_of_gh(monkeypatch, capsys, bad, output_format):
+    _inspect(monkeypatch, PRError(f"gh pr view failed: no{bad}pe\r\n\tsecond line"))
+    assert pr_command("12", output_format=output_format) is False
+    printed = capsys.readouterr()
+    said = (printed.out + printed.err).removeprefix(Fore.RED).removesuffix(f"{Style.RESET_ALL}\n")
+    assert said == "gh pr view failed: nope\n\tsecond line"
 
 
 def test_pr_finds_the_head_owner_of_a_fork():
