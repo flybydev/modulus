@@ -290,9 +290,11 @@ class SessionBusServer:
         on_output: Callable[[int, str, int], str] | None = None,
         reports_to: str | None = None,
         keeps: bool = False,
+        on_withdraw: Callable[[str, str], dict[str, Any]] | None = None,
     ) -> None:
         self.reports_to = reports_to
-        # `on_message` and `on_input` take an `id`, and keep what they're given (modulus/core/messages.py)
+        self._on_withdraw = on_withdraw
+        # `on_message` and `on_input` take an `id` and a `priority`, and keep what they're given (modulus/core/messages.py)
         self._keeps = keeps
         self._home = home
         self._on_input = on_input
@@ -495,7 +497,7 @@ class SessionBusServer:
                 task = req.get("task")
                 if not isinstance(task, int) or isinstance(task, bool) or self._on_input is None:
                     return refused("invalid input request")
-                done = self._on_input(task, text, **sender, **self._message_id(req))
+                done = self._on_input(task, text, **sender, **self._message_fields(req))
                 if not req.get("ack"):
                     return None
                 return {"type": "input_result", "ack": req["ack"], "task": task, "accepted": True, **(done or {})}
@@ -524,15 +526,29 @@ class SessionBusServer:
         threading.Thread(target=run, name=f"attach-stop-{id}", daemon=True).start()
         return None
 
-    def _message_id(self, req: dict[str, Any]) -> dict[str, str]:
-        """The id a message came with, for a session that keeps its messages. ValueError when it can't be one."""
-        from modulus.core.messages import valid_id
+    def _message_fields(self, req: dict[str, Any]) -> dict[str, str]:
+        """The id and priority a message came with, for a session that keeps its messages. ValueError when one can't be."""
+        from modulus.core.messages import PRIORITIES, valid_id
 
-        if not self._keeps or req.get("id") is None:
-            return {}
-        if not valid_id(req["id"]):
-            raise ValueError(f"invalid message id: {str(req['id'])[:80]!r}")
-        return {"id": req["id"]}
+        given = {key: req[key] for key in ("id", "priority") if req.get(key) is not None} if self._keeps else {}
+        if "id" in given and not valid_id(given["id"]):
+            raise ValueError(f"invalid message id: {str(given['id'])[:80]!r}")
+        if "priority" in given and given["priority"] not in PRIORITIES:
+            raise ValueError(f"invalid priority: {str(given['priority'])[:80]!r}. It's one of {', '.join(PRIORITIES)}")
+        return given
+
+    def _withdraw(self, message_id: Any, sender: Any) -> dict[str, Any]:
+        from modulus.core import messages
+
+        if not messages.valid_id(message_id):
+            return {"ok": False, "error": f"invalid message id: {str(message_id)[:80]!r}"}
+        who = str(sender.get("session") or "") if isinstance(sender, dict) else ""
+        try:
+            stands = (self._on_withdraw(message_id, who) if self._on_withdraw is not None else
+                      messages.withdraw(self.session_id, message_id, who, self._home))
+        except (OSError, ValueError) as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, **stands}
 
     def _message_status(self, message_id: Any) -> dict[str, Any]:
         from modulus.core import messages
@@ -714,6 +730,9 @@ class SessionBusServer:
             if kind == "message_status":
                 _send_json_line(conn, self._message_status(req.get("id")))
                 return
+            if kind == "withdraw":
+                _send_json_line(conn, self._withdraw(req.get("id"), req.get("from")))
+                return
             to_task = req.get("to_task")
             if to_task is not None and (not isinstance(to_task, int) or isinstance(to_task, bool) or to_task < 1):
                 _send_json_line(conn, {"ok": False, "error": f"invalid to_task: {to_task!r}"})
@@ -727,7 +746,7 @@ class SessionBusServer:
                 _send_json_line(conn, {"ok": False, "error": "'from' must be an object"})
                 return
             try:
-                taken = self.on_message(to_task, sender, text, **self._message_id(req))
+                taken = self.on_message(to_task, sender, text, **self._message_fields(req))
             except Exception as exc:
                 _send_json_line(conn, {"ok": False, "error": str(exc)})
                 return
@@ -849,10 +868,12 @@ def send_session_message(
     home: Path | None = None,
     timeout: float = _CLIENT_TIMEOUT_SECONDS,
     id: str = "",
+    priority: str = "",
 ) -> dict[str, Any]:
     """
     Send a JSON-line message to a live session's Unix socket and return the JSON response. One with an `id` in it comes
-    from a session that keeps the message until it's handled; `id` is the one to give it (default: a new one).
+    from a session that keeps the message until it's handled; `id` is the one to give it (default: a new one). One with
+    a `priority` (messages.PRIORITIES) comes from a session that went by it.
     """
     from modulus.core.messages import new_id
 
@@ -865,9 +886,12 @@ def send_session_message(
         "from": from_info or {},
         "text": text,
     }
-    keeps = protocol.MESSAGE_KEPT in (_registry_entry(session_id, home).get("capabilities") or [])
+    speaks = _registry_entry(session_id, home).get("capabilities") or []
+    keeps = protocol.MESSAGE_KEPT in speaks
     if keeps:
         payload["id"] = id = id or new_id()
+    if priority and protocol.MESSAGE_PRIORITY in speaks:
+        payload["priority"] = priority
     raw = (json.dumps(payload) + "\n").encode("utf-8")
     if len(raw) - 1 > MAX_MESSAGE_BYTES:
         return {"ok": False, "error": f"message exceeds {MAX_MESSAGE_BYTES} byte limit"}
@@ -903,6 +927,27 @@ def message_state(session_id: str, message_id: str, home: Path | None = None,
     if reply.get("ok") and reply.get("state"):
         return {k: v for k, v in reply.items() if k != "ok"}
     return messages.status(session_id, message_id, home)
+
+
+def withdraw_message(session_id: str, message_id: str, sender: str = "", home: Path | None = None,
+                     timeout: float = _CLIENT_TIMEOUT_SECONDS) -> dict[str, Any]:
+    """
+    Take back a message that `sender` (a session, or "" for the person) sent, and say how it stands (messages.withdraw):
+    asked of the session that has it now, or done in its file when that has closed. OSError or ValueError when it can't be.
+    """
+    from modulus.core import messages
+
+    session_id = messages.holder(session_id, message_id, home)
+    entry = _registry_entry(session_id, home)
+    if not entry or not session_alive(entry):
+        return messages.withdraw(session_id, message_id, sender, home)
+    if "withdraw" not in (entry.get("capabilities") or []):
+        raise ValueError("that session runs an older Modulus, which can't take a message back")
+    raw = (json.dumps({"type": "withdraw", "id": message_id, "from": {"session": sender}}) + "\n").encode("utf-8")
+    reply, _ = _ask(_resolve_socket_path(session_id, home=home), raw, timeout)
+    if not reply.get("ok"):
+        raise ValueError(str(reply.get("error") or "the session refused"))
+    return {key: value for key, value in reply.items() if key != "ok"}
 
 
 def _arrived(session_id: str, message_id: str, home: Path | None) -> dict[str, Any] | None:
@@ -1066,19 +1111,22 @@ class AttachConnection:
         self._send(self._input(task_id, text))
 
     def send_and_wait(self, task_id: int, text: str, timeout: float = _CLIENT_TIMEOUT_SECONDS,
-                      id: str = "") -> dict[str, Any]:
+                      id: str = "", priority: str = "") -> dict[str, Any]:
         """
         Send `text` to a task and wait for the session to take it: {"queued", "output"?}, and from a session that keeps
-        its messages the message's "id" (`id`, or a new one) and "state". OSError if it doesn't take it.
+        its messages the message's "id" (`id`, or a new one) and "state". OSError if it doesn't take it. With a `priority`
+        (messages.PRIORITIES), a session that goes by it says which one the message has.
         """
         from modulus.core.messages import QUEUED, new_id
 
-        if protocol.MESSAGE_KEPT not in (self.snapshot.get("capabilities") or []):
+        speaks = self.snapshot.get("capabilities") or []
+        priority = priority if protocol.MESSAGE_PRIORITY in speaks else ""
+        if protocol.MESSAGE_KEPT not in speaks:
             return self._send_once(task_id, text, timeout, "")
         id = id or new_id()
         why: OSError
         try:
-            return self._send_once(task_id, text, timeout, id)
+            return self._send_once(task_id, text, timeout, id, priority)
         except _Unconfirmed as exc:
             why = exc
         if (found := _arrived(self._session_id, id, self._home)) is None:
@@ -1089,7 +1137,7 @@ class AttachConnection:
                 again = None
             try:
                 if again is not None:
-                    return again._send_once(task_id, text, timeout, id)
+                    return again._send_once(task_id, text, timeout, id, priority)
             except _Unconfirmed as exc:
                 why = exc
             finally:
@@ -1100,17 +1148,19 @@ class AttachConnection:
             raise OSError(f"{str(why).partition(';')[0]}; {_not_there(id)}") from why
         return {"queued": found["state"] == QUEUED, **found}
 
-    def _send_once(self, task_id: int, text: str, timeout: float, id: str) -> dict[str, Any]:
+    def _send_once(self, task_id: int, text: str, timeout: float, id: str, priority: str = "") -> dict[str, Any]:
         ack = secrets.token_hex(8)
         deadline = time.monotonic() + timeout
         self._sock.settimeout(timeout)
         try:
-            self._send({**self._input(task_id, text), "ack": ack, **({"id": id} if id else {})})
+            self._send({**self._input(task_id, text), "ack": ack, **({"id": id} if id else {}),
+                        **({"priority": priority} if priority else {})})
             while (msg := self._read_line(deadline)) is not None:
                 if msg.get("ack") == ack:
                     if msg.get("type") == "error":
                         raise OSError(str(msg.get("error") or "the session refused the message"))
-                    return {k: v for k, v in msg.items() if k in ("queued", "output", "id", "state", "why", "duplicate")}
+                    return {k: v for k, v in msg.items()
+                            if k in ("queued", "output", "id", "state", "why", "duplicate", "priority", "ahead")}
                 if msg.get("type") == "closed":
                     break
         except TimeoutError as exc:

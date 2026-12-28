@@ -13,16 +13,18 @@ from typing import TextIO
 import typer
 
 from modulus.core import messages
-from modulus.core.messages import UNKNOWN, valid_id
+from modulus.core.messages import PRIORITIES, UNKNOWN, WITHDRAWN, valid_id
 from modulus.core.reports import chain_above
 from modulus.core.resources.human import pick
 from modulus.core.session_bus import (
     SESSION_ENV,
     TRANSCRIPT_KEYS,
     AttachConnection,
+    agent_session,
     find_live_session,
     list_live_sessions,
     message_state,
+    withdraw_message,
 )
 
 
@@ -199,26 +201,34 @@ def answer_question(session: str | None, question_id: str | None = None, text: s
         conn.close()
 
 
-def message_status(session: str, message_id: str) -> int:
-    """Print how a message to a session stands, also when that has closed; the exit code is 1 when it isn't there."""
+def message_status(session: str, message_id: str, withdraw: bool = False) -> int:
+    """
+    Print how a message to a session stands, also when that has closed; the exit code is 1 when it isn't there. With
+    `withdraw`, take it back first; the exit code is 1 when it had started or was over.
+    """
     entry, problem = find_live_session(session)
     if entry is None and not (messages.folder() / session).is_dir():
         _print_json({"id": message_id, "error": f"{problem} For one that has closed, give its whole id."})
         return 2
     try:
-        found = message_state(str(entry["session_id"]) if entry is not None else session, message_id)
+        sid = str(entry["session_id"]) if entry is not None else session
+        found = withdraw_message(sid, message_id, agent_session()) if withdraw else message_state(sid, message_id)
     except (OSError, ValueError) as exc:
         _print_json({"id": message_id, "error": str(exc)})
         return 2
     _print_json(found)
-    return 1 if found["state"] == UNKNOWN else 0
+    return int(found["state"] != WITHDRAWN if withdraw else found["state"] == UNKNOWN)
 
 
-def send(session: str | None, text: str, task: int | None = None, message_id: str | None = None) -> int:
+def send(session: str | None, text: str, task: int | None = None, message_id: str | None = None,
+         priority: str | None = None) -> int:
     """Send a session a message, or a command like /budget off, as the person's own; prints JSON; the exit code."""
     if message_id is not None and not valid_id(message_id):
         _print_json({"accepted": False, "error": "an id has up to 100 letters, digits, _, - and ., and doesn't start "
                                                  "with a dot"})
+        return 2
+    if priority is not None and priority not in PRIORITIES:
+        _print_json({"accepted": False, "error": f"a priority is one of {', '.join(PRIORITIES)}"})
         return 2
     entry, code = _pick_live_session(session)
     if entry is None:
@@ -231,11 +241,12 @@ def send(session: str | None, text: str, task: int | None = None, message_id: st
     try:
         target = task if task is not None else int(conn.snapshot.get("focused") or 1)
         try:
-            done = conn.send_and_wait(target, text, id=message_id or "")
+            done = conn.send_and_wait(target, text, id=message_id or "", priority=priority or "")
         except OSError as exc:
             _print_json({"task": target, "accepted": False, "error": str(exc)})
             return 1
-        _print_json({"task": target, "accepted": True, "kept": "id" in done, **done})
+        # A null priority: the session runs an older Modulus, which doesn't go by it
+        _print_json({"task": target, "accepted": True, "kept": "id" in done, **({"priority": None} if priority else {}), **done})
         return 0
     finally:
         conn.close()

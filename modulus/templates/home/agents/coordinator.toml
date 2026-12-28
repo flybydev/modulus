@@ -7,7 +7,7 @@ llm = "strong"
 # (functions/code_tools/job.py). Its plan and decisions come with each message, because they change
 context = "functions/code.job_environment"
 turn_context = "functions/code.job_now"
-tools = ["read_file", "outline", "definition", "references", "repo_map", "list_files", "search", "edit_file", "write_file", "run_command", "run_tests", "explore", "delegate", "todo_write", "record_decision", "ask_user", "withdraw_question", "notify_person", "schedule_wakeup", "list_sessions", "send_to_session", "answer_session", "watch_session", "list_terminals", "open_terminal", "read_terminal", "send_terminal", "wait_terminal", "watch_terminal", "close_terminal", "notes", "read_process", "stop_process", "list_processes"]
+tools = ["read_file", "outline", "definition", "references", "repo_map", "list_files", "search", "edit_file", "write_file", "run_command", "run_tests", "explore", "delegate", "todo_write", "record_decision", "ask_user", "withdraw_question", "notify_person", "schedule_wakeup", "list_sessions", "send_to_session", "withdraw_message", "answer_session", "watch_session", "list_terminals", "open_terminal", "read_terminal", "send_terminal", "wait_terminal", "watch_terminal", "close_terminal", "notes", "read_process", "stop_process", "list_processes"]
 skills = "all"
 skill_dirs = ["~/.agents/skills", "~/.claude/skills", "@cwd/.modulus/skills", "@cwd/.claude/skills"]
 memory = ["session", "notes"]
@@ -144,6 +144,10 @@ function = "functions/code.list_sessions"
 [tool.send_to_session]
 type = "function"
 function = "functions/code.send_to_session"
+
+[tool.withdraw_message]
+type = "function"
+function = "functions/code.withdraw_message"
 
 [tool.answer_session]
 type = "function"

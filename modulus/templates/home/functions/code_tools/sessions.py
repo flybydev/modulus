@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Annotated
+from typing import Annotated, Literal
 
 from code_tools.permissions import Action, _first_lines, permit
 
@@ -147,6 +147,9 @@ def send_to_session(
     task: Annotated[int | None, "Optional target task number (default: task 1)"] = None,
     fresh: Annotated[bool, "For a session you started: begin a new conversation first (/new), so a new task doesn't "
                            "carry the last one's history"] = False,
+    priority: Annotated[Literal["now", "next", "idle"] | None,
+                        "now: a note about the work under way, read at the running agent's next step; next: a request before "
+                        "others that wait, but after the person's; idle: once nothing else waits"] = None,
 ) -> str:
     """Send a message to another live local Modulus session over its Unix socket.
 
@@ -154,6 +157,8 @@ def send_to_session(
     own, as if typed there: it waits its turn when the worker is busy, and is never lost in a running request. To any
     other session it is data marked as from this session, and the person is asked until they allow that session for longer.
     The message is kept until it's handled, also when the session restarts. Refuses to message the current session.
+    For a note about what a worker is doing right now, use priority=now: without it, or with next, the note comes only
+    after the task it's about. The reply says when the message is read; withdraw_message takes back one that waits.
     """
     from modulus.core.session_bus import current_session_context, send_session_message
 
@@ -179,7 +184,13 @@ def send_to_session(
     if my_sid and target_sid == my_sid:
         return f"Error: cannot send a message to this session itself ({short_target})."
 
-    if _opened_here(target):
+    if priority not in (None, "now", "next", "idle"):
+        return f"Error: priority is now, next or idle, not {priority!r}."
+    from_info = {"session": my_sid, "task": my_task, "folder": my_folder}
+    # A request never reaches the agent that's at work, a note from another session does. A command is always a request
+    note = priority == "now" and not fresh and not body.startswith(("/", "!")) and _at_work(target, 1 if task is None else task)
+
+    if _opened_here(target) and not note:
         # A worker this session started takes its messages as its person's own requests, as `modulus send` does
         from modulus.core.session_bus import AttachConnection
 
@@ -188,7 +199,7 @@ def send_to_session(
         def send(sid: str, message: str) -> dict:
             connection = AttachConnection(sid)
             try:
-                return connection.send_and_wait(to_task, message)
+                return connection.send_and_wait(to_task, message, priority="" if message == "/new" else priority or "")
             finally:
                 connection.close()
         renamed = ""
@@ -213,27 +224,91 @@ def send_to_session(
         except (OSError, TimeoutError) as exc:
             return f"Error: session {short_target} didn't confirm the message: {exc}"
         # A reply that came late can find the message over already
-        over = {"done": "handled already", "dropped": f"it won't run: {outcome.get('why') or 'it was dropped'}"}
-        how = ("queued: it starts when the current request ends" if outcome.get("queued") else
+        over = {"done": "handled already", "withdrawn": "withdrawn",
+                "dropped": f"it won't run: {outcome.get('why') or 'it was dropped'}"}
+        how = (_when(outcome) if outcome.get("queued") else
                over.get(str(outcome.get("state")), "started"))
         return (f"Sent to session {target_sid[:8]} task #{to_task} as a request ({how})"
-                + (", in a new conversation" if fresh else "") + _kept(outcome) + renamed
+                + (", in a new conversation" if fresh else "") + _kept(outcome) + renamed + _ignored(outcome, priority)
                 + (". It reports to this session: how the request ends arrives here by itself."
                    if my_sid and target.get("reports_to") == my_sid else
                    ". watch_session wakes you when it finishes or asks; it follows the pane through /new."))
     if fresh:
         return "Error: fresh=true is only for a session you started (in a pane you opened with open_terminal)."
 
-    refused = permit(message_action("session", target_sid, f"session {short_target}", target_folder, body))
-    if refused:
-        return f"Error: {refused}"
+    if not _opened_here(target):
+        refused = permit(message_action("session", target_sid, f"session {short_target}", target_folder, body))
+        if refused:
+            return f"Error: {refused}"
 
-    from_info = {"session": my_sid, "task": my_task, "folder": my_folder}
-    res = send_session_message(target_sid, body, to_task=task, from_info=from_info)
+    res = send_session_message(target_sid, body, to_task=task, from_info=from_info, priority=priority or "")
     if not res.get("ok"):
         return f"Error: {res.get('error', 'failed to deliver message')}"
     delivered_task = res.get("task", 1 if task is None else task)
-    return f"Sent message to session {short_target} task #{delivered_task}{_kept(res)}."
+    how = ""
+    if note:
+        # Also to an older session: that's what it does with every message
+        how = (" (its agent reads it at its next step, as a note from this session. If the running request ends first, it's a "
+               "request of its own, after what the person queued)" if res.get("priority") else
+               " (its agent reads it at its next step, as a note from this session. If the running request ends first, it's a "
+               "request of its own, after what is queued)")
+    elif res.get("priority"):
+        how = f" ({_when(res) if res.get('queued') or res.get('ahead') else 'it starts now'})"
+    return (f"Sent message to session {short_target} task #{delivered_task}{how}{_kept(res)}"
+            f"{'' if note else _ignored(res, priority)}.")
+
+
+def withdraw_message(
+    session: Annotated[str, "The session it was sent to: its ID or a unique prefix, or the whole ID when it has closed"],
+    message_id: Annotated[str, "The message's ID, from send_to_session's reply"],
+) -> str:
+    """Take back a message this session sent with send_to_session and that still waits, so that it never runs.
+
+    For one that's outdated or went to the wrong session; also when that session has closed. One that has started goes on:
+    the reply says so. Needs no approval.
+    """
+    from modulus.core import messages
+    from modulus.core.session_bus import current_session_context
+    from modulus.core.session_bus import withdraw_message as withdraw
+
+    query, message_id = (session or "").strip(), (message_id or "").strip()
+    target, problem = _find_session(query)
+    if target is None and not (messages.valid_id(query) and (messages.folder() / query).is_dir()):
+        return f"{problem} For one that has closed, give its whole ID."
+    sid = str(target.get("session_id")) if target is not None else query
+    try:
+        stands = withdraw(sid, message_id, str((current_session_context() or {}).get("session_id") or ""))
+    except (OSError, ValueError) as exc:
+        return f"Error: message {message_id} wasn't withdrawn: {exc}"
+    return f"Message {message_id}: " + {
+        messages.WITHDRAWN: "withdrawn, it won't run.",
+        messages.STARTED: "not withdrawn, session " + sid[:8] + " has started on it. To change what it does, send it a note "
+                          "with priority=now.",
+        messages.DONE: "not withdrawn, it was handled already.",
+        messages.DROPPED: f"it wasn't going to run any more: {stands.get('why') or 'it was dropped'}.",
+    }.get(str(stands.get("state")), f"it is {stands.get('state')}.")
+
+
+def _at_work(entry: dict, task: int) -> bool:
+    """Whether a request runs in a session's task, from its registry entry."""
+    return any(t.get("id") == task and t.get("state") in ("running", "blocked") for t in entry.get("tasks") or [])
+
+
+def _when(reply: dict) -> str:
+    """When a message that waits has its turn, from the reply to it."""
+    if not reply.get("priority"):
+        return "queued: it starts when the current request ends"
+    ahead = int(reply.get("ahead") or 0)
+    others = f" and {ahead} message{'' if ahead == 1 else 's'} before it" if ahead else ""
+    last = ", and once nothing else waits" if reply["priority"] == "idle" else ""
+    return f"queued: the agent doesn't see it during the current request, it starts after that{others}{last}"
+
+
+def _ignored(reply: dict, priority: str | None) -> str:
+    """What to say when a priority wasn't applied."""
+    if not priority or reply.get("priority") or reply.get("state") in ("done", "dropped", "withdrawn"):
+        return ""
+    return f", priority {priority} not applied: that session runs an older Modulus"
 
 
 def _kept(reply: dict) -> str:

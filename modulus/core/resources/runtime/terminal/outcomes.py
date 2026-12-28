@@ -412,17 +412,24 @@ class OutcomesMixin(ChatHost):
             unrun, task.sent = task.sent, []
         if unrun or self._notes(task):
             self._push(task, "\n".join(["The task was dismissed."] if not unrun else
-                                       [f"The queued message {quoted(one)} didn't run: its task was dismissed."
+                                       [f"The queued message {quoted(one)} won't run: its task was dismissed."
                                         for one in unrun]))
 
     def _tell_closing(self) -> None:
-        """The session is closing: tell the coordinator what it leaves unfinished. Queued merges stop, and tell it too."""
-        left = []
+        """
+        The session is closing: tell the coordinator what it leaves unfinished, and which of it goes on by itself when the
+        session is back, so that it isn't sent again. Queued merges stop, and tell it too.
+        """
+        left, back = [], f"when the session is resumed (--resume {self.session_id}): don't send it again"
         merge_queue.close()
         with self._input_lock:
             for task in self.tasks.tasks.values():
                 lines = [f"The session closed while this ran: {quoted(task.untold)}"] if task.untold is not None else []
-                lines += [f"The queued message {quoted(one)} didn't run: the session closed." for one in task.sent]
+                # Not a command: that isn't repeated
+                if task.untold is not None and task.handling and not task.untold.startswith("/"):
+                    lines = [f"{lines[0]}. It goes on {back}."]
+                lines += [f"The queued message {quoted(one)} " + (f"is kept, and runs {back}." if self.sent.waits(one) else
+                                                                  "didn't run: the session closed.") for one in task.sent]
                 task.sent, task.untold = [], None
                 if lines:
                     left.append((task, "\n".join(lines)))

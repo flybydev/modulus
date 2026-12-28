@@ -19,7 +19,7 @@ Messaging Claude Code sessions isn't part of this. That uses [Claude Code's own 
 | --- | --- |
 | `session_id` | The session's id. `/new` gives a chat another one |
 | `protocol` | The version the session speaks |
-| `capabilities` | What it takes: the types of [requests](#requests) and [attached requests](#attached-requests), `report.<kind>` for each kind of [report](#reports) it knows, `outcome.rounds` when its outcomes can have `rounds`, and `message.kept` when it [keeps its messages](#kept-messages) |
+| `capabilities` | What it takes: the types of [requests](#requests) and [attached requests](#attached-requests), `report.<kind>` for each kind of [report](#reports) it knows, `outcome.rounds` when its outcomes can have `rounds`, `message.kept` when it [keeps its messages](#kept-messages), and `message.priority` when it goes by their [`priority`](#priority) |
 | `deployment` | The name of the flow it runs |
 | `folder` | The folder it was started in |
 | `pid` | Its process |
@@ -38,14 +38,16 @@ A client connects to the socket, sends one line of JSON (UTF-8, ending in a newl
 
 | Type | Fields | Reply |
 | --- | --- | --- |
-| `message` | `text`; `to_task` (a task's number, or null for the first); `from` (`session`, `task` and `folder` of the sender); `id` (names the message, see [kept messages](#kept-messages)) | `ok` and `task`, the task that got it; with an `id` also `id`, `state` and, when it was sent before, `duplicate` (true) and, for a dropped one, `why` |
-| `message_status` | `id` (a message's or an `input`'s) | `ok`, `id` and `state`, and when it's there `task` and, for a dropped one, `why` |
+| `message` | `text`; `to_task` (a task's number, or null for the first); `from` (`session`, `task` and `folder` of the sender); `id` (names the message, see [kept messages](#kept-messages)); `priority` (see [priority](#priority)) | `ok` and `task`, the task that got it; with an `id` also `id`, `state` and, when it was sent before, `duplicate` (true) and, for a dropped one, `why`; with a `priority` also `priority`, `ahead` (how many queued messages have their turn before it) and `queued` (whether a request is running) |
+| `message_status` | `id` (a message's or an `input`'s) | `ok`, `id` and `state`, and when it's there `task`, its `priority` if it has one and, for a dropped one, `why` |
+| `withdraw` | `id` (a message's or an `input`'s); `from` (`session`, the sender's; without it, the person withdraws) | As for `message_status`, after [withdrawing](#withdrawing) it |
 | `attach` | `attach` (always true); `interactive` (true to send [attached requests](#attached-requests)) | The `snapshot`, then the [stream](#attaching) |
 | `output` | `output`: an object with `task`, `shell` (a background shell's id) and `lines` | `ok` and `output`, the last lines the shell printed |
 
 ```json
 {"type": "message", "text": "The parser is merged.", "to_task": null, "from": {"session": "3f2a90c1d2e4", "task": 1, "folder": "/work/app"}, "id": "5d0c7be1a2f34968"}
 {"type": "message_status", "id": "5d0c7be1a2f34968"}
+{"type": "withdraw", "id": "5d0c7be1a2f34968", "from": {"session": "3f2a90c1d2e4"}}
 {"type": "attach", "attach": true, "interactive": false}
 {"type": "output", "output": {"task": 1, "shell": "p1", "lines": 20}}
 ```
@@ -65,6 +67,7 @@ A `message` and an attached `input` are kept until the turn that got them has en
 | `task` | The number of the task it's for |
 | `text` | The message, until it's over |
 | `state` | How it stands, see below |
+| `priority` | The [priority](#priority) it was sent with, or empty |
 | `run` | The run of the flow that has it, once it's started |
 | `joined` | True when a request that was running already took it in |
 | `tries` | How often it was started |
@@ -80,6 +83,7 @@ The states a sender is told:
 - **`started`:** a request or a command has it.
 - **`done`:** what had it has ended. That can have gone well or not: its [outcome](#reports) says so.
 - **`dropped`:** it won't run, and `why` says what happened: it was changed or removed in the queue, its task was dismissed, a cap was reached, or it was cut off as below.
+- **`withdrawn`:** its sender took it back before anything had it.
 - **`unknown`:** there's no message with this id.
 
 **The same `id` again** is the same message. It isn't run again, and the reply has its `state` and `duplicate`. From another sender it's refused. A session remembers the id of a message that's over for 7 days, without its text.
@@ -90,11 +94,29 @@ The states a sender is told:
 - One whose run has finished is `done`. So is one whose run waits for an answer, a lock or the monthly budget: its turn had ended, and the run goes on by itself.
 - One whose run another process is still running stays `started`. After that process is gone, the next restart treats it as cut off.
 - One without any of these is given again, with a note to the agent that it may have been started before. So is one that a running request had taken in, since a resumed step may not have it. After 3 starts it's dropped, and the coordinator is told.
+- A run that the session's end cut off counts its starts too. After 3 it isn't resumed any more, and the message it began with is dropped. Closing the chat pauses a run, which doesn't count; a crash, a killed terminal or a reboot does.
 - A command isn't repeated.
 
 This holds for a session that closes, restarts or crashes. The files aren't forced to the disk, so a power cut can lose the last ones. `/new` takes what isn't over along to the new session. The old one keeps the state `moved`, so a sender that asks there is told how the message stands now.
 
 **When no reply comes,** ask `message_status`, or read the file if the session has closed. If the message isn't there, send it again with the same `id`: a busy session that takes both in the end still runs it once. `modulus send` and `send_to_session` do this once by themselves.
+
+### Priority
+
+The `priority` of a message says when it has its turn. It's kept with the message, also through a restart and `/new`. No message stops a running request, and any other value is refused.
+
+| `priority` | A `message` | An `input` |
+| --- | --- | --- |
+| none | A running agent reads it at its next step; otherwise after what is queued | After what is queued |
+| `now` | A running agent reads it at its next step; otherwise like `next` | The same as `next`, and the reply says `next` |
+| `next` | After the running request, behind the last request the person queued and ahead of what comes after that | The same |
+| `idle` | Once nothing else is queued | The same |
+
+A session without `message.priority` ignores it, and its reply has no `priority`.
+
+### Withdrawing
+
+`withdraw` takes back a message that is still `queued`: it leaves the queue, never runs, and no report says that it didn't. One that has started goes on, and the reply has its `state`. Only the sender can withdraw a message; anyone else is refused. An `id` that isn't there is remembered as withdrawn, so a message that arrives after its withdrawal doesn't run. When the session has closed, the sender changes the file's `state` itself, as `modulus send --withdraw` does.
 
 ## Attaching
 
@@ -122,7 +144,7 @@ An interactive client may send these lines at any time. What a client that isn't
 
 | Type | Fields | Reply |
 | --- | --- | --- |
-| `input` | `task`; `text` (a request, or one of the commands `modulus attach` allows); `ack` (any string, to get a reply); `from_session` (the session whose agent sends it); `id` (names it, see [kept messages](#kept-messages)) | With an `ack`, `input_result` |
+| `input` | `task`; `text` (a request, or one of the commands `modulus attach` allows); `ack` (any string, to get a reply); `from_session` (the session whose agent sends it); `id` (names it, see [kept messages](#kept-messages)); `priority` (see [priority](#priority)) | With an `ack`, `input_result` |
 | `answer` | `id` (the question's); `text`; `from_session` (the session whose agent sends it) | `answer_result` |
 | `stop` | `task`; `kind` (`shell` or `monitor`); `id` | `stop_result`, once it has stopped |
 
@@ -136,7 +158,7 @@ The replies come in the stream, between its other lines, and only to the client 
 
 | Type | Fields |
 | --- | --- |
-| `input_result` | `ack`, `task`, `accepted` (true), `queued` (whether it waits for the current request), `output` (what a command that ran at once printed), and with an `id` in the request `id`, `state`, `duplicate` and `why`, as for a [`message`](#requests) |
+| `input_result` | `ack`, `task`, `accepted` (true), `queued` (whether it waits for the current request), `output` (what a command that ran at once printed), and with an `id` in the request `id`, `state`, `duplicate`, `why`, `priority` and `ahead`, as for a [`message`](#requests) |
 | `answer_result` | `id`, `accepted` (false when the question was no longer open: the first answer wins) |
 | `stop_result` | `task`, `kind`, `id`, `result` (how it went, in words) |
 | `error` | `error` (why a request wasn't taken, such as a type the session doesn't know), and the request's `ack` if it had one |

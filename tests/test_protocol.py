@@ -187,7 +187,7 @@ def test_a_session_says_its_version_and_what_it_takes(short_home):
         assert {"message", "answer", "report.question"} <= set(said["capabilities"])
 
 
-@pytest.mark.parametrize("kind", ["withdraw", ["message"], {"a": 1}, 7])
+@pytest.mark.parametrize("kind", ["recall", ["message"], {"a": 1}, 7])
 def test_an_unknown_request_is_refused_with_the_reason_and_not_taken_as_a_message(short_home, kind):
     with serving(short_home) as session:
         for more in ({}, {"text": "Do it"}, {"attach": True}):

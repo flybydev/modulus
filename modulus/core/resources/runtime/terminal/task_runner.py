@@ -21,6 +21,7 @@ from modulus.core.resources.runtime.terminal.activity import Activity
 from modulus.core.resources.runtime.terminal.formatting import ACCENT, clip, duration
 from modulus.core.resources.runtime.terminal.host import ChatHost
 from modulus.core.resources.runtime.terminal.reporting import next_queued
+from modulus.core.resources.runtime.terminal.sent import MAX_TRIES, gave_up
 from modulus.core.resources.runtime.terminal.task import Task, _clip_title, _TaskConsole
 from modulus.core.scope import from_dict, with_scope
 
@@ -677,9 +678,16 @@ class TaskRunnerMixin(ChatHost):
             with self._input_lock:
                 if task.status in ("running", "waiting") or task.thread is not None:
                     continue
+            if gave_up(record):
+                self.console.print(Text(
+                    f"  Task #{task.id} isn't resumed: the session ended {MAX_TRIES} times while it ran. To go on with it, "
+                    "send it a message", style="yellow"))
+                continue
             event = deployment.new_event(record.data.get("node") or self.node)
             if not self._limit(event):
                 continue
+            if status == "interrupted":
+                record.set(restarts=int(record.data.get("restarts") or 0) + 1)
             desc = record.describe()
             prompt_text = desc.get("text") or task.title
             task_console = _TaskConsole(self, task)

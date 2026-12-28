@@ -15,6 +15,7 @@ again. The sender makes the id: the same id a second time is the same message, a
     unsettled(session)                             # what to take up again after a restart, oldest first
     move(session, to)                              # what isn't over goes along to the chat's next session
     status(session, id)                            # what a sender is told
+    withdraw(session, id, sender)                  # taken back by who sent it, if nothing has it yet
 
 Every change is a compare-and-swap on the file's state, so of two processes that want a message only one gets it.
 docs/protocol.md is the spec. Reports, the other way round, are in modulus/core/reports.py.
@@ -40,11 +41,19 @@ STARTED = "started"
 DONE = "done"
 # It never ran, and won't: `why` says what happened to it
 DROPPED = "dropped"
+# Its sender took it back before anything had it
+WITHDRAWN = "withdrawn"
 # It's in another session's folder now (`moved_to`). A sender is told how it stands there
 MOVED = "moved"
-STATES = (QUEUED, STARTED, DONE, DROPPED)
+STATES = (QUEUED, STARTED, DONE, DROPPED, WITHDRAWN)
 # What a sender is told of an id that isn't there
 UNKNOWN = "unknown"
+
+# When a message has its turn. Without one: a request after what is queued, and a message to a running agent at its next step
+NOW = "now"         # a message: at the running agent's next step; a request: the same as NEXT
+NEXT = "next"       # after the running request, behind what the person queued and ahead of the rest
+IDLE = "idle"       # once nothing else is queued
+PRIORITIES = (NOW, NEXT, IDLE)
 
 # How long a settled message is remembered, so that its id isn't run again
 KEEP_SECONDS = 7 * 24 * 3600.0
@@ -62,6 +71,8 @@ class Message:
     # The `session` whose agent sent it and its `task`; empty for a person's
     sender: dict[str, Any] = field(default_factory=dict)
     state: str = QUEUED
+    # One of PRIORITIES, or ""
+    priority: str = ""
     # The run that has it, once started, and whether that was going already and took it in on the way
     run: str = ""
     joined: bool = False
@@ -74,7 +85,7 @@ class Message:
 
 
 _TYPES: dict[str, type | tuple[type, ...]] = {
-    **dict.fromkeys(("id", "type", "text", "state", "run", "why", "moved_to"), str),
+    **dict.fromkeys(("id", "type", "text", "state", "priority", "run", "why", "moved_to"), str),
     "task": int, "sender": dict, "joined": bool, "tries": int, "created": (int, float), "protocol": int}
 
 
@@ -174,6 +185,22 @@ def settle(session: str, message_id: str, state: str = DONE, why: str = "", home
                    home) is not None
 
 
+def withdraw(session: str, message_id: str, sender: str, home: Path | None = None) -> dict[str, Any]:
+    """
+    Take back a message that `sender` (a session, or "" for a person) sent, and say how it stands: WITHDRAWN when it won't
+    run. An id that isn't there is kept as withdrawn, so the message doesn't run if it still comes. ValueError when it's
+    another sender's.
+    """
+    who = {"session": sender} if sender else {}
+    there = find(session, message_id, home) or keep(session, Message(message_id, "message", 0, "", who, WITHDRAWN), home)
+    if there is not None:
+        if str(there.sender.get("session") or "") != sender:
+            raise ValueError(f"message {message_id} is from another sender: only who sent it can take it back")
+        at = holder(session, message_id, home)
+        _change(at, message_id, (QUEUED,), lambda m: replace(m, state=WITHDRAWN, text=""), home)
+    return status(session, message_id, home)
+
+
 def unsettled(session: str, home: Path | None = None) -> list[Message]:
     """A session's messages that aren't over, in the order they came."""
     store = LocalStateStore(folder(home))
@@ -194,19 +221,25 @@ def move(session: str, to: str, leave: Collection[str] = (), home: Path | None =
 
 
 def status(session: str, message_id: str, home: Path | None = None) -> dict[str, Any]:
-    """How a message stands: its `id`, `state` and `task`, and `why` when it was dropped. UNKNOWN when it isn't there."""
-    been: set[str] = set()
-    found = find(session, message_id, home)
-    while found is not None and found.state == MOVED and found.moved_to not in been:
-        been.add(found.moved_to)
-        found = find(found.moved_to, message_id, home)
+    """How a message stands: its `id`, `state`, `task` and `priority`, and `why` when it was dropped. UNKNOWN when it isn't there."""
+    found = find(holder(session, message_id, home), message_id, home)
     if found is None:
         return {"id": message_id, "state": UNKNOWN}
     return told(found)
 
 
+def holder(session: str, message_id: str, home: Path | None = None) -> str:
+    """The session that has a message now: `session`, or the one it went along to."""
+    been = {session}
+    while (found := find(session, message_id, home)) is not None and found.state == MOVED and found.moved_to not in been:
+        session = found.moved_to
+        been.add(session)
+    return session
+
+
 def told(message: Message) -> dict[str, Any]:
-    return {"id": message.id, "state": message.state, "task": message.task, **({"why": message.why} if message.why else {})}
+    known = {"task": message.task, "priority": message.priority, "why": message.why}
+    return {"id": message.id, "state": message.state, **{key: value for key, value in known.items() if value}}
 
 
 def forget(session: str, home: Path | None = None) -> None:

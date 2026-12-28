@@ -23,7 +23,8 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from modulus.core import merge_queue, scope
+from modulus.core import merge_queue, messages, scope
+from modulus.core.crash import scrub_value
 from modulus.core.messages import DROPPED
 from modulus.core.resources.agent.budget import Budget
 from modulus.core.resources.attachments import ImageStore, with_images
@@ -56,7 +57,7 @@ from modulus.core.resources.runtime.terminal.listening import name as listening_
 from modulus.core.resources.runtime.terminal.outcomes import OutcomesMixin, quoted
 from modulus.core.resources.runtime.terminal.paste import _PasteStore
 from modulus.core.resources.runtime.terminal.reporting import Reporting, ReportNotice
-from modulus.core.resources.runtime.terminal.sent import AttachedText, SentMessages, SentText, with_id
+from modulus.core.resources.runtime.terminal.sent import AttachedText, SentMessages, SentText, priority_of, put, with_id
 from modulus.core.resources.runtime.terminal.task import REQUEST_STOPPED, Task, TaskManager, _clip_title, _TaskConsole
 from modulus.core.resources.runtime.terminal.task_runner import TaskRunnerMixin
 from modulus.core.resources.runtime.terminal.view_state import TerminalViewState
@@ -409,11 +410,11 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                     # It starts a job of its own, which what was typed after it is about
                     keep.extend([item, *task.queued])
                     break
-                if not expanded or expanded.startswith(("/", "!")) or isinstance(item, (AttachedText, ReportNotice)):
+                if not expanded or expanded.startswith(("/", "!")) or isinstance(item, (AttachedText, ReportNotice)) \
+                        or priority_of(item) in (messages.NEXT, messages.IDLE):
                     keep.append(item)
-                else:
+                elif self.sent.joins(task, item):
                     take.append(expanded)
-                    self.sent.joins(task, item)
             task.queued = keep
             self._person_said(task, *take)
             return take
@@ -610,7 +611,6 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         hook = None
         with self._input_lock:
             if task.id not in self.tasks.tasks:
-                self.sent.drop(text, "its task was dismissed")
                 return
             task.queued.append(text)
             hook = self._on_inbox_deliver
@@ -631,10 +631,12 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         sender: dict[str, Any] | None,
         text: str,
         id: str = "",
+        priority: str = "",
     ) -> int | dict[str, Any]:
         """
         Queue a message received over the local session bus into `to_task` (default task 1), and return that task. With an
-        `id`, how the message stands: one that was sent before isn't queued again.
+        `id`, how the message stands: one that was sent before isn't queued again. With a `priority` (messages.PRIORITIES)
+        also whether a request is running (`queued`), and how many messages have their turn before it (`ahead`).
         """
         from modulus.core.session_bus import format_session_message
 
@@ -659,11 +661,22 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                     task.id, f"automatic wake-ups paused: {reason}", urgency="high"
                 )
             raise ValueError(f"automatic wake-ups paused: {reason}")
-        kept, known = self.sent.keep(id, "message", target_id, text, info)
-        if known:
-            return known
-        self._deliver_automatic(task, with_id(SentText(format_session_message(sender, text)), kept))
-        return {"id": kept, "state": "queued", "task": target_id} if id else target_id
+        # Kept and queued in one go: who withdraws it meanwhile finds it in the queue
+        with self._input_lock:
+            if target_id not in self.tasks.tasks:
+                raise ValueError(f"unknown task #{target_id}")
+            kept, known = self.sent.keep(id, "message", target_id, text, info, priority)
+            if known:
+                return known
+            ahead = put(task, with_id(SentText(format_session_message(sender, text)), kept, priority))
+            busy = jobs.busy(self, task)
+            hook = self._on_inbox_deliver
+        if hook is not None:
+            hook(task)
+        if not id:
+            return target_id
+        when = {"priority": priority, "queued": busy, "ahead": ahead} if priority else {}
+        return {"id": kept, "state": "queued", "task": target_id, **when}
 
     ATTACH_COMMANDS = frozenset({"/new", "/compact", "/undo", "/diff", "/context", "/rewind", "/budget", "/watchers",
                                  "/cost", "/usage", "/profile", "/hooks", "/parallel", *settings_commands.COMMANDS})
@@ -672,13 +685,15 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
     LIVE_COMMANDS = frozenset({"/budget", "/cost", "/usage", "/watchers", "/hooks", "/profile", "/parallel",
                                *(c for c in settings_commands.COMMANDS if c != "/compact")})
 
-    def deliver_attached_input(self, task_id: int, text: str, sender: str = "", id: str = "") -> dict[str, Any]:
+    def deliver_attached_input(self, task_id: int, text: str, sender: str = "", id: str = "", priority: str = ""
+                               ) -> dict[str, Any]:
         """Input from an attached viewer or `modulus send`: the person's own input (not session data), marked as attached.
 
         Only plain text and an allow-list of commands are accepted; stop is `/parallel stop #id`. It never
         answers an open question: a message for a busy task waits its turn. Returns `queued` (it waits), and
         `output` for a command that ran at once. `sender` is the session whose agent sent it, if one did. With an `id`,
-        how the message stands too: one that was sent before isn't run again.
+        how the message stands too: one that was sent before isn't run again. With a `priority`, the one it has: a request
+        isn't taken in by the running one, so "now" is "next"; and how many messages have their turn before it (`ahead`).
         """
         from modulus.core.resources.runtime.terminal.textual_app import capture_output
 
@@ -701,40 +716,39 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             raise ValueError("/review on its own runs in the chat itself; /review <lines> sets the threshold")
         if command and command not in self.ATTACH_COMMANDS and not flow_command:
             raise ValueError(f"command not allowed from an attached viewer: {text.split()[0]}")
+        priority = messages.NEXT if priority == messages.NOW else priority
+        live, busy, ahead = bool(command) and (command in self.LIVE_COMMANDS or flow_command), False, 0
+        # Kept and queued in one go: who withdraws it meanwhile finds it in the queue
         with self._input_lock:
-            if task_id not in self.tasks.tasks:
+            task = self.tasks.tasks.get(task_id)
+            if task is None:
                 raise ValueError(f"unknown task #{task_id}")
-        kept, known = self.sent.keep(id, "input", task_id, text, {"session": sender})
-        if known:
-            return {"queued": known["state"] == "queued", **known}
+            kept, known = self.sent.keep(id, "input", task_id, text, {"session": sender}, priority)
+            if known:
+                return {"queued": known["state"] == "queued", **known}
+            if sender and sender != self.reports_to and command in ("", "/parallel"):
+                self._from_agents.append(self._pastes.expand(text[len(command):]).strip())
+            if not live:
+                waits = with_id(AttachedText(text), kept, priority, by_person=not sender)
+                busy = task.id in app._busy_tasks or task.status in ("running", "waiting")
+                if busy:
+                    ahead = put(task, waits)
+                    if self.reports_to:
+                        task.sent.append(waits)
+                else:
+                    # Claim the task in the same block that saw it idle, so a second dispatch can't slip in.
+                    app._busy_tasks.add(task.id)
+                    self.sent.take(task, waits)
 
         def stands(state: str) -> dict[str, Any]:
-            return {"id": kept, "state": state} if id else {}
+            when = {"priority": priority, "ahead": ahead} if priority else {}
+            return {"id": kept, "state": state, **when} if id else {}
 
-        if sender and sender != self.reports_to and command in ("", "/parallel"):
-            self._from_agents.append(self._pastes.expand(text[len(command):]).strip())
-        if command and (command in self.LIVE_COMMANDS or flow_command):
-            with self._input_lock:
-                task = self.tasks.tasks[task_id]
+        if live:
             _TaskConsole(self, task).print(app._format_queued_transcript(AttachedText(text)))
             with self.sent.at_once(kept), capture_output() as printed:
                 self.handle(text, task=task)
             return {"queued": False, "output": printed.getvalue().strip(), **stands("done")}
-        with self._input_lock:
-            task = self.tasks.tasks.get(task_id)
-            if task is None:
-                self.sent.drop(with_id(AttachedText(text), kept), "its task was dismissed")
-                raise ValueError(f"unknown task #{task_id}")
-            waits = with_id(AttachedText(text), kept)
-            busy = task.id in app._busy_tasks or task.status in ("running", "waiting")
-            if busy:
-                task.queued.append(waits)
-                if self.reports_to:
-                    task.sent.append(waits)
-            else:
-                # Claim the task in the same block that saw it idle, so a second dispatch can't slip in.
-                app._busy_tasks.add(task.id)
-                self.sent.take(task, waits)
         if busy:
             hook = self._on_inbox_deliver
             if hook is not None:
@@ -893,6 +907,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         if questions is not None:
             # How often it interrupted the person (questions and approvals): the attention it cost, to drive down
             message["questions"] = questions
+        # Programs read it, and no viewer shows it: the person sees the answer in the transcript, as it is
+        message = scrub_value(message)
         # Kept before it's sent: a client attaching now gets it in its snapshot, in the stream, or in both (same `at`).
         # The snapshot is one line with a size limit, so a long answer is cut there
         task.last_done = {**message, **({"result": str(message["result"] or "")[:2000]} if "result" in message else {})}

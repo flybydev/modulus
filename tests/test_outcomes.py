@@ -283,7 +283,10 @@ def test_a_worker_that_closes_says_what_it_left(live):
     asyncio.run(_run())
     assert len(got) == 1, got
     assert 'The session closed while this ran: "first"' in got[0]
-    assert 'The queued message "second" didn\'t run: the session closed.' in got[0]
+    back = f"when the session is resumed (--resume {WORKER}): don't send it again."
+    assert f'"first". It goes on {back}' in got[0]
+    assert f'The queued message "second" is kept, and runs {back}' in got[0]
+    assert "didn't run" not in got[0]
 
 
 def test_a_request_run_outside_the_full_screen_chat_is_told_too(live, monkeypatch):

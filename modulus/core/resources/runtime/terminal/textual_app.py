@@ -613,6 +613,7 @@ class ModulusTerminalApp(App[bool]):
             on_output=self.chat.shell_output,
             reports_to=self.chat.reports_to,
             keeps=True,
+            on_withdraw=self.chat.sent.withdraw,
         )
         try:
             server.start()

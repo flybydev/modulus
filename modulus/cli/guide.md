@@ -65,6 +65,8 @@ modulus events <session> -o events.jsonl    # stream its events as JSON lines un
 modulus answer <session>                    # the pending questions, as JSON lines
 modulus answer <session> <question-id> 1    # answer one by id: a choice's number, a choice, or your own words
 modulus send <session> "text"               # a message as the person's own; it never answers an open question
+modulus send <session> "text" --priority next   # before others that wait, after the person's; idle: once nothing else waits
+modulus send <session> --withdraw <id>     # take back a message that still waits
 modulus send <session> "/budget off"        # a chat command, at once even while a request runs
 ```
 

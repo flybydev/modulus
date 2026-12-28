@@ -16,13 +16,14 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 from rich.text import Text
 
 from modulus.core import messages, scope
-from modulus.core.messages import DONE, DROPPED, QUEUED, Message
+from modulus.core.messages import DONE, DROPPED, IDLE, NEXT, NOW, QUEUED, STARTED, WITHDRAWN, Message
+from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.runtime.terminal.formatting import clip
 from modulus.core.resources.runtime.terminal.task import Task, _TaskConsole
 from modulus.core.session_bus import format_session_message
@@ -38,15 +39,55 @@ class SentText(str):
 
     # Names its file, or "" when it isn't kept
     message_id: str = ""
+    # When it has its turn (messages.PRIORITIES), or ""
+    priority: str = ""
+    # A request of the person's own, not one an agent sent
+    by_person: bool = False
 
 
 class AttachedText(SentText):
     """Input that came from an attached viewer or a program; the transcript line says so."""
 
 
-def with_id(text: SentText, message_id: str) -> SentText:
-    text.message_id = message_id
+def with_id(text: SentText, message_id: str, priority: str = "", by_person: bool = False) -> SentText:
+    text.message_id, text.priority, text.by_person = message_id, priority, by_person
     return text
+
+
+def priority_of(text: str) -> str:
+    return text.priority if isinstance(text, SentText) else ""
+
+
+def _the_persons(text: str) -> bool:
+    return text.by_person if isinstance(text, SentText) else not is_automatic(text)
+
+
+def next_index(queued: Sequence[str]) -> int:
+    """Which of a task's queued messages has its turn next: an idle one only when nothing else waits."""
+    return next((i for i, text in enumerate(queued) if priority_of(text) != IDLE), 0)
+
+
+def put(task: Task, text: str) -> int:
+    """
+    Queue a message in a task (caller holds _input_lock), and say how many have their turn before it. A `next` one goes
+    behind the last request the person queued, and moves none of theirs.
+    """
+    queued, at = task.queued, len(task.queued)
+    if priority_of(text) in (NOW, NEXT):
+        at = max((i + 1 for i, one in enumerate(queued) if _the_persons(one) and priority_of(one) != IDLE), default=0)
+        while at < len(queued) and priority_of(queued[at]) in (NOW, NEXT):
+            at += 1
+    queued.insert(at, text)
+    if task.selected_queued is not None and at <= task.selected_queued:
+        task.selected_queued += 1
+    if priority_of(text) == IDLE:
+        return len(queued) - 1
+    return sum(priority_of(one) != IDLE for one in list(queued)[:at])
+
+
+def gave_up(run: Any) -> bool:
+    """Whether a run was cut off as often as it's started: resuming it may be what ends the session."""
+    return run.status == "interrupted" and int(run.data.get("restarts") or 0) + 1 >= MAX_TRIES
 
 
 class SentMessages:
@@ -84,7 +125,7 @@ class SentMessages:
         # It can have gone along to another session
         return {**messages.status(self.chat.session_id, found.id), "duplicate": True}
 
-    def keep(self, message_id: str, kind: str, task_id: int, text: str, sender: dict[str, Any]
+    def keep(self, message_id: str, kind: str, task_id: int, text: str, sender: dict[str, Any], priority: str = ""
              ) -> tuple[str, dict[str, Any] | None]:
         """
         Keep a message on disk, before its sender is told that it's taken: its id, and the reply when the same one came
@@ -93,7 +134,7 @@ class SentMessages:
         if self.chat._attach_bus() is None:
             return "", None
         who = {k: sender[k] for k in ("session", "task") if sender.get(k)}
-        message = Message(message_id or messages.new_id(), kind, task_id, text, who)
+        message = Message(message_id or messages.new_id(), kind, task_id, text, who, priority=priority)
         try:
             # Not while /new gives the queue to another session
             with self.chat._input_lock:
@@ -104,11 +145,67 @@ class SentMessages:
             raise ValueError(f"the message can't be kept on disk, so it wasn't taken: {exc}") from exc
         return message.id, self._duplicate(there, str(who.get("session") or "")) if there is not None else None
 
+    def withdraw(self, message_id: str, sender: str) -> dict[str, Any]:
+        """
+        Take back a message that waits, for who sent it, and say how it stands. It leaves the queue, and the coordinator
+        isn't told that it didn't run. ValueError when it's another sender's, or that can't be written.
+        """
+        with self.chat._input_lock:
+            session = self.chat.session_id
+            waits = next(((task, i) for task in self.chat.tasks.tasks.values() for i, text in enumerate(task.queued)
+                          if isinstance(text, SentText) and text.message_id == message_id), None)
+            found = messages.find(session, message_id)
+            if (waits is None and message_id in self._got and found is not None and found.state == QUEUED
+                    and str(found.sender.get("session") or "") == sender):
+                # Off the queue: its turn begins right now
+                return {**messages.told(found), "state": STARTED}
+            try:
+                stands = messages.withdraw(session, message_id, sender)
+            except OSError as exc:
+                raise ValueError(f"that it's withdrawn can't be written to disk, so it still waits: {exc}") from exc
+            if waits is not None and stands["state"] == WITHDRAWN:
+                self._take_out(*waits)
+        self.chat._notify_session_bus_tasks()
+        return stands
+
+    def _take_out(self, task: Task, at: int) -> None:
+        """Remove a withdrawn message from a task's queue, also when the person has it selected there."""
+        chat, text = self.chat, task.queued[at]
+        del task.queued[at]
+        self._forget(task, text)
+        selected = task.selected_queued
+        if selected is not None and at < selected:
+            task.selected_queued = selected - 1
+        elif selected == at:
+            task.selected_queued = None
+            # What they changed in it stays in the input box
+            if task.id == chat.tasks.focused and chat._draft.strip() == text.strip():
+                chat._draft, chat._saved_draft = chat._saved_draft, ""
+
+    def _forget(self, task: Task, text: str) -> None:
+        task.sent = [one for one in task.sent if one is not text]
+        command = text.split()[0] if text.startswith("/") else ""
+        if (said := self.chat._pastes.expand(str(text)[len(command):]).strip()) in self.chat._from_agents:
+            self.chat._from_agents.remove(said)
+
+    def waits(self, text: str) -> bool:
+        """Whether a message is kept and has its turn still to come, also once this chat has closed."""
+        found = self._try(messages.find, self.chat.session_id, text.message_id) if (
+            isinstance(text, SentText) and text.message_id) else None
+        return found is not None and found.state == QUEUED
+
     # ---------- a turn has it ----------
 
-    def take(self, task: Task, text: str) -> None:
-        """It's off the queue, and handled next (caller holds _input_lock)."""
-        task.taken = text if isinstance(text, SentText) and text.message_id else None
+    def take(self, task: Task, text: str) -> bool:
+        """It's off the queue, and handled next (caller holds _input_lock). False when it was withdrawn on disk."""
+        task.taken = None
+        if isinstance(text, SentText) and text.message_id:
+            found = self._try(messages.find, self.chat.session_id, text.message_id)
+            if found is not None and found.state == WITHDRAWN:
+                self._forget(task, text)
+                return False
+            task.taken = text
+        return True
 
     def _claim(self, task: Task, text: str) -> str:
         """The id of the message that `text` is, when it's the one that was taken off the queue."""
@@ -130,12 +227,17 @@ class SentMessages:
             for session, message_id in task.handling:
                 self._try(messages.start, session, message_id, run)
 
-    def joins(self, task: Task, text: str) -> None:
-        """The request that's running takes in a message on the way."""
+    def joins(self, task: Task, text: str) -> bool:
+        """The request that's running takes in a message on the way. False when it was withdrawn on disk."""
         if isinstance(text, SentText) and text.message_id:
             session = self.chat.session_id
-            self._try(messages.start, session, text.message_id, str(getattr(task.event, "id", "") or ""), True)
+            if self._try(messages.start, session, text.message_id, str(getattr(task.event, "id", "") or ""), True) is False:
+                found = self._try(messages.find, session, text.message_id)
+                if found is not None and found.state == WITHDRAWN:
+                    self._forget(task, text)
+                    return False
             task.handling.append((session, text.message_id))
+        return True
 
     def ended(self, task: Task, state: str = DONE, why: str = "") -> None:
         """The task's request is over, however it went. One that's cut off because the chat quits isn't."""
@@ -217,6 +319,9 @@ class SentMessages:
                 return
             run = self._run(message.run)
             if run is not None and not message.joined:
+                if gave_up(run):
+                    self._drop(task, message, f"the session ended {MAX_TRIES} times while it was being handled")
+                    return
                 # The run has the message: giving it again while that goes on, or can, would run it twice
                 if run.status in ("done", "waiting"):
                     # The turn ended with it. A waiting run goes on by itself, once it has its answer, lock or budget
@@ -237,16 +342,16 @@ class SentMessages:
         who = str(message.sender.get("session") or "")
         again = STARTED_BEFORE if started else ""
         if message.type == "message":
-            task.queued.append(with_id(SentText(format_session_message(message.sender, text) + again), message.id))
+            put(task, with_id(SentText(format_session_message(message.sender, text) + again), message.id, message.priority))
             return
         if (who or self.chat.reports_to) and scope.split(text)[0]:
             self._drop(task, message, "@scope is only the person's to give")
             return
-        waits = with_id(AttachedText(text + again), message.id)
+        waits = with_id(AttachedText(text + again), message.id, message.priority, by_person=not who)
         command = text.split()[0].lower() if text.startswith("/") else ""
         if who and who != self.chat.reports_to and command in ("", "/parallel"):
             self.chat._from_agents.append(str(waits)[len(command):].strip())
-        task.queued.append(waits)
+        put(task, waits)
         if self.chat.reports_to:
             task.sent.append(waits)
 

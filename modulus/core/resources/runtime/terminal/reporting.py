@@ -38,6 +38,7 @@ from modulus.core.reports import Report
 from modulus.core.resources.human import question_summary
 from modulus.core.resources.runtime.terminal.formatting import clip
 from modulus.core.resources.runtime.terminal.jobs import Job, Jobs
+from modulus.core.resources.runtime.terminal.sent import next_index
 from modulus.core.resources.runtime.terminal.task import _TaskConsole
 from modulus.core.session_bus import _registry_entry, session_alive
 
@@ -82,9 +83,12 @@ def next_queued(chat: Any, task: Any) -> str | None:
     the reports say now, and is skipped when none waits any more. A chat that closes starts nothing new.
     """
     while task.queued and not chat.sent.quitting():
-        text = task.queued.popleft()
+        at = next_index(task.queued)
+        text = task.queued[at]
+        del task.queued[at]
         if not isinstance(text, ReportNotice):
-            chat.sent.take(task, text)
+            if not chat.sent.take(task, text):
+                continue
             return text
         message = chat.reporting.take(task) if chat.reporting is not None else None
         if message is not None:

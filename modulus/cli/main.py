@@ -142,12 +142,16 @@ def send(session: str = typer.Argument(..., help="Session id or prefix"),
          text: str | None = typer.Argument(None, help="The message, or a command like '/budget off'"),
          task: int | None = typer.Option(None, "--task", "-t", help="The task's number (default: the one on screen)"),
          message_id: str | None = typer.Option(None, "--id", help="The message's id (default: a new one): with the same id it runs once, however often it's sent"),
-         status: str | None = typer.Option(None, "--status", help="Print how the message with this id stands, instead of sending one")) -> None:
+         status: str | None = typer.Option(None, "--status", help="Print how the message with this id stands, instead of sending one"),
+         priority: str | None = typer.Option(None, "--priority", help="next (or now): before other messages that wait, after the person's; idle: once nothing else waits"),
+         withdraw: str | None = typer.Option(None, "--withdraw", help="Take back the message with this id, if it still waits")) -> None:
     """Send a live chat session a message or a command, as if typed there; it never answers an open question."""
-    if (text is None) == (status is None):
-        raise typer.BadParameter("give the message to send, or --status with the id of one")
-    code = commands.message_status(session, status) if text is None and status is not None else \
-        commands.send(session, text or "", task=task, message_id=message_id)
+    if sum(given is not None for given in (text, status, withdraw)) != 1:
+        raise typer.BadParameter("give the message to send, or --status or --withdraw with the id of one")
+    if text is None:
+        code = commands.message_status(session, status or withdraw or "", withdraw=withdraw is not None)
+    else:
+        code = commands.send(session, text, task=task, message_id=message_id, priority=priority)
     if code:
         raise typer.Exit(code)
 
