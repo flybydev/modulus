@@ -314,16 +314,18 @@ def test_a_report_of_an_unknown_kind_reaches_the_coordinator_with_the_reason(qui
     from code_tools.sessions import answer_session, list_sessions
 
     turns = []
-    put(old_report(id="h1", kind="handover", text="Take over the parser.", standing=True, protocol=9, goal="parser"))
+    # Not a short one: list_sessions also shows the folder, whose random name can have that in it
+    unknown = "handover-of-the-parser"
+    put(old_report(id=unknown, kind="handover", text="Take over the parser.", standing=True, protocol=9, goal="parser"))
 
     async def _run():
         async with running(coordinator(turns)):
             assert await _wait_for(lambda: turns)
             with session_bus.with_session_context(BOSS, 1, str(quick)):
-                refused = await asyncio.to_thread(answer_session, WORKER, "h1", "yes")
+                refused = await asyncio.to_thread(answer_session, WORKER, unknown, "yes")
                 assert "can't be answered" in refused and "unknown report type: 'handover'" in refused
-                assert "h1" not in await asyncio.to_thread(list_sessions)
-            assert [r.id for r in reports.pending(BOSS)] == ["h1"]
+                assert unknown not in await asyncio.to_thread(list_sessions)
+            assert [r.id for r in reports.pending(BOSS)] == [unknown]
     asyncio.run(_run())
     [told] = turns
     assert told.startswith("[automatic] 1 report from") and "Take over the parser." in told

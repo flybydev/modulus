@@ -290,13 +290,13 @@ class Flow:
                 # It finished before the run stopped: its answer, without running it again
                 prior_cost = sum(float(entry.get("cost") or 0.0) for entry in saved.get("trace", []))
                 if prior_cost:
-                    budget.charge(prior_cost)
+                    budget.carry(prior_cost)
                 return FlowResult(saved.get("output", ""), saved.get("trace", []))
             if saved:
                 pending, last_output, runs, loop_counts, results, trace, final, gave_up, extra = self._restore(saved)
                 prior_cost = sum(float(entry.get("cost") or 0.0) for entry in trace)
                 if prior_cost:
-                    budget.charge(prior_cost)
+                    budget.carry(prior_cost)
                 emit({"event": "resumed", "flow": self.name, "done": len(trace), "pending": list(pending)})
 
         def deliver(name: str, targets: list[str], text: str, entry: dict[str, Any], error: bool = False) -> list[str]:

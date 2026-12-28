@@ -1111,15 +1111,36 @@
       }
     },
     {
-      "description": "Send a message to another live local Modulus session over its Unix socket.\n\nTo a worker (a session that reports to this one, or runs in a Rex pane it opened), the message is a request of its\nown, as if typed there: it waits its turn when the worker is busy, and is never lost in a running request. To any\nother session it is data marked as from this session, and the person is asked until they allow that session for longer.\nThe message is kept until it's handled, also when the session restarts. Refuses to message the current session.\nFor a note about what a worker is doing right now, use priority=now: without it, or with next, the note comes only\nafter the task it's about. The reply says when the message is read; withdraw_message takes back one that waits.",
+      "description": "Send a message to another live local Modulus session over its Unix socket.\n\nTo a worker (a session that reports to this one, or runs in a Rex pane it opened), the message is a request of its\nown, as if typed there: it waits its turn when the worker is busy, and is never lost in a running request. To any\nother session it is data marked as from this session, and the person is asked until they allow that session for longer.\nThe message is kept until it's handled, also when the session restarts. Refuses to message the current session.\nFor a note about what a worker is doing right now, use priority=now: without it, or with next, the note comes only\nafter the task it's about. The reply says when the message is read; withdraw_message takes back one that waits.\n\nmax_cost and max_minutes give a worker that reports to this session a brief. It's told at 80% of a limit; once one is\nused up it asks here whether to raise it, and without a yes it stops. What it has then stays on its branch, also in\nlater requests, until the raised work is finished or you send a request that says \"Merge it.\" and nothing else.\nmax_cost does nothing on a subscription, where calls have no price: use max_minutes there.",
       "name": "send_to_session",
       "parameters": {
         "additionalProperties": false,
         "properties": {
+          "brief_files": {
+            "default": null,
+            "description": "For a worker: files to put in the request, such as a design note it can't read itself",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "fresh": {
             "default": false,
             "description": "For a session you started: begin a new conversation first (/new), so a new task doesn't carry the last one's history",
             "type": "boolean"
+          },
+          "max_cost": {
+            "default": 0,
+            "description": "For a worker: the dollars its work on this may cost, over all requests until the next brief or a fresh conversation (0: no limit)",
+            "type": "number"
+          },
+          "max_minutes": {
+            "default": 0,
+            "description": "The same in minutes of working time, without what it waits for answers (0: no limit)",
+            "type": "number"
           },
           "priority": {
             "default": null,

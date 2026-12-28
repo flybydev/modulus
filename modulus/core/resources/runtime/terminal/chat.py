@@ -12,8 +12,8 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +26,8 @@ from rich.text import Text
 
 from modulus.core import merge_queue, messages, scope
 from modulus.core.addresses import Claim
+from modulus.core.brief import Work, with_brief
+from modulus.core.brief import read as read_brief
 from modulus.core.crash import scrub_value
 from modulus.core.messages import DROPPED
 from modulus.core.resources.agent.budget import Budget
@@ -755,8 +757,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
     LIVE_COMMANDS = frozenset({"/budget", "/cost", "/usage", "/watchers", "/hooks", "/profile", "/parallel",
                                *(c for c in settings_commands.COMMANDS if c != "/compact")})
 
-    def deliver_attached_input(self, task_id: int, text: str, sender: str = "", id: str = "", priority: str = ""
-                               ) -> dict[str, Any]:
+    def deliver_attached_input(self, task_id: int, text: str, sender: str = "", id: str = "", priority: str = "",
+                               brief: dict[str, Any] | None = None) -> dict[str, Any]:
         """Input from an attached viewer or `modulus send`: the person's own input (not session data), marked as attached.
 
         Only plain text and an allow-list of commands are accepted; stop is `/parallel stop #id`. It never
@@ -764,6 +766,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         `output` for a command that ran at once. `sender` is the session whose agent sent it, if one did. With an `id`,
         how the message stands too: one that was sent before isn't run again. With a `priority`, the one it has: a request
         isn't taken in by the running one, so "now" is "next"; and how many messages have their turn before it (`ahead`).
+        A `brief` only the session this one reports to can give; its fields that mean nothing here are named (`ignored`).
         """
         from modulus.core.resources.runtime.terminal.textual_app import capture_output
 
@@ -780,6 +783,12 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             raise ValueError("@scope is only the person's to give: " + (
                 "another session's agent can't, so send the message without it" if sender else
                 "this session is a worker, so they type it in its own terminal"))
+        given, ignored = read_brief(brief, text) if brief is not None else (None, [])
+        given = given if given is not None and given.fields() else None     # nothing in it: it replaces none
+        if brief is not None and (not sender or sender != self.reports_to):
+            raise ValueError("only the session this one reports to can give it a brief")
+        if given is not None and command:
+            raise ValueError("a brief comes with a request, not with a command")
         flow_command = bool(command) and command in settings_commands.flow_commands(self)
         if command == "/review" and len(text.split()) == 1:
             # The hunk-by-hunk review asks in the chat's own terminal, which a viewer doesn't see
@@ -793,13 +802,14 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             task = self.tasks.tasks.get(task_id)
             if task is None:
                 raise ValueError(f"unknown task #{task_id}")
-            kept, known = self.sent.keep(id, "input", task_id, text, {"session": sender}, priority)
+            kept, known = self.sent.keep(id, "input", task_id, text, {"session": sender}, priority,
+                                         given.fields() if given is not None else None)
             if known:
                 return {"queued": known["state"] == "queued", **known}
             if sender and sender != self.reports_to and command in ("", "/parallel"):
                 self._from_agents.append(self._pastes.expand(text[len(command):]).strip())
             if not live:
-                waits = with_id(AttachedText(text), kept, priority, by_person=not sender)
+                waits = with_id(AttachedText(text), kept, priority, by_person=not sender, brief=given)
                 busy = task.id in app._busy_tasks or task.status in ("running", "waiting")
                 if busy:
                     ahead = put(task, waits)
@@ -812,7 +822,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
 
         def stands(state: str) -> dict[str, Any]:
             when = {"priority": priority, "ahead": ahead} if priority else {}
-            return {"id": kept, "state": state, **when} if id else {}
+            unknown = {"brief": {"ignored": ignored}} if ignored else {}
+            return {**({"id": kept, "state": state, **when} if id else {}), **unknown}
 
         if live:
             _TaskConsole(self, task).print(app._format_queued_transcript(AttachedText(text)))
@@ -1328,6 +1339,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                 entry["requests"] = t.requests[-50:]
             if t.scope is not None:
                 entry["scope"] = t.scope.to_dict()
+            if t.brief is not None:
+                entry["brief"] = t.brief.to_dict()
             if t.said:
                 entry["said"] = list(t.said)
             task_list.append(entry)
@@ -1337,7 +1350,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
     def run_request(self, task: Task, text: str):
         """Run one request for any task (focused or background) through the unified path."""
         event = None
-        self.sent.begins(task, text)
+        message = self.sent.begins(task, text)
+        if message is not None and message.brief is not None:
+            self._take_brief(task, Work(message.brief, id=message.message_id))
         try:
             event = self._run_request(task, text)
             return event
@@ -1351,6 +1366,37 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                                           by_person=not text.startswith(NOT_THE_PERSONS))
             if self.listening is not None:
                 self.listening.wake()
+
+    def _take_brief(self, task: Task, work: Work) -> None:
+        """A message's brief replaces the task's. One given again after a restart is the same, with what was spent on it."""
+        before = task.brief
+        if before is not None and work.id and before.id == work.id:
+            return
+        work.follows(before)
+        task.brief = work
+        if limits := work.brief.as_prose():
+            _TaskConsole(self, task).print(Text(f"  Brief from session {str(self.reports_to)[:8]}: "
+                                                f"{' · '.join(limits.splitlines())}", style="dim"))
+
+    @contextmanager
+    def _briefed(self, task: Task, event: Any, resumed: bool = False) -> Iterator[None]:
+        """
+        Run a request under the task's brief: its limits stand above the request's own. It's saved as the request begins
+        and ends, and as soon as an agent has to stop, which is before the step it did so in is over.
+        """
+        work = task.brief
+        if work is None:
+            with with_brief(None):
+                yield
+            return
+        work.on_change = self._save_session_tasks
+        try:
+            with with_brief(work, resumed) as budget:
+                event.budget.root().parent = budget
+                self._save_session_tasks()
+                yield
+        finally:
+            self._save_session_tasks()
 
     def without_agents_scope(self, text: str) -> str:
         """The message this chat was started with, without its @scope when an agent started the chat ("" if that's all)."""
@@ -1503,7 +1549,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         ):
             def _legacy_work(activity):
                 with (with_notifier(self._get_notifier()), unattended_reporter(reporter), auto_ctx, with_images(images),
-                      scope.with_scope(task.scope, task.said)):
+                      scope.with_scope(task.scope, task.said), self._briefed(task, event)):
                     return deployment.push(self.node, text, task.session_id,
                                            self._noting_merge(task, activity.on_event), event)
 
@@ -1564,6 +1610,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                 auto_ctx,
                 with_images(images),
                 scope.with_scope(task.scope, task.said),
+                self._briefed(task, event),
             ):
                 deployment.push(self.node, text, task.session_id, self._noting_merge(task, on_event), event)
         except Exception as exc:

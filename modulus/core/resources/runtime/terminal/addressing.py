@@ -17,11 +17,12 @@ from typing import Any
 from rich.text import Text
 
 from modulus.core import addresses, reports, sessions
+from modulus.core.brief import UNREADABLE, Work, from_dict
 from modulus.core.protocol import SESSION_ADDRESS
 from modulus.core.resources.runtime.terminal.formatting import clip
 from modulus.core.resources.runtime.terminal.task import Task
 from modulus.core.session_bus import _registry_entry, workers_of
-from modulus.core.sessions import address_of, saved_session
+from modulus.core.sessions import address_of, saved_session, session_tasks
 
 
 def _place(chat: Any) -> tuple[str, str]:
@@ -111,6 +112,31 @@ def remember(chat: Any, of: str = "", **saved: Any) -> None:
         saved = {}
 
 
+def saved_brief(chat: Any, item: dict[str, Any]) -> Work | None:
+    """The brief of a task from the saved list."""
+    work = from_dict(item.get("brief"))
+    # One with limits was read: it follows one that couldn't be
+    if work is not None and UNREADABLE in work.held and not work.brief.fields():
+        _say(chat, f"The brief that task #{item.get('id')} had can't be read: its limits don't hold any more, and what's on "
+                   "its branch isn't merged until a request says to merge it.")
+    return work
+
+
+def take_up_brief(chat: Any, task: Task, conversation: str) -> None:
+    """A task goes on with a run of `conversation` (/resume): the brief is that one's."""
+    if task.session_id == conversation:
+        return
+    name, folder = _place(chat)
+    # The task list of a conversation that began in another task is saved with that chat's first one
+    lists = [conversation, conversation.rpartition("-p")[0]]
+    items = [item for one in lists if name and one for item in session_tasks(name, folder, one)]
+    item = next((item for item in items if item.get("session_id") == conversation), None)
+    if item is None and chat.reports_to:
+        # /new in another task than the first replaces its saved entry, so whether it had a brief isn't known
+        item = {"id": task.id, "brief": UNREADABLE}
+    task.brief = saved_brief(chat, item) if item is not None else None
+
+
 def _workers(chat: Any, task_id: int) -> str:
     """The workers of a task, by name and address, with what they're doing; "" without any."""
     said = []
@@ -170,6 +196,7 @@ def new_conversation(chat: Any, task: Task | None, conversation: str, deleted: b
         chat.hold(chat.session_id, conversation, chat.claimed is not None)
         if task is not None:
             task.session_id = conversation
+            task.brief = None
     # A worker's new conversation still reports to the session that started it
     remember(chat, reports_to=chat.reports_to)
     _tell_bus(chat)
@@ -182,6 +209,7 @@ def new_task_conversation(chat: Any, task: Task, conversation: str) -> None:
     note = _left_behind(chat, task)
     with chat._input_lock:
         task.session_id = conversation
+        task.brief = None
     _tell_task(chat, task, note)
 
 
@@ -223,6 +251,7 @@ def _change_address(chat: Any, task: Task | None, conversation: str) -> None:
         chat.hold(claimed.address, conversation, True)
         if task is not None:
             task.session_id = conversation
+            task.brief = None
     before, chat.claimed = chat.claimed, claimed
     remember(chat, reports_to=chat.reports_to)
     if chat._textual_app is not None:
@@ -257,6 +286,7 @@ def switch(chat: Any, saved: dict[str, Any]) -> None:
     if taken is not None:
         taken.release()
     if task is not None:
+        task.brief = None       # the chosen conversation's is restored with its tasks
         task.left_behind = note
         if note:
             chat._task_console(task).print(Text(f"  {note}", style="yellow"))

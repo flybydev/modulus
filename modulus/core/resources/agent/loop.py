@@ -1001,7 +1001,7 @@ class Agent:
                 self.budget.spent = spent
             else:
                 # A resumed run (same or new process): this flow.run()'s budget started at 0
-                self.budget.charge(spent)
+                self.budget.carry(spent)
         self.last_turns = list(saved.get("last_turns", []))
         self.last_tool_calls = [ToolCallRecord(**c) for c in saved.get("tool_calls", [])]
         self.last_thinking = list(saved.get("thinking", []))
@@ -1312,10 +1312,13 @@ class Agent:
         self._effective_cancel = effective_cancel
         try:
             with pause_on_ask(watchdog), pause_on_ask(_DeadlineShift(self)):
-                return self._loop_body(
+                answered = self._loop_body(
                     messages, system, start, tool_specs, emit, context, max_turns,
                     repeats, warn, watchdog, effective_cancel,
                 )
+            if self.depth == 0 and self.last_cut_short is None:
+                self.budget.finished(self.name)
+            return answered
         finally:
             if watchdog is not None:
                 watchdog.stop()
@@ -1608,11 +1611,9 @@ class Agent:
         if spent is not None:
             self.last_cut_short = "budget"
             if self.depth == 0:         # what a helper left is for the agent that called it, which is told
-                self.budget.cut_short(self.name)
+                self.budget.cut_short(self.name, started=False)
             return (f"[{self.name} didn't start: the {spent.what} of {spent.amount(spent.limit)} is used up "
                     f"({spent.amount(spent.spent)} spent)]"), False
-        if self.depth == 0:
-            self.budget.runs_again(self.name)
 
         # Up to `limit` rounds of tool use, then one final turn without tools to force an answer
         own_limit = limit = max_turns - 1

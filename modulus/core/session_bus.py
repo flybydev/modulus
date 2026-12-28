@@ -523,7 +523,7 @@ class SessionBusServer:
                 task = req.get("task")
                 if not isinstance(task, int) or isinstance(task, bool) or self._on_input is None:
                     return refused("invalid input request")
-                done = self._on_input(task, text, **sender, **self._message_fields(req))
+                done = self._on_input(task, text, **sender, **self._message_fields(req), **self._brief(req))
                 if not req.get("ack"):
                     return None
                 return {"type": "input_result", "ack": req["ack"], "task": task, "accepted": True, **(done or {})}
@@ -551,6 +551,14 @@ class SessionBusServer:
         # A command that ignores the first signal takes seconds, and the client's messages and answers must not wait
         threading.Thread(target=run, name=f"attach-stop-{id}", daemon=True).start()
         return None
+
+    def _brief(self, req: dict[str, Any]) -> dict[str, Any]:
+        """The brief an `input` came with. ValueError for a session that couldn't keep it."""
+        if req.get("brief") is None:
+            return {}
+        if not self._keeps:
+            raise ValueError("this session keeps no messages, so it can't take a brief")
+        return {"brief": req["brief"]}
 
     def _message_fields(self, req: dict[str, Any]) -> dict[str, str]:
         """The id and priority a message came with, for a session that keeps its messages. ValueError when one can't be."""
@@ -1137,22 +1145,25 @@ class AttachConnection:
         self._send(self._input(task_id, text))
 
     def send_and_wait(self, task_id: int, text: str, timeout: float = _CLIENT_TIMEOUT_SECONDS,
-                      id: str = "", priority: str = "") -> dict[str, Any]:
+                      id: str = "", priority: str = "", brief: dict[str, Any] | None = None) -> dict[str, Any]:
         """
         Send `text` to a task and wait for the session to take it: {"queued", "output"?}, and from a session that keeps
         its messages the message's "id" (`id`, or a new one) and "state". OSError if it doesn't take it. With a `priority`
-        (messages.PRIORITIES), a session that goes by it says which one the message has.
+        (messages.PRIORITIES), a session that goes by it says which one the message has. A `brief` (its fields, brief.py) is
+        for one that has the capability: OSError for another, and nothing is sent.
         """
         from modulus.core.messages import QUEUED, new_id
 
         speaks = self.snapshot.get("capabilities") or []
         priority = priority if protocol.MESSAGE_PRIORITY in speaks else ""
+        if brief and protocol.MESSAGE_BRIEF not in speaks:
+            raise OSError("that session can't take a brief")
         if protocol.MESSAGE_KEPT not in speaks:
             return self._send_once(task_id, text, timeout, "")
         id = id or new_id()
         why: OSError
         try:
-            return self._send_once(task_id, text, timeout, id, priority)
+            return self._send_once(task_id, text, timeout, id, priority, brief)
         except _Unconfirmed as exc:
             why = exc
         if (found := _arrived(self._session_id, id, self._home)) is None:
@@ -1163,7 +1174,7 @@ class AttachConnection:
                 again = None
             try:
                 if again is not None:
-                    return again._send_once(task_id, text, timeout, id, priority)
+                    return again._send_once(task_id, text, timeout, id, priority, brief)
             except _Unconfirmed as exc:
                 why = exc
             finally:
@@ -1174,19 +1185,21 @@ class AttachConnection:
             raise OSError(f"{str(why).partition(';')[0]}; {_not_there(id)}") from why
         return {"queued": found["state"] == QUEUED, **found}
 
-    def _send_once(self, task_id: int, text: str, timeout: float, id: str, priority: str = "") -> dict[str, Any]:
+    def _send_once(self, task_id: int, text: str, timeout: float, id: str, priority: str = "",
+                   brief: dict[str, Any] | None = None) -> dict[str, Any]:
         ack = secrets.token_hex(8)
         deadline = time.monotonic() + timeout
         self._sock.settimeout(timeout)
         try:
             self._send({**self._input(task_id, text), "ack": ack, **({"id": id} if id else {}),
-                        **({"priority": priority} if priority else {})})
+                        **({"priority": priority} if priority else {}), **({"brief": brief} if brief else {})})
             while (msg := self._read_line(deadline)) is not None:
                 if msg.get("ack") == ack:
                     if msg.get("type") == "error":
                         raise OSError(str(msg.get("error") or "the session refused the message"))
                     return {k: v for k, v in msg.items()
-                            if k in ("queued", "output", "id", "state", "why", "duplicate", "priority", "ahead")}
+                            if k in ("queued", "output", "id", "state", "why", "duplicate", "priority", "ahead",
+                                     "brief")}
                 if msg.get("type") == "closed":
                     break
         except TimeoutError as exc:

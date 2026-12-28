@@ -20,6 +20,7 @@ from typing import Any
 
 from rich.text import Text
 
+from modulus.core.brief import Work
 from modulus.core.resources.runtime.terminal.background_pane import BackgroundPane, Entry
 from modulus.core.resources.runtime.terminal.held import Held
 from modulus.core.resources.runtime.terminal.views import AgentLine, AgentView, View, is_quiet, trim, unwrap, whole
@@ -98,6 +99,8 @@ class Task:
     inbox: Any = None
     # What the person's last request here may do without asking (@scope), also in the automatic turns after it
     scope: Scope | None = None
+    # The brief its conversation has from the session it reports to, with what was spent on it
+    brief: Work | None = None
     # The person's own last messages here, for judging what an automatic turn wants to do (scope.person_said)
     said: list[str] = field(default_factory=list)
     started_by_task: int | None = None

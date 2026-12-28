@@ -22,7 +22,8 @@ from typing import Any
 
 from rich.text import Text
 
-from modulus.core import messages, scope
+from modulus.core import brief, messages, scope
+from modulus.core.brief import Brief
 from modulus.core.messages import DONE, DROPPED, IDLE, NEXT, NOW, QUEUED, STARTED, WITHDRAWN, Message
 from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.runtime.terminal.formatting import clip
@@ -44,14 +45,17 @@ class SentText(str):
     priority: str = ""
     # A request of the person's own, not one an agent sent
     by_person: bool = False
+    # The brief it came with, or None
+    brief: Brief | None = None
 
 
 class AttachedText(SentText):
     """Input that came from an attached viewer or a program; the transcript line says so."""
 
 
-def with_id(text: SentText, message_id: str, priority: str = "", by_person: bool = False) -> SentText:
-    text.message_id, text.priority, text.by_person = message_id, priority, by_person
+def with_id(text: SentText, message_id: str, priority: str = "", by_person: bool = False, brief: Brief | None = None
+            ) -> SentText:
+    text.message_id, text.priority, text.by_person, text.brief = message_id, priority, by_person, brief
     return text
 
 
@@ -145,8 +149,8 @@ class SentMessages:
         # It can have gone along to another session
         return {**messages.status(self.chat.session_id, found.id), "duplicate": True}
 
-    def keep(self, message_id: str, kind: str, task_id: int, text: str, sender: dict[str, Any], priority: str = ""
-             ) -> tuple[str, dict[str, Any] | None]:
+    def keep(self, message_id: str, kind: str, task_id: int, text: str, sender: dict[str, Any], priority: str = "",
+             brief: dict[str, Any] | None = None) -> tuple[str, dict[str, Any] | None]:
         """
         Keep a message on disk, before its sender is told that it's taken: its id, and the reply when the same one came
         in at the same moment. ValueError when it can't be written. A chat without a session bus keeps nothing.
@@ -154,7 +158,7 @@ class SentMessages:
         if self.chat._attach_bus() is None:
             return "", None
         who = {k: sender[k] for k in ("session", "task") if sender.get(k)}
-        message = Message(message_id or messages.new_id(), kind, task_id, text, who, priority=priority)
+        message = Message(message_id or messages.new_id(), kind, task_id, text, who, priority=priority, brief=brief or {})
         try:
             # Not while /new gives the queue to another session
             with self.chat._input_lock:
@@ -220,20 +224,22 @@ class SentMessages:
             task.taken = text
         return True
 
-    def _claim(self, task: Task, text: str) -> str:
-        """The id of the message that `text` is, when it's the one that was taken off the queue."""
+    def _claim(self, task: Task, text: str) -> SentText | None:
+        """The message that `text` is, when it's the one that was taken off the queue."""
         with self.chat._input_lock:
             taken = task.taken
             if taken is None or self.chat._pastes.expand(taken).strip() != text.strip():
-                return ""
+                return None
             task.taken = None
-            return taken.message_id
+            return taken
 
-    def begins(self, task: Task, text: str) -> None:
-        """A request begins with `text`. The message it is counts as started once the request has a run."""
+    def begins(self, task: Task, text: str) -> SentText | None:
+        """A request begins with `text`: the message it is, which counts as started once the request has a run."""
         with self.chat._input_lock:
-            if message_id := self._claim(task, text):
-                task.handling.append((self.chat.session_id, message_id))
+            message = self._claim(task, text)
+            if message is not None and message.message_id:
+                task.handling.append((self.chat.session_id, message.message_id))
+            return message
 
     def runs(self, task: Task, run: str) -> None:
         with self.chat._input_lock:
@@ -268,8 +274,8 @@ class SentMessages:
     @contextlib.contextmanager
     def command(self, task: Task | None, text: str) -> Iterator[None]:
         """Around a command. One that a message brought is over with it, and never repeated."""
-        message_id = self._claim(task, text) if task is not None and text.startswith("/") else ""
-        with self.at_once(message_id):
+        message = self._claim(task, text) if task is not None and text.startswith("/") else None
+        with self.at_once(message.message_id if message is not None else ""):
             yield
 
     @contextlib.contextmanager
@@ -372,7 +378,12 @@ class SentMessages:
         if (who or self.chat.reports_to) and scope.split(text)[0]:
             self._drop(task, message, "@scope is only the person's to give")
             return
-        waits = with_id(AttachedText(text + again), message.id, message.priority, by_person=not who)
+        try:
+            given = brief.read(message.brief, text)[0] if message.brief else None
+        except ValueError as exc:
+            self._drop(task, message, f"its brief can't be read: {exc}")
+            return
+        waits = with_id(AttachedText(text + again), message.id, message.priority, by_person=not who, brief=given)
         command = text.split()[0].lower() if text.startswith("/") else ""
         if who and who != self.chat.reports_to and command in ("", "/parallel"):
             self.chat._from_agents.append(str(waits)[len(command):].strip())

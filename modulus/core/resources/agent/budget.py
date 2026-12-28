@@ -46,10 +46,16 @@ class Budget:
         self.owner = owner
         self._spent = spent
         self.apart = apart
+        # For one apart: what was spent when the request began, and what a resumed run says it had spent by then (`carry`)
+        self.began = spent
+        self._carried = 0.0
         # The part of the limit from which the agents under it are told that it's near (`nearly_used`)
         self.warn_at = warn_at
-        # The agents that had to stop at this limit and haven't run again since. Raising it doesn't finish their work
+        # The agents that had to stop at this limit and haven't finished since, raising it doesn't do that; those of them
+        # that stopped in this request, not an earlier one; and what to call when that changed
         self.cut: set[str] = set()
+        self.cut_now: set[str] = set()
+        self.on_cut: Callable[[], None] | None = None
         self._lock = threading.Lock()
         # One question about a used-up limit at a time, and none after the person said to stop
         self.ask_lock = threading.Lock()
@@ -68,7 +74,14 @@ class Budget:
         """A limit or what was spent, in words."""
         return money(value)
 
-    def charge(self, dollars: float) -> None:
+    def carry(self, dollars: float) -> None:
+        """
+        Charge what a resumed run had spent before. A budget apart is kept from one request to the next, so it may have that
+        already: only what it lacks is added, as after a crash.
+        """
+        self.charge(dollars, carried=True)
+
+    def charge(self, dollars: float, carried: bool = False) -> None:
         invariant(dollars >= 0, "budget charge must not be negative", lambda: f"dollars={dollars}")
         chain: list[Budget] = []
         budget: Budget | None = self
@@ -81,7 +94,11 @@ class Budget:
         for b in reversed(chain):
             with b._lock:
                 before = b.spent
-                b._spent += dollars
+                if carried and b.apart:
+                    b._carried += dollars
+                    b._spent = max(b._spent, b.began + b._carried)
+                else:
+                    b._spent += dollars
                 invariant(b.spent >= before, "budget spending decreased", lambda b=b, before=before: f"{before} -> {b.spent}")
         parent = chain[1] if len(chain) > 1 else None
         if parent is not None:
@@ -148,16 +165,33 @@ class Budget:
         """The innermost budget that's used up, or None."""
         return next(self.used_up(), None)
 
-    def cut_short(self, agent: str) -> None:
-        """An agent has to stop: note it at every limit that's used up, not only the one it was asked about."""
-        for budget in self.used_up():
-            budget.cut.add(agent)
-
-    def runs_again(self, agent: str) -> None:
+    def _chain(self) -> Iterator["Budget"]:
         budget: Budget | None = self
         while budget is not None:
-            budget.cut.discard(agent)
+            yield budget
             budget = budget.parent
+
+    def cut_short(self, agent: str, started: bool = True) -> None:
+        """
+        An agent has to stop: note it at every limit that's used up, not only the one it was asked about. One that couldn't
+        even start (`started`) after another had to stop left nothing halfway: the work is finished without it.
+        """
+        leaves = started or not any(budget.cut for budget in self._chain())
+        for budget in self.used_up():
+            if leaves:
+                budget.cut.add(agent)
+            budget.cut_now.add(agent)
+            if budget.on_cut is not None:
+                budget.on_cut()
+
+    def finished(self, agent: str) -> None:
+        """An agent ended by itself, so nothing it was stopped at is open any more."""
+        for budget in self._chain():
+            if agent in budget.cut | budget.cut_now:
+                budget.cut.discard(agent)
+                budget.cut_now.discard(agent)
+                if budget.on_cut is not None:
+                    budget.on_cut()
 
 
 class TimeBudget(Budget):

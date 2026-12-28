@@ -1035,6 +1035,7 @@ class CommandsMixin(ChatHost):
                 if target.session_id != record.data["session_id"] or latest is None or latest.id != record.id:
                     target.scope = None
                     target.said = []
+                addressing.take_up_brief(self, target, record.data["session_id"])
                 target.session_id = record.data["session_id"]
             if target is None or target.id == 1:
                 addressing.resumed(self, record.data["session_id"])
@@ -1049,7 +1050,7 @@ class CommandsMixin(ChatHost):
             self._request_began(target, info["text"])
 
         def carry_on(activity):
-            with with_scope(target.scope, target.said):
+            with with_scope(target.scope, target.said), self._briefed(target, event, resumed=True):
                 return deployment.resume(record.id, self._noting_merge(target, activity.on_event), event)
         ended = self._watch(event, carry_on)
         self._settle(target, event)

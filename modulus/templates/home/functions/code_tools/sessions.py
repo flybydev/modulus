@@ -16,6 +16,8 @@ from code_tools.permissions import Action, _first_lines, permit
 _adding_watch = threading.Lock()
 # How long to wait before each try to reach a watched session again, in seconds
 REATTACH_AFTER = (0.2, 1.0, 3.0)
+# The most text a request with files in it may have, in bytes: the message has to fit on the socket
+MAX_BRIEF_BYTES = 24 * 1024
 
 
 def _format_age(started_at: float | int | None) -> str:
@@ -149,6 +151,12 @@ def send_to_session(
     priority: Annotated[Literal["now", "next", "idle"] | None,
                         "now: a note about the work under way, read at the running agent's next step; next: a request before "
                         "others that wait, but after the person's; idle: once nothing else waits"] = None,
+    brief_files: Annotated[list[str] | None, "For a worker: files to put in the request, such as a design note it can't "
+                                             "read itself"] = None,
+    max_cost: Annotated[float, "For a worker: the dollars its work on this may cost, over all requests until the next "
+                               "brief or a fresh conversation (0: no limit)"] = 0,
+    max_minutes: Annotated[float, "The same in minutes of working time, without what it waits for answers (0: no "
+                                  "limit)"] = 0,
 ) -> str:
     """Send a message to another live local Modulus session over its Unix socket.
 
@@ -158,8 +166,14 @@ def send_to_session(
     The message is kept until it's handled, also when the session restarts. Refuses to message the current session.
     For a note about what a worker is doing right now, use priority=now: without it, or with next, the note comes only
     after the task it's about. The reply says when the message is read; withdraw_message takes back one that waits.
+
+    max_cost and max_minutes give a worker that reports to this session a brief. It's told at 80% of a limit; once one is
+    used up it asks here whether to raise it, and without a yes it stops. What it has then stays on its branch, also in
+    later requests, until the raised work is finished or you send a request that says "Merge it." and nothing else.
+    max_cost does nothing on a subscription, where calls have no price: use max_minutes there.
     """
-    from modulus.core.protocol import SESSION_ADDRESS
+    from modulus.core import brief
+    from modulus.core.protocol import MESSAGE_BRIEF, SESSION_ADDRESS
     from modulus.core.session_bus import current_session_context, send_session_message
 
     query = (session or "").strip()
@@ -190,6 +204,28 @@ def send_to_session(
     # A request never reaches the agent that's at work, a note from another session does. A command is always a request
     note = priority == "now" and not fresh and not body.startswith(("/", "!")) and _at_work(target, 1 if task is None else task)
 
+    fields = {name: value for name, value in (("max_cost", max_cost), ("max_minutes", max_minutes)) if value}
+    unbriefed = ""
+    if fields or brief_files:
+        if not my_sid or target.get("reports_to") != my_sid:
+            return f"Error: brief_files, max_cost and max_minutes are for a worker, and session {short_target} doesn't " \
+                   "report to this one. Nothing was sent."
+        if note or body.startswith(("/", "!")):
+            return "Error: brief_files, max_cost and max_minutes come with a request, not with a note or a command. " \
+                   "Nothing was sent."
+        try:
+            limits = brief.read(fields)[0]
+            body += _with_files(brief_files or [])
+        except (OSError, ValueError) as exc:
+            return f"Error: {exc}. Nothing was sent."
+        if fields and MESSAGE_BRIEF not in (target.get("capabilities") or []):
+            body += f"\n\n{limits.as_prose()}\nNothing stops you at them: keep to them yourself."
+            fields, unbriefed = {}, (". Its limits are only in the text, and nothing holds it to them: that session runs an "
+                                     "older Modulus, which can't take a brief")
+        if (size := len(body.encode())) > MAX_BRIEF_BYTES:
+            return (f"Error: the request has {size:,} bytes with its files, more than the {MAX_BRIEF_BYTES:,} it may have. "
+                    "Nothing was sent: send less, or name the files it can read itself.")
+
     if _opened_here(target) and not note:
         # A worker this session started takes its messages as its person's own requests, as `modulus send` does
         from modulus.core.session_bus import AttachConnection
@@ -198,12 +234,13 @@ def send_to_session(
 
         stays = SESSION_ADDRESS in (target.get("capabilities") or [])
 
-        def send(sid: str, message: str) -> dict:
+        def send(sid: str, message: str, given: dict | None = None) -> dict:
             connection = AttachConnection(sid)
             try:
                 # /new has the priority of the task that follows it, or that could come before it
                 return connection.send_and_wait(to_task, message,
-                                                priority=priority or "" if stays or message != "/new" else "")
+                                                priority=priority or "" if stays or message != "/new" else "",
+                                                brief=given)
             finally:
                 connection.close()
         renamed = ""
@@ -226,7 +263,7 @@ def send_to_session(
                             "appear; list_sessions shows it")
                 target_sid = str(after.get("session_id") or "")
                 renamed = f" (its new session is {target_sid[:8]}: use that ID from now on)"
-            outcome = send(target_sid, body)
+            outcome = send(target_sid, body, fields)
         except (OSError, TimeoutError) as exc:
             return f"Error: session {short_target} didn't confirm the message: {exc}"
         # A reply that came late can find the message over already
@@ -236,6 +273,7 @@ def send_to_session(
                over.get(str(outcome.get("state")), "started"))
         return (f"Sent to session {target_sid[:8]} task #{to_task} as a request ({how})"
                 + (", in a new conversation" if fresh else "") + _kept(outcome) + renamed + _ignored(outcome, priority)
+                + unbriefed + _unknown_fields(outcome)
                 + (". It reports to this session: how the request ends arrives here by itself."
                    if my_sid and target.get("reports_to") == my_sid else
                    ". watch_session wakes you when it finishes or asks; it follows the pane through /new."))
@@ -315,6 +353,28 @@ def _ignored(reply: dict, priority: str | None) -> str:
     if not priority or reply.get("priority") or reply.get("state") in ("done", "dropped", "withdrawn"):
         return ""
     return f", priority {priority} not applied: that session runs an older Modulus"
+
+
+def _unknown_fields(reply: dict) -> str:
+    ignored = (reply.get("brief") or {}).get("ignored")
+    return f". It doesn't know these fields of the brief, and ignores them: {', '.join(ignored)}" if ignored else ""
+
+
+def _with_files(paths: list[str]) -> str:
+    """The text of files for the end of a request, read as read_file does: the person is asked for what may hold secrets."""
+    from code_tools.files import may_read
+    from modulus.core.brief import FILES_HEAD
+
+    parts = []
+    for path in paths:
+        file = may_read(path)
+        if file.stat().st_size > MAX_BRIEF_BYTES:
+            raise ValueError(f"{path} has more than {MAX_BRIEF_BYTES:,} bytes")
+        try:
+            parts.append(f"### {path}\n\n{file.read_bytes().decode().strip()}")
+        except UnicodeDecodeError:
+            raise ValueError(f"{path} isn't a text file") from None
+    return "\n\n".join([f"\n\n{FILES_HEAD}", *parts]) if parts else ""
 
 
 def _kept(reply: dict) -> str:

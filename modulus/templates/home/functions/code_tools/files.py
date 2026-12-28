@@ -61,12 +61,8 @@ def _outside(file: Path) -> bool:
     return file != root and root not in file.parents
 
 
-@function("Read a file in the workspace. Lines come numbered (the numbers aren't part of the file). "
-          "Read part of a long file with offset and limit. PDFs and Word files are read as their text, and "
-          "images (png, jpg, gif, webp: screenshots, mockups, diagrams) are shown to you.", read_only=True)
-def read_file(path: Annotated[str, FILE],
-              offset: Annotated[int, "First line to read (1 is the first line)"] = 1,
-              limit: Annotated[int, f"How many lines to read (0: up to {MAX_READ_LINES})"] = 0) -> str:
+def may_read(path: str) -> Path:
+    """The file at `path`, once it's allowed to be read. ValueError when it isn't, or isn't there."""
     file = reach(path, "read")
     if file.is_dir():
         raise ValueError(f"{path} is a folder: use list_files")
@@ -74,6 +70,16 @@ def read_file(path: Annotated[str, FILE],
         raise ValueError(f"{path} doesn't exist" + _did_you_mean(path))
     if SENSITIVE.search(file.as_posix()) and (not _outside(file) or readable_outside(file)):
         _secrets_allowed(path)    # any other file outside the workspace was asked about by reach()
+    return file
+
+
+@function("Read a file in the workspace. Lines come numbered (the numbers aren't part of the file). "
+          "Read part of a long file with offset and limit. PDFs and Word files are read as their text, and "
+          "images (png, jpg, gif, webp: screenshots, mockups, diagrams) are shown to you.", read_only=True)
+def read_file(path: Annotated[str, FILE],
+              offset: Annotated[int, "First line to read (1 is the first line)"] = 1,
+              limit: Annotated[int, f"How many lines to read (0: up to {MAX_READ_LINES})"] = 0) -> str:
+    file = may_read(path)
     if file.suffix.lower() in IMAGE_TYPES:
         from modulus.core.resources.llm.messages import Image, ToolOutput
         size = file.stat().st_size

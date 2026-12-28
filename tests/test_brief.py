@@ -13,7 +13,7 @@ from modulus.core import brief, messages
 from modulus.core.brief import Work, current_brief, from_dict, read, with_brief
 from modulus.core.resources.agent import Agent, Budget
 from modulus.core.resources.agent.budget import NO_LIMIT, TimeBudget
-from modulus.core.resources.human import PausableClock, asking, clocks_paused
+from modulus.core.resources.human import NoOneToAsk, PausableClock, asking, clocks_paused
 from modulus.core.resources.tool import Function
 from tests.fakes import tool_call
 from tests.test_cost import PricedLLM, call
@@ -253,9 +253,12 @@ def test_what_was_spent_counts_over_the_requests_of_a_brief_and_survives_saving(
     assert again is not None and again.now == saved.now
 
 
-@pytest.mark.parametrize("saved", [None, [], {}, {"spent": {}}, {"max_cost": "x", "spent": {"cost": 0, "minutes": 0}, "raised": {}, "cut": {}}])
-def test_a_saved_brief_that_cant_be_read_is_none(saved):
-    assert from_dict(saved) is None
+@pytest.mark.parametrize("saved", [[], {}, {"spent": {}}, {"max_cost": "x", "spent": {"cost": 0, "minutes": 0}, "raised": {}, "cut": {}}])
+def test_a_saved_brief_that_cant_be_read_isnt_no_brief_and_holds_back_the_merge(saved):
+    work = from_dict(saved)
+    assert work is not None and work.brief.fields() == {}
+    assert "can't be read" in work.hold() and work.stopped == ""
+    assert from_dict(None) is None
 
 
 def _clock(monkeypatch) -> list[float]:
@@ -353,7 +356,8 @@ def test_work_stopped_at_its_briefs_limit_stays_on_its_branch(gated, healthy, an
     assert _git(repo, "show", f"{branch}:pkg/calc.py") == SWAPPED.strip()
     [facts] = [e for e in events if e["event"] == "merge"]
     assert facts["merged"] is False and facts["branch"] == branch
-    assert facts["why_not_merged"] == "the work stopped at its brief's limit (max_cost)"
+    assert facts["why_not_merged"].startswith("the work stopped at its brief's limit (max_cost), and wasn't finished since")
+    assert 'send a request that says "merge it"' in facts["why_not_merged"]
     # The checks passed: only the limit held it back
     assert facts["tests"]["status"] == "passed"
     assert "Swapped them, the docs are open" in result.output and branch in result.output
@@ -372,8 +376,10 @@ def test_a_tool_that_merges_refuses_stopped_work_too(repo, tmp_path):
     with with_brief(work, resumed=True):
         said = _merge(repo, folder)
     assert "its brief's limit (max_cost)" in said and _git(repo, "rev-parse", "HEAD") == before
-    # The same work, not stopped, does merge
+    # Also in the next request, until it's released
     with with_brief(work):
+        assert "Not merged" in _merge(repo, folder)
+        work.release()
         _merge(repo, folder)
     assert (repo / "new.txt").exists()
 
@@ -386,8 +392,82 @@ def test_an_interrupted_request_is_still_stopped_when_it_resumes():
     with with_brief(saved, resumed=True):
         assert (current_brief() or work).stopped == "max_cost"
     assert saved.stopped == "max_cost"
+    # The next request hasn't stopped at anything itself, and the work still isn't finished
     with with_brief(saved):
         assert saved.stopped == ""
+    assert saved.cut == {"max_cost": ["worker"]} and "max_cost" in saved.hold()
+    # Nor does a new brief finish it
+    new = _work(max_cost=50)
+    new.follows(saved)
+    _run(_agent(0), new, Budget())
+    assert "max_cost" in new.hold()
+    new.release()
+    assert new.hold() == ""
+
+
+@pytest.mark.parametrize("crashed", [False, True])
+def test_a_resumed_run_counts_what_it_spent_before_once(tmp_path, crashed):
+    import threading
+
+    from modulus.core.parser import TomlParser
+    from modulus.core.resources.flow import Flow, FlowError
+    from tests.test_runs import CHAIN, stop_at, store
+
+    priced: Any = PricedLLM
+    team = {name: Agent(name, priced(name.upper())) for name in "abc"}
+    flow, record, cancel = Flow(TomlParser().parse_flow_text("f", CHAIN), team), store(tmp_path), threading.Event()
+    work = _work(max_cost=50)
+    work.cost = 4
+    with with_brief(work) as budget:
+        begun = work.to_dict()
+        with pytest.raises(FlowError):
+            flow.run("go", on_event=stop_at("c", cancel), cancel=cancel, checkpoint=record.checkpoint("f"),
+                     budget=Budget(None, budget))
+    assert work.cost == pytest.approx(4 + 2 * COST)
+    # After a crash, what's saved is from when the request began
+    again = from_dict(json.loads(json.dumps(begun if crashed else work.to_dict())))
+    assert again is not None
+    with with_brief(again, resumed=True) as budget:
+        flow.run("go", checkpoint=record.checkpoint("f"), budget=Budget(None, budget))
+    assert again.cost == pytest.approx(4 + 3 * COST)
+
+
+def test_only_the_agent_that_stopped_has_to_finish_not_those_that_couldnt_start_after_it():
+    work, coder, committer = _work(max_cost=2), _agent(20), _agent(0)
+    committer.name = "committer"
+    with with_brief(work) as budget:
+        coder.parent_budget = committer.parent_budget = budget
+        coder.message("go")
+        assert "didn't start" in committer.message("go")
+    assert work.cut == {"max_cost": ["worker"]} and work.stopped == "max_cost"
+    # Without another one that stopped, what it didn't start is what's open
+    work = _work(max_cost=1)
+    with with_brief(work) as budget:
+        assert budget is not None
+        budget.charge(2)
+        committer.parent_budget = budget
+        committer.message("go")
+    assert work.cut == {"max_cost": ["committer"]}
+
+
+def test_an_agent_that_fails_after_a_raise_hasnt_finished():
+    work, agent = _work(max_cost=2), _agent(20)
+    _run(agent, work, Budget())
+
+    def fails(*_args, **_more):
+        raise RuntimeError("the model is down")
+
+    def raises_the_limit_only(question, choices):
+        if "is used up" in question:
+            return choices[0]
+        raise NoOneToAsk
+    agent.llm.chat = fails
+    with with_brief(work) as budget, asking(raises_the_limit_only):
+        agent.parent_budget = budget
+        with pytest.raises(NoOneToAsk):
+            agent.message("go")
+    assert (work.now.max_cost or 0) > 2
+    assert "max_cost" in work.hold()
 
 
 def test_a_raise_for_the_next_agent_doesnt_finish_the_work_of_the_one_that_stopped():

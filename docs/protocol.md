@@ -22,7 +22,7 @@ Messaging Claude Code sessions isn't part of this. That uses [Claude Code's own 
 | `was` | The conversations it held before at this address, the last 20, newest first |
 | `name` | The name it was given with `--name`, if any |
 | `protocol` | The version the session speaks |
-| `capabilities` | What it takes: the types of [requests](#requests) and [attached requests](#attached-requests), `report.<kind>` for each kind of [report](#reports) it knows, `outcome.rounds` when its outcomes can have `rounds`, `message.kept` when it [keeps its messages](#kept-messages), `message.priority` when it goes by their [`priority`](#priority), `event.title` when its stream has the [titles](#attaching) of steps, and `session.address` when its `session_id` stays through `/new` |
+| `capabilities` | What it takes: the types of [requests](#requests) and [attached requests](#attached-requests), `report.<kind>` for each kind of [report](#reports) it knows, `outcome.rounds` when its outcomes can have `rounds`, `message.kept` when it [keeps its messages](#kept-messages), `message.priority` when it goes by their [`priority`](#priority), `message.brief` when it takes a [`brief`](#briefs), `event.title` when its stream has the [titles](#attaching) of steps, and `session.address` when its `session_id` stays through `/new` |
 | `deployment` | The name of the flow it runs |
 | `folder` | The folder it was started in |
 | `pid` | Its process |
@@ -70,7 +70,7 @@ A `message` and an attached `input` are kept until the turn that got them has en
 | `task` | The number of the task it's for |
 | `text` | The message, until it's over |
 | `state` | How it stands, see below |
-| `brief` | Reserved for the files and limits a worker gets with a request, until it's over. Always empty: no session takes one yet |
+| `brief` | The fields of the [brief](#briefs) an `input` came with, until it's over; empty for any other message |
 | `priority` | The [priority](#priority) it was sent with, or empty |
 | `run` | The run of the flow that has it, once it's started |
 | `joined` | True when a request that was running already took it in |
@@ -118,6 +118,20 @@ The `priority` of a message says when it has its turn. It's kept with the messag
 
 A session without `message.priority` ignores it, and its reply has no `priority`.
 
+### Briefs
+
+The `brief` of an `input` says what its request may take. Only the session that the receiver reports to can send one, with a request and not with a command; any other is refused. It's an object, with each field optional:
+
+| Field | What it is |
+| --- | --- |
+| `max_cost` | Dollars, more than 0, over all requests of the brief. It does nothing where calls have no price, as with a subscription |
+| `max_minutes` | Minutes of working time, more than 0, over all requests. Waiting for an answer or a lock doesn't count |
+| `files` | Paths or globs in the repository, relative to its top folder. The worker's agents are told that these are theirs; nothing enforces it yet |
+
+A value that can't be used is refused, and nothing runs. A field the session doesn't know is ignored, and the reply names it in `brief.ignored`. No field grants a permission.
+
+The brief belongs to the conversation it came to, and is saved with it, with what was spent. Requests without one go on under it, a new one replaces it, and `/new` ends it. [Limits for a worker](running.md#limits-for-a-worker) says what happens at a limit. A session without `message.brief` (Modulus 0.62 and earlier) would ignore the field without a word, so don't send it there: put the limits in the text.
+
 ### Withdrawing
 
 `withdraw` takes back a message that is still `queued`: it leaves the queue, never runs, and no report says that it didn't. One that has started goes on, and the reply has its `state`. Only the sender can withdraw a message; anyone else is refused. An `id` that isn't there is remembered as withdrawn, so a message that arrives after its withdrawal doesn't run. When the session has closed, the sender changes the file's `state` itself, as `modulus send --withdraw` does.
@@ -151,7 +165,7 @@ An interactive client may send these lines at any time. What a client that isn't
 
 | Type | Fields | Reply |
 | --- | --- | --- |
-| `input` | `task`; `text` (a request, or one of the commands `modulus attach` allows); `ack` (any string, to get a reply); `from_session` (the session whose agent sends it); `id` (names it, see [kept messages](#kept-messages)); `priority` (see [priority](#priority)) | With an `ack`, `input_result` |
+| `input` | `task`; `text` (a request, or one of the commands `modulus attach` allows); `ack` (any string, to get a reply); `from_session` (the session whose agent sends it); `id` (names it, see [kept messages](#kept-messages)); `priority` (see [priority](#priority)); `brief` (see [briefs](#briefs)) | With an `ack`, `input_result` |
 | `answer` | `id` (the question's); `text`; `from_session` (the session whose agent sends it) | `answer_result` |
 | `stop` | `task`; `kind` (`shell` or `monitor`); `id` | `stop_result`, once it has stopped |
 
@@ -165,7 +179,7 @@ The replies come in the stream, between its other lines, and only to the client 
 
 | Type | Fields |
 | --- | --- |
-| `input_result` | `ack`, `task`, `accepted` (true), `queued` (whether it waits for the current request), `output` (what a command that ran at once printed), and with an `id` in the request `id`, `state`, `duplicate`, `why`, `priority` and `ahead`, as for a [`message`](#requests) |
+| `input_result` | `ack`, `task`, `accepted` (true), `queued` (whether it waits for the current request), `output` (what a command that ran at once printed), and with an `id` in the request `id`, `state`, `duplicate`, `why`, `priority` and `ahead`, as for a [`message`](#requests); `brief`, an object with the fields of it that were `ignored`, if any |
 | `answer_result` | `id`, `accepted` (false when the question was no longer open: the first answer wins) |
 | `stop_result` | `task`, `kind`, `id`, `result` (how it went, in words) |
 | `error` | `error` (why a request wasn't taken, such as a type the session doesn't know), and the request's `ack` if it had one |
@@ -177,7 +191,7 @@ A session that [reports to another](running.md#messaging-between-sessions) puts 
 | Kind | What it is | `standing` | `data` |
 | --- | --- | --- | --- |
 | `question` | Something in the worker waits for an answer. It's answered with an `answer` on the worker's socket, and the report's `id` is the question's | true | `task`, `task_title`, `person_only`, `chain`, `passed_to` |
-| `outcome` | A request or a queued merge of the worker ended, or a message sent to it never ran | false | `task`, `status`, `result`, `merge`, `rounds`, `notes`, `job` |
+| `outcome` | A request or a queued merge of the worker ended, or a message sent to it never ran | false | `task`, `status`, `result`, `merge`, `rounds`, `notes`, `job`, `brief` |
 | `answer` | A question that [went up](#questions-that-go-up) from this session was answered, by a session or the person. It doesn't wake the agent, which reads it with the next report that does | false | `question` (its id), `by` (the session that answered, empty for the person or when it wasn't said), `answer`, `chain` |
 
 | Field | What it is |
@@ -215,6 +229,7 @@ Files in the mailbox's `if-gone` folder have the same fields and a `lock`: the p
 - `rounds`: the answers the request gave before its last one, oldest first, when its flow went round a loop: a list of objects with `round` (from 1), `answer`, `why` (what sent that answer back, such as the review, or empty) and `cut_short`, as in `result`, when it applies. For a request that failed or was stopped, all it had answered by then. They're cut where the `text` cuts them.
 - `notes`: what the task said in automatic turns that weren't [reported](#jobs), oldest first: a list of objects with `at` (seconds since 1970) and `answer`.
 - `job`: how the task's [job](#jobs) stands. A worker without workers of its own has none.
+- `brief`: of the [brief](#briefs) the task has, `spent`, an object with `cost` (dollars) and `minutes` so far, over all its requests, and `limit_reached`, only when the request had to stop at a limit: `max_cost` or `max_minutes`.
 
 **Secrets** (keys, tokens, and the values of environment variables named like one) are taken out of an outcome's `text`, `summary` and `data` before anything is cut.
 

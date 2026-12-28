@@ -26,6 +26,7 @@ from code_tools.state import (
     session_folder,
     workspace,
 )
+from code_tools.stopped_work import on_hold
 from modulus.core.brief import current_brief
 from modulus.core.resources.human import NoOneToAsk, QuestionWithdrawn, ask_later, can_ask_now, question_summary
 from modulus.core.resources.human import ask_user as ask_person
@@ -320,7 +321,11 @@ def now(with_todos: bool = True) -> str:
             ahead = _run(["git", "rev-list", "--count", "HEAD", f"^{orig_br}", *([f"^{base}"] if base else [])], 10)[1].strip()
             if ahead.isdigit() and int(ahead):
                 parts.append(f"{branch} has {ahead} commit(s) that {orig_br} doesn't, left by earlier work in this "
-                             f"conversation: they are merged with yours, so carry on from them.")
+                             f"conversation: " + (f"{why}. They and what you add stay on the branch, until a request "
+                                                  "says to merge it or the agent that stopped has finished. Say so "
+                                                  "in your answer."
+                                                  if (why := on_hold()) else
+                                                  "they are merged with yours, so carry on from them."))
         if status:
             parts.append("\n".join(status[:30]) + (f"\n[... {len(status) - 30} more]" if len(status) > 30 else ""))
         # Without the commits Modulus's own worktrees make (a snapshot of the person's uncommitted files, a stopped

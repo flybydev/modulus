@@ -39,6 +39,8 @@ OUTCOME_ROUNDS = "outcome.rounds"
 MESSAGE_KEPT = "message.kept"
 # It goes by the `priority` of a `message` or `input`
 MESSAGE_PRIORITY = "message.priority"
+# It takes the `brief` of an `input` from the session it reports to (brief.py)
+MESSAGE_BRIEF = "message.brief"
 
 # An `event` of a step and the `agents` have the `title` people see, when the project gives one
 EVENT_TITLE = "event.title"
@@ -46,13 +48,15 @@ EVENT_TITLE = "event.title"
 SESSION_ADDRESS = "session.address"
 
 CAPABILITIES = (*REQUESTS, *ATTACH_REQUESTS, *(f"report.{kind}" for kind in REPORTS), OUTCOME_ROUNDS, MESSAGE_KEPT,
-                MESSAGE_PRIORITY, EVENT_TITLE, SESSION_ADDRESS)
+                MESSAGE_PRIORITY, MESSAGE_BRIEF, EVENT_TITLE, SESSION_ADDRESS)
+# What only a session that keeps its messages speaks
+_WITH_KEPT = ("withdraw", MESSAGE_KEPT, MESSAGE_PRIORITY, MESSAGE_BRIEF)
 
 
 def spoken(keeps: bool = True) -> dict[str, Any]:
     """What a session says of itself in its registry entry and its snapshot; `keeps`: it keeps its messages."""
     return {"protocol": VERSION,
-            "capabilities": [c for c in CAPABILITIES if keeps or c not in ("withdraw", MESSAGE_KEPT, MESSAGE_PRIORITY)]}
+            "capabilities": [c for c in CAPABILITIES if keeps or c not in _WITH_KEPT]}
 
 
 def unknown(what: str, kind: Any) -> str:

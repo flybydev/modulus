@@ -341,6 +341,7 @@ class OutcomesMixin(ChatHost):
         with self._input_lock:
             request, task.untold = task.untold, None
             trace, task.trace = task.trace, []
+            brief = task.brief      # /new may end it meanwhile
             if not self.reports_to or done is None or request is None:
                 return
             # Until it's told, others see the task as running
@@ -357,13 +358,17 @@ class OutcomesMixin(ChatHost):
                     task.more_to_come = False
                     return
                 after = [*lost, *self._follows(task, job)]
+            if brief is not None and (limit := brief.stopped):
+                after.insert(0, f"Its brief's limit was reached: {brief.now.limit(limit)}. Spent on the brief so far: "
+                                f"{money(brief.cost)}, {brief.minutes:.0f} minutes of working time.")
             rounds = self._ask_flow(task, "rounds", trace, read_rounds, "the request's earlier answers")
             risks = self._ask_flow(task, "risks", trace, read_risks, "what the request left open")
             notes = self._notes(task)
             cut = cut_short(rounds, trace) if done.get("status") == "done" else ""
             text, said = _outcome(scrub_value(done), request, after, job, rounds, risks, notes, cut, tokens_of(trace),
                                   not done.get("cost") and on_subscription(self.deployment))
-            data = {"status": done.get("status"), **({"merge": _merge_fields(done)} if "merged" in done else {}), **said}
+            data = {"status": done.get("status"), **({"merge": _merge_fields(done)} if "merged" in done else {}), **said,
+                    **({"brief": brief.outcome()} if brief is not None else {})}
             self._push(task, text, data, job, notes)
         finally:
             task.telling = False

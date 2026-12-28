@@ -52,6 +52,7 @@ from code_tools.state import (
     save_todos,
     workspace,
 )
+from code_tools.stopped_work import held_back, no_work_left, on_hold
 from code_tools.suite_watch import NO_PROGRESS
 from modulus.core import machine_lock
 from modulus.core.branches import git, landed_by_hand, work_start
@@ -1297,6 +1298,18 @@ def _carried_base() -> str | None:
     return work_start(workspace(), origin, ORIGIN_BASE.get())
 
 
+def _nothing_of_before() -> bool:
+    """Whether the branch is sure to have no work of an earlier request."""
+    from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE
+
+    origin = ORIGIN_BRANCH.get()
+    if not origin or not ORIGIN_WORKSPACE.get() or not _is_git():
+        return False
+    ahead = _run(["git", "rev-list", "--count", f"{ORIGIN_BASE.get() or origin}..HEAD"], 10)
+    status = _run(["git", "status", "--porcelain"], 30)
+    return (ahead[0], ahead[1].strip()) == (0, "0") and (status[0], status[1].strip()) == (0, "")
+
+
 def _static_checks_at(commit: str) -> dict | None:
     """The static checks' findings on the files as they were at `commit`, in a temporary git worktree (None: no worktree)."""
     import tempfile
@@ -1371,6 +1384,8 @@ def baseline(text: str, ctx) -> str:
     _baseline[root] = {"state": state, "snapshot": _snapshot(), "untracked": _untracked(), "at": time.time(),
                        "start": state}
     rewind.begin_request(_baseline[root]["at"], getattr(ctx, "session_id", None))
+    if on_hold() and _nothing_of_before():
+        no_work_left()
     base = _carried_base()
     if base:
         # An earlier request's unmerged work is on this branch: none of it was checked, so it counts as this change
@@ -3158,6 +3173,9 @@ def _merge(text: str, ctx, rejected: dict | None = None, files: list[str] | None
     root = workspace()
     # Started from a snapshot of the person's uncommitted files: the snapshot isn't the change
     base = ORIGIN_BASE.get()
+    start = _baseline.get(root, {}).get("start")
+    # Before the leftovers are taken apart: that's no change of this request
+    untouched = bool(start and on_hold() and _tree_state() == start)
     _unfold_leftovers(base or orig_br)
     status = _run(["git", "status", "--porcelain"], 30)[1].strip()
     ahead_out = _run(["git", "rev-list", "--count", f"{base or orig_br}..HEAD"], 10)[1].strip()
@@ -3171,17 +3189,17 @@ def _merge(text: str, ctx, rejected: dict | None = None, files: list[str] | None
     if not status and not has_commits:
         return json.dumps({"verdict": "nothing", "answer": answer, "merge": _not_merged(NOTHING_CHANGED)})
     request = str(getattr(ctx, "request", "") or "") if ctx is not None else ""
-    start = _baseline.get(root, {}).get("start")
     asked = request.partition(EARLIER_REQUEST)[0]
-    if has_commits and not status and start and _tree_state() == start and not ASKS_TO_MERGE.search(asked):
+    on_branch = _run(["git", "branch", "--show-current"], 10)[1].strip()
+    stays = held_back(asked, on_branch, orig_br, untouched)
+    if has_commits and not status and start and _tree_state() == start and (stays or not ASKS_TO_MERGE.search(asked)):
         # This request changed nothing: what's on the branch is an earlier request's unmerged work, which waits to
         # be asked for rather than going in with an answer to something else
-        branch_now = _run(["git", "branch", "--show-current"], 10)[1].strip()
-        note = (f"Earlier unmerged work is still on {branch_now} (`git diff {orig_br}...{branch_now}` shows it): "
-                f"say \"merge it\" to merge it into {orig_br}.")
+        note = f"Earlier unmerged work is still on {on_branch} (`git diff {orig_br}...{on_branch}` shows it): " + (
+            f"{stays}." if stays else f"say \"merge it\" to merge it into {orig_br}.")
         return json.dumps({"verdict": "nothing", "answer": f"{answer}\n\n{note}" if answer else note,
-                           "merge": _not_merged(f"{NOTHING_CHANGED}, and an earlier request's work still isn't merged",
-                                                branch_now)})
+                           "merge": _not_merged(stays or f"{NOTHING_CHANGED}, and an earlier request's work still isn't "
+                                                "merged", on_branch)})
 
     state = _tree_state()
     checked_state = _baseline.get(root, {}).get("checked_state")
@@ -3256,11 +3274,11 @@ def _merge(text: str, ctx, rejected: dict | None = None, files: list[str] | None
 
     since = work_start(root, orig_br, base)
     files += _own_files(orig_br, since if base else None)
-    if limit := _stopped_at():
+    if stays:
         _hand_over(held, caches, orig_ws)
-        said = f"Stopped at {limit}: left on branch {branch}, not merged into {orig_br}."
+        said = f"Left on branch {branch}, not merged into {orig_br}: {stays}."
         return json.dumps({"verdict": "nothing", "answer": "\n\n".join(part for part in (_with_checks(answer), said) if part),
-                           "merge": _not_merged(f"the work stopped at {limit}", branch)})
+                           "merge": _not_merged(stays, branch)})
     if ASKS_NOT_TO_COMMIT.search(request) and _asks_not_to_commit(request, files):
         said, facts = _leave_uncommitted(_with_checks(answer), branch, orig_ws, orig_br, base, root, held, caches)
         return json.dumps({"verdict": "nothing", "answer": said, "merge": facts})
@@ -3359,6 +3377,8 @@ def _land(change: _Change, ctx, on_landed: Callable[[str], None] | None = None) 
             "branch": branch,
             "reason": msg,
         })
+    # A queued merge has no brief here: the next request finds the branch without work (baseline)
+    no_work_left()
     _hand_over(held, caches, orig_ws)
     merged_line = msg if msg.startswith(("Applied", "Everything on")) else f"Merged {branch} into {orig_br}."
     evidence = _evidence(since)
@@ -3788,17 +3808,6 @@ def _asks_before_merging() -> bool:
     return (_var("MERGE_APPROVAL") or "off").lower() == "ask"
 
 
-def _stopped_at() -> str:
-    """
-    The limit of its brief that the request had to stop at, in words, or "". Such work is never merged, whatever passes.
-    Without the amount: it may have been raised since.
-    """
-    from modulus.core.brief import current_brief
-
-    work = current_brief()
-    return f"its brief's limit ({work.stopped})" if work is not None and work.stopped else ""
-
-
 def _merge_decision(branch: str, origin_branch: str, since: str) -> tuple[str, str] | None:
     """
     With MERGE_APPROVAL = "ask", the person decides before a change merges into their branch: None to merge,
@@ -3894,8 +3903,8 @@ def merge_to_origin() -> str:
         return "Not running in an isolated flow worktree; nothing to merge."
     if not _is_git():
         return "Workspace is not a git repository."
-    if limit := _stopped_at():
-        return f"Not merged: the work stopped at {limit}. It stays on its branch."
+    if why := on_hold():
+        return f"Not merged: {why}. It stays on its branch."
     branch = _run(["git", "branch", "--show-current"], 10)[1].strip()
     if branch == orig_br:
         return f"Current branch ({branch}) is not a separate flow branch."

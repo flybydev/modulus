@@ -17,6 +17,7 @@ from rich.table import Table
 from rich.text import Text
 
 from modulus.core.resources.human import asking, question_summary, steering
+from modulus.core.resources.runtime.terminal import addressing
 from modulus.core.resources.runtime.terminal.activity import Activity
 from modulus.core.resources.runtime.terminal.formatting import ACCENT, clip, duration
 from modulus.core.resources.runtime.terminal.host import ChatHost
@@ -596,6 +597,7 @@ class TaskRunnerMixin(ChatHost):
                         if saved_requests and not existing.requests:
                             existing.requests = saved_requests
                         existing.scope = from_dict(item.get("scope"))
+                        existing.brief = addressing.saved_brief(self, item)
                         existing.said = said
                         existing.left_behind = existing.left_behind or left_behind
                     else:
@@ -608,6 +610,7 @@ class TaskRunnerMixin(ChatHost):
                             started_prompt=started_prompt,
                             requests=saved_requests,
                             scope=from_dict(item.get("scope")),
+                            brief=addressing.saved_brief(self, item),
                             said=said,
                             left_behind=left_behind,
                         )
@@ -739,7 +742,7 @@ class TaskRunnerMixin(ChatHost):
                     def _invoke() -> None:
                         with (asking(p_ask), steering(p_drain, p_task.steer_now), with_inbox(p_inbox),
                               with_spawner(p_spawner), self._session_context(p_task.id),
-                              with_scope(p_task.scope, p_task.said)):
+                              with_scope(p_task.scope, p_task.said), self._briefed(p_task, p_event, resumed=True)):
                             deployment.resume(rec_id, self._noting_merge(p_task, p_act.on_event), p_event)
 
                     try:
