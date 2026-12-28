@@ -96,6 +96,8 @@ class AttachApp(App[None]):
                 self.questions[str(q["id"])] = dict(q)
         self._question_buf = ""
         self._question_lock = threading.RLock()
+        # When the question shown last left each task without an answer from here (_question_gone)
+        self._gone_at: dict[int, float] = {}
         if not read_only:
             # Holds only the draft and cursor; nothing here runs a request
             self.chat = TerminalChat(None, "attach", Console(file=io.StringIO()))
@@ -183,12 +185,13 @@ class AttachApp(App[None]):
             self._refresh_agents()
         elif kind == "question":
             if msg.get("id"):
-                self.questions[str(msg["id"])] = {k: v for k, v in msg.items() if k != "type"}
-                self._question_buf = ""
+                asked = {k: v for k, v in msg.items() if k != "type"}
+                # Just after another one went, the rest of that pause holds for this one
+                asked["put_at"] = self._gone_at.get(asked.get("task_id") or self.focus_task, 0.0)
+                self.questions[str(msg["id"])] = asked
             self._refresh_bottom()
         elif kind == "question_answered":
-            self.questions.pop(str(msg.get("id")), None)
-            self._question_buf = ""
+            self._question_gone(str(msg.get("id")), bool(msg.get("withdrawn")))
             self._refresh_bottom()
         elif kind == "error":
             self._give_up_stopping(str(msg.get("error") or "the session refused"))
@@ -196,6 +199,18 @@ class AttachApp(App[None]):
             self.closed_message = str(msg.get("message", "closed"))
             self._give_up_stopping(self.closed_message)
             self.query_one("#status", Static).update(Text(f"Detached: {self.closed_message}. Press ctrl+c to exit."))
+
+    def _question_gone(self, question_id: str, withdrawn: bool) -> None:
+        """
+        Take a question away. When it was on screen, a key meant for it mustn't answer what takes its place, now or in
+        a moment. Not after an answer from here: that key went with this question's id, also if another answer won.
+        """
+        gone = self.questions.pop(question_id, None)
+        if gone is None or gone is not self._shown_question or (gone.get("sent") and not withdrawn):
+            return
+        now = self._gone_at[self.focus_task] = time.monotonic()
+        for asked in self._focused_questions():
+            asked["put_at"] = now
 
     def _write(self, ansi: str) -> None:
         self.query_one("#transcript", _SelectableRichLog).write(Text.from_ansi(ansi))
@@ -364,6 +379,7 @@ class AttachApp(App[None]):
         live.update(self._render_question_panel(asked) if asked is not None else self._render_idle_bottom())
 
     def _answer(self, asked: dict[str, Any], text: str) -> None:
+        asked["sent"] = True
         self.conn.answer(str(asked["id"]), text)
         self._expects_until = time.monotonic() + EXPECTED_SECONDS
         self._question_buf = ""
