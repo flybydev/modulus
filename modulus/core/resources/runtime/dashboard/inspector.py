@@ -69,7 +69,8 @@ def _iter_deployment_agents(deployment: Any) -> list[tuple[str, Any]]:
             return
         seen_agents.add(name)
         found.append((name, agent))
-        for tool in getattr(agent, "tools", None) or ():
+        tools = getattr(agent, "tools", None) or ()
+        for tool in tools.values() if isinstance(tools, dict) else tools:
             sub_agent = getattr(tool, "agent", None)
             if sub_agent is not None:
                 sub_name = getattr(sub_agent, "name", None) or getattr(tool, "name", None) or "subagent"

@@ -186,7 +186,10 @@ class ClaudeCodeProvider(Provider):
 
     def known_subscription(self) -> bool:
         """subscription() as far as it's known, without running anything: for screens that can't wait."""
-        return not any(os.environ.get(name) for name in BILLED_ENV) and _subscriptions.get(self._client or "", False)
+        if any(os.environ.get(name) for name in BILLED_ENV):
+            return False
+        # Before this agent's first call there's no client, but another agent may have asked the same program
+        return _subscriptions.get(self._client or shutil.which(os.path.expanduser(self.command)) or "", False)
 
     def reset(self) -> None:
         # Signing in again may change who pays

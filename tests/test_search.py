@@ -4,8 +4,11 @@
 
 """The coder's search finds the same with ripgrep, git and Python, and never says "No matches" when it couldn't look."""
 import importlib
+import os
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -215,6 +218,72 @@ def test_a_search_that_failed_isnt_no_matches(tools, monkeypatch):
     monkeypatch.setattr(tools, "SEARCH_SECONDS", -1)
     with pytest.raises(ValueError, match="narrow the path"):
         search("foo")
+
+
+# In a process of its own, which can be ended: nothing in this one could stop such a match
+SLOW_SEARCH = """
+import importlib, sys, threading
+from modulus.cli.commands.init import HOME_TEMPLATE
+from modulus.core.build import load_function
+
+search = load_function(f"{HOME_TEMPLATE}/functions/code.search")
+tools = importlib.import_module("code_tools.files")
+pattern, printed = sys.argv[1:]
+if printed:
+    real = tools._run
+    tools.shutil.which = lambda name: f"/bin/{name}"
+    tools._run = lambda args, *rest, **more: (0, printed.replace("|", chr(0))) if args[0] == "rg" else real(args, *rest, **more)
+
+def run():
+    try:
+        print(search(pattern))
+    except ValueError as e:
+        print("error:", e)
+
+thread = threading.Thread(target=run)
+thread.start()
+thread.join()
+"""
+
+
+@pytest.mark.parametrize("pattern, printed", [
+    (r"(?<!\w)(a+)+$", ""),
+    (r"(?<!\w)a*a*a*a*a*a*a*a*a*a*c", ""),
+    # ripgrep finds the line at once, and Python looks at it again
+    (r"(a+)+b", f"./slow.txt|1:{'a' * 60}! ab\n"),
+], ids=["nested repeats", "many repeats", "a line ripgrep found"])
+def test_a_pattern_that_takes_too_long_on_a_line_is_stopped_and_named(repo, pattern, printed):
+    (repo / "slow.txt").write_text(f"{'a' * 60}! ab\n")
+    done = subprocess.run([sys.executable, "-c", SLOW_SEARCH, pattern, printed], capture_output=True, text=True, timeout=40,
+                          env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[1])})
+    assert done.stdout.startswith("error: the pattern takes too long") and "slow.txt" in done.stdout, done.stderr
+
+
+LONG = "x" * 5000
+
+
+@pytest.mark.parametrize("pattern, lines", [
+    (r"(\w+ )+a end", ["1", "3"]),
+    (r"\w+\s+\w+\s+end", ["1", "3"]),
+    (r"end\r$", ["3"]),
+])
+def test_long_lines_are_matched_as_short_ones_are(tools, repo, monkeypatch, pattern, lines):
+    """Those matched in the other process keep their numbers and their place among the others."""
+    monkeypatch.setattr(tools, "_program_search", lambda *args: None)
+    (repo / "long.txt").write_bytes(f"{LONG} a end\n{LONG}!\nshort a end\r\n".encode())
+    matcher = importlib.import_module("code_tools.line_matcher")
+    started, real = [], matcher.subprocess.Popen
+    monkeypatch.setattr(matcher.subprocess, "Popen", lambda *args, **options: started.append(real(*args, **options)) or started[-1])
+    out = search(pattern, path="long.txt")
+    assert [line.split(":")[1] for line in out.splitlines()] == lines
+    assert len(started) == (0 if pattern.startswith("end") else 1)
+    assert all(process.returncode is not None for process in started)
+
+
+@pytest.mark.parametrize("pattern", ["load_function", r"def \w+\(", r"^class \w+:", r"\bafter\b", "TODO|FIXME", r"import .*"])
+def test_usual_patterns_and_lines_start_no_process(tools, pattern):
+    matcher = importlib.import_module("code_tools.line_matcher")
+    assert matcher.quick_length(tools.re.compile(pattern)) >= 200
 
 
 def test_ripgreps_output_is_read_without_the_program(tools, monkeypatch):

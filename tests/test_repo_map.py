@@ -74,6 +74,49 @@ def test_a_java_method_over_several_lines_is_found_once(rm):
     assert names(rm.extract("Box.java", source)) == [(0, "Box"), (1, "add")]
 
 
+@pytest.mark.parametrize("constructor", [
+    "public Box(int size) {",
+    "private Box() { this(1); }",
+    "Box(int size) {",
+    "@Inject protected Box(@Named(\"size\") int size) throws IOException {",
+    "public <T extends Item> Box(List<T> items) {",
+    "public Box(int size,\n               int depth) {",
+    "Box(\n            int size) {",
+    "public Box(int size)\n    {",
+])
+def test_a_java_constructor_is_found_once(rm, constructor):
+    source = f"public class Box {{\n    private int size;\n\n    {constructor}\n        fill();\n    }}\n}}\n"
+    assert names(rm.extract("Box.java", source)) == [(0, "Box"), (1, "Box")]
+
+
+def test_java_calls_and_enum_constants_are_not_taken_for_constructors(rm):
+    source = ("public enum Box {\n    SMALL(1) {\n        int area() { return 1; }\n    },\n    LARGE(2);\n"
+              "    @SuppressWarnings(\"x\")\n    @Size(max = 3)\n    private Box other = new Box(1);\n"
+              "    static {\n        new Box(1) {\n        };\n        Box box = new Box(\n            1);\n"
+              "        if (box.full()) {\n        }\n        return Box(1);\n        return foo(1) + bar(\n            2);\n"
+              "        fill(box, () -> {\n        });\n        this(1);\n        super(\n            1);\n    }\n}\n")
+    assert names(rm.extract("Box.java", source)) == [(0, "Box")]
+
+
+def test_a_java_call_of_a_method_defined_above_is_not_taken_for_a_constructor(rm):
+    source = ("public class Box {\n    public void fill(int a) {\n    }\n    public void run() {\n        fill(\n"
+              "            1);\n    }\n}\n")
+    assert names(rm.extract("Box.java", source)) == [(0, "Box"), (1, "fill"), (1, "run")]
+
+
+def test_uses_in_kotlin_of_a_java_class_are_found(rm, repo):
+    make(repo, {"Box.java": "public class Box {\n    public Box(int size) {\n    }\n}\n", "use.kt": "val box = Box(1)\n"})
+    assert "use.kt" in code("references")("Box")
+
+
+@pytest.mark.parametrize("path, source", [
+    ("Box.kt", "class Box(val size: Int) {\n    fun show() {\n        Box(size) {\n        }\n        Box(\n            size)\n    }\n}\n"),
+    ("Box.scala", "class Box(size: Int) {\n  def copy = {\n    Box(size) {\n    }\n    Box(\n      size)\n  }\n}\n"),
+])
+def test_a_kotlin_or_scala_call_is_not_taken_for_a_constructor(rm, path, source):
+    assert names(rm.extract(path, source)) == [(0, "Box")]
+
+
 def test_unknown_files_and_bad_python_have_no_symbols(rm):
     assert rm.extract("notes.txt", "def x(): pass") == []
     assert rm.extract("bad.py", "def (:\n") == []

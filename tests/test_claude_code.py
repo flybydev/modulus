@@ -15,6 +15,7 @@ import pytest
 from rich.console import Console
 
 from modulus.core.resources.agent import Agent
+from modulus.core.resources.agent.subagent import AgentTool
 from modulus.core.resources.human import asking
 from modulus.core.resources.llm import claude_code_llm
 from modulus.core.resources.llm.claude_code_llm import MAX_RESULT_CHARS, ClaudeCodeLLM, _fit, _prompt, _the_server
@@ -488,6 +489,24 @@ def test_cost_and_the_dashboard_say_a_subscription_pays(fake_claude):
     out = io.StringIO()
     Console(file=out, width=140).print(DashboardState(chat).render(width=140, height=40))
     assert "$0 (subscription)" in out.getvalue()
+
+
+def test_the_dashboard_says_a_subscription_pays_for_agents_that_have_not_run_yet(fake_claude):
+    """Each agent has a provider of its own, and gets a new one when /set or a profile changes the project."""
+    from modulus.core.resources.runtime.dashboard.inspector import collect_provider_model_info
+    llm, _ = fake_claude([{"answer": "hi"}])
+    ran = Agent("ran", llm)
+    ran.message("hello")
+
+    def waiting(name, **options):
+        return Agent(name, ClaudeCodeLLM(ClaudeCodeProvider(params=llm.provider.params), "claude-opus-5-6"), **options)
+    tool = AgentTool("helper", "helper")
+    tool.agent = waiting("helper")
+    lead = waiting("lead", tools={"helper": tool})
+    chat, _ = _chat()
+    chat.deployment.flows = {"main": SimpleNamespace(agents={"ran": ran, "lead": lead})}
+    rows = collect_provider_model_info(chat)["rows"]
+    assert {row["agent"]: row["subscription"] for row in rows} == {"ran": True, "lead": True, "helper": True}
 
 
 @pytest.mark.parametrize("model, labelled", [("unpriced-model", False), ("claude-opus-5-5", True)])

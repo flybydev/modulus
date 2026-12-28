@@ -44,7 +44,8 @@ from code_tools.state import (
 )
 from modulus.core.resources.tool import function
 
-CACHE_VERSION = 4
+# One more whenever what's read from a file changes, or files that didn't change keep what was read before
+CACHE_VERSION = 5
 MAX_FILE_BYTES = 400_000
 MAX_FILES = 20_000
 RECENT_DAYS = 14
@@ -84,6 +85,9 @@ RUST = [r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?(
         r"^\s*(?:unsafe\s+)?impl(?:<[^>]*>)?\s+(?:[\w:<>, ]+\s+for\s+)?(?P<name>\w+)"]
 JAVA = [r"^\s*(?:(?:public|protected|private|abstract|static|final|sealed)\s+)*(?:class|interface|enum|record|@interface)\s+(?P<name>\w+)",
         r"^\s+(?:(?:public|protected|private|static|final|abstract|synchronized|default)\s+)+[\w<>\[\],.? ]+?\s+(?P<name>\w+)\s*\((?:[^;]*$|[^;{]*\)[^;{]*\{)"]
+# Only for .java, and only with the name of a type that's defined above it: a call or an enum constant looks the same
+JAVA_CONSTRUCTOR = re.compile(r"^\s+(?:@\w[\w.]*(?:\([^)]*\))?\s+)*(?:(?:public|protected|private)\s+)?(?:<[^(]*>\s*)?"
+                              r"(?P<name>\w+)\s*\((?:[^;]*$|[^;{]*\)[^;{]*\{)")
 C_KEYWORDS = r"(?:if|for|while|switch|return|else|do|typedef|using|case|goto|sizeof|define|include)"
 C = [r"^(?:class|struct|enum|union|namespace)\s+(?P<name>\w+)",
      r"^#\s*define\s+(?P<name>\w+)",
@@ -124,13 +128,18 @@ def _extract_located(path: str, text: str) -> list[list]:
     patterns = LANGUAGES.get(suffix)
     if not patterns:
         return []
+    # Not in LANGUAGES: files whose suffixes share a list there are searched together for uses
+    patterns = [*patterns, JAVA_CONSTRUCTOR] if suffix == ".java" else patterns
+    types: set[str] = set()
     found = []
     for lineno, line in enumerate(text.splitlines(), 1):
         if len(line) > 300 or not line.strip():
             continue
         for pattern in patterns:
             match = pattern.match(line)
-            if match:
+            if match and (pattern is not JAVA_CONSTRUCTOR or match["name"] in types):
+                if pattern is patterns[0]:
+                    types.add(match["name"])    # JAVA's first pattern is its types
                 indent = len(line) - len(line.lstrip())
                 depth = 0 if indent == 0 else 1
                 found.append([depth, line.strip().rstrip("{").strip()[:MAX_SIGNATURE], match.group("name"), lineno, None])

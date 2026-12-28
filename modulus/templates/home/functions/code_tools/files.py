@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
 
 from code_tools import diagnostics, rewind
+from code_tools.line_matcher import LineMatcher, TooSlow
 from code_tools.permissions import WITHDRAWN, Action, _deny_rule, permit, reach
 from code_tools.state import (
     MAX_LINE_CHARS,
@@ -301,9 +302,16 @@ def _text_lines(file: Path) -> list[str]:
     return lines if lines[-1] else lines[:-1]
 
 
-def _matches(regex: "re.Pattern", line: str) -> bool:
-    """Whether a line matches without its Windows ending, or with it when the pattern asks for that."""
-    return bool(regex.search(line.removesuffix("\r")) or (r"\r" in regex.pattern and regex.search(line)))
+def _matching(matcher: LineMatcher, name: str, lines: list[str], deadline: float) -> list[int]:
+    """The indexes of the lines of a file that match. An error that says what to change when it takes too long."""
+    if time.monotonic() > deadline:
+        raise ValueError(f"the search took over {SEARCH_SECONDS} seconds: narrow the path or glob")
+    try:
+        return matcher.matching(lines)
+    except TooSlow:
+        raise ValueError(f"the pattern takes too long to match in {name}, so the search was stopped: make it simpler "
+                         "(nested repeats like (a+)+, or many repeats in a row), or leave that file out with path or "
+                         "glob") from None
 
 
 # What the programs read differently from Python without an error, so that lines would be missing. git first looks for a
@@ -378,6 +386,7 @@ def _program_search(pattern: str, regex: "re.Pattern", target: Path, glob: str, 
 def _hits_in(out: str, regex: "re.Pattern") -> Hits | None:
     """The matches in what git grep or ripgrep printed, or None when there's something else in it, like an error."""
     hits: Hits = {}
+    printed: Hits = {}
     for line in out.split("\n")[:-1] if out.endswith("\n") else out.split("\n") if out else []:
         name, _, rest = line.partition("\0")
         found = re.match(r"(\d+)[\0:]", rest)
@@ -389,9 +398,13 @@ def _hits_in(out: str, regex: "re.Pattern") -> Hits | None:
             # Also text that .gitattributes says not to diff
             hits.update(_python_search(regex, workspace() / binary[1], "", True)[0])
             continue
-        text = rest[found.end():]
-        if _matches(regex, text):
-            hits.setdefault(name.removeprefix("./"), []).append((int(found[1]), text.removesuffix("\r")))
+        printed.setdefault(name.removeprefix("./"), []).append((int(found[1]), rest[found.end():]))
+    deadline = time.monotonic() + SEARCH_SECONDS
+    with LineMatcher(regex) as matcher:
+        for name, lines in printed.items():
+            matching = _matching(matcher, name, [text for _, text in lines], deadline)
+            if matching:
+                hits.setdefault(name, []).extend((lines[n][0], lines[n][1].removesuffix("\r")) for n in matching)
     return hits
 
 
@@ -435,23 +448,26 @@ def _python_search(regex: "re.Pattern", target: Path, glob: str, secrets: bool) 
     deadline = time.monotonic() + SEARCH_SECONDS
     hits: Hits = {}
     skipped = ["what comes after the first 50,000 files"] if len(files) > 50000 else []
-    for file in files:
-        if in_glob and bool(in_glob.fullmatch(file.relative_to(target).as_posix())) is glob.startswith("!"):
-            continue
-        # A yes for an ordinary folder doesn't cover the files in it that may hold secrets: read_file asks about each
-        if not secrets and file != target and _may_hold_secrets(file):
-            continue
-        if time.monotonic() > deadline:
-            raise ValueError(f"the search took over {SEARCH_SECONDS} seconds: narrow the path or glob")
-        try:
-            if file != target and _outside(file) and file.stat().st_size > MAX_SEARCHED_BYTES:
-                skipped.append(f"{_shown(file)} (over {MAX_SEARCHED_BYTES // 1_000_000} MB)")
-            elif not _is_binary(file):
-                found = [(n, line.removesuffix("\r")) for n, line in enumerate(_text_lines(file), 1) if _matches(regex, line)]
-                if found:
-                    hits[_shown(file)] = found
-        except OSError as e:
-            skipped.append(f"{_shown(file)} ({e.strerror or e})")
+    with LineMatcher(regex) as matcher:
+        for file in files:
+            if in_glob and bool(in_glob.fullmatch(file.relative_to(target).as_posix())) is glob.startswith("!"):
+                continue
+            # A yes for an ordinary folder doesn't cover the files in it that may hold secrets: read_file asks about each
+            if not secrets and file != target and _may_hold_secrets(file):
+                continue
+            try:
+                if file != target and _outside(file) and file.stat().st_size > MAX_SEARCHED_BYTES:
+                    skipped.append(f"{_shown(file)} (over {MAX_SEARCHED_BYTES // 1_000_000} MB)")
+                    continue
+                if _is_binary(file):
+                    continue
+                lines = _text_lines(file)
+            except OSError as e:
+                skipped.append(f"{_shown(file)} ({e.strerror or e})")
+                continue
+            found = _matching(matcher, _shown(file), lines, deadline)
+            if found:
+                hits[_shown(file)] = [(n + 1, lines[n].removesuffix("\r")) for n in found]
     more = f" and {len(skipped) - 5} more" if len(skipped) > 5 else ""
     return hits, [f"[not searched: {', '.join(skipped[:5])}{more}]"] if skipped else []
 
