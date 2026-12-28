@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from modulus.core.budget import budget_scope, charge_step_budget, check_step_budget
-from modulus.core.crash import scrub_value
+from modulus.core.crash import scrub_secrets, scrub_value
 from modulus.core.invariants import invariant
 from modulus.core.locks import step_lock
 from modulus.core.models.flow import EXIT, FlowConfig, StepConfig
@@ -59,9 +59,12 @@ from modulus.core.resources.flow.graph import (
 from modulus.core.resources.flow.routing import pick_route, route_prompt
 from modulus.core.resources.human import PausableClock, Waiting, asking_as, pause_on_ask, replaying
 from modulus.core.resources.llm.messages import Message
+from modulus.core.resources.memory.conversation import clip
 from modulus.core.worktree import _flow_worktree, _read_only_checkout, in_flow_worktree
 
 MAX_STEP_RUNS = 200
+# How much of an error a failed agent's turn keeps in the conversation
+MAX_ERROR_CHARS = 500
 # Steps that may run at the same time in one flow
 MAX_PARALLEL_STEPS = 8
 # Bounded grace period to wait for running parallel steps to finish on cancel before abandoning them
@@ -260,7 +263,7 @@ class Flow:
         conversations: dict[str, Conversation] = {}
         runs: dict[str, int] = {}
         in_batch: set[str] = set()
-        # The agents at work when the request was stopped (_save)
+        # The agents at work when the request was stopped or failed (_save)
         halted: dict[str, Any] = {}
         loop_counts: dict[tuple[str, str], int] = {}
         results: list[tuple[str, str]] = []
@@ -461,8 +464,6 @@ class Flow:
             trace.append(entry)
 
             if isinstance(failure, Stopped):
-                if ran is not None:
-                    halted[name] = (ran, entry)
                 entry.update(error="Stopped", output="")
                 emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": None, "next": [],
                       "dropped": [], "exit": False, "error": "Stopped"})
@@ -537,7 +538,7 @@ class Flow:
             if checkpoint is not None:
                 checkpoint.save(self._state(pending, last_output, runs, loop_counts, results, trace, final, gave_up, extra))
             if cancel is not None and cancel.is_set():
-                self._save(final, query, session_id, checkpoint, {})
+                self._save(final, query, session_id, checkpoint, stopped=True)
                 raise FlowError(f"Stopped before step '{self._next_ready(pending)}' of flow '{self.name}'",
                                 self.name, None, trace, stopped=True)
             batch = self._ready(pending) if parallel else [self._next_ready(pending)]
@@ -625,7 +626,8 @@ class Flow:
                             try:
                                 finish(outcome)
                             except FlowError:
-                                pass
+                                if outcome["agent"] is not None:
+                                    halted[name] = (outcome["agent"], outcome["entry"])
                         else:
                             pending[name] = inbox
                             if not done_events[idx].is_set():
@@ -635,7 +637,7 @@ class Flow:
                         checkpoint.save(
                             self._state(pending, last_output, runs, loop_counts, results, trace, final, gave_up, extra)
                         )
-                    self._save(final, query, session_id, checkpoint, halted)
+                    self._save(final, query, session_id, checkpoint, halted, stopped=True)
                     if abandoned:
                         names_str = ", ".join(abandoned)
                         print(
@@ -670,6 +672,8 @@ class Flow:
                 try:
                     result = finish(done)
                 except FlowError as exc:
+                    if done["agent"] is not None:
+                        halted[done["name"]] = (done["agent"], done["entry"])
                     if first_error is None:
                         first_error = exc
                     continue
@@ -678,7 +682,7 @@ class Flow:
                     return result
             in_batch.clear()
             if first_error is not None:
-                self._save(final, query, session_id, checkpoint, halted if first_error.stopped else None)
+                self._save(final, query, session_id, checkpoint, halted, first_error.stopped)
                 raise first_error
         if pending:
             trace.append({"step": None, "error": f"stopped after {MAX_STEP_RUNS} steps"})
@@ -920,23 +924,29 @@ class Flow:
                            if a.source != INPUT else f"## Request\n\n{a.text}" for a in inbox)
 
     @staticmethod
-    def _save(final, query: str, session_id: str | None, checkpoint=None, halted: dict[str, Any] | None = None) -> None:
+    def _save(final, query: str, session_id: str | None, checkpoint=None, halted: dict[str, Any] | None = None,
+              stopped: bool = False) -> None:
         """
-        Save each step's final answer, so rounds of a loop don't each become a memory. When the request was stopped,
-        `halted` has the agents that were at work ({step: (agent, entry)}): what they had said is saved too, and all of
-        it is replaced when the request is carried on.
+        Save each step's final answer, so rounds of a loop don't each become a memory. When the request was `stopped`
+        or failed, `halted` has the agents that were at work ({step: (agent, entry)}): what they had said is saved too,
+        and replaced when the request is carried on.
         """
-        turns = {name: step for name, step in final.items() if name not in (halted or {})}
-        for name, (agent, entry) in (halted or {}).items():
+        halted = halted or {}
+        turns = {name: step for name, step in final.items() if name not in halted}
+        for name, (agent, entry) in halted.items():
+            error = entry.get("error") or "Stopped"
+            # Models read it, and an error may name what it was refused with
+            ended = ("stopped by the person" if error == "Stopped"
+                     else f"failed: {clip(' '.join(scrub_secrets(error).split()), MAX_ERROR_CHARS)}")
             # With its answer of an earlier round, and what it did for that
             _, output, _, calls, _ = final.get(name) or (None, "", None, [], None)
-            turns[name] = (agent, f"{output}\n\n[stopped by the person]".strip(), False,
+            turns[name] = (agent, f"{output}\n\n[{ended}]".strip(), False,
                            [*calls, *agent.last_tool_calls], entry)
         for name, (agent, output, answered, tool_calls, entry) in turns.items():
             if agent.memories:
                 run = f"{checkpoint.record.id}/{checkpoint.key}/{name}" if checkpoint is not None else ""
                 entry["memory"] += [vars(e) for e in agent.save(query, output, session_id, answered, tool_calls, run,
-                                                                halted is not None)]
+                                                                stopped or name in halted)]
 
     def _ready(self, pending: dict[str, list[Arrival]]) -> list[str]:
         """Every pending step that no other pending step can still reach, in topological order (at least one)."""

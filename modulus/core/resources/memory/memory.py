@@ -52,8 +52,8 @@ class Turn:
     agent: str = ""
     # What it wrote before its tool calls, which the person saw too
     said: str = ""
-    # Which step of which run answered. A turn whose request was stopped gives way to the whole one, which has the same,
-    # when the request is carried on
+    # Which step of which run answered. A turn whose request was stopped, or failed at it, gives way to the whole one,
+    # which has the same, when the request is carried on
     run: str = ""
     stopped: bool = False
 

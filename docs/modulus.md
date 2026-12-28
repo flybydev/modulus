@@ -27,7 +27,7 @@ When a request is escalated, the chat says so in one line:
 
 While one of them works, the status line starts with who it is: `coder › code is thinking  12s`, or `coordinator is thinking  12s`. Whoever takes over has the conversation so far, your message as you wrote it, and what the first agent found.
 
-**It's one conversation, whoever answers.** Each of them knows what you were told by the others, so "do all 3" works right after a change of role. In a long chat your last two exchanges stay (up to 8,000 characters of each answer), older ones are shortened, and what tools returned goes first; anything that was cut says so. What was said in a request you stopped counts too. See [conversation memory](memory.md#conversation-memory).
+**It's one conversation, whoever answers.** Each of them knows what you were told by the others, so "do all 3" works right after a change of role. In a long chat your last two exchanges stay (up to 8,000 characters of each answer), older ones are shortened, and what tools returned goes first; anything that was cut says so. What was said in a request you stopped, or that failed, counts too. See [conversation memory](memory.md#conversation-memory).
 
 **To keep a request with the first agent,** stop the run and send a message that starts with `no, just do it` (or `just do it`, or `@here`). It then does the work itself as well as its tools allow, and says what it left out. This holds for that message only: a later one can be escalated again.
 

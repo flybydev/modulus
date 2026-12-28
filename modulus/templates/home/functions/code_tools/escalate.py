@@ -183,11 +183,11 @@ def _tell(ctx, kept: _Kept, to: str | None, text: str, job_open: bool) -> None:
         if not kept.told or (kept.told_job and (STAY.search(text) or TO_FIRST.search(text))):
             return      # one they sent to the first agent themselves changes nothing about an open job
         if not (STAY.search(text) or TO_FIRST.search(text)):
-            ctx.notice("The coordinator's job is done: modulus answers again." if kept.told_job else
-                       f"The {kept.told} no longer has this conversation: modulus answers again.")
+            ctx.notice("The first agent answers again: the coordinator's job is done." if kept.told_job else
+                       f"The first agent answers again instead of the {kept.told}.")
     elif to != kept.told:
         why = "because its last request isn't finished" if to in kept.unfinished else "while its workers run"
-        ctx.notice(f"The {to} has this conversation {why}. Start a message with @modulus to ask modulus instead.")
+        ctx.notice(f"The {to} answers {why}. Start a message with @modulus to ask the first agent instead.")
     kept.told, kept.told_job = to or "", to == COORDINATOR and job_open
     _keep(ctx, kept)
 

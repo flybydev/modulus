@@ -1193,7 +1193,7 @@ class Agent:
         """
         Save an exchange that was answered earlier with save=False. A flow that loops runs an agent
         several times per request, and saves only its final answer, once the flow is done. With `stopped`, the
-        request was stopped: its turn is replaced when it's carried on and saved again with the same `run`.
+        request was stopped or failed: its turn is replaced when it's carried on and saved again with the same `run`.
         """
         self.last_tool_calls = list(tool_calls)
         self.last_memory_events = []

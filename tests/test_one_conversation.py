@@ -14,10 +14,11 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from modulus.core.models.flow import FlowConfig, StepConfig
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.agent.loop import Stopped, _check_tool_call_results, _replay
 from modulus.core.resources.attachments import with_images
-from modulus.core.resources.flow import FlowError
+from modulus.core.resources.flow import Flow, FlowError
 from modulus.core.resources.llm.anthropic_llm import AnthropicLLM
 from modulus.core.resources.llm.claude_code_llm import ClaudeCodeLLM
 from modulus.core.resources.llm.messages import Image, LLMResponse, ToolCall
@@ -25,9 +26,9 @@ from modulus.core.resources.llm.openai_llm import OpenAILLM
 from modulus.core.resources.memory import LocalConversationMemory, Turn, conversation
 from modulus.core.resources.memory.conversation import COMPACTED
 from modulus.core.runs import RunStore
-from tests.fakes import ScriptedLLM
+from tests.fakes import ScriptedLLM, tool_call
 from tests.test_claude_code import _resumed, fake_claude  # noqa: F401
-from tests.test_escalation import REPORT, _home, _worker, working_flow  # noqa: F401
+from tests.test_escalation import REPORT, _home, _scripted, _worker, working_flow  # noqa: F401
 from tests.test_merge_gate import Scripted
 
 LIST = "Three things are left:\n1. rename the parser\n2. cache the index\n3. document the flags"
@@ -210,6 +211,69 @@ def test_an_escalated_request_that_is_carried_on_has_one_turn_for_each_agent(wor
     assert [(t.agent, t.reply, t.stopped) for t in turns] == [("modulus", "Handed over", False), ("coordinator", "Done", False)]
     # All of the turn that was answered before, not only its reply
     assert turns[0].said == LIST and turns[0].session == session and turns[0].images == [picture]
+
+
+def test_what_was_said_before_a_failure_is_known_without_the_errors_secrets(working_flow, tmp_path):  # noqa: F811
+    script, agents = working_flow
+
+    def fail():
+        raise ValueError("refused:\n api_key=abcdef123456 " + "x" * 2000)
+    flow = script()
+    agents["modulus"].llm = Scripted(LLMResponse(text=LIST, tool_calls=[ToolCall("c1", "list_files", {})]), fail)
+    record = RunStore(tmp_path / "home", "modulus").create("r1", "chat", "what is left?", "s")
+    with pytest.raises(FlowError):
+        flow.run("what is left?", session_id="s", checkpoint=record.checkpoint("working"))
+    memory = agents["modulus"].memories[0]
+    [turn] = memory.history("s", "modulus")
+    assert turn.stopped and [call["name"] for call in turn.tools] == ["list_files"]
+    assert turn.reply.startswith("[failed: ValueError: refused: api_key=<redacted>") and len(turn.reply) < 600
+    given_to = Api(script, agents).say("do all 3", modulus=_handed_to("coordinator"), coordinator=["On it"])
+    assert knows(given_to["coordinator"]) and "abcdef123456" not in given_to["coordinator"]
+    # Carried on, the whole turn takes its place
+    agents["modulus"].llm = ScriptedLLM("That's all")
+    flow.run("what is left?", session_id="s", checkpoint=record.checkpoint("working"))
+    assert [t.reply for t in memory.history("s", "modulus") if t.user == "what is left?"] == ["That's all"]
+
+
+def test_a_failed_step_that_the_flow_goes_on_from_leaves_no_failed_turn():
+    memory = LocalConversationMemory("chat", shared=True)
+    first = Agent("first", Scripted(lambda: 1 / 0), memories=[memory])  # type: ignore[arg-type]
+    second = Agent("second", ScriptedLLM("Took over"), memories=[memory])  # type: ignore[arg-type]
+    config = FlowConfig("f", start=["a"], steps={"a": StepConfig("a", "first", on_error="b"),
+                                                 "b": StepConfig("b", "second")})
+    assert Flow(config, {"first": first, "second": second}).run("go", session_id="s").output == "Took over"
+    assert [(t.agent, t.stopped) for t in memory.history("s", "x")] == [("second", False)]
+
+
+@pytest.mark.parametrize("how", ["failed", "crashed"])
+def test_a_request_carried_on_by_a_new_process_has_the_whole_turn_of_who_had_answered(
+        working_flow, tmp_path, how):  # noqa: F811
+    script, agents = working_flow
+    agents["modulus"].tools["explore"] = agents["code"].tools["explore"]     # it has no helpers of its own
+
+    class Crash(BaseException):
+        """Ends the process before anything is saved, as far as the flow can tell."""
+
+    def end():
+        raise ValueError("the model broke") if how == "failed" else Crash()
+    flow = script(modulus=[LLMResponse(text=LIST, tool_calls=[ToolCall("c1", "explore", {"task": "Look around"})]),
+                           tool_call("escalate", to="coordinator", task="All"), "Handed over"],
+                  code_explore=["Nothing there"])
+    agents["coordinator"].llm = Scripted(end)
+    record = RunStore(tmp_path / "home", "modulus").create("r1", "chat", "migrate it", "s")
+    with pytest.raises((FlowError, Crash)):
+        flow.run("migrate it", session_id="s", checkpoint=record.checkpoint("working"))
+    before = agents["modulus"].memories[0].history("s", "modulus")
+    assert [t.agent for t in before] == (["modulus", "coordinator"] if how == "failed" else [])
+
+    script, agents = _scripted(tmp_path / "home")
+    record = RunStore(tmp_path / "home", "modulus").get("r1")
+    assert record is not None
+    script(coordinator=["Done"]).run("migrate it", session_id="s", checkpoint=record.checkpoint("working"))
+    turns = agents["modulus"].memories[0].history("s", "modulus")
+    assert [(t.agent, t.reply, t.stopped) for t in turns] == [("modulus", "Handed over", False), ("coordinator", "Done", False)]
+    assert turns[0].said == LIST and [call["name"] for call in turns[0].tools] == ["explore", "escalate"]
+    assert [(h["agent"], h["tool"]) for h in turns[0].helpers] == [("code_explore", "explore")]
 
 
 def test_only_the_request_that_was_carried_on_replaces_its_stopped_turn():

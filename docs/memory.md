@@ -29,7 +29,7 @@ When the history no longer fits in `max_history_chars`, it's shortened to about 
 
 What was cut or left out says so. An agent is never sent more than its limit, and without one it's sent every turn whole.
 
-In a shared conversation, the message of a turn that another agent answered ends with `(answered by <agent>)`. A provider's own session (Claude Code) is only carried on by the agent it belongs to. A request that was stopped is kept with what was said until then, and replaced when it's carried on.
+In a shared conversation, the message of a turn that another agent answered ends with `(answered by <agent>)`. A provider's own session (Claude Code) is only carried on by the agent it belongs to. A request that was stopped or failed is kept with what was said until then (and the error, without keys and tokens it names), and replaced when it's carried on.
 
 Conversation memory lives in RAM and is lost when `modulus run` restarts, unless it has `persist = true`. `/undo` removes the last exchange from it.
 

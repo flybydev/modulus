@@ -227,8 +227,13 @@ def test_what_the_coder_waits_for_reaches_the_coder(working_flow):
     assert flow.run("[automatic] background p1 (make) exited 0", session_id="other").output == "Noted"
 
 
-def test_waiting_for_picks_one_place_for_each_message():
-    waiting_for = load_function(f"{HOME_TEMPLATE}/functions/code_tools/escalate.waiting_for")
+@pytest.fixture
+def waiting_for():
+    load_function(f"{HOME_TEMPLATE}/functions/code.start_request")     # imports code_tools, which escalate.py needs
+    return load_function(f"{HOME_TEMPLATE}/functions/code_tools/escalate.waiting_for")
+
+
+def test_waiting_for_picks_one_place_for_each_message(waiting_for):
     ended = "[automatic] background p1 (make) exited 0; last 30 lines:\nfrom sessions that report to this one"
     for before in ([], ["coder"], ["coordinator"], ["coder", "coordinator"]):
         # The person's own words always reach the first agent
@@ -242,8 +247,7 @@ def test_waiting_for_picks_one_place_for_each_message():
     assert waiting_for(REPORT, []) == "coordinator"
 
 
-def test_waiting_for_sends_the_persons_message_to_who_has_the_job():
-    waiting_for = load_function(f"{HOME_TEMPLATE}/functions/code_tools/escalate.waiting_for")
+def test_waiting_for_sends_the_persons_message_to_who_has_the_job(waiting_for):
     both = ["coder", "coordinator"]
     assert waiting_for("how is it going?", both) is None
     assert waiting_for("how is it going?", both, job_open=True) == "coordinator"
@@ -314,12 +318,12 @@ def test_the_person_is_told_once_who_has_the_conversation_and_when_modulus_is_ba
     _coordinated(script)
     with _worker():
         [notice] = told("how is it?", coordinator=["Fine"])
-        assert notice == ("The coordinator has this conversation while its workers run. Start a message with @modulus "
-                          "to ask modulus instead.")
+        assert notice == ("The coordinator answers while its workers run. Start a message with @modulus to ask the first "
+                          "agent instead.")
         assert told(REPORT, coordinator=["Noted"]) == told("and now?", coordinator=["Fine"]) == []
         # A message they sent to modulus themselves doesn't end the job
         assert told("@modulus where is add?", modulus=["There"]) == told("go on", coordinator=["Fine"]) == []
-    assert told("thanks", modulus=["Sure"]) == ["The coordinator's job is done: modulus answers again."]
+    assert told("thanks", modulus=["Sure"]) == ["The first agent answers again: the coordinator's job is done."]
     assert told("hi", modulus=["Hello"]) == []
 
 
@@ -471,11 +475,11 @@ def test_the_person_is_told_that_the_coder_has_the_message_after_a_stop(in_workt
     _stopped(request, [])
     monkeypatch.setattr(NodeContext, "notice", lambda self, text: said.append(text))
     request("go on", code=["Finished the notes"])
-    assert ("The coder has this conversation because its last request isn't finished. Start a message with @modulus to "
-            "ask modulus instead.") in said
+    assert ("The coder answers because its last request isn't finished. Start a message with @modulus to ask the first "
+            "agent instead.") in said
     said.clear()
     request("thanks", modulus=["Sure"])
-    assert said == ["The coder no longer has this conversation: modulus answers again."]
+    assert said == ["The first agent answers again instead of the coder."]
 
 
 def test_the_person_isnt_told_that_a_job_is_done_when_there_was_none(working_flow):
@@ -485,8 +489,8 @@ def test_the_person_isnt_told_that_a_job_is_done_when_there_was_none(working_flo
     script(coordinator=["Fine, I won't"]).run("no, leave it", session_id="s", on_event=events.append)
     script(modulus=["Hello"]).run("hi", session_id="s", on_event=events.append)
     assert [notice.partition(".")[0] for notice in _notices(events)] == [
-        "The coordinator has this conversation because its last request isn't finished",
-        "The coordinator no longer has this conversation: modulus answers again"]
+        "The coordinator answers because its last request isn't finished",
+        "The first agent answers again instead of the coordinator"]
 
 
 def test_a_message_sent_to_modulus_says_nothing_of_an_open_job_after_the_coder_had_the_last(in_worktrees, monkeypatch):
@@ -502,7 +506,7 @@ def test_a_message_sent_to_modulus_says_nothing_of_an_open_job_after_the_coder_h
         request("@modulus how far is it?", modulus=["Nearly there"])
         assert said == []
         request("and now?", coordinator=["Testing"])
-        assert [notice.partition(" while")[0] for notice in said] == ["The coordinator has this conversation"]
+        assert [notice.partition(" while")[0] for notice in said] == ["The coordinator answers"]
 
 
 def test_a_question_about_stopped_work_is_answered_in_its_worktree_and_doesnt_merge_it(in_worktrees, repo):
@@ -633,8 +637,8 @@ PLAN = ["[>] Client (worker b1, billing/client.py)", "[>] Reports (worker b2, bi
 DECISION = "The old names stay as aliases until 2.0, because the person said so"
 
 
-def _escalated(task):
-    return [tool_call("escalate", to="coordinator", task=task), "Found it"]
+def _escalated(task, to="coordinator"):
+    return [tool_call("escalate", to=to, task=task), "Found it"]
 
 
 def _start_job(script, session="s"):
@@ -909,6 +913,27 @@ def _drawn(flow_run):
     activity.on_event({"event": "step", "flow": "modulus", "step": "working", "subflow": "working", "depth": 0})
     flow_run(on_event)
     return console.export_text(), shown
+
+
+def test_a_conversation_through_every_role_reads_as_one_assistant(working_flow):
+    script, _ = working_flow
+
+    def lines(message, **replies):
+        text, _ = _drawn(lambda watch: script(**replies).run(message, session_id="s", on_event=watch))
+        return [line.strip() for line in text.splitlines() if line.strip().startswith("→ The ")]
+
+    assert lines("what is left?", modulus=["The parser, the index"]) == []
+    assert lines("do the first", modulus=_escalated("Fix the parser", "coder"), code=["Nothing to change"]) == [
+        '→ The coder takes this over: Fix the parser. To keep it here, stop it and say "just do it".']
+    assert lines("and the index?", modulus=["Still open"]) == []
+    assert lines("do it all", modulus=_escalated("Two parts"), coordinator=["Started a worker"]) == [
+        '→ The coordinator takes this over: Two parts. To keep it here, stop it and say "just do it".']
+    with _worker():
+        assert lines("how is it?", coordinator=["Testing"]) == [
+            "→ The coordinator answers while its workers run. Start a message with @modulus to ask the first agent instead."]
+        assert lines("@modulus where is add?", modulus=["In pkg/calc.py"]) == []
+        assert lines("go on", coordinator=["Both are merged"]) == []
+    assert lines("thanks", modulus=["Sure"]) == ["→ The first agent answers again: the coordinator's job is done."]
 
 
 def test_the_status_line_says_who_a_request_was_escalated_to(working_flow):
