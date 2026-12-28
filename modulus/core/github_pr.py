@@ -290,7 +290,7 @@ def git_status_summary(cwd: Path | None = None, *, runner: Runner = _default_run
 
 
 def commits_ahead_of_upstream(cwd: Path | None = None, *, runner: Runner = _default_runner) -> tuple[int, str]:
-    """Return `(count, oneline_log)` of commits in `@{u}..HEAD`."""
+    """Return `(count, oneline_log)` of commits in `@{u}..HEAD`: one line for each, whatever its subject holds."""
     count_proc = _run_cmd(["git", "rev-list", "@{u}..HEAD", "--count"], cwd=cwd, runner=runner)
     if count_proc.returncode != 0:
         err = (count_proc.stderr or count_proc.stdout or "").strip()
@@ -301,8 +301,10 @@ def commits_ahead_of_upstream(cwd: Path | None = None, *, runner: Runner = _defa
         raise PRError(f"Unexpected git rev-list output: {count_proc.stdout!r}") from exc
     if count <= 0:
         return 0, ""
-    log_proc = _run_cmd(["git", "log", "--oneline", "@{u}..HEAD"], cwd=cwd, runner=runner)
-    return count, (log_proc.stdout or "").strip() if log_proc.returncode == 0 else ""
+    # Separated by NUL: a carriage return in a subject is read as a line break, and would look like another commit
+    log_proc = _run_cmd(["git", "log", "-z", "--oneline", "@{u}..HEAD"], cwd=cwd, runner=runner)
+    commits = (log_proc.stdout or "").split("\0") if log_proc.returncode == 0 else []
+    return count, "\n".join(" ".join(commit.split()) for commit in commits if commit.strip())
 
 
 @dataclass

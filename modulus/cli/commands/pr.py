@@ -39,12 +39,12 @@ _CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
 def _line(text: str) -> str:
-    """A title, name or link from GitHub as one line that can't control the terminal."""
+    """A title, name or link from GitHub, or a commit or branch from git, as one line that can't control the terminal."""
     return clean_title(_lines(text)) or ""
 
 
 def _lines(text: str) -> str:
-    """A log or an error from gh without what controls the terminal: its line breaks and tabs stay."""
+    """A log, or what gh or git printed, without what controls the terminal: its line breaks and tabs stay."""
     return _CONTROLS.sub("", _ESCAPES.sub("", text).replace("\r\n", "\n").replace("\r", "\n"))
 
 
@@ -111,7 +111,7 @@ def pr_command(
     try:
         branch = current_git_branch(cwd)
     except PRError as exc:
-        print(f"{Fore.RED}{exc}{Style.RESET_ALL}", file=err_stream)
+        print(f"{Fore.RED}{_lines(str(exc))}{Style.RESET_ALL}", file=err_stream)
         return False
 
     if info.head_branch and branch != info.head_branch:
@@ -139,7 +139,7 @@ def pr_command(
     status = git_status_summary(cwd)
     if text and status:
         print("\nLocal changes after fix:")
-        print(status)
+        print(_lines(status))
 
     if not push:
         if text:
@@ -149,7 +149,7 @@ def pr_command(
     try:
         dirty = git_status_porcelain(cwd)
     except PRError as exc:
-        print(f"{Fore.RED}{exc}{Style.RESET_ALL}", file=err_stream)
+        print(f"{Fore.RED}{_lines(str(exc))}{Style.RESET_ALL}", file=err_stream)
         return False
     if dirty:
         print(
@@ -163,8 +163,9 @@ def pr_command(
         upstream = upstream_ref(cwd)
         ahead_count, ahead_log = commits_ahead_of_upstream(cwd)
     except PRError as exc:
-        print(f"{Fore.RED}{exc}{Style.RESET_ALL}", file=err_stream)
+        print(f"{Fore.RED}{_lines(str(exc))}{Style.RESET_ALL}", file=err_stream)
         return False
+    head, upstream = _line(info.head_branch), _line(upstream)
     if ahead_count <= 0:
         print(
             f"{Fore.RED}Refusing to push: 0 commits ahead of {upstream}.{Style.RESET_ALL}",
@@ -189,16 +190,17 @@ def pr_command(
 
     print(f"\nCommits to push to {upstream} ({ahead_count}):")
     if ahead_log:
-        print(ahead_log)
+        for commit in ahead_log.split("\n"):
+            print(_line(commit))
 
-    if not confirm_fn(f"Push branch '{info.head_branch}' to '{upstream}' (will NOT merge PR #{info.number})? [y/N]: "):
+    if not confirm_fn(f"Push branch '{head}' to '{upstream}' (will NOT merge PR #{info.number})? [y/N]: "):
         print("Push cancelled.")
         return True
 
     try:
         out = push_branch(info.head_branch, base_branch=info.base_branch, cwd=cwd, confirmed=True)
     except PRError as exc:
-        print(f"{Fore.RED}{exc}{Style.RESET_ALL}", file=err_stream)
+        print(f"{Fore.RED}{_lines(str(exc))}{Style.RESET_ALL}", file=err_stream)
         return False
-    print(f"Pushed '{info.head_branch}' to '{upstream}'." + (f"\n{out}" if out else ""))
+    print(f"Pushed '{head}' to '{upstream}'." + (f"\n{_lines(out)}" if out else ""))
     return True

@@ -162,6 +162,32 @@ def test_a_java_constructor_is_found_at_its_line(rm, constructor):
     assert located(rm, java_file("class", constructor)) == [("Demo", 1), ("Demo", 2)]
 
 
+def outlined(repo, source):
+    """The lines outline lists of a Java file, as (line, its text)."""
+    make(repo, {"Demo.java": source})
+    return [(int(entry[:6]), entry[8:]) for entry in code("outline")("Demo.java").splitlines()[1:]]
+
+
+@pytest.mark.parametrize("shape", JAVA_METHODS)
+def test_outline_lists_a_java_method_at_its_line(rm, repo, shape):
+    body, line = JAVA_METHODS[shape]
+    source = java_file(shape, body)
+    assert outlined(repo, source) == [(n, source.splitlines()[n - 1]) for n in (1, line)]
+
+
+@pytest.mark.parametrize("shape", JAVA_OTHERS)
+def test_outline_lists_nothing_that_only_looks_like_a_java_method(rm, repo, shape):
+    body, found = JAVA_OTHERS[shape]
+    assert [n for n, _ in outlined(repo, java_file(shape, body))] == [1, *(line for _, line in found)]
+
+
+def test_outline_lists_java_constructors_and_a_line_with_two_definitions_once(rm, repo):
+    source = ("class Demo {\n    Demo() { }\n    public Demo(int a)\n    {\n    }\n    int last() { return 1; }\n}\n"
+              "@interface Size { int max(); }\n")
+    assert outlined(repo, source) == [(1, "class Demo {"), (2, "    Demo() { }"), (3, "    public Demo(int a)"),
+                                      (6, "    int last() { return 1; }"), (8, "@interface Size { int max(); }")]
+
+
 def test_java_types_with_an_annotation_on_the_line_and_types_inside_types(rm):
     source = ("@Entity(name = \"x\") public class Demo<T> {\n    Demo() { }\n    interface Shape {\n        int area();\n    }\n"
               "    record Point(int x, int y) {\n        int sum() { return x + y; }\n    }\n    int last() { return 1; }\n}\n"
@@ -178,9 +204,9 @@ def test_java_braces_that_do_not_add_up_leave_what_a_line_alone_tells(rm):
 @pytest.mark.parametrize("text", ["/*", "(", "{", '"', '"""', '"""\\', "'\\", "@a", "@a(", "@a()", "a<", "a ", "abstract ", " \n", "A(1), "])
 def test_reading_java_takes_no_longer_than_its_length(rm, text):
     source = "interface Demo {\n" + text * (200_000 // len(text)) + "\n}\n"
-    start = time.perf_counter()
+    start = time.process_time()     # not the clock: other work on the machine doesn't count
     rm._java_members(source)
-    assert time.perf_counter() - start < 3      # well under a second; one that reads back over it takes minutes
+    assert time.process_time() - start < 3      # well under a second; one that reads back over it takes minutes
 
 
 def test_definition_and_references_know_a_java_method_without_a_modifier(rm, repo):

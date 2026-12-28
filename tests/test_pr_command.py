@@ -4,6 +4,7 @@
 
 """/pr in the terminal chat, with a stand-in gh on the PATH and a local bare repository as the remote."""
 
+import importlib
 import json
 import re
 import subprocess
@@ -14,7 +15,7 @@ import pytest
 from colorama import Fore, Style
 
 from modulus.cli.commands.pr import pr_command
-from modulus.core.github_pr import CheckFailure, PRError, PRInfo
+from modulus.core.github_pr import CheckFailure, PRError, PRInfo, commits_ahead_of_upstream
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE
 from modulus.core.runs import RunStore
 from modulus.core.worktree import _flow_worktree, merge_flow_branch
@@ -380,6 +381,67 @@ def test_modulus_pr_prints_no_control_characters_from_an_error_of_gh(monkeypatch
     printed = capsys.readouterr()
     said = (printed.out + printed.err).removeprefix(Fore.RED).removesuffix(f"{Style.RESET_ALL}\n")
     assert said == "gh pr view failed: nope\n\tsecond line"
+
+
+@pytest.fixture
+def fixed(tmp_path, monkeypatch):
+    """`modulus pr 12 --fix --push` up to the push, with what git says given by name; returns how to set one."""
+    def git(name, says):
+        def answer(*args, **kwargs):
+            if isinstance(says, Exception):
+                raise says
+            return says
+        monkeypatch.setattr(f"modulus.cli.commands.pr.{name}", answer)
+
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+    git("home", tmp_path / "home")
+    _inspect(monkeypatch, PRInfo(number=12, title="Fix", url="https://github.example/12", head_branch="fix/bug", base_branch="main",
+                                 state="OPEN", failing_checks=[CheckFailure(name="unit", state="FAILURE")]))
+    monkeypatch.setattr(importlib.import_module("modulus.cli.commands.code"), "code", lambda **kw: True)
+    for name, says in (("current_git_branch", "fix/bug"), ("git_status_summary", ""), ("git_status_porcelain", ""),
+                       ("upstream_ref", "origin/fix/bug"), ("commits_ahead_of_upstream", (1, "abc1234 Fix")),
+                       ("push_branch", "ok")):
+        git(name, says)
+    return git
+
+
+@pytest.mark.parametrize("bad", HOSTILE)
+def test_modulus_pr_push_shows_what_it_asks_about_without_control_characters(fixed, capsys, bad):
+    # A carriage return in a subject neither writes over its line nor makes it look like two commits
+    fixed("commits_ahead_of_upstream", (2, f"abc1234 Fix{bad} it\rdef5678 Harmless\nbcd2345 Add{bad} a test"))
+    fixed("git_status_summary", f"M a{bad}.py\n?? b.py")
+    fixed("upstream_ref", f"origin/fix{bad}/bug")
+    fixed("push_branch", f"remote: see{bad} this\rTo origin")
+    asked = []
+    assert pr_command("12", fix=True, push=True, confirm_fn=lambda q: asked.append((q, capsys.readouterr().out)) or True) is True
+    [(question, before)] = asked
+    assert not CONTROLS.search(question + before)
+    assert before.splitlines() == ["", "Local changes after fix:", "M a.py", "?? b.py", "",
+                                   "Commits to push to origin/fix/bug (2):", "abc1234 Fix it def5678 Harmless", "bcd2345 Add a test"]
+    assert question == "Push branch 'fix/bug' to 'origin/fix/bug' (will NOT merge PR #12)? [y/N]: "
+    assert capsys.readouterr().out == "Pushed 'fix/bug' to 'origin/fix/bug'.\nremote: see this\nTo origin\n"
+
+
+def test_modulus_pr_push_shows_each_commit_of_git_on_one_line(fixed, capsys, repo):
+    def run(*args):
+        return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+    run("branch", "before")
+    run("branch", "--set-upstream-to=before")
+    for subject in ("First", "Fix\x1b[2A it\rdef5678 Harmless"):
+        run("commit", "-q", "--allow-empty", "--cleanup=verbatim", "-m", subject)
+    fixed("commits_ahead_of_upstream", commits_ahead_of_upstream(repo))
+    assert pr_command("12", fix=True, push=True, confirm_fn=lambda q: False) is True
+    second, first = run("rev-parse", "--short", "HEAD"), run("rev-parse", "--short", "HEAD~1")
+    assert capsys.readouterr().out.splitlines() == [
+        "", "Commits to push to origin/fix/bug (2):", f"{second} Fix it def5678 Harmless", f"{first} First", "Push cancelled."]
+
+
+@pytest.mark.parametrize("name", ["current_git_branch", "git_status_porcelain", "upstream_ref", "commits_ahead_of_upstream",
+                                  "push_branch"])
+def test_modulus_pr_push_prints_no_control_characters_from_an_error_of_git(fixed, capsys, name):
+    fixed(name, PRError("git failed: no\x1b]0;owned\x07pe\r\n\tsecond line"))
+    assert pr_command("12", fix=True, push=True, confirm_fn=lambda q: True) is False
+    assert capsys.readouterr().out.endswith(f"{Fore.RED}git failed: nope\n\tsecond line{Style.RESET_ALL}\n")
 
 
 def test_pr_finds_the_head_owner_of_a_fork():

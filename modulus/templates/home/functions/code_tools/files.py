@@ -480,7 +480,7 @@ def _python_search(regex: "re.Pattern", target: Path, glob: str, secrets: bool) 
     return hits, [f"[not searched: {', '.join(skipped[:5])}{more}]"] if skipped else []
 
 
-# Lines that define something, for outline() in files that aren't Python: functions, classes, types,
+# Lines that define something, for outline() in files that aren't Python or Java: functions, classes, types,
 # Markdown headings and TOML tables
 OUTLINE_PATTERNS = re.compile(
     r"^\s*(export\s+)?(default\s+)?(async\s+)?function\*?\s+\w+"                              # JS/TS functions
@@ -489,7 +489,7 @@ OUTLINE_PATTERNS = re.compile(
     r"|^\s*(export\s+)?(interface|type|enum)\s+\w+"                                             # TS types
     r"|^(func|type)\s+"                                                                       # Go
     r"|^\s*(pub(\([^)]*\))?\s+)?(async\s+)?(fn|struct|enum|trait|impl|mod)\b"                     # Rust
-    r"|^\s*(public|private|protected|internal)\s+[\w<>\[\], ]+\s+\w+\s*\("                       # Java, C#
+    r"|^\s*(public|private|protected|internal)\s+[\w<>\[\], ]+\s+\w+\s*\("                       # C#
     r"|^#{1,6}\s+\S"                                                                          # Markdown headings
     r"|^\[[^\]]+\]\s*$")                                                                      # TOML tables
 
@@ -531,6 +531,12 @@ def outline(path: Annotated[str, FILE]) -> str:
 
         found = [f"{node.lineno:>6}  {'    ' * depth}{lines[node.lineno - 1].strip()[:160]}"
                  for depth, node in python_definitions(tree)]
+    elif file.suffix.lower() == ".java":
+        from code_tools.repomap import _extract_located  # here, as repomap imports this module
+
+        # A line with two definitions is listed once
+        found = [f"{n:>6}  {lines[n - 1].rstrip()[:160]}"
+                 for n in dict.fromkeys(lineno for _, _, _, lineno, _ in _extract_located(file.name, text))]
     else:
         found = [f"{n:>6}  {line.rstrip()[:160]}" for n, line in enumerate(lines, 1) if OUTLINE_PATTERNS.search(line)]
     if not found:
