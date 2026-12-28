@@ -48,6 +48,14 @@ class Turn:
     helpers: list[dict[str, Any]] = field(default_factory=list)
     # The reply's Message.raw when it names a session its provider keeps (Claude Code), for a later request to resume
     session: dict[str, Any] | None = None
+    # Who answered, in a conversation several agents share ("" in turns saved before 0.63)
+    agent: str = ""
+    # What it wrote before its tool calls, which the person saw too
+    said: str = ""
+    # Which step of which run answered. A turn whose request was stopped gives way to the whole one, which has the same,
+    # when the request is carried on
+    run: str = ""
+    stopped: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         out = {"user": self.user, "reply": self.reply, "tools": self.tools, "at": self.at}
@@ -55,6 +63,9 @@ class Turn:
             out["helpers"] = self.helpers
         if self.session:
             out["session"] = self.session
+        for key in ("agent", "said", "run", "stopped"):
+            if getattr(self, key):
+                out[key] = getattr(self, key)
         return out
 
 
@@ -103,6 +114,10 @@ class ConversationMemory(Memory):
     @abstractmethod
     def history(self, session_id: str, agent: str) -> list[Turn]:
         """Earlier turns of this session with this agent, oldest first."""
+
+    def replayed(self, session_id: str, agent: str) -> list[Turn]:
+        """The earlier turns as this agent's model is sent them, which a memory can shorten to fit its limits."""
+        return self.history(session_id, agent)
 
     @abstractmethod
     def append(self, session_id: str, agent: str, turn: Turn) -> None:

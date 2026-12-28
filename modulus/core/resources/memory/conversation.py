@@ -15,6 +15,11 @@ What is kept and what an agent sees of it are apart: memories made with the same
 sessions, and each shows its agent the newest turns within its own `max_turns` and `max_history_chars`. The
 store keeps as many turns as the memory that shows the most of them.
 
+`history` gives the turns as they were, `replayed` what an agent's model is sent of them. Once they no longer fit in
+`max_history_chars`, what was said comes before what tools returned (see `_shorten`), and the result is kept and only
+added to until it's full again: a provider's prompt cache then covers it from one request to the next. (`max_turns` is
+exact, so once it's what ends the history, each request starts a turn later.)
+
 With `persist = true`, each session's history is also kept in a file (a folder per memory, a file per
 session), and read back when the session is next used, so a conversation survives a restart.
 """
@@ -28,6 +33,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.llm.messages import Image
 from modulus.core.resources.memory.memory import ConversationMemory, Turn
 
@@ -37,6 +43,117 @@ _EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "
 SHARED = "*"
 # What `compact` leaves in place of the older turns
 COMPACTED = "[compacted earlier conversation]"
+# When turns are shortened: the person's last exchanges keep this much of each answer, older turns less, and of a
+# message nobody wrote (a wake-up, a worker's report) only the start stays
+LAST_EXCHANGES = 2
+LAST_CHARS, OLDER_CHARS, AUTOMATIC_CHARS = 8000, 3000, 300
+# Room for what a turn's note says (`_noted`)
+NOTE_ROOM = 100
+
+
+def clip(text: str, limit: int) -> str:
+    """The start of a text that's too long, which says that it was cut."""
+    if len(text) <= limit:
+        return text
+    mark = f" [cut: {len(text)} characters in all]"
+    return text[:limit - len(mark)] + mark if limit > len(mark) else text[:max(0, limit)]
+
+
+def _call_size(call: dict[str, Any]) -> int:
+    return len(str(call.get("result", ""))) + len(str(call.get("arguments", "")))
+
+
+def _size(turn: Turn) -> int:
+    return len(turn.user) + len(turn.reply) + len(turn.said) + sum(map(_call_size, turn.tools))
+
+
+def _by_person(turn: Turn) -> bool:
+    return turn.user != COMPACTED and not is_automatic(turn.user) and not turn.user.startswith("[agent-started")
+
+
+def _last_exchanges(turns: list[Turn], count: int) -> list[int]:
+    """Where the person's last `count` messages are, newest first: one that was handed over has a turn per agent."""
+    found: list[int] = []
+    messages: list[str] = []
+    for i in range(len(turns) - 1, -1, -1):
+        if not _by_person(turns[i]):
+            continue
+        if not messages or turns[i].user != messages[-1]:
+            if len(messages) == count:
+                break
+            messages.append(turns[i].user)
+        found.append(i)
+    return found
+
+
+def _noted(turn: Turn, *notes: str) -> Turn:
+    """The turn with notes after the person's text: in the reply, models would copy them."""
+    said = "; ".join(note for note in notes if note)
+    return replace(turn, user=f"{turn.user}\n\n({said})") if said else turn
+
+
+def _as_seen_by(turn: Turn, agent: str) -> Turn:
+    """
+    Another agent's turn says so, and names no provider session: that one holds what the other agent was sent of the
+    conversation, which can be less than this one is.
+    """
+    if turn.agent in ("", agent):
+        return turn
+    return _noted(replace(turn, session=None), f"answered by {turn.agent}")
+
+
+def _shorten(turns: list[Turn], agent: str, limit: int) -> list[Turn]:
+    """
+    The turns in half of `limit` characters, so the next ones fit too: the last turn and the person's last exchanges
+    first (they may take all of it), then what was said in the newest others, then the newest tool calls, each with its
+    result or not at all.
+    """
+    newest = len(turns) - 1
+    first = [newest, *(i for i in _last_exchanges(turns, LAST_EXCHANGES) if i != newest)]
+    kept: dict[int, Turn] = {}
+    used = 0
+    for i in [*first, *(i for i in range(newest, -1, -1) if i not in first)]:
+        turn = turns[i]
+        most = LAST_CHARS if (i in first and _by_person(turn)) or turn.user == COMPACTED else OLDER_CHARS
+        room = (limit if i in first else limit // 2) - used - (NOTE_ROOM if kept else 0)
+        user = clip(turn.user, most if _by_person(turn) else AUTOMATIC_CHARS)
+        reply, said = clip(turn.reply, most), clip(turn.said, OLDER_CHARS)
+        if len(user) + len(reply) + len(said) > room:
+            if i not in first:
+                break
+            if kept and room < 2 * AUTOMATIC_CHARS:
+                continue
+            user = clip(user, max(room // 2, room - len(reply)))
+            reply = clip(reply, room - len(user))
+            said = clip(said, room - len(user) - len(reply))
+        kept[i] = replace(turn, user=user, reply=reply, said=said, tools=[])
+        used += _size(kept[i]) + (NOTE_ROOM if len(kept) > 1 else 0)
+    room, full = limit // 2 - used, False
+    for i in sorted(kept, reverse=True):
+        calls = turns[i].tools
+        start = len(calls)
+        while start and not full:
+            full = _call_size(calls[start - 1]) > room
+            if not full:
+                start -= 1
+                room -= _call_size(calls[start])
+        kept[i] = replace(kept[i], tools=calls[start:])
+    total = sum(map(_size, kept.values()))
+    shown: list[Turn] = []
+    before = 0
+    for i in sorted(kept):
+        turn, gone, missed = kept[i], len(turns[i].tools) - len(kept[i].tools), i - before
+        noted = _noted(replace(turn, session=turn.session if turn.agent in ("", agent) else None),
+                       f"answered by {turn.agent}" if turn.agent not in ("", agent) else "",
+                       f"{gone} tool calls left out" if gone else "",
+                       f"{missed} turns before this one left out" if missed else "")
+        total += len(noted.user) - len(turn.user)
+        if total > limit:       # a limit too small for notes
+            total -= len(noted.user) - len(turn.user)
+            noted = replace(noted, user=turn.user)
+        shown.append(noted)
+        before = i + 1
+    return shown
 
 
 class ConversationStore:
@@ -48,6 +165,14 @@ class ConversationStore:
         self.last_used: dict[str, float] = {}
         # Turns kept per session: the most that any memory on this store shows
         self.keep = 0
+        # What agents were last sent of a history that was shortened, by the memory's limits and the agent: the newest
+        # turn it was made from, and the turns as shortened
+        self.views: dict[tuple[str, str], dict[tuple[Any, ...], tuple[Turn, list[Turn]]]] = {}
+
+    def changed(self, key: tuple[str, str], at: int) -> None:
+        """The turns from position `at` on are about to change: forget what was made from them."""
+        before = {id(turn) for turn in list(self.turns.get(key, ()))[:at]}
+        self.views[key] = {who: view for who, view in self.views.get(key, {}).items() if id(view[0]) in before}
 
 
 class LocalConversationMemory(ConversationMemory):
@@ -82,6 +207,7 @@ class LocalConversationMemory(ConversationMemory):
         keys = [k for k in self._turns if k[0] == session_id]
         for key in keys:
             del self._turns[key]
+            self.store.views.pop(key, None)
             file = self._file(key)
             if file is not None and file.is_file():
                 file.unlink()
@@ -109,7 +235,8 @@ class LocalConversationMemory(ConversationMemory):
         except (OSError, ValueError):
             return
         turns = [Turn(t.get("user", ""), t.get("reply", ""), t.get("tools", []), t.get("at", 0.0),
-                      self._read_images(t.get("images", [])), t.get("helpers", []), t.get("session"))
+                      self._read_images(t.get("images", [])), t.get("helpers", []), t.get("session"),
+                      t.get("agent", ""), t.get("said", ""), t.get("run", ""), t.get("stopped", False))
                  for t in data.get("turns", [])]
         if turns and turns[-1].at >= time.time() - self.ttl:
             self._turns[key] = deque(turns[max(0, len(turns) - self.store.keep):])
@@ -161,12 +288,46 @@ class LocalConversationMemory(ConversationMemory):
             kept.append(turn)
         return list(reversed(kept))
 
+    def replayed(self, session_id: str, agent: str) -> list[Turn]:
+        with self.lock:
+            self._expire()
+            key = self._key(session_id, agent)
+            self._load(key)
+            turns = list(self._turns.get(key, ()))
+            views = self.store.views.setdefault(key, {}) if turns else {}
+            who = (agent, self.max_turns, self.max_history_chars)
+            last, shown = views.get(who, (None, []))
+            at = next((i for i, turn in enumerate(turns) if turn is last), None)
+            if at is None:
+                shown = [_as_seen_by(turn, agent) for turn in turns[max(0, len(turns) - self.max_turns):]]
+            else:
+                shown = shown + [_as_seen_by(turn, agent) for turn in turns[at + 1:]]
+            if turns and self.max_history_chars and sum(map(_size, shown)) > self.max_history_chars:
+                shown = _shorten(turns[max(0, len(turns) - self.max_turns):], agent, self.max_history_chars)
+                views[who] = (turns[-1], shown)
+            return shown[max(0, len(shown) - self.max_turns):]
+
     def append(self, session_id: str, agent: str, turn: Turn) -> None:
         with self.lock:
             key = self._key(session_id, agent)
             self._load(key)
             turns = self._turns.setdefault(key, deque())
-            turns.append(turn)
+            # This request was stopped before, and carried on: its last turn is the whole one. After one that failed,
+            # the steps that had answered are saved again as they were
+            before = next((i for i, t in enumerate(turns)
+                           if t.run and t.run == turn.run and (t.stopped or t.at == turn.at)), None)
+            if before is not None:
+                self.store.changed(key, before)
+                # A checkpoint doesn't hold the request's images
+                turn.images = turn.images or turns[before].images
+                del turns[before]
+            # In the order they were answered: whoever handed a request over is saved after the one who took it
+            place = len(turns)
+            while turn.at and place and turns[place - 1].at > turn.at:
+                place -= 1
+            if place < len(turns):
+                self.store.changed(key, place)
+            turns.insert(place, turn)
             while len(turns) > self.store.keep:
                 turns.popleft()
             self._last_used[session_id] = time.time()
@@ -198,6 +359,7 @@ class LocalConversationMemory(ConversationMemory):
             forgotten = 0
             for key in [k for k in self._turns if k[0] == session_id]:
                 kept = [t for t in self._turns[key] if t.at < since]
+                self.store.views.pop(key, None)
                 forgotten += len(self._turns[key]) - len(kept)
                 self._turns[key] = deque(kept)
                 file = self._file(key)
@@ -224,33 +386,48 @@ class LocalConversationMemory(ConversationMemory):
                 image.unlink(missing_ok=True)
 
     def compact(self, session_id: str, keep: int = 2) -> int:
-        """Collapse older turns for `session_id` into one short summary turn, keeping the last `keep` turns intact."""
+        """
+        Collapse older turns for `session_id` into one short summary turn, keeping the last `keep` turns and the
+        person's last `keep` exchanges intact.
+        """
         with self.lock:
             compacted = 0
             for key in [k for k in self._turns if k[0] == session_id]:
                 turns = list(self._turns[key])
                 if len(turns) <= keep:
                     continue
-                older, recent = turns[:-keep], turns[-keep:]
+                stay = {*range(len(turns) - keep, len(turns)), *_last_exchanges(turns, keep)}
+                older = [t for i, t in enumerate(turns) if i not in stay]
+                recent = [t for i, t in enumerate(turns) if i in stay]
+                if not older:
+                    continue
                 # Nothing new to shorten: /compact asks each memory, and several can share this store
                 if len(older) == 1 and older[0].user == COMPACTED:
                     continue
                 compacted += len(older)
                 lines = []
                 for t in older:
-                    u = " ".join(t.user.split())[:120]
+                    if t.user == COMPACTED:
+                        lines.append(t.reply.removeprefix("Earlier turns:\n"))
+                        continue
+                    u = clip(" ".join(t.user.split()), 120)
                     if t.images:
                         u += f" [{len(t.images)} image(s), not kept]"
-                    a = " ".join(t.reply.split())[:160]
-                    lines.append(f"- User: {u}\n  Assistant: {a}")
+                    a = clip(" ".join(t.reply.split()), 160)
+                    lines.append(f"- User: {u}\n  {t.agent or 'Assistant'}: {a}")
+                said = "\n".join(lines)
+                if len(said) > LAST_CHARS - 100:     # compacted again and again: the newest lines stay
+                    said = f"[cut: {len(said)} characters in all]\n{said[100 - LAST_CHARS:]}"
                 summary = Turn(
                     user=COMPACTED,
-                    reply="Earlier turns:\n" + "\n".join(lines),
-                    at=older[-1].at,
+                    reply="Earlier turns:\n" + said,
+                    # Before the turns that stay, or /undo would take it back with them
+                    at=max((t.at for t in older if t.at < recent[0].at), default=older[0].at),
                 )
                 # A provider's own session still holds the older turns whole
                 kept = [summary] + [replace(t, session=None) for t in recent]
                 self._turns[key] = deque(kept)
+                self.store.views.pop(key, None)
                 file = self._file(key)
                 if file is not None and file.is_file():
                     file.write_text(json.dumps({"session_id": session_id, "turns": [self._write_turn(t) for t in kept]}),

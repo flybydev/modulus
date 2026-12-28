@@ -123,8 +123,8 @@ def test_escalating_to_the_coder_runs_the_coding_flow_and_returns_its_answer(wor
     assert "document the calc package properly" in handed and "subtracts" in handed
     # Announced in one line, with the way to refuse
     announced = _notices(events)
-    assert len(announced) == 1 and announced[0].startswith("Escalating to the coder: Add a README")
-    assert "no, just do it" in announced[0] and "\n" not in announced[0]
+    assert len(announced) == 1 and announced[0].startswith("The coder takes this over: Add a README")
+    assert "just do it" in announced[0] and "\n" not in announced[0]
     # The coding flow kept its pipeline: the change was merged into the checkout
     assert (repo / "README.md").read_text() == "# Calc\n"
 
@@ -140,7 +140,7 @@ def test_escalating_to_the_coordinator_runs_it_on_the_job(working_flow):
     given = agents["coordinator"].llm.messages[0][-1].content
     assert "Coordinate this job: Move every module to the new API, in three parts" in given
     assert "migrate the codebase to the new API" in given and "42 call sites" in given
-    assert [n for n in _notices(events) if n.startswith("Escalating to the coordinator: Move every module")]
+    assert [n for n in _notices(events) if n.startswith("The coordinator takes this over: Move every module")]
 
 
 def test_a_request_goes_to_one_of_them_only(working_flow):
@@ -303,6 +303,36 @@ def test_the_person_can_reach_the_first_agent_during_a_job(working_flow, message
         assert script(coordinator=["Fine"]).run("and the workers?", session_id="s").output == "Fine"
 
 
+def test_the_person_is_told_once_who_has_the_conversation_and_when_modulus_is_back(working_flow):
+    script, _ = working_flow
+
+    def told(message, **replies):
+        events = []
+        script(**replies).run(message, session_id="s", on_event=events.append)
+        return _notices(events)
+
+    _coordinated(script)
+    with _worker():
+        [notice] = told("how is it?", coordinator=["Fine"])
+        assert notice == ("The coordinator has this conversation while its workers run. Start a message with @modulus "
+                          "to ask modulus instead.")
+        assert told(REPORT, coordinator=["Noted"]) == told("and now?", coordinator=["Fine"]) == []
+        # A message they sent to modulus themselves doesn't end the job
+        assert told("@modulus where is add?", modulus=["There"]) == told("go on", coordinator=["Fine"]) == []
+    assert told("thanks", modulus=["Sure"]) == ["The coordinator's job is done: modulus answers again."]
+    assert told("hi", modulus=["Hello"]) == []
+
+
+def test_what_was_found_is_handed_over_whole_or_says_that_it_was_cut(working_flow):
+    script, agents = working_flow
+    for size, cut in ((7000, False), (9000, True)):
+        script(modulus=[tool_call("escalate", to="coordinator", task="Two parts"), "f" * size],
+               coordinator=["Done"]).run("migrate it all", session_id=f"s{size}")
+        handed = agents["coordinator"].llm.messages[0][-1].content
+        assert (f"[cut: {size} characters in all]" in handed) is cut and "f" * 7000 in handed
+        assert "migrate it all" in handed       # the person's own words
+
+
 def test_a_job_closes_with_its_last_worker_and_an_empty_mailbox(working_flow):
     script, _ = working_flow
     _coordinated(script)
@@ -431,6 +461,48 @@ def test_after_a_stop_the_next_message_carries_on_in_the_same_worktree_and_branc
         assert "go on" in given and "Add notes on merge rules" in given
     # One message only
     assert request("where are they?", modulus=["In NOTES.md"]) == "In NOTES.md"
+
+
+def test_the_person_is_told_that_the_coder_has_the_message_after_a_stop(in_worktrees, monkeypatch):
+    from modulus.core.nodes import NodeContext
+
+    request, _ = in_worktrees
+    said = []
+    _stopped(request, [])
+    monkeypatch.setattr(NodeContext, "notice", lambda self, text: said.append(text))
+    request("go on", code=["Finished the notes"])
+    assert ("The coder has this conversation because its last request isn't finished. Start a message with @modulus to "
+            "ask modulus instead.") in said
+    said.clear()
+    request("thanks", modulus=["Sure"])
+    assert said == ["The coder no longer has this conversation: modulus answers again."]
+
+
+def test_the_person_isnt_told_that_a_job_is_done_when_there_was_none(working_flow):
+    script, _ = working_flow
+    script(modulus=_escalated("Two parts"), coordinator=["Shall I start?"]).run("migrate it all", session_id="s")
+    events = []
+    script(coordinator=["Fine, I won't"]).run("no, leave it", session_id="s", on_event=events.append)
+    script(modulus=["Hello"]).run("hi", session_id="s", on_event=events.append)
+    assert [notice.partition(".")[0] for notice in _notices(events)] == [
+        "The coordinator has this conversation because its last request isn't finished",
+        "The coordinator no longer has this conversation: modulus answers again"]
+
+
+def test_a_message_sent_to_modulus_says_nothing_of_an_open_job_after_the_coder_had_the_last(in_worktrees, monkeypatch):
+    from modulus.core.nodes import NodeContext
+
+    request, _ = in_worktrees
+    said = []
+    monkeypatch.setattr(NodeContext, "notice", lambda self, text: said.append(text))
+    _stopped(request, [])
+    with _worker():
+        request("go on", code=["Which name do you want?"])
+        said.clear()
+        request("@modulus how far is it?", modulus=["Nearly there"])
+        assert said == []
+        request("and now?", coordinator=["Testing"])
+        assert [notice.partition(" while")[0] for notice in said] == ["The coordinator has this conversation"]
 
 
 def test_a_question_about_stopped_work_is_answered_in_its_worktree_and_doesnt_merge_it(in_worktrees, repo):
@@ -588,8 +660,8 @@ def test_a_long_run_of_reports_leaves_the_job_in_the_coordinators_view(working_f
     first, _, _ = _report(script, agents)
     for n in range(12):
         system, history, message = _report(script, agents, f"part {n} " + "x" * 10_000)
-    # The turn it was handed over in is out of its history by now, and the job isn't
-    assert not any(ASKED in m.content for m in history)
+    # The person's words stay in its history, however much the reports take, and the job in its view
+    assert any(ASKED in m.content for m in history)
     assert ASKED in system and "Migrate billing/ in two parts" in system
     assert all(item in message for item in PLAN) and DECISION in message
     # What changes comes with the message: the system prompt, and the provider's cache of it, stay the same
@@ -613,7 +685,8 @@ def test_the_coordinator_is_sent_more_of_the_conversation_and_the_first_agent_no
     assert _size(history) > 60_000
     script(modulus=["Two"]).run("how many workers?", session_id="s")
     sent = agents["modulus"].llm.messages[0][:-1]
-    assert 15_000 < _size(sent) <= 24_000
+    # Shortened to about half when it's full, so it isn't again at the next request
+    assert 10_000 < _size(sent) <= 24_000
     # Also by turns, when they are short
     for n in range(45):
         agents["coordinator"].memories[0].append("s", "coordinator", _turn(n, 10))
@@ -842,13 +915,13 @@ def test_the_status_line_says_who_a_request_was_escalated_to(working_flow):
     script, agents = working_flow
     flow = script(modulus=[tool_call("escalate", to="coder", task="Fix add"), "One bug"], code=["Nothing to change"])
     text, shown = _drawn(lambda watch: flow.run("fix add", session_id="s", on_event=watch))
-    assert "→ Escalating to the coder: Fix add" in text
+    assert "→ The coder takes this over: Fix add" in text
     assert any(line.startswith("modulus is") for line in shown)
     assert any(line.startswith("coder › code is") for line in shown)
 
     flow = script(modulus=[tool_call("escalate", to="coordinator", task="Two parts"), "Big"], coordinator=["Done"])
     text, shown = _drawn(lambda watch: flow.run("migrate it", session_id="t", on_event=watch))
-    assert "→ Escalating to the coordinator: Two parts" in text
+    assert "→ The coordinator takes this over: Two parts" in text
     assert any(line.startswith("coordinator is") for line in shown)
 
     # Nothing extra while the first agent answers
@@ -937,7 +1010,7 @@ def test_the_status_line_asks_the_function_that_routes(working_flow, monkeypatch
     seen = []
     monkeypatch.setitem(module, "waiting_for", lambda *given: seen.append(given) or "someone")
     assert module["listening"]("s") == "someone" and len(seen) == 1
-    ctx = SimpleNamespace(session_id="s", root=Path("."))
+    ctx = SimpleNamespace(session_id="s", root=Path("."), notice=lambda text: None)
     assert json.loads(module["start_request"]("hello", ctx))["to"] == "someone" and len(seen) == 2
 
 

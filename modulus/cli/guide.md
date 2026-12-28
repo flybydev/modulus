@@ -83,7 +83,7 @@ have a `type`:
 - `event`: `task` and `event`, the progress the chat shows: `turn`, `tool` (`name`, `arguments`, and
   `purpose`: why the call was made, when the model said so), `turn_done` (tokens, `context`, `cost`),
   `current_step` (`text`: the agent's todo item in progress), `step`, `warning`, `notice` (`text`: a line for the
-  person, such as "Escalating to the coder: ..."), `error`.
+  person, such as "The coder takes this over: ..."), `error`.
 - `question`: `id`, `task_id`, `question` (in full), `summary` (one line, for listing; read the full question before approving), `choices`, `kind` (`approval` for yes/no permission
   questions such as running a command, else `question`). A model call that failed is also asked as a
   question. `task_title`, `agent`, `role` (and `helper_task`, `caller` for a helper) say who asks. A command

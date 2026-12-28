@@ -58,6 +58,7 @@ from modulus.core.resources.flow.graph import (
 )
 from modulus.core.resources.flow.routing import pick_route, route_prompt
 from modulus.core.resources.human import PausableClock, Waiting, asking_as, pause_on_ask, replaying
+from modulus.core.resources.llm.messages import Message
 from modulus.core.worktree import _flow_worktree, _read_only_checkout, in_flow_worktree
 
 MAX_STEP_RUNS = 200
@@ -259,6 +260,8 @@ class Flow:
         conversations: dict[str, Conversation] = {}
         runs: dict[str, int] = {}
         in_batch: set[str] = set()
+        # The agents at work when the request was stopped (_save)
+        halted: dict[str, Any] = {}
         loop_counts: dict[tuple[str, str], int] = {}
         results: list[tuple[str, str]] = []
         trace: list[dict[str, Any]] = []
@@ -458,6 +461,8 @@ class Flow:
             trace.append(entry)
 
             if isinstance(failure, Stopped):
+                if ran is not None:
+                    halted[name] = (ran, entry)
                 entry.update(error="Stopped", output="")
                 emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": None, "next": [],
                       "dropped": [], "exit": False, "error": "Stopped"})
@@ -479,7 +484,7 @@ class Flow:
                     entry["exit"] = True
                     emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": None, "next": [],
                           "dropped": [], "exit": True, "error": message})
-                    self._save(final, query, session_id)
+                    self._save(final, query, session_id, checkpoint)
                     return self._finished(FlowResult(error, trace), checkpoint)
                 entry["next"] = deliver(name, [step.on_error], error, entry, error=True)
                 emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": None,
@@ -514,7 +519,7 @@ class Flow:
                 emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": entry["route"],
                       "next": [], "dropped": [], "exit": True, "preview": output[:PREVIEW_CHARS],
                       **answer_of(step, output, targets)})
-                self._save(final, query, session_id)
+                self._save(final, query, session_id, checkpoint)
                 return self._finished(FlowResult(output, trace), checkpoint)
 
             entry["next"] = deliver(name, targets, output, entry)
@@ -532,6 +537,7 @@ class Flow:
             if checkpoint is not None:
                 checkpoint.save(self._state(pending, last_output, runs, loop_counts, results, trace, final, gave_up, extra))
             if cancel is not None and cancel.is_set():
+                self._save(final, query, session_id, checkpoint, {})
                 raise FlowError(f"Stopped before step '{self._next_ready(pending)}' of flow '{self.name}'",
                                 self.name, None, trace, stopped=True)
             batch = self._ready(pending) if parallel else [self._next_ready(pending)]
@@ -612,6 +618,8 @@ class Flow:
                         if done_events[idx].is_set() and slot_errors[idx] is None and outcome is not None:
                             failure = outcome.get("failure")
                             if isinstance(failure, Stopped) or (isinstance(failure, FlowError) and failure.stopped):
+                                if isinstance(failure, Stopped) and outcome["agent"] is not None:
+                                    halted[name] = (outcome["agent"], outcome["entry"])
                                 pending[name] = inbox
                                 continue
                             try:
@@ -627,6 +635,7 @@ class Flow:
                         checkpoint.save(
                             self._state(pending, last_output, runs, loop_counts, results, trace, final, gave_up, extra)
                         )
+                    self._save(final, query, session_id, checkpoint, halted)
                     if abandoned:
                         names_str = ", ".join(abandoned)
                         print(
@@ -669,12 +678,12 @@ class Flow:
                     return result
             in_batch.clear()
             if first_error is not None:
-                self._save(final, query, session_id)
+                self._save(final, query, session_id, checkpoint, halted if first_error.stopped else None)
                 raise first_error
         if pending:
             trace.append({"step": None, "error": f"stopped after {MAX_STEP_RUNS} steps"})
 
-        self._save(final, query, session_id)
+        self._save(final, query, session_id, checkpoint)
         if not results:
             return self._finished(FlowResult(trace[-1].get("output", "") if trace else "", trace), checkpoint)
         if len(results) == 1:
@@ -732,7 +741,8 @@ class Flow:
             "results": results, "trace": trace, "gave_up": gave_up,
             "extra_rounds": extra,
             "final": {name: {"agent": agent.name, "output": output, "answered": answered,
-                             "tool_calls": [vars(c) for c in calls],
+                             "tool_calls": [vars(c) for c in calls], "at": agent.answered_at,
+                             "session": agent._provider_session(),
                              "entry": next((i for i, e in enumerate(trace) if e is entry), None)}
                       for name, (agent, output, answered, calls, entry) in final.items()},
         }
@@ -749,7 +759,15 @@ class Flow:
             agent, index = self.agents.get(f.get("agent")), f.get("entry")
             if agent is not None and index is not None and index < len(trace):
                 # A fork: the agent itself remembers the last conversation of whichever request it answered
-                final[name] = (agent.fork(), f["output"], f["answered"],
+                fork = agent.fork()
+                fork.answered_at = f.get("at")
+                # What its turn is saved with, besides the reply and the calls
+                fork.last_turns = trace[index].get("turns", [])
+                fork.last_subagents = trace[index].get("subagents", [])
+                if f.get("session"):
+                    fork.last_conversation = Conversation(
+                        [Message(role="assistant", content=f["output"], raw=f["session"])], 0, None)
+                final[name] = (fork, f["output"], f["answered"],
                                [ToolCallRecord(**c) for c in f["tool_calls"]], trace[index])
         return (pending, dict(saved.get("last_output", {})), dict(saved.get("runs", {})),
                 {(a, b): n for a, b, n in saved.get("loop_counts", [])}, [tuple(r) for r in saved.get("results", [])],
@@ -902,11 +920,23 @@ class Flow:
                            if a.source != INPUT else f"## Request\n\n{a.text}" for a in inbox)
 
     @staticmethod
-    def _save(final, query: str, session_id: str | None) -> None:
-        """Save each step's final answer, so rounds of a loop don't each become a memory."""
-        for agent, output, answered, tool_calls, entry in final.values():
+    def _save(final, query: str, session_id: str | None, checkpoint=None, halted: dict[str, Any] | None = None) -> None:
+        """
+        Save each step's final answer, so rounds of a loop don't each become a memory. When the request was stopped,
+        `halted` has the agents that were at work ({step: (agent, entry)}): what they had said is saved too, and all of
+        it is replaced when the request is carried on.
+        """
+        turns = {name: step for name, step in final.items() if name not in (halted or {})}
+        for name, (agent, entry) in (halted or {}).items():
+            # With its answer of an earlier round, and what it did for that
+            _, output, _, calls, _ = final.get(name) or (None, "", None, [], None)
+            turns[name] = (agent, f"{output}\n\n[stopped by the person]".strip(), False,
+                           [*calls, *agent.last_tool_calls], entry)
+        for name, (agent, output, answered, tool_calls, entry) in turns.items():
             if agent.memories:
-                entry["memory"] += [vars(e) for e in agent.save(query, output, session_id, answered, tool_calls)]
+                run = f"{checkpoint.record.id}/{checkpoint.key}/{name}" if checkpoint is not None else ""
+                entry["memory"] += [vars(e) for e in agent.save(query, output, session_id, answered, tool_calls, run,
+                                                                halted is not None)]
 
     def _ready(self, pending: dict[str, list[Arrival]]) -> list[str]:
         """Every pending step that no other pending step can still reach, in topological order (at least one)."""

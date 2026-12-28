@@ -22,10 +22,12 @@ modulus -p "where is the retry logic?"  # one request, then print the answer and
 When a request is escalated, the chat says so in one line:
 
 ```
-→ Escalating to the coder: Add retries to the HTTP client in net/client.py (stop and say "no, just do it" to keep it here)
+→ The coder takes this over: Add retries to the HTTP client in net/client.py. To keep it here, stop it and say "just do it".
 ```
 
 While one of them works, the status line starts with who it is: `coder › code is thinking  12s`, or `coordinator is thinking  12s`. Whoever takes over has the conversation so far, your message as you wrote it, and what the first agent found.
+
+**It's one conversation, whoever answers.** Each of them knows what you were told by the others, so "do all 3" works right after a change of role. In a long chat your last two exchanges stay (up to 8,000 characters of each answer), older ones are shortened, and what tools returned goes first; anything that was cut says so. What was said in a request you stopped counts too. See [conversation memory](memory.md#conversation-memory).
 
 **To keep a request with the first agent,** stop the run and send a message that starts with `no, just do it` (or `just do it`, or `@here`). It then does the work itself as well as its tools allow, and says what it left out. This holds for that message only: a later one can be escalated again.
 
@@ -34,6 +36,8 @@ While one of them works, the status line starts with who it is: `coder › code 
 - **The coordinator, while its job is open:** as long as workers report to this chat, or a report of theirs is still waiting to be read. The job closes when its workers are closed and nothing is waiting. A worker that was just opened counts for up to two minutes while it starts.
 - **The coder, after a request it didn't finish:** you stopped it, it gave up, its work is still on its own branch (the merge failed, or you kept it there), or it ended with a question. It carries on in the same worktree and branch, and is told what it was working on. This holds for one message, and comes before an open coordinator's job. A coordinator's request that was stopped or ended with a question gets your next message too.
 - **The first agent** otherwise, also after a coder's request that finished.
+
+The chat says so once when your messages start going straight to the coordinator or the coder, and when the first agent answers again.
 
 The line under the prompt says who that is: `coordinator`, `coder`, or nothing extra for the first agent. While a request runs it names only a coordinator whose job is open. It's checked every two seconds, so it can be a moment behind when a worker closes.
 

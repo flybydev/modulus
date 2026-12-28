@@ -167,7 +167,7 @@ def test_a_shared_conversation_is_one_history_for_every_agent():
     first.message("fix the typo", session_id="s")
     second.message("now add a test", session_id="s")
     contents = [m.content for m in second.llm.messages[0]]
-    assert contents[:2] == ["fix the typo", "did the quick fix"]
+    assert contents[:2] == ["fix the typo\n\n(answered by quick)", "did the quick fix"]
 
 
 def test_a_step_sent_back_round_a_loop_carries_on_its_conversation():

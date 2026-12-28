@@ -68,11 +68,14 @@ REMEMBER_MODES = ("exchanges", "none")
 # With tools attached, some models (qwen3:8b) answer "I don't have access to previous messages"
 # even when the earlier turns are right there in the conversation; saying so fixes it
 HISTORY_NOTE = ("## Conversation\n\nThis is an ongoing conversation. The messages before the latest one are "
-                "earlier turns with this same user, and you can see all of them: use them to answer follow-ups "
-                "and questions about what was said or done earlier.")
+                "earlier turns with this same user, and you can see them: use them to answer follow-ups "
+                "and questions about what was said or done earlier. Where something was left out of them or cut, "
+                "it says so.")
 # Keep recalled text and tool results short so memory doesn't crowd out the actual request
 NOTE_CHARS = 600
 TOOL_RESULT_CHARS = 300
+# How much a saved turn keeps of what the agent wrote before its tool calls
+SAID_CHARS = 3000
 # Progress events show this much of a tool call's arguments and result, and of a change's diff
 EVENT_CHARS = 240
 DIFF_CHARS = 20000
@@ -526,6 +529,8 @@ class Agent:
         self.parent_budget: Budget | None = None
         # The last request's whole conversation, to carry on from (see Conversation)
         self.last_conversation: Conversation | None = None
+        # When the last request was answered (or stopped): its turn can be saved later, with others in between
+        self.answered_at: float | None = None
         self.last_images: list[Image] = []
         self.budget = Budget()
         # Where a flow step saves this agent's progress after each round of tool calls (runs.Checkpoint)
@@ -544,6 +549,7 @@ class Agent:
         twin.last_subagents = []
         twin._subagents_lock = threading.Lock()
         twin.last_answered, twin.last_stop_reason, twin.last_conversation = False, None, None
+        twin.answered_at = None
         twin.on_event, twin.cancel, twin.parent_budget = None, None, None
         twin._watchdog, twin._effective_cancel = None, None
         twin.depth, twin.chain, twin.caller, twin.busy = 0, (), None, False
@@ -592,7 +598,7 @@ class Agent:
             for memory in self.memories:
                 if isinstance(memory, ConversationMemory):
                     try:
-                        turns = memory.history(session_id, self.name)
+                        turns = memory.replayed(session_id, self.name)
                     except Exception:
                         continue
                     history += sum(len(t.user) + len(t.reply) + len(_json.dumps(t.tools, default=str))
@@ -643,7 +649,7 @@ class Agent:
                 if isinstance(memory, ConversationMemory):
                     if not session_id:
                         continue
-                    turns = memory.history(session_id, self.name)
+                    turns = memory.replayed(session_id, self.name)
                     self.last_memory_events.append(MemoryEvent(memory.name, "recall", f"{len(turns)} earlier turns"))
                     history = _replay(turns)
                 elif isinstance(memory, VectorMemory):
@@ -680,7 +686,8 @@ class Agent:
                  + "\n\n".join(sections)) if sections else None
         return notes, history
 
-    def _save(self, query: str, reply: str, session_id: str | None, answered: bool) -> None:
+    def _save(self, query: str, reply: str, session_id: str | None, answered: bool, run: str = "",
+              stopped: bool = False) -> None:
         failed = any(record.is_error for record in self.last_tool_calls)
         for memory in self.memories:
             try:
@@ -693,12 +700,15 @@ class Agent:
                                               for call in sub.get("tool_calls") or []]}
                                    for sub in self.last_subagents]
                         memory.append(session_id, self.name,
-                                      Turn(query, reply, tools, time.time(), getattr(self, "last_images", []),
-                                           helpers, self._provider_session()))
+                                      Turn(query, reply, tools, self.answered_at or time.time(),
+                                           getattr(self, "last_images", []), helpers, self._provider_session(),
+                                           agent=self.name, said=self._said_before(), run=run, stopped=stopped))
                         self.last_memory_events.append(MemoryEvent(memory.name, "save", "saved turn"))
                 elif isinstance(memory, VectorMemory) and self.remember == "exchanges" and not memory.read_only:
                     # Failed exchanges ("the gimbal didn't respond") would be recalled later as if
-                    # they were facts, so only successful ones are kept
+                    # they were facts, so only successful ones are kept. A stopped one is saved when it's carried on
+                    if stopped:
+                        continue
                     if failed or not answered:
                         self.last_memory_events.append(MemoryEvent(
                             memory.name, "save", "skipped (a tool failed)" if failed else "skipped (no answer)"))
@@ -710,10 +720,16 @@ class Agent:
             except Exception as e:
                 self.last_memory_events.append(MemoryEvent(memory.name, "save", f"{type(e).__name__}: {e}", True))
 
+    def _said_before(self) -> str:
+        """What the last request wrote before its tool calls, or before it was stopped: the end of it when it's long."""
+        said = "\n\n".join(turn["text"] for turn in self.last_turns if turn.get("text"))
+        return said if len(said) <= SAID_CHARS else f"[cut: {len(said)} characters in all] {said[-SAID_CHARS:]}"
+
     def _provider_session(self) -> dict[str, Any] | None:
         """The last request's final reply as its provider returned it, when it names a session the provider keeps."""
         messages = self.last_conversation.messages if self.last_conversation is not None else []
-        raw = messages[-1].raw if messages and messages[-1].role == "assistant" else None
+        # One that was stopped with calls still open can't be carried on
+        raw = messages[-1].raw if messages and messages[-1].role == "assistant" and not messages[-1].tool_calls else None
         return raw if raw and raw.get("session") else None
 
     def _run_hooks(self, event: str, payload: dict[str, Any], tool_name: str | None = None):
@@ -1173,14 +1189,15 @@ class Agent:
         return self.budget.spent
 
     def save(self, query: str, reply: str, session_id: str | None, answered: bool,
-             tool_calls: list[ToolCallRecord]) -> list[MemoryEvent]:
+             tool_calls: list[ToolCallRecord], run: str = "", stopped: bool = False) -> list[MemoryEvent]:
         """
         Save an exchange that was answered earlier with save=False. A flow that loops runs an agent
-        several times per request, and saves only its final answer, once the flow is done.
+        several times per request, and saves only its final answer, once the flow is done. With `stopped`, the
+        request was stopped: its turn is replaced when it's carried on and saved again with the same `run`.
         """
         self.last_tool_calls = list(tool_calls)
         self.last_memory_events = []
-        self._save(query, reply, session_id, answered)
+        self._save(query, reply, session_id, answered, run, stopped)
         return self.last_memory_events
 
     def _answer(self, input_text: str, system: str | None, history: list[Message] | None = None,
@@ -1197,6 +1214,7 @@ class Agent:
             return self._loop(messages, system, start)
         finally:
             self.last_conversation = Conversation(messages, start, system, _request.get())
+            self.answered_at = time.time()
 
     def _loop(self, messages: list[Message], system: str | None, start: int) -> tuple[str, bool]:
         tool_specs = [with_purpose(tool.spec()) for name, tool in self.tools.items() if name not in self.deferred]
@@ -1358,6 +1376,7 @@ class Agent:
             emit({"event": "turn", "turn": turn["turn"], "max": max_turns})
             started = time.monotonic()
             extra = {}
+            written: list[str] = []
             deadline = getattr(self, "_deadline", None)
             if deadline is not None:
                 remaining = deadline - time.monotonic()
@@ -1369,6 +1388,8 @@ class Agent:
             if self.on_event or self.cancel is not None or watchdog is not None:
                 def on_delta(kind, text):
                     touch()
+                    if kind == "text":
+                        written.append(text)
                     check()
                     if steer_requested():
                         raise _SteerNow()
@@ -1382,6 +1403,7 @@ class Agent:
             retries = 0
             sign_in_waited = 0.0
             while True:
+                written.clear()
                 call = dict(extra)
                 if effective_cancel is not None and _accepts(llm.chat, "cancel"):
                     call["cancel"] = effective_cancel
@@ -1389,10 +1411,12 @@ class Agent:
                     response = run_guarded(lambda: llm.chat(messages, system=self._system_for(llm, system), tools=tool_specs or None, **call))
                     break
                 except (Stopped, StallError, _SteerNow):
+                    turn["text"] = "".join(written).strip()     # the person saw it
                     raise
                 except Exception as e:
                     # Stopping closes the connection under the request, which surfaces as a network error
                     if self.cancel is not None and self.cancel.is_set():
+                        turn["text"] = "".join(written).strip()
                         raise Stopped() from e
                     if watchdog is not None and watchdog.stalled:
                         raise StallError(watchdog.stall_reason or f"stalled for {self.stall_timeout:g}s") from e
@@ -1824,15 +1848,18 @@ def _replay(turns: list[Turn]) -> list[Message]:
     messages: list[Message] = []
     for i, turn in enumerate(turns):
         messages.append(Message(role="user", content=turn.user, images=list(turn.images)))
+        reply = turn.reply
+        if turn.said and not turn.tools:
+            reply = f"{turn.said}\n\n{reply}"
         if turn.tools:
             # With their purposes, as the model wrote them: it goes on giving one when its earlier calls have one
             calls = [ToolCall(f"history_{i}_{j}", t["name"],
                               {**t["arguments"], PURPOSE: t["purpose"]} if t.get("purpose") else t["arguments"])
                      for j, t in enumerate(turn.tools)]
-            messages.append(Message(role="assistant", tool_calls=calls))
+            messages.append(Message(role="assistant", content=turn.said, tool_calls=calls))
             messages.append(Message(role="tool", tool_results=[
                 ToolResult(call.id, call.name, t["result"], t["is_error"]) for call, t in zip(calls, turn.tools)]))
-        messages.append(Message(role="assistant", content=turn.reply, raw=turn.session))
+        messages.append(Message(role="assistant", content=reply, raw=turn.session))
     return messages
 
 

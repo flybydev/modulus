@@ -105,6 +105,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Tools from MCP servers (a small JSON-RPC client, stdio and streamable HTTP) | `modulus/core/resources/mcp.py` |
 | Skills (SKILL.md folders, auditing, registry, `load_skill` tool) | `modulus/core/skills/` (`loader.py`, `audit.py`, `registry.py`) |
 | Memory (conversation, numpy vector store, persistent notes, memory tools) | `modulus/core/resources/memory/` (`notes.py`) |
+| What a model is sent of a conversation that several agents share (`replayed`, not `history`, which is for people): who answered, what goes first when it's too long, and turns that were stopped | `modulus/core/resources/memory/conversation.py`, `_save` in `modulus/core/resources/flow/engine.py`; `tests/test_one_conversation.py` |
 | Flow engine | `modulus/core/resources/flow/` (`graph.py`, `routing.py`, `engine.py`) |
 | Node types (manifest loading, templates) and built-ins | `modulus/core/nodes/__init__.py`, `modulus/core/nodes/text.py`, `modulus/core/nodes/builtin/<type>/` |
 | Packs (manifests, SemVer ranges, hashing, local registry, lockfile, `modulus install` / `remove`) | `modulus/core/packs.py`, `modulus/cli/commands/packs.py` |

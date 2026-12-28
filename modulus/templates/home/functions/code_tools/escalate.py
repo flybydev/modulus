@@ -23,6 +23,7 @@ from typing import Annotated, Any, Literal
 
 from code_tools import job, rewind
 from code_tools.git_flow import EARLIER_REQUEST, NOTHING_CHANGED
+from code_tools.last_change import _clip
 from modulus.core.resources.human import ends_with_question
 from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.tool import function
@@ -38,7 +39,8 @@ STAY = re.compile(r"^\s*(?:no[,.!\s]+)?just do it\b|^\s*@here\b", re.IGNORECASE)
 # And those that send it there whatever else is going on, but not a path like @modulus/cli/main.py
 TO_FIRST = re.compile(r"^\s*@modulus(?!\.?[\w/-])", re.IGNORECASE)
 ANNOUNCED_CHARS = 200
-FOUND_CHARS = 3000
+FOUND_CHARS = 8000
+CARRIED_CHARS = 3000
 # What's kept of each conversation (_Kept), in the home project: until nothing has touched it for this long
 ESCALATED = Path(".modulus") / "escalated"
 KEPT_SECONDS = 30 * 24 * 3600
@@ -78,6 +80,10 @@ class _Kept:
     # Whose last request isn't finished: {"task": what it was, "owed": the person hasn't written since an earlier one
     # that didn't finish, so finishing this one, which no person asked for, doesn't settle that}
     unfinished: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Who the person was last told has the conversation, "" for the first agent: they're told once. And whether that was
+    # for a job with workers
+    told: str = ""
+    told_job: bool = False
 
 
 def _file(session_id: str | None, root: Path) -> Path | None:
@@ -97,7 +103,8 @@ def _kept(session_id: str | None, root: Path) -> _Kept:
         return _Kept()
     unfinished: Any = found.get("unfinished") or {}
     return _Kept({who for who in found.get("escalated") or [] if who in ESCALATIONS},
-                 {who: entry for who, entry in unfinished.items() if who in ESCALATIONS and isinstance(entry, dict)})
+                 {who: entry for who, entry in unfinished.items() if who in ESCALATIONS and isinstance(entry, dict)},
+                 str(found.get("told") or ""), bool(found.get("told_job")))
 
 
 def _keep(ctx, kept: _Kept) -> None:
@@ -108,7 +115,8 @@ def _keep(ctx, kept: _Kept) -> None:
         file.parent.mkdir(parents=True, exist_ok=True)
         # Replaced whole: the status line reads it meanwhile
         new = file.with_suffix(".tmp")
-        new.write_text(json.dumps({"escalated": sorted(kept.escalated), "unfinished": kept.unfinished}), encoding="utf-8")
+        new.write_text(json.dumps({"escalated": sorted(kept.escalated), "unfinished": kept.unfinished,
+                                   **({"told": kept.told, "told_job": kept.told_job} if kept.told else {})}), encoding="utf-8")
         os.replace(new, file)
         for old in file.parent.glob("*.json"):
             if time.time() - old.stat().st_mtime > KEPT_SECONDS:
@@ -169,6 +177,21 @@ def waiting_for(text: str, before: Collection[str], unfinished: Collection[str] 
     return COORDINATOR if _SESSIONS.match(text) else None
 
 
+def _tell(ctx, kept: _Kept, to: str | None, text: str, job_open: bool) -> None:
+    """Tell the person, once, that their messages go to someone else now, or no longer do."""
+    if to is None:
+        if not kept.told or (kept.told_job and (STAY.search(text) or TO_FIRST.search(text))):
+            return      # one they sent to the first agent themselves changes nothing about an open job
+        if not (STAY.search(text) or TO_FIRST.search(text)):
+            ctx.notice("The coordinator's job is done: modulus answers again." if kept.told_job else
+                       f"The {kept.told} no longer has this conversation: modulus answers again.")
+    elif to != kept.told:
+        why = "because its last request isn't finished" if to in kept.unfinished else "while its workers run"
+        ctx.notice(f"The {to} has this conversation {why}. Start a message with @modulus to ask modulus instead.")
+    kept.told, kept.told_job = to or "", to == COORDINATOR and job_open
+    _keep(ctx, kept)
+
+
 def start_request(text: str, ctx) -> str:
     """
     Before anyone works: a new request starts, so /undo puts back what this one changes. Nothing for the first
@@ -178,16 +201,20 @@ def start_request(text: str, ctx) -> str:
     rewind.begin_request(time.time(), session)
     kept = _kept(session, ctx.root)
     person = not is_automatic(text) and not text.lstrip().startswith(_CODERS)
-    to = waiting_for(text, kept.escalated, kept.unfinished, person and _job_open(session, kept.escalated))
+    job_open = person and _job_open(session, kept.escalated)
+    to = waiting_for(text, kept.escalated, kept.unfinished, job_open)
     carried = str(kept.unfinished.get(to, {}).get("task") or "") if person and to else ""
+    if person:
+        _tell(ctx, kept, to, text, job_open)
     if person and kept.unfinished:
         # Something unfinished gets one message of the person's: this was it, whoever they sent it to
         kept.unfinished = {}
         _keep(ctx, kept)
     if to is None:
         return ""
-    _remember(ctx, to, f"{carried[:FOUND_CHARS]}\n\nThen the person wrote: {text[:FOUND_CHARS]}" if carried else text)
-    # A stopped request isn't in the conversation, so whoever carries on is told what it was
+    _remember(ctx, to, f"{_clip(carried, CARRIED_CHARS)}\n\nThen the person wrote: {_clip(text, CARRIED_CHARS)}"
+              if carried else text)
+    # The conversation has what was said in a stopped request, not the task as it was handed over
     note = f"{EARLIER_REQUEST}\n\n{carried}" if carried else ""
     if to == COORDINATOR:       # an agent of this flow, so it's given the message anyway
         if person:
@@ -290,12 +317,13 @@ def hand_off(text: str, ctx) -> str:
     line = " ".join(task.split())
     if len(line) > ANNOUNCED_CHARS:
         line = line[:ANNOUNCED_CHARS - 1].rstrip() + "…"
-    ctx.notice(f"Escalating to the {to}: {line} (stop and say \"no, just do it\" to keep it here)")
+    end = "" if line.endswith((".", "!", "?", "…")) else "."
+    ctx.notice(f"The {to} takes this over: {line}{end} To keep it here, stop it and say \"just do it\".")
     parts = [f"@task {task}" if to == CODER else f"Coordinate this job: {task}"]
     request = (getattr(ctx, "request", "") or "").strip()
     if request and to == CODER:
         parts.append(f"## The person's request, as they wrote it\n\n{request}")
     found = (ctx.outputs.get(FIRST_STEP) or "").strip()
     if found:
-        parts.append(f"## What was found before handing it over\n\n{found[:FOUND_CHARS]}")
+        parts.append(f"## What was found before handing it over\n\n{_clip(found, FOUND_CHARS)}")
     return json.dumps({"to": to, "task": "\n\n".join(parts)})
