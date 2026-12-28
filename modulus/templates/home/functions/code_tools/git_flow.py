@@ -3643,6 +3643,24 @@ class _Teller:
 ASKS_NOT_TO_COMMIT = re.compile(r"\b(do\s*n[o']?t|don't|dont|no\s+need\s+to|without)\s+(git\s+)?commit(ting)?\b|"
                                 r"\bleave\s+(it|them|this|that|the\s+changes?|everything)\s+uncommitted\b|"
                                 r"\bno\s+commits?\b", re.IGNORECASE)
+# Text a request may only quote: a fenced block, a block quote, a parametrized test's name, a code span, quotation marks.
+# One that isn't closed in its paragraph, or may be an apostrophe or inches, is none: what it holds counts as said
+_QUOTE = re.compile(
+    r"^[ \t]*(?P<fence>`{3,}|~{3,})[^\n`]*\n(?:(?![ \t]*(?P=fence)).*\n)*[ \t]*(?P=fence)[ \t]*$"
+    r"|^[ \t]*>(?!=).*(?:\n[ \t]*>.*)*"
+    r"|\btest\w*\[[^\]\n]{0,500}\]"
+    r"|(?<![\w`])(?P<ticks>`+)(?![\s`])(?:(?!\n\s*\n)[^`])+(?<!\s)(?P=ticks)(?![\w`])"
+    r"|(?P<marks>(?<![\w\"])\"(?![\s\"])(?:(?!\n\s*\n)[^\"])+(?<!\s)\"(?!\w)"
+    r"|\u201c(?:(?!\n\s*\n)[^\u201c\u201d])+\u201d"
+    r"|(?<![\w'])'(?=\w)(?:[^'\n]|(?<=\w)'(?=\w))+(?<!\s)'(?!\w)"
+    r"|\u2018(?:[^\u2018\u2019\n]|(?<=\w)\u2019(?=\w))+\u2019(?!\w))", re.MULTILINE)
+# Before a quote that passes an instruction on: 'the owner said: "..."', "Do this:" and a block
+_PASSED_ON = re.compile(r"\b(?:(?:said|asked|wrote|told|instructed|requested)(?:\s+(?:me|us|you|to|that|for\s+(?:this|it)))*\s*[:,]?"
+                        r"|(?:do|follow|implement|following|task|request|instructions?|brief|prompt)(?:\s+\w+){0,2}\s*:)\s*$",
+                        re.IGNORECASE)
+# Around quotation marks that only stress the words: 'fix it, "do not commit".'
+_STRESSED_AFTER = re.compile(r"(?:[.!?,;]|\b(?:and|but|so|please))\s*$", re.IGNORECASE)
+_STRESSED_BEFORE = re.compile(r"\s*(?:please\s*)?(?:[.!;)\n]|$)", re.IGNORECASE)
 # The files such a request names right after it ("do not commit uv.lock or build/"): a name with an extension, or a folder
 _NAMED_FILE = r"[`\"']?(?!(?:e\.g|i\.e)\b)[\w@~./-]*(?:\.[a-z][a-z0-9_-]*|\w/)(?![\w/])[`\"']?"
 _NAMED_FILES = re.compile(r"\s+(?:(?:the|your|my|that|this|any|an?)\s+)?(?:(?:untracked|uncommitted|local|new|generated|stray)\s+)?"
@@ -3719,6 +3737,25 @@ def _it_is_untracked(request: str, asked: re.Match[str]) -> str | None:
     return found["after"] or found["before"]
 
 
+def _only_quoted(request: str) -> list[tuple[int, int]]:
+    """
+    Where `request` quotes words about not committing rather than saying them: 'the rule about "don't commit"'. A quote
+    that is or may be the instruction isn't among them: all of the request, someone's words passed on, or stressed ones.
+    """
+    quotes = [quote for quote in _QUOTE.finditer(request) if ASKS_NOT_TO_COMMIT.search(quote.group())]
+    if not re.search(r"\w", re.sub(r"\A\s*@\w+|^#+ .*$", "", _QUOTE.sub("", request), flags=re.MULTILINE)):
+        return []
+
+    def stressed(quote: re.Match[str]) -> bool:
+        before = request[max(0, quote.start() - 500):quote.start()]
+        sentence = re.split(r"[.!?]\s|\n", before.rstrip())[-1]
+        return bool(quote["marks"] and _STRESSED_AFTER.search(before[-20:]) and not _QUOTE.search(sentence)
+                    and (quote.group()[-2] in ".!" or _STRESSED_BEFORE.match(request, quote.end())))
+
+    return [quote.span() for quote in quotes
+            if not _PASSED_ON.search(request[max(0, quote.start() - 80):quote.start()]) and not stressed(quote)]
+
+
 def _asks_not_to_commit(request: str, changed: list[str]) -> bool:
     """
     Whether `request` asks for its change to be left uncommitted. "Do not commit uv.lock" names what to keep out of
@@ -3726,7 +3763,7 @@ def _asks_not_to_commit(request: str, changed: list[str]) -> bool:
     commit it" about an untracked file, and "don't commit the lockfile". Which files are "untracked files" the names
     don't tell: that asks it of no change, except for the files given as examples. When the list of files goes on with
     anything but an instruction or a remark ("uv.lock and the change"), it does ask it: work left uncommitted by mistake
-    can still be committed, and the other way round it's against the request.
+    can still be committed, and the other way round it's against the request. Words it only quotes ask nothing.
     """
     def touches(name: str) -> bool:
         name = name.strip("`\"',").removeprefix("./")
@@ -3742,7 +3779,10 @@ def _asks_not_to_commit(request: str, changed: list[str]) -> bool:
                                 or not kind["lock"] and bool(re.match(r"\s+(?:changes|edits|modifications)\b", request[kind.end():])))
         return None
 
+    quoted = _only_quoted(request)
     for asked in ASKS_NOT_TO_COMMIT.finditer(request):
+        if any(start <= asked.start() and asked.end() <= end for start, end in quoted):
+            continue
         files = files_at(asked.end())
         if files is None and (untracked := _it_is_untracked(request, asked)):
             it = re.compile(r"\s+it\b", re.IGNORECASE).match(request, asked.end())

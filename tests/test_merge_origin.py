@@ -697,6 +697,61 @@ def test_each_thing_not_to_commit_counts(repo, request_text, changed, asks):
     assert git_flow._asks_not_to_commit(request_text, changed) is asks
 
 
+@pytest.mark.parametrize("request_text", [
+    # What a real request said
+    "These take that part for the person's words: the classifier's input, the rule about \"don't commit X\" in git_flow.py, "
+    "and the commit agent's `request`. Fix them",
+    'A request that says "don\'t commit" is merged. Fix that', "Fix how 'don't commit' is read", "Fix how \u201cdo not commit\u201d is read",
+    "Fix how \u2018do not commit\u2019 is read", 'Also match "leave it uncommitted", "without committing" and "no commits".',
+    'Fix the parser. "Don\'t commit" is only an example here', 'Handle a request with "write it up,\ndon\'t commit" in it',
+    "Rename the case `don't commit` to `held back`", "Fix the case ``do not commit``",
+    "test_which_requests[Write it up, don't commit-changed0-True] fails, fix it",
+    "tests/test_a.py::TestIt::test_b[no commits please] fails, fix it",
+    "Fix this log line:\n\n> You asked for no commits\n> without committing\n\nIt should be shorter",
+    "Add this case:\n```python\n(\"Write it up, don't commit\", True)\n```\nand run it", "Add:\n~~~\ndon't commit\n~~~",
+    'Add these cases:\n- "don\'t commit"\n- "no commits"',
+])
+def test_a_request_that_only_quotes_not_to_commit_does_not_ask_it(repo, request_text):
+    from code_tools import git_flow
+
+    assert git_flow.ASKS_NOT_TO_COMMIT.search(request_text)
+    assert git_flow._asks_not_to_commit(request_text, ["a.py"]) is False
+
+
+@pytest.mark.parametrize("request_text", [
+    # Said outside the quote, before or after it
+    'Fix how "don\'t commit" is read, and don\'t commit', "Don't commit. Fix the case `no commits`",
+    "> no commits\n\nFix that message, without committing", "```\nno commits\n```\nFix it, don't commit",
+    "Fix 'a' and don't commit 'b'", 'Fix "a", don\'t commit, then show "b"', "Fix `a`, don't commit, then show `b`",
+    # All of the request is in quotes
+    '"Fix the parser, don\'t commit"', "@task 'Fix the parser, don't commit'", "> Fix the parser\n> and don't commit",
+    "```\nFix the parser, don't commit\n```", "## Request\n\n\"Fix the parser, don't commit\"",
+    # Someone's words passed on as the instruction
+    'The owner said: "fix the parser, don\'t commit"', 'Micky asked for this: "fix the parser, no commits"',
+    "She wrote:\n\n> Fix the parser, don't commit", "Do this:\n```\nFix the parser, don't commit\n```",
+    # Quotation marks that only stress it
+    'Fix the parser, "do not commit".', 'Fix the parser but "don\'t commit"', 'Fix the parser. "Don\'t commit!" Then stop',
+    'Fix the parser and "do not commit" please',
+    # Not surely a quote: inches, an apostrophe, one that isn't closed, a gap between two quotes
+    'Make it 5" wide, don\'t commit, and 6" high', "Fix the users' list, don't commit, and the tests' data",
+    'Fix "the parser, and don\'t commit', "Fix `the parser, don't commit, and `b`", "Fix it:\n```\ncode\n\nDon't commit",
+    'Fix "the parser\n\nDon\'t commit\n\nand the lexer"', "test_a[1] fails, fix it, don't commit [now]",
+])
+def test_not_to_commit_counts_when_the_request_itself_says_it_or_may(repo, request_text):
+    from code_tools import git_flow
+
+    assert git_flow._asks_not_to_commit(request_text, ["a.py"]) is True
+
+
+def test_a_change_whose_request_quotes_not_to_commit_is_merged(repo, tmp_path):
+    wt = _worktree(repo, tmp_path)
+    report = _steps(repo, wt)('Write down how the rule about "don\'t commit" works',
+                              lambda: (wt / "RULE.md").write_text("the rule\n"))
+    assert report["merge"].get("merged"), report
+    assert _git(repo, "show", "--name-only", "--format=", "HEAD") == "RULE.md"
+    assert _git(repo, "status", "--porcelain") == ""
+
+
 @pytest.mark.parametrize("needs_it", [False, True])
 def test_an_untracked_file_does_not_hide_that_the_change_breaks_a_main_that_moved(repo, tmp_path, monkeypatch, needs_it):
     """A failing check says the change needs the person's files only when it passes with them on what main is now."""
