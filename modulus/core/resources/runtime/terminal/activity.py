@@ -35,11 +35,13 @@ from modulus.core.resources.runtime.terminal.formatting import (
     clip_cells,
     diff_lines,
     duration,
+    first_rows,
     inline_markdown,
     short_args,
     tokens,
     without_route,
 )
+from modulus.core.resources.runtime.terminal.rounds import Round, ask_flow
 from modulus.core.resources.runtime.terminal.state import Running
 from modulus.core.resources.runtime.terminal.views import AgentView
 
@@ -50,6 +52,16 @@ if TYPE_CHECKING:
 # Words in a result's last line that say how it went
 VERDICT_BAD = re.compile(r"\b(failed|failures?|errors?|error:|exit code [1-9]|FAIL)\b", re.IGNORECASE)
 VERDICT_GOOD = re.compile(r"\b(passed|ok|success(ful)?|done)\b", re.IGNORECASE)
+# How much of an answer that was sent back the transcript shows, in lines on the screen
+EARLIER_LINES = 12
+
+
+def _is_json(text: str) -> bool:
+    """Whether an agent's answer is data for the next step rather than words for a person."""
+    try:
+        return isinstance(json.loads(text), (dict, list))
+    except ValueError:
+        return False
 
 
 class StatusReports(Protocol):
@@ -137,6 +149,12 @@ class Activity:
         # The start of an answer that went on to another step, printed only if an agent picks it up next (an
         # answer that goes on to plumbing comes back whole at the end)
         self._held_preview: tuple[int, str] | None = None
+        # What the flow steps answered so far, by (depth, flow), as the chat's `rounds` function reads a trace, and how
+        # many of its rounds the transcript has
+        self._answered: dict[tuple[int, Any], list[dict[str, Any]]] = {}
+        self._rounds_shown: dict[tuple[int, Any], int] = {}
+        # The `rounds` function failed, or took too long: it isn't asked again
+        self._rounds_failed = False
         self.started = time.monotonic()
         self.steps = 0
         self.output_tokens = 0
@@ -315,11 +333,15 @@ class Activity:
     def on_event(self, e: dict[str, Any]) -> None:
         pending: list[tuple[tuple[int, ...], bool, tuple[Any, ...]]] = []
         status_doing: str | None = None
+        # Before the lock, which drawing the screen needs too: the flow's function may take its time
+        sent_back = self._sent_back(e)
         with self.lock:
             prev_pending = self._pending_emits
             self._pending_emits = pending
             self._printing, self._quiet = self._find(e), bool(e.get("in_background"))
             try:
+                if sent_back:
+                    self._print_rounds(e.get("depth", 0), sent_back)
                 handler = getattr(self, "_on_" + str(e.get("event")), None)
                 if handler is not None:
                     handler(e)
@@ -338,6 +360,86 @@ class Activity:
             self._put(*line)
         if status_doing is not None and self.reports is not None:
             self.reports.status("working", status_doing)
+
+    # ---------- the answers of earlier rounds ----------
+
+    def _ask_rounds(self, answered: list[dict[str, Any]]) -> list[Round] | None:
+        """The rounds the chat's `rounds` function finds in these steps, none when it fails; None without a function."""
+        hook = getattr(type(self.console), "hook", None)
+        if hook is None or self._rounds_failed:
+            return None if hook is None else []
+        without: list[bool] = []
+
+        def find() -> Any:
+            function = hook(self.console, "rounds")
+            without.append(function is None)
+            return function
+        rounds, problem = ask_flow(find, answered)
+        self._rounds_failed = bool(problem)
+        return None if without == [True] else rounds
+
+    def _sent_back(self, e: dict[str, Any]) -> list[Round]:
+        """
+        The answers that this event shows to be an earlier round's, and that aren't in the transcript yet: an agent
+        starts because the last one was sent back, or a newer answer than it has come.
+        """
+        kind = e.get("event")
+        if kind not in ("step", "step_done") or e.get("helper") is not None or e.get("in_background"):
+            return []
+        key = (e.get("depth", 0), e.get("flow"))
+        if kind == "step" and e.get("subflow"):
+            # Run again, that flow has rounds of its own
+            inner = (key[0] + 1, e["subflow"])
+            self._answered.pop(inner, None)
+            self._rounds_shown.pop(inner, None)
+        answered = self._answered.setdefault(key, [])
+        if kind == "step_done":
+            answered.append({"step": e.get("step"), "agent": e.get("agent"), "round": e.get("round") or 1,
+                             "output": str(e.get("answer") or e.get("preview") or "").strip()})
+        if not e.get("agent") or sum(bool(s["agent"] and s["output"]) for s in answered) < (1 if kind == "step" else 2):
+            return []
+        rounds = self._ask_rounds(answered)
+        if rounds is None:
+            return []
+        shown = self._rounds_shown.get(key, 0)
+        # What the agent that starts said the last time
+        before = next((s for s in reversed(answered) if s["step"] == e.get("step")), None) if kind == "step" else None
+        if rounds:
+            again = before is not None and before["output"] == rounds[-1].answer
+            if kind == "step_done" or not (again or self._just_sent_back(rounds, answered)):
+                rounds = rounds[:-1]
+            found = [one for one in rounds if one.round > shown]
+        elif before is not None and before["output"] and not _is_json(before["output"]):
+            # The function can't say (it failed, or a resumed run's first steps aren't here): only that it's back
+            found = [Round(max(before["round"], shown + 1), before["output"])]
+        else:
+            found = []
+        if found:
+            self._rounds_shown[key] = found[-1].round
+        return found
+
+    def _just_sent_back(self, rounds: list[Round], answered: list[dict[str, Any]]) -> bool:
+        """
+        Whether the step before this one sent the last answer back. A reason from longer ago doesn't count: the person may
+        have accepted what failed since, and the work goes on to its commit.
+        """
+        if not rounds[-1].why:
+            return False
+        earlier = self._ask_rounds(answered[:-1]) or []
+        return len(earlier) == len(rounds) and not earlier[-1].why
+
+    def _print_rounds(self, depth: int, rounds: list[Round]) -> None:
+        """Answers that were sent back, above what follows them: quiet, and only the start of a long one."""
+        # The start of the same answer, which has it whole now
+        self._held_preview = None
+        for one in rounds:
+            self._emit()
+            self._print(depth + 1, (f"Round {one.round}{f', then {one.why}' if one.why else ''}:", "dim"))
+            indent = (depth + 2) * 2
+            shown, more = first_rows(one.answer, max(self.console.width - indent, 20), EARLIER_LINES)
+            self._emit(Padding(Text(shown, style="dim italic"), (0, 0, 0, indent)))
+            if more:
+                self._print(depth + 2, (f"… {more} more line{'' if more == 1 else 's'}: /trace shows all of it", "dim"))
 
     def _on_interject(self, e):
         text = str(e.get("text") or "").strip()

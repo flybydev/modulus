@@ -381,6 +381,10 @@ class _TaskConsole:
         if self._add(AgentLine(_to_renderable(objects), agents, quiet)) and not quiet:
             self._chat.console.print(*objects)
 
+    def hook(self, name: str) -> Any:
+        """The chat's function `name` (`rounds`, ...), for what prints here; None when it has none."""
+        return self._chat._hook(name)
+
     def _add(self, item: Any) -> bool:
         """Keep a line, and show it where it belongs. True when that's left to a plain console (no Textual app)."""
         renderable, quiet = unwrap(item), is_quiet(item)

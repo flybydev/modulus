@@ -48,6 +48,7 @@ from modulus.core.nodes import NodeContext, NodeError, NodeTypes, TemplateError
 from modulus.core.reply import current_reply_to
 from modulus.core.resources.agent import Agent, Budget, Conversation, Stopped
 from modulus.core.resources.agent.structured import load_schema
+from modulus.core.resources.agent.subagent import MAX_ANSWER
 from modulus.core.resources.flow.graph import (
     back_edges,
     edge_targets,
@@ -315,6 +316,14 @@ class Flow:
                 delivered.append(target)
             return delivered
 
+        def answer_of(step: StepConfig, output: str, targets: list[str]) -> dict[str, str]:
+            """
+            For step_done, the output beyond its preview: an agent's answer, and what a step sent an agent to work on
+            (why its last answer came back, say). Not every step's: nobody reads the rest while the flow runs.
+            """
+            to_agent = any(t in self.config.steps and self.config.steps[t].is_agent for t in targets)
+            return {"answer": output[:MAX_ANSWER]} if output and (step.is_agent or to_agent) else {}
+
         def more_rounds(name: str) -> None:
             extra.append(name)
             gave_up.clear()
@@ -503,14 +512,15 @@ class Flow:
             if EXIT in targets:
                 entry["exit"] = True
                 emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": entry["route"],
-                      "next": [], "dropped": [], "exit": True, "preview": output[:PREVIEW_CHARS]})
+                      "next": [], "dropped": [], "exit": True, "preview": output[:PREVIEW_CHARS],
+                      **answer_of(step, output, targets)})
                 self._save(final, query, session_id)
                 return self._finished(FlowResult(output, trace), checkpoint)
 
             entry["next"] = deliver(name, targets, output, entry)
             emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": entry["route"],
                   "next": entry["next"], "skipped": entry["skipped"], "dropped": entry["dropped"], "exit": False,
-                  "preview": output[:PREVIEW_CHARS]})
+                  "preview": output[:PREVIEW_CHARS], **answer_of(step, output, targets)})
             if not entry["next"]:
                 results.append((name, output))
             return None

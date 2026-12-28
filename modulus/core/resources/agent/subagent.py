@@ -74,7 +74,7 @@ def _with_result(reply: str | None, result: dict[str, Any]) -> str:
     return f"{reply or ''}\n\n{RESULT_TAG} {json.dumps(result)}"
 
 
-# How much of a helper's answer its step_done carries, for whoever shows that helper's own transcript (characters)
+# How much of an agent's answer its step_done carries, for whoever shows it (characters)
 MAX_ANSWER = 20_000
 
 

@@ -120,6 +120,22 @@ def clip_cells(text: str, width: int) -> str:
     return line.plain
 
 
+def first_rows(text: str, width: int, most: int) -> tuple[str, int]:
+    """The start of `text` that takes at most `most` lines on a screen `width` columns wide, and how many more it has."""
+    console = Console(width=width)
+    shown: list[str] = []
+    left, more = most, 0
+    for line in text.expandtabs(4).splitlines():
+        rows = Text(line).wrap(console, width)
+        if left >= len(rows):
+            shown.append(line)      # unbroken, so it wraps anew when the screen gets another width
+        elif left:
+            shown.append(" ".join(row.plain.rstrip() for row in rows[:left]))
+        more += max(len(rows) - left, 0)
+        left = max(left - len(rows), 0)
+    return "\n".join(shown), more
+
+
 _LIVE_INLINE_RE = re.compile(r"\*\*([^\n*]+?)\*\*|`([^\n`]+?)`")
 
 

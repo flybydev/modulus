@@ -1110,7 +1110,9 @@ class CommandsMixin(ChatHost):
         output = str(st.get("output") or "").strip()
         if output:
             lines = output.splitlines()
-            shown = "\n".join(lines[:20]) + (f"\n… +{len(lines) - 20} lines" if len(lines) > 20 else "")
+            # An agent's answer whole: the transcript has only the start of one that was sent back
+            most = len(lines) if st.get("agent") else 20
+            shown = "\n".join(lines[:most]) + (f"\n… +{len(lines) - most} lines" if len(lines) > most else "")
             out.print(pad(Text(shown), 2))
         if st.get("route"):
             to = "done" if st["route"]["to"] == "@exit" else st["route"]["to"]
