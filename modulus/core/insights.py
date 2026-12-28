@@ -366,8 +366,9 @@ class Report:
                          f"{'tidying':>8} {'snapshot':>9}")
             for route, runs in sorted(self.startup.items()):
                 m = _medians(runs)
+                tidy = f"{m['tidy']:.2f}" if "tidy" in m else "-"
                 lines.append(f"  {route:<8} {len(runs):>5} {m['first_model_call']:>17.2f} {m['route_agent']:>12.2f} "
-                             f"{m['worktree']:>9.2f} {m['tidy']:>8.2f} {m['snapshot']:>9.2f}")
+                             f"{m['worktree']:>9.2f} {tidy:>8} {m['snapshot']:>9.2f}")
         if self.cache:
             lines.append("")
             lines.append("Prompt cache (the share of prompt tokens read from it, which cost about a tenth):")
@@ -487,7 +488,8 @@ def _startup(record: dict[str, Any]) -> tuple[str, dict[str, float]] | None:
     """
     The route a run took and how long it took to start, in seconds from when it was sent: to its first model call (the
     triage agent's, unless a prefix picked the route), to the first one of the agent the route leads to, and how much
-    of that was making its worktree. None for a run without a route or from before the worktree was timed.
+    of that was making its worktree. Tidying up after earlier flows was part of that until 0.60; since then it goes on in
+    the background and isn't timed. None for a run without a route or from before the worktree was timed.
     """
     took, started = record.get("worktree_seconds"), record.get("started")
     steps = _routed(record.get("trace"))
@@ -506,7 +508,8 @@ def _startup(record: dict[str, Any]) -> tuple[str, dict[str, float]] | None:
     if not own:
         return None
     return str(route), {"first_model_call": min(every), "route_agent": min(own),
-                        "worktree": float(took.get("total") or 0), "tidy": float(took.get("tidy") or 0),
+                        "worktree": float(took.get("total") or 0),
+                        **({"tidy": float(took["tidy"])} if took.get("tidy") is not None else {}),
                         "snapshot": float(took.get("snapshot") or 0)}
 
 
@@ -523,7 +526,9 @@ def _routed(trace: Any) -> list[dict[str, Any]] | None:
 
 
 def _medians(runs: list[dict[str, float]]) -> dict[str, float]:
-    return {key: round(median(run[key] for run in runs), 3) for key in runs[0]}
+    """The median of each figure, over the runs that have it."""
+    keys = dict.fromkeys(key for run in runs for key in run)
+    return {key: round(median(run[key] for run in runs if key in run), 3) for key in keys}
 
 
 def _steps(trace: Any) -> list[dict[str, Any]]:

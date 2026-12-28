@@ -12,6 +12,7 @@ import pytest
 
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
+from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 
 
 def code(name):
@@ -137,6 +138,79 @@ def test_cache_is_used_and_invalidated_by_mtime_and_size(rm, repo):
     # a changed size re-reads it
     (repo / "x.py").write_text("def third_name_longer():\n    pass\n")
     assert "third_name_longer" in code("repo_map")()
+
+
+def _git(cwd, *args):
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+
+@pytest.fixture
+def in_worktree(rm, repo, tmp_path, monkeypatch):
+    """Map a new worktree of `repo`, as a flow does: the map, and the files whose symbols were worked out for it."""
+    parsed, real = [], rm._extract_located
+    monkeypatch.setattr(rm, "_extract_located", lambda name, text: parsed.append(name) or real(name, text))
+
+    def mapped(name, prepare=lambda path: None):
+        path = tmp_path / name
+        _git(repo, "worktree", "add", "-q", "--detach", str(path))
+        prepare(path)
+        parsed.clear()
+        tokens = WORKSPACE_OVERRIDE.set(str(path)), ORIGIN_WORKSPACE.set(str(repo))
+        try:
+            return code("repo_map")(), list(parsed)
+        finally:
+            WORKSPACE_OVERRIDE.reset(tokens[0])
+            ORIGIN_WORKSPACE.reset(tokens[1])
+    return mapped
+
+
+def test_a_new_worktree_starts_from_the_checkouts_cache(repo, in_worktree):
+    make(repo, {"a.py": "def alpha():\n    pass\n", "b.py": "def beta():\n    alpha()\n"})
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "files")
+    whole = code("repo_map")()
+    assert in_worktree("one") == (whole, [])
+    # A file that changed since the checkout was mapped is read, and only that one
+    make(repo, {"a.py": "def gamma():\n    pass\n"})
+    _git(repo, "commit", "-qam", "same size, other name")
+    out, parsed = in_worktree("two")
+    assert parsed == ["a.py"] and "gamma" in out and "def alpha" not in out
+
+
+def test_a_worktrees_file_with_the_checkouts_time_and_size_but_other_content_is_read(repo, in_worktree):
+    make(repo, {"a.py": "def alpha():\n    pass\n"})
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "files")
+    code("repo_map")()
+    stat = (repo / "a.py").stat()
+
+    def other(path):
+        (path / "a.py").write_text("def gamma():\n    pass\n")
+        os.utime(path / "a.py", ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        assert (path / "a.py").stat().st_size == stat.st_size
+    out, parsed = in_worktree("one", other)
+    assert parsed == ["a.py"] and "gamma" in out and "alpha" not in out
+
+
+def test_what_a_worktree_read_serves_the_next_one_and_never_the_checkouts_own_edits(repo, in_worktree):
+    make(repo, {"a.py": "def alpha():\n    pass\n"})
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "files")
+    whole, parsed = in_worktree("one")
+    assert "a.py" in parsed
+    assert _git(repo, "status", "--porcelain") == "" and not list((repo / ".git").glob("modulus-repo-map.*"))
+    assert in_worktree("two") == (whole, [])
+    make(repo, {"a.py": "def gamma():\n    pass\n"})
+    out = code("repo_map")()
+    assert "gamma" in out and "alpha" not in out
+
+
+def test_a_worktree_leaves_a_modulus_folder_alone_where_the_cache_would_show_in_git(repo, in_worktree):
+    make(repo, {".modulus/.gitignore": "permissions\n", "a.py": "def alpha():\n    pass\n"})
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "files")
+    assert "alpha" in in_worktree("one")[0]
+    assert _git(repo, "status", "--porcelain") == "" and not (repo / ".modulus/repo_map.json").exists()
 
 
 def test_large_repo_maps_fast_when_warm(rm, repo):

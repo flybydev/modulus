@@ -8,16 +8,20 @@ cap. Python goes through ast (the same definitions outline lists); other languag
 look for definition lines; unknown files are listed by name. A file ranks higher the more other files
 mention the names it defines (a small PageRank over the file graph), and files changed recently in git
 or close to what the request names rank higher still. Each file's symbols and words are cached by modification time
-and size in .modulus/repo_map.json, so a second call only re-reads what changed.
+and size in .modulus/repo_map.json, so a second call only re-reads what changed. In a new worktree every file has a new
+modification time: there, a file with the very content the checkout's cache describes takes its symbols and words.
 """
 import ast
+import hashlib
 import io
 import json
 import math
 import os
 import re
+import secrets
 import subprocess
 import tokenize
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Annotated
 
@@ -39,7 +43,7 @@ from code_tools.state import (
 )
 from modulus.core.resources.tool import function
 
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 MAX_FILE_BYTES = 400_000
 MAX_FILES = 20_000
 RECENT_DAYS = 14
@@ -177,13 +181,59 @@ def _load_cache(path: Path) -> dict:
     return {}
 
 
+def _checkout_of(root: Path) -> Path | None:
+    """The person's checkout, when `root` is a worktree made from it."""
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE
+
+    origin = ORIGIN_WORKSPACE.get()
+    checkout = Path(origin).resolve() if origin else None
+    return checkout if checkout != root else None
+
+
+def _share_cache(checkout: Path, read: dict[str, dict], names: Iterable[str]) -> None:
+    """
+    Give the checkout's cache what a new worktree with the files `names` had to `read` itself, for the next worktree.
+    Without a modification time: these are the worktree's files, so only the same content may use them. Other sessions
+    may do this at the same time, so the file is replaced whole; and it's left alone where git would show it as the
+    person's change.
+    """
+    cache_path = checkout / ".modulus" / "repo_map.json"
+    ignore = cache_path.parent / ".gitignore"
+    scratch = None
+    try:
+        if ignore.exists():
+            if "repo_map.json" not in ignore.read_text(encoding="utf-8").splitlines():
+                return
+        else:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            ignore.write_text("repo_map.json\n.gitignore\n", encoding="utf-8")
+        code, git_dir = _run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], 10)
+        if code != 0:
+            return
+        known = _load_cache(cache_path)
+        merged = {name: {**read[name], "mtime": -1} if name in read else known[name]
+                  for name in names if name in read or name in known}
+        # Written in the git folder, where no `git status` sees it
+        scratch = Path(git_dir.strip()) / f"modulus-repo-map.{secrets.token_hex(4)}"
+        scratch.write_text(json.dumps({"version": CACHE_VERSION, "files": merged}), encoding="utf-8")
+        os.replace(scratch, cache_path)
+    except (OSError, UnicodeDecodeError):
+        if scratch is not None:
+            scratch.unlink(missing_ok=True)
+
+
 def analyze(root: Path, names: list[str]) -> dict[str, dict]:
-    """Per file: {"defs": [[depth, signature, name]], "words": [identifiers], "mtime", "size"}, from the cache
-    where the file's modification time and size are unchanged."""
+    """Per file: {"defs": [[depth, signature, name]], "words": [identifiers], "mtime", "size", "hash"}, from the cache
+    where the file's modification time and size are unchanged. A worktree without a cache yet starts from its checkout's,
+    for files with the same content."""
     cache_path = root / ".modulus" / "repo_map.json"
     cached = _load_cache(cache_path)
+    checkout = _checkout_of(root) if not cached else None
+    # The checkout's own entries can be known by content only: a file may have the same time and size in both
+    by_content = _load_cache(checkout / ".modulus" / "repo_map.json") if checkout is not None else cached
     result: dict[str, dict] = {}
     changed = False
+    read: dict[str, dict] = {}
     for name in names:
         try:
             stat = (root / name).stat()
@@ -197,11 +247,21 @@ def analyze(root: Path, names: list[str]) -> dict[str, dict]:
             continue
         changed = True
         try:
-            text = (root / name).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            text = ""    # binary or unreadable: listed by name only
+            data = (root / name).read_bytes()
+        except OSError:
+            data = b""    # unreadable: listed by name only
+        content = hashlib.blake2b(data, digest_size=16).hexdigest()
+        same = by_content.get(name)
+        if same and same["hash"] == content:
+            result[name] = {**same, "mtime": stat.st_mtime_ns, "size": stat.st_size}
+            continue
+        try:
+            text = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8").read()
+        except UnicodeDecodeError:
+            text = ""    # binary
         words = sorted(set(WORD.findall(text))) if text and Path(name).suffix.lower() in (LANGUAGES.keys() | {".py"}) else []
-        result[name] = {"mtime": stat.st_mtime_ns, "size": stat.st_size, "defs": _extract_located(name, text), "words": words}
+        result[name] = read[name] = {"mtime": stat.st_mtime_ns, "size": stat.st_size, "hash": content,
+                                     "defs": _extract_located(name, text), "words": words}
     if changed or set(cached) != set(result):
         try:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -214,6 +274,8 @@ def analyze(root: Path, names: list[str]) -> dict[str, dict]:
             cache_path.write_text(json.dumps({"version": CACHE_VERSION, "files": result}), encoding="utf-8")
         except OSError:
             pass
+    if checkout is not None and read:
+        _share_cache(checkout, read, result)
     return result
 
 

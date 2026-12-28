@@ -229,6 +229,15 @@ def no_sweeper_left_running():
     assert not [t.name for t in left if t.is_alive()], "the test left a deployment's sweeper running"
 
 
+@pytest.fixture(autouse=True)
+def no_tidying_left_running(monkeypatch, isolated_modulus_home):
+    """A flow tidies up after earlier ones in the background: it ends with the test, while the test's settings hold."""
+    yield
+    from modulus.core.worktree import wait_for_tidying
+
+    wait_for_tidying(timeout=30)
+
+
 def _code(name):
     return load_function(f"{HOME_TEMPLATE}/functions/code.{name}")
 

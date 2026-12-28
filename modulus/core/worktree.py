@@ -32,7 +32,7 @@ LEFTOVER_MESSAGE = "modulus: uncommitted work from run"
 # A flow worktree nothing has touched for this long, with nothing uncommitted, is removed when the next flow starts:
 # a paused or failed run keeps its branch and record, and a resume makes the worktree again from the branch (seconds)
 IDLE_WORKTREE_SECONDS = 24 * 3600
-# How long the start of a flow may look for work that has landed; what it didn't get to waits for the next flow
+# How long tidying may look for work that has landed; what it didn't get to waits for the next flow
 TIDY_SECONDS = 1.0
 # How far back on the origin branch work may have landed to be found, and how many commits it's compared with in full
 LANDED_WITHIN_COMMITS = 500
@@ -45,6 +45,10 @@ _FLOW_BRANCH = re.compile(r"modulus/([A-Za-z0-9._-]+-[0-9a-f]{8}|detached-[0-9a-
 _IN_USE = "modulus-in-use"
 # In the repository's git folder: the tips whose work wasn't on the origin branch, and where that was then
 _NOT_LANDED = "modulus-not-landed.json"
+# There too: held (shared) while a worktree is made on a flow branch, and alone while tidying deletes one
+_BRANCHES_LOCK = "modulus-branches.lock"
+# There too: held by the one process that is tidying the repository
+_TIDY_LOCK = "modulus-tidy.lock"
 
 _WORKTREE_APPLY_LOCK = threading.Lock()
 _MERGE_THREAD_LOCK = threading.Lock()
@@ -812,7 +816,7 @@ def _read_only_checkout(checkpoint=None):
 
     if checkpoint is not None:
         # A run that ends without a worktree spent nothing on one; making one replaces this
-        checkpoint.record.data.setdefault("worktree_seconds", {"total": 0.0, "tidy": 0.0, "snapshot": 0.0})
+        checkpoint.record.data.setdefault("worktree_seconds", {"total": 0.0, "snapshot": 0.0})
     base = WORKSPACE_OVERRIDE.get() or os.environ.get("MODULUS_CWD") or os.getcwd()
     top = subprocess.run(["git", "-C", base, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
     tok_ws = WORKSPACE_OVERRIDE.set(top.stdout.strip() if top.returncode == 0 else WORKSPACE_OVERRIDE.get())
@@ -930,6 +934,39 @@ def _hold_worktree(path: str, only_if_free: bool = False) -> IO[bytes] | None:
         held.close()
         return None
     return held
+
+
+@contextmanager
+def _repo_lock(repo_root: str, name: str, how: int):
+    """
+    Hold the lock file `name` in the repository's git folder, across processes and threads; `how` is flock's. Yields
+    whether it's held: not when LOCK_NB was given and another has it, or when the file can't be opened.
+    """
+    import fcntl
+
+    common = git(repo_root, "rev-parse", "--git-common-dir").stdout.strip()
+    held = None
+    try:
+        held = open(Path(repo_root) / (common or ".git") / name, "ab")
+        fcntl.flock(held, how)
+        locked = True
+    except OSError:
+        locked = False
+    try:
+        yield locked
+    finally:
+        if held is not None:
+            held.close()
+
+
+def _making_worktree(repo_root: str):
+    """
+    Keep tidying from deleting a branch while `git worktree add` runs: git makes or looks up the branch first, and
+    protects it from deletion only once the worktree is there. Others can make worktrees at the same time.
+    """
+    import fcntl
+
+    return _repo_lock(repo_root, _BRANCHES_LOCK, fcntl.LOCK_SH)
 
 
 def _snapshot_at_start(folder: str, ref: str) -> str | None:
@@ -1176,6 +1213,8 @@ def tidy_flow_branches(repo_root: str, origin_branch: str, store: Any = None) ->
       still go on from them. `store` is where this project's runs are; the home project's are looked at too.
     Any other branch is kept: it may be work to carry on. Returns the branches deleted.
     """
+    import fcntl
+
     from modulus.core import merge_queue
     from modulus.core.machine_lock import machine_store
 
@@ -1205,12 +1244,40 @@ def tidy_flow_branches(repo_root: str, origin_branch: str, store: Any = None) ->
                     continue
             elif not landed(repo_root, ref, tip) or runs.at_work_on(name):
                 continue
-        if git(repo_root, "rev-parse", ref).stdout.strip() != tip:      # a commit made since it was listed
-            continue
-        if git(repo_root, "branch", "-D", name).returncode == 0:
-            removed.append(name)
+        with _repo_lock(repo_root, _BRANCHES_LOCK, fcntl.LOCK_EX) as alone:
+            # A commit may have been made since it was listed. A worktree may have been too: git keeps its branch then
+            if (alone and git(repo_root, "rev-parse", ref).stdout.strip() == tip
+                    and git(repo_root, "branch", "-D", name).returncode == 0):
+                removed.append(name)
     landed.save()
     return removed
+
+
+_TIDY_THREAD = "modulus-tidy"
+
+
+def _tidy_in_background(repo_root: str, origin_branch: str, store: Any = None) -> None:
+    """
+    Tidy up after earlier flows (see tidy_flow_branches) while this one goes on, unless another process already is.
+    Nothing waits for it, and nothing is said when it fails or the process ends first: the next flow tidies again.
+    """
+    import fcntl
+
+    def work() -> None:
+        try:
+            with _repo_lock(repo_root, _TIDY_LOCK, fcntl.LOCK_EX | fcntl.LOCK_NB) as mine:
+                if mine:
+                    tidy_flow_branches(repo_root, origin_branch, store)
+        except Exception:
+            pass
+    threading.Thread(target=work, name=_TIDY_THREAD, daemon=True).start()
+
+
+def wait_for_tidying(timeout: float | None = None) -> None:
+    """Wait until this process isn't tidying any repository (for tests)."""
+    for thread in threading.enumerate():
+        if thread.name == _TIDY_THREAD:
+            thread.join(timeout)
 
 
 @contextmanager
@@ -1238,10 +1305,11 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
     the person's uncommitted files.
 
     The run's record keeps how long its first worktree took to be ready (`worktree_seconds`: the total, and in it
-    tidying up after earlier flows and the snapshot), for `modulus insights`.
+    the snapshot), for `modulus insights`. Tidying up after earlier flows isn't in it: that starts once the worktree is
+    there, in the background.
     """
     started = time.monotonic()
-    took = {"tidy": 0.0, "snapshot": 0.0}
+    took = {"snapshot": 0.0}
     from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 
     repo_root = None
@@ -1275,25 +1343,28 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
                 held.close()
                 held = None
         if wt_dir is None and os.path.isdir(cand_root):
-            has_br = subprocess.run(
-                ["git", "-C", cand_root, "rev-parse", "--verify", f"refs/heads/{cand_branch}"],
-                capture_output=True, text=True,
-            )
-            if has_br.returncode == 0:
-                subprocess.run(["git", "-C", cand_root, "worktree", "prune"], capture_output=True)
-                safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", flow_name).strip("-") or "flow"
-                new_dir = tempfile.mkdtemp(prefix=f"modulus-flow-{safe_name}-")
-                add = subprocess.run(
-                    ["git", "-C", cand_root, "worktree", "add", new_dir, cand_branch],
+            with _making_worktree(cand_root):
+                has_br = subprocess.run(
+                    ["git", "-C", cand_root, "rev-parse", "--verify", f"refs/heads/{cand_branch}"],
                     capture_output=True, text=True,
                 )
-                if add.returncode == 0:
-                    repo_root, origin_branch, branch, wt_dir = cand_root, cand_orig, cand_branch, new_dir
-                    snapshot = saved_wt.get("base")
-                else:
-                    shutil.rmtree(new_dir, ignore_errors=True)
+                if has_br.returncode == 0:
+                    subprocess.run(["git", "-C", cand_root, "worktree", "prune"], capture_output=True)
+                    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", flow_name).strip("-") or "flow"
+                    new_dir = tempfile.mkdtemp(prefix=f"modulus-flow-{safe_name}-")
+                    add = subprocess.run(
+                        ["git", "-C", cand_root, "worktree", "add", new_dir, cand_branch],
+                        capture_output=True, text=True,
+                    )
+                    if add.returncode == 0:
+                        repo_root, origin_branch, branch, wt_dir = cand_root, cand_orig, cand_branch, new_dir
+                        snapshot = saved_wt.get("base")
+                    else:
+                        shutil.rmtree(new_dir, ignore_errors=True)
 
     carried = carried and wt_dir is not None
+    made_new = wt_dir is None
+    store = checkpoint.record.store if checkpoint is not None else None
     if wt_dir is None:
         base = WORKSPACE_OVERRIDE.get() or os.environ.get("MODULUS_CWD") or os.getcwd()
         top = subprocess.run(["git", "-C", base, "rev-parse", "--show-toplevel"],
@@ -1305,9 +1376,6 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
         orig_br = subprocess.run(["git", "-C", repo_root, "rev-parse", "--abbrev-ref", "HEAD"],
                                  capture_output=True, text=True)
         origin_branch = orig_br.stdout.strip() if orig_br.returncode == 0 else "HEAD"
-        tidying = time.monotonic()
-        tidy_flow_branches(repo_root, origin_branch, checkpoint.record.store if checkpoint is not None else None)
-        took["tidy"] = time.monotonic() - tidying
         safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", flow_name).strip("-") or "flow"
         branch = f"modulus/{safe_name}-{secrets.token_hex(4)}"
         wt_dir = tempfile.mkdtemp(prefix=f"modulus-flow-{safe_name}-")
@@ -1322,10 +1390,12 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
                 print(f"[modulus] warning: couldn't include the uncommitted files in the worktree: {exc}",
                       file=sys.stderr)
         took["snapshot"] = time.monotonic() - snapshotting
-        add = subprocess.run(["git", "-C", repo_root, "worktree", "add", "-b", branch, wt_dir, start],
-                             capture_output=True, text=True)
+        with _making_worktree(repo_root):
+            add = subprocess.run(["git", "-C", repo_root, "worktree", "add", "-b", branch, wt_dir, start],
+                                 capture_output=True, text=True)
         if add.returncode != 0:
             shutil.rmtree(wt_dir, ignore_errors=True)
+            _tidy_in_background(repo_root, origin_branch, store)
             yield
             return
 
@@ -1348,6 +1418,8 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
     assert repo_root is not None and branch is not None and wt_dir is not None
     if held is None:
         held = _hold_worktree(wt_dir)
+    if made_new:
+        _tidy_in_background(repo_root, origin_branch, store)
     if carried:
         # A killed request leaves files it never committed. As commits they're seen to be ahead of the origin
         # branch, so they're checked as part of this change instead of passing for what was there before it

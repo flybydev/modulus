@@ -389,6 +389,93 @@ def test_a_question_changes_nothing_and_leaves_no_branch(gated, repo):
     assert _flow_branches(repo) == []
 
 
+LINTER = """import pathlib, sys
+with open({log!r}, "a") as log:
+    log.write(" ".join(sys.argv[1:]) + "\\n")
+found = 0
+for name in sys.argv[1:] or sorted(str(p) for p in pathlib.Path("pkg").glob("*.py")):
+    for n, line in enumerate(pathlib.Path(name).read_text().splitlines(), 1):
+        for word in ("OLD", "NEW"):
+            if word in line:
+                print(f"{{name}}:{{n}}:1: F401 {{word}} in {{pathlib.Path(name).resolve()}}")
+                found = 1
+sys.exit(found)
+"""
+
+
+@pytest.fixture
+def lint_runs(tmp_path, monkeypatch):
+    """A static check that finds the words OLD and NEW, and names the file's full path. The arguments of its runs."""
+    script, log = tmp_path / "lint.py", tmp_path / "lint.log"
+    script.write_text(LINTER.format(log=str(log)))
+    monkeypatch.setenv("CODE_CHECK_COMMANDS", f"{sys.executable} {script}")
+    return lambda: log.read_text().splitlines() if log.exists() else []
+
+
+def test_static_checks_do_not_run_before_the_agent_nor_on_the_old_files_when_nothing_is_found(gated, repo, lint_runs):
+    script, _ = gated
+    _commit_on_origin(repo, "pkg/old.py", "# OLD\n", "an old finding in a file the change leaves alone")
+    at_first_call = []
+
+    def first():
+        at_first_call.append(lint_runs())
+        return tool_call("write_file", path="pkg/more.py", content="x = 1\n")
+    flow = script(code=[first, "Added pkg/more.py"])
+    flow.run("@task add more", session_id="s")
+    assert _on_origin(repo, "pkg/more.py") == "x = 1\n"
+    assert at_first_call == [[]] and set(lint_runs()) == {"pkg/more.py"}
+
+
+@pytest.mark.parametrize("where", ["committed", "uncommitted", "untracked"])
+def test_findings_from_before_the_change_are_not_blamed_on_it(gated, repo, lint_runs, where):
+    """The old finding has moved a line, and its message names the folder the check ran in."""
+    script, agents = gated
+    if where != "untracked":
+        _commit_on_origin(repo, "pkg/lib.py", "# OLD\n" if where == "committed" else "", "lib")
+    (repo / "pkg/lib.py").write_text("# OLD\n")
+    flow = script(code=[tool_call("read_file", path="pkg/lib.py"),
+                        tool_call("write_file", path="pkg/lib.py", content="x = 1\n# OLD\n# NEW\n"), "Changed lib",
+                        tool_call("write_file", path="pkg/lib.py", content="x = 1\n# OLD\n"), "Took it out"])
+    result = flow.run("@task change lib", session_id="s")
+    sent_back = agents["code"].llm.messages[3][-1].content
+    assert "1 new static check finding(s)" in sent_back and "pkg/lib.py | F401 | NEW in pkg/lib.py" in sent_back
+    assert "F401 | OLD" not in sent_back
+    assert result.output.startswith("Took it out") and (repo / "pkg/lib.py").read_text() == "x = 1\n# OLD\n"
+    # The files from before the change were checked once, for both rounds
+    assert lint_runs().count("") == 1
+
+
+def test_findings_that_cannot_be_compared_send_the_change_back_and_say_so(gated, repo, lint_runs, monkeypatch):
+    from code_tools import git_flow
+
+    script, agents = gated
+    _commit_on_origin(repo, "pkg/lib.py", "# OLD\n", "lib")
+    real, tried = git_flow._static_checks_at, []
+    monkeypatch.setattr(git_flow, "_static_checks_at", lambda commit: tried.append(commit) or (
+        None if len(tried) == 1 else real(commit)))
+    flow = script(code=[tool_call("read_file", path="pkg/lib.py"),
+                        tool_call("write_file", path="pkg/lib.py", content="x = 1\n# OLD\n"), "Changed lib", "It was there"])
+    flow.run("@task change lib", session_id="s")
+    assert "it can't be told which were there before the change" in agents["code"].llm.messages[2 + 1][-1].content
+    # Not remembered: the next check looks again, and finds that it's an old one
+    assert len(tried) == 2 and _on_origin(repo, "pkg/lib.py") == "x = 1\n# OLD\n"
+
+
+def test_in_the_persons_folder_old_findings_are_read_before_the_change(repo, tmp_path, monkeypatch):
+    """A checkout of the snapshot lacks files git ignores, which the check may need to find anything."""
+    lint = tmp_path / "lint.py"
+    lint.write_text("import pathlib, sys\nif pathlib.Path('installed').exists():\n"
+                    "    print('pkg/calc.py:1:1: F401 old')\n    sys.exit(1)\n")
+    monkeypatch.setenv("CODE_CHECK_COMMANDS", f"{sys.executable} {lint}")
+    _commit_on_origin(repo, ".gitignore", "installed\n", "ignore it")
+    (repo / "installed").write_text("")
+    ctx = SimpleNamespace(outputs={"route": '{"route": "task"}'}, step="check")
+    load_function(f"{HOME_TEMPLATE}/functions/code.baseline")("fix add", ctx)
+    (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
+    report = json.loads(load_function(f"{HOME_TEMPLATE}/functions/code.check")("", ctx))
+    assert report["passed"], report
+
+
 def test_a_run_records_how_long_its_worktree_took_for_insights(gated, repo, tmp_path):
     script, _ = gated
     (repo / "draft.txt").write_text("mine\n")   # uncommitted, so there is a snapshot to time
@@ -399,7 +486,8 @@ def test_a_run_records_how_long_its_worktree_took_for_insights(gated, repo, tmp_
         result = flow.run("look at add", session_id=name, checkpoint=record.checkpoint("coding"))
         record.finish(result.output, 0.0, result.trace)
     took = store.get("task").data["worktree_seconds"]
-    assert took["snapshot"] > 0 and took["tidy"] > 0 and took["total"] >= took["snapshot"] + took["tidy"] - 0.002
+    # Tidying up after earlier flows goes on in the background, so it's no part of the wait
+    assert took["snapshot"] > 0 and took["total"] >= took["snapshot"] - 0.002 and "tidy" not in took
     report = Report()
     report.add_runs(load_runs(tmp_path / "runs"))
     [task], [ask] = report.startup["task"], report.startup["ask"]

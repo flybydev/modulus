@@ -22,7 +22,8 @@ APP_MODEL = "qwen3:14b"
 CODE_SETUP = ""
 # The provider the code agent, Modulus Flow and the apps Modulus Flow makes use: "anthropic" (Claude),
 # "vertex" (Gemini on Google Cloud, signs in with `gcloud auth application-default login`), "gemini"
-# (Gemini with a Google AI Studio key) or "openai". Each tier can use its own (PROVIDER_STRONG, ...)
+# (Gemini with a Google AI Studio key), "openai" or "claude_code" (Claude through Claude Code on this machine,
+# signed in with `claude /login`). Each tier can use its own (PROVIDER_STRONG, ...)
 PROVIDER = "vertex"
 PROVIDER_CHEAP = "@var:PROVIDER"
 PROVIDER_MID = "@var:PROVIDER"

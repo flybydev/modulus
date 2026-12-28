@@ -41,7 +41,7 @@ routes = [
 
 ## What a new run clears away
 
-A flow with `isolation = "worktree"` first clears what earlier ones left in the repository. It removes:
+Once its worktree is made, a flow with `isolation = "worktree"` clears what earlier ones left in the repository. It does so in the background, so the run doesn't wait for it, and one run at a time. If that fails or is cut off, the next run does it. It removes:
 
 - **Worktrees whose work has landed**, when they have no uncommitted or untracked files and no run uses them. That includes one a merge left without its branch.
 - **Worktrees nothing has touched for a day**, with no uncommitted or untracked files. Their branch is kept, with the work on it.

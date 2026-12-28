@@ -268,8 +268,12 @@ def _normalize_check_path(raw_path: str) -> str:
 
 
 def _parse_check_findings(output: str) -> list[str]:
-    """Extract static-check findings normalized as 'path | rule code | message' without line numbers."""
+    """
+    Extract static-check findings normalized as 'path | rule code | message' without line numbers, nor the workspace's
+    own path in the message: the same finding reads the same in a copy of the tree.
+    """
     findings: list[str] = []
+    here = f"{workspace()}/"
     for line in output.splitlines():
         for kind, pat in _CHECK_PATTERNS:
             m = pat.match(line)
@@ -287,7 +291,7 @@ def _parse_check_findings(output: str) -> list[str]:
                 path, code, msg = m.groups()
             else:  # eslint
                 path, _, _, msg, code = m.groups()
-            findings.append(f"{_normalize_check_path(path)} | {code.strip()} | {msg.strip()}")
+            findings.append(f"{_normalize_check_path(path)} | {code.strip()} | {msg.strip().replace(here, '')}")
             break
     return findings
 
@@ -1209,8 +1213,8 @@ def _carried_base() -> str | None:
     return work_start(workspace(), origin, ORIGIN_BASE.get())
 
 
-def _static_checks_at(commit: str) -> dict:
-    """The static checks' findings on the files as they were at `commit`, in a temporary git worktree."""
+def _static_checks_at(commit: str) -> dict | None:
+    """The static checks' findings on the files as they were at `commit`, in a temporary git worktree (None: no worktree)."""
     import tempfile
 
     from modulus.core.resources.agent import WORKSPACE_OVERRIDE
@@ -1221,7 +1225,7 @@ def _static_checks_at(commit: str) -> dict:
     folder = Path(tempfile.mkdtemp(prefix="modulus-baseline-"))
     try:
         if _run(["git", "worktree", "add", "--detach", "--quiet", str(folder), commit], 120)[0] != 0:
-            return nothing
+            return None
         token = WORKSPACE_OVERRIDE.set(str(folder))
         try:
             return _run_static_checks()
@@ -1232,12 +1236,35 @@ def _static_checks_at(commit: str) -> dict:
         shutil.rmtree(folder, ignore_errors=True)
 
 
+def _snapshot_has_everything(before: dict) -> bool:
+    """
+    Whether the static checks can run on the baseline's snapshot later, with the findings they'd have now. Only in a
+    flow's own worktree: in the person's folder they may need files git ignores (node_modules, generated code), which a
+    checkout of the snapshot lacks. Files git doesn't track yet aren't in the snapshot either.
+    """
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE
+
+    origin = ORIGIN_WORKSPACE.get()
+    return bool(origin and Path(origin).resolve() != workspace() and before["snapshot"] and not before["untracked"])
+
+
+def _findings_before(before: dict) -> list[str] | None:
+    """The static checks' findings before the change, worked out when first needed. None when they can't be."""
+    if "check_findings" not in before and before.get("snapshot"):
+        static = _static_checks_at(before["snapshot"])
+        if static is None:
+            return None
+        before["check_findings"] = static["findings"]
+    return before.get("check_findings", [])
+
+
 def baseline(text: str, ctx) -> str:
     """
     Before a change: note the state of the files (a git snapshot, made without touching anything), so
-    only failures the change causes count. The tests aren't run now: after the change they run once, and
-    only if something fails are they run on this snapshot too (see _before). Outside a git repository
-    there's no snapshot, so they run now. JSON with the route to take, and for a question the ask agent handed
+    only failures the change causes count. Neither the tests nor the static checks are run now: after the change they
+    run once, and only if something fails are they run on this snapshot too (see _before and _findings_before). Outside
+    a git repository there's no snapshot, so they run now, and so do the static checks where the snapshot isn't enough
+    for them (see _snapshot_has_everything). JSON with the route to take, and for a question the ask agent handed
     over (hand_over in meta.py), what the person said yes to and what ask found.
     """
     route = _route_from(ctx)
@@ -1265,10 +1292,8 @@ def baseline(text: str, ctx) -> str:
         # An earlier request's unmerged work is on this branch: none of it was checked, so it counts as this change
         _baseline[root].update(state=f"commit:{base}", snapshot=base, untracked=[])
         state = None
-    if not stopped():
-        static = _static_checks_at(base) if base else _run_static_checks()
-        _baseline[root]["check_findings"] = static["findings"]
-        _baseline[root]["check_notes"] = static["notes"]
+    if not base and not stopped() and not _snapshot_has_everything(_baseline[root]):
+        _baseline[root]["check_findings"] = _run_static_checks()["findings"]
     known = _results.get((root, state)) if state else None
     if known is not None:
         _baseline[root].update(command=known["command"], failing=known["failing"], ok=known["ok"],
@@ -1890,10 +1915,15 @@ def _check(text: str, ctx) -> str:
     branch = _run(["git", "branch", "--show-current"], 10)[1].strip() if _is_git() else ""
     static = _run_static_checks(changed_files=files)
     check_notes = static["notes"]
-    new_check = sorted(set(static["findings"]) - set(before.get("check_findings", [])) - _known())
+    found = set(static["findings"]) - _known()
+    old = _findings_before(before) if found else []
+    new_check = sorted(found - set(old or []))
     if new_check:
         _baseline.setdefault(root, {}).pop("checked_state", None)
         summary = f"{len(new_check)} new static check finding(s)"
+        if old is None:
+            summary = (f"{len(new_check)} static check finding(s); it can't be told which were there before the change "
+                       f"(git couldn't check out the files from before it)")
         if check_notes:
             summary += f" ({'; '.join(check_notes)})"
         report = {

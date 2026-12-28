@@ -195,6 +195,15 @@ def test_how_long_requests_took_to_start_is_shown_by_route():
     assert startup["quick"]["runs"] == 1 and startup["quick"]["route_agent"] == 4.0
     assert "How long requests took to start, by route" in report.summary()
 
+    # Runs that tidied in the background didn't time it: they don't count as 0 s of it
+    untimed = {"worktree_seconds": {"total": 0.2, "snapshot": 0.05}}
+    report.add_runs([run("ask", 0.7, 3.0, 0.2, **untimed) for _ in range(5)] + [run("task", 1.0, 2.0, 0.2, **untimed)])
+    startup = report.to_dict()["startup"]
+    assert startup["ask"]["runs"] == 8 and startup["ask"]["tidy"] == 0.1 and startup["ask"]["worktree"] == 0.2
+    assert "tidy" not in startup["task"]
+    [task] = [line.split() for line in report.summary().splitlines() if line.startswith("  task ")]
+    assert task == ["task", "1", "1.00", "2.00", "0.20", "-", "0.05"]
+
 
 def test_a_tool_calls_time_and_its_wait_for_the_person_are_recorded():
     from modulus.core.resources.agent import Agent

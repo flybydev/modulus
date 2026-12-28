@@ -41,9 +41,10 @@ UNDER_WAY = {"MERGE_HEAD": "merge", "CHERRY_PICK_HEAD": "cherry-pick", "REVERT_H
              "rebase-merge": "rebase", "rebase-apply": "rebase"}
 # Baseline results that are about the files as they were before the update. A full run is one too, at the check
 # (full_tree) or at a merge that was refused (merge_run, merge_flaky), and so is one the check left to the merge
-# (full_run_due): the next check decides again what the updated files need
-RESULTS = ("command", "failing", "ok", "summary", "test_count", "failed_before", "undecided", "checked_state",
-           "evidence", "evidence_state", "full_run_due", "full_tree", "merge_run", "merge_flaky")
+# (full_run_due): the next check decides again what the updated files need. The static checks' findings (check_findings)
+# are worked out on the new snapshot when a check needs them
+RESULTS = ("check_findings", "command", "failing", "ok", "summary", "test_count", "failed_before", "undecided",
+           "checked_state", "evidence", "evidence_state", "full_run_due", "full_tree", "merge_run", "merge_flaky")
 
 # Its files may have changed, but not yet what the rest of the flow compares them with
 CUT_OFF = ("An update of this branch was cut off before it was done. Call update_branch with action=\"put_back\" to have "
@@ -150,8 +151,6 @@ def _move_baseline(origin: str, state: str) -> str:
     Take the origin branch's commits into the baseline's snapshot, and drop the results that were about the old one:
     a test main broke isn't this change's fault, and one main fixed doesn't excuse it. Returns what to tell the agent.
     """
-    from code_tools.git_flow import _static_checks_at
-
     root = workspace()
     before = _baseline.get(root, {})
     snapshot = before.get("snapshot")
@@ -171,8 +170,6 @@ def _move_baseline(origin: str, state: str) -> str:
     now.update(snapshot=moved, state=f"commit:{moved}", began=before.get("began") or snapshot)
     if before.get("start") == state:
         now["start"] = _tree_state()        # still nothing of this request's own: the merge step asks that
-    static = _static_checks_at(moved)
-    now.update(check_findings=static["findings"], check_notes=static["notes"])
     _baseline[root] = now
     return ("The baseline moved along: the check, the review and the diff compare with the new base, and test results "
             "from the old one are dropped (what fails now is run there again, to tell old failures from yours).")
@@ -333,8 +330,6 @@ def _finish(waiting: dict[str, Any], origin_branch: str) -> str:
 
 def _put_baseline_back(origin_branch: str, base: str | None, state: str) -> None:
     """The baseline from before the update, or for a later request, one for the branch as it is now (put back)."""
-    from code_tools.git_flow import _static_checks_at
-
     root = workspace()
     now, before = _baseline.get(root), _before_update.get(root)
     if now is None:
@@ -344,10 +339,8 @@ def _put_baseline_back(origin_branch: str, base: str | None, state: str) -> None
         return
     # As for a request that carries on from unmerged work: all of it counts as the change
     snapshot = work_start(root, origin_branch, base)
-    static = _static_checks_at(snapshot)
     again = {key: value for key, value in now.items() if key not in (*RESULTS, "began")}
-    again.update(snapshot=snapshot, state=f"commit:{snapshot}", untracked=[], check_findings=static["findings"],
-                 check_notes=static["notes"])
+    again.update(snapshot=snapshot, state=f"commit:{snapshot}", untracked=[])
     if now.get("start") == state:
         again["start"] = _tree_state()
     _baseline[root] = again

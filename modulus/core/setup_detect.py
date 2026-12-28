@@ -5,6 +5,7 @@
 """Pure provider/credential detection, validation, and config helpers for setup."""
 
 import os
+import shutil
 import stat
 import tomllib
 from collections.abc import Callable
@@ -28,6 +29,9 @@ PROVIDERS: dict[str, dict] = {
                "models": {"STRONG": "gemini-4-carbon", "MID": "gemini-4-hydrogen", "CHEAP": "gemini-4-hydrogen"}},
     # Model names for OpenAI are asked for: which ones an account offers varies
     "openai": {"label": "OpenAI", "short": "OpenAI", "key_env": "OPENAI_API_KEY", "models": {}},
+    "claude_code": {"label": "Claude Code on this machine (your Claude subscription; signs in with claude /login, no key)",
+                    "short": "Claude Code", "key_env": None,
+                    "models": {"STRONG": "claude-opus-5-5", "MID": "claude-sonnet-5-5", "CHEAP": "claude-haiku-5-5"}},
     # Models on this machine (or the local network): no key, no cost, nothing leaves the network. Their models
     # are listed from the server itself
     "ollama": {"label": "A local model with Ollama (free; nothing leaves your machine)", "short": "Ollama",
@@ -79,9 +83,23 @@ def check_provider(provider: str, key: str | None, project: str | None = None,
             client = genai.Client(api_key=key) if provider == "gemini" else \
                 genai.Client(vertexai=True, project=project or None, location=location or None)
             next(iter(client.models.list(config={"page_size": 1})), None)
+        elif provider == "claude_code":
+            return _check_claude_code()
         return None
     except Exception as e:
         return _safe_error(e, key)
+
+
+def _check_claude_code() -> str | None:
+    """What keeps Claude Code from answering here: not installed, or signed out. Asks the program; no model runs."""
+    from modulus.core.resources.provider.claude_code_provider import BILLED_ENV, _ask_subscription
+
+    program = shutil.which("claude")
+    if program is None:
+        return "`claude` isn't on PATH: install it from https://claude.com/claude-code"
+    if not any(os.environ.get(name) for name in BILLED_ENV) and _ask_subscription(program) is None:
+        return "it's signed out: run `claude /login`"
+    return None
 
 
 def google_signed_in() -> bool:
@@ -144,9 +162,12 @@ def detected_providers(
         found.append("anthropic")
     if check_google():
         found.append("vertex")
-    # Ollama answering on its usual address: a quick look, and tests turn it off (MODULUS_SETUP_PROBE=off)
-    if os.environ.get("MODULUS_SETUP_PROBE", "on") != "off" and local_models("ollama", PROVIDERS["ollama"]["url"], 0.5):
-        found.append("ollama")
+    # What this machine has, a quick look each: tests turn it off (MODULUS_SETUP_PROBE=off)
+    if os.environ.get("MODULUS_SETUP_PROBE", "on") != "off":
+        if shutil.which("claude"):
+            found.append("claude_code")
+        if local_models("ollama", PROVIDERS["ollama"]["url"], 0.5):     # answering on its usual address
+            found.append("ollama")
     return found
 
 

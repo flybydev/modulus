@@ -257,6 +257,60 @@ def test_anthropic_cli_login_is_detected_and_selectable(tmp_path, monkeypatch):
     assert any("ant auth login" in line for line in shown)
 
 
+def _claude_program(folder, monkeypatch, logged_in):
+    """A `claude` on PATH, alone, that answers `claude auth status`."""
+    folder.mkdir()
+    program = folder / "claude"
+    program.write_text('#!/bin/sh\n[ "$1 $2" = "auth status" ] && echo \'{"loggedIn": %s, "authMethod": "claude.ai"}\'\n'
+                       % ("true" if logged_in else "false"))
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", str(folder))
+
+
+def _only_this_machine(monkeypatch):
+    """No keys and no cloud sign-ins, and setup looks for what the machine has."""
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(setup, "google_signed_in", lambda: False)
+    monkeypatch.setattr(setup, "anthropic_signed_in", lambda: False)
+    monkeypatch.setenv("MODULUS_SETUP_PROBE", "on")
+    monkeypatch.setattr("modulus.core.setup_detect.local_models", lambda *a: [])
+
+
+def test_setup_finds_claude_code_and_uses_its_login_without_asking_for_a_key(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    init_home(home)
+    _only_this_machine(monkeypatch)
+    _claude_program(tmp_path / "bin", monkeypatch, logged_in=True)
+    # Enter all the way: the only provider found, the suggested models, balanced speed
+    ask, shown = scripted("", "", "", "", "")
+    values = setup.run_setup(home, ask)
+    said = "\n".join(shown)
+    assert "no key)  (found)" in said and "It works." in said and "didn't work" not in said
+    assert {values[f"PROVIDER_{t}"] for t in ("STRONG", "MID", "CHEAP")} == {"claude_code"}
+    assert values["MODEL_STRONG"] == "claude-opus-5-5" and values["MODEL_CHEAP"] == "claude-haiku-5-5"
+    assert not any(name.endswith("_API_KEY") for name in values)
+    project = load_project(home)
+    assert project.agents["code_review"]["provider"]["main"].type == "claude_code"
+    assert build_providers(project.agent_resources("code_review"))["main"].title() == "Claude Code"
+
+
+def test_setup_says_what_claude_code_still_needs(tmp_path, monkeypatch):
+    _only_this_machine(monkeypatch)
+    _claude_program(tmp_path / "bin", monkeypatch, logged_in=False)
+    ask, shown = scripted()
+    setup.check_claude_code(ask)
+    assert "signed out: run `claude /login`" in shown[-1]
+    # A key in the environment stands in for the login, and is what pays
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    setup.check_claude_code(ask)
+    assert shown[-2] == "  It works." and "bills it" in shown[-1] and KEY not in "\n".join(shown)
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    setup.check_claude_code(ask)
+    assert "isn't on PATH" in shown[-1] and "claude_code" not in setup.detected_providers()
+
+
 def test_setup_offers_a_local_model_and_lists_its_models(tmp_path, monkeypatch):
     init_home(tmp_path)
     for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"):

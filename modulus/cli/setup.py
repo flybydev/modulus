@@ -190,6 +190,15 @@ def ask_vertex(ask: Ask, current: dict[str, str]) -> dict[str, str]:
     return {"GCP_PROJECT": project, "GCP_LOCATION": location}
 
 
+def check_claude_code(ask: Ask) -> None:
+    """Claude Code has a login of its own, so there's nothing to ask: say whether it works, and who pays."""
+    ask.say("\nChecking Claude Code is installed and signed in (no model runs)...")
+    problem = check_provider("claude_code", None)
+    ask.say("  It works." if problem is None else f"  That didn't work yet: {problem}. Do that before running `modulus`.")
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        ask.say("  ANTHROPIC_API_KEY is set in this shell: Claude Code uses it, and bills it, instead of your subscription.")
+
+
 # ---------------------------------------------------------------------------
 # The questions
 # ---------------------------------------------------------------------------
@@ -232,6 +241,8 @@ def run_setup(root: Path, ask: Ask | None = None) -> dict[str, str]:
     for provider in picked:
         if provider == "vertex":
             values.update(ask_vertex(ask, current))
+        elif provider == "claude_code":
+            check_claude_code(ask)
         elif PROVIDERS[provider].get("local"):
             local[provider] = ask_local(ask, provider, current)
         else:

@@ -5,6 +5,7 @@
 
 import json
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -245,6 +246,28 @@ def test_what_was_said_about_full_runs_goes_with_the_old_files_and_comes_back_wi
     assert not full_runs.keys() & _baseline[key].keys()
     request.update("put_back")
     assert {name: _baseline[key].get(name) for name in full_runs} == full_runs
+
+
+def test_static_findings_main_brought_in_are_not_the_requests(make, repo, tmp_path, monkeypatch):
+    """The findings known from before the update are dropped, and worked out again on the new base."""
+    from code_tools.state import _baseline
+
+    request = make()
+    lint = tmp_path / "lint.py"
+    lint.write_text("import pathlib, sys\nfound = [f'{f}:1:1: F401 {w}' for f in ['shared.txt']\n"
+                    "         for w in pathlib.Path(f).read_text().split() if w in ('OLD', 'MAINS', 'OURS')]\n"
+                    "print('\\n'.join(found))\nsys.exit(bool(found))\n")
+    monkeypatch.setenv("CODE_CHECK_COMMANDS", f"{sys.executable} {lint}")
+    # Not a documentation file, which would skip the checks
+    _edit(request, "work.py", "x = 1\n")
+    _edit(request, "shared.txt", START.replace("seven", "seven OURS"))
+    assert request.check()["new_failures"] == ["shared.txt | F401 | OURS"]
+    assert _baseline[request.wt.resolve()]["check_findings"] == []
+    _commit(repo, "main moved", shared=START.replace("one", "one MAINS"))
+    request.update()
+    assert "check_findings" not in _baseline[request.wt.resolve()]
+    assert request.check()["new_failures"] == ["shared.txt | F401 | OURS"]
+    assert _baseline[request.wt.resolve()]["check_findings"] == ["shared.txt | F401 | MAINS"]
 
 
 @pytest.mark.parametrize("conflict", [False, True])
