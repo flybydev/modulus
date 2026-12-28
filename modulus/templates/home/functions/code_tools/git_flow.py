@@ -741,6 +741,14 @@ def _first_look(files: list[str], changed: list[str], counts: dict[str, int]) ->
     return picked
 
 
+def _tests_changed_since(tree: str, now: str) -> list[str] | None:
+    """The test files added or changed between two git trees (see _files_tree), or None when git can't tell."""
+    names = git_names("diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", tree, now)
+    return None if names is None else [
+        name for name in names if Path(name).suffix == ".py"
+        and (Path(name).stem.startswith("test_") or Path(name).stem.endswith("_test"))]
+
+
 def related_tests(changed: list[str]) -> list[str]:
     """Test files a change can affect, nearest first (see related_selection)."""
     return related_selection(changed)[0]
@@ -1744,7 +1752,9 @@ def _quick_check(changed: list[str], trusted: bool = False, at_merge: bool = Fal
     quick route: a small, clearly specified change), passing tests settle it: a whole suite can take
     minutes for a change that took seconds. With `at_merge` the merge runs the whole suite, so what these tests
     don't settle is left to it ("due" in the result) rather than run here as well: they stop at RELATED_TIMEOUT, a run
-    cut short settles nothing, and when they couldn't settle the change only the nearest run (see _first_look).
+    cut short settles nothing, and when they couldn't settle the change only the nearest run (see _first_look). Once
+    such a first look has passed, the check of a revision runs only the test files changed since ("first_look" in the
+    baseline: the files it was on and its result), until one of these runs or the merge's doesn't pass.
     """
     command = test_command()
     state = _tree_state()
@@ -1768,9 +1778,25 @@ def _quick_check(changed: list[str], trusted: bool = False, at_merge: bool = Fal
     if not trusted and not at_merge and len(files) >= impact.RELATED_MAX:
         # A module most of the suite imports: its tests take nearly as long as the whole suite, which runs anyway
         return None
+    base = _baseline.setdefault(workspace(), {})
+    look, tree, earlier = base.pop("first_look", None), "", ""
+    if at_merge and not trusted:
+        tree = _files_tree()
+        revised = _tests_changed_since(look["tree"], tree) if look and tree else None
+        if look and tree == look["tree"]:
+            base["first_look"] = look
+            return look["result"]
+        if look and revised is not None:
+            earlier = f"before the revision, the first look passed: {look['said']}"
+            if not revised:
+                base["first_look"] = look
+                return left_to_merge(f"no tests run on the revised files: no test file was added or changed since the "
+                                     f"first look; {earlier}")
+            files = revised
     left_out, counts = "", {}
     if at_merge:
         counts = impact.test_counts(workspace())
+    if at_merge and not earlier:
         picked = _changed_first(files, paths) if trusted else _first_look(files, paths, counts)
         if len(picked) < len(files):
             # related_selection stops at RELATED_MAX files, so there may be more than it lists
@@ -1788,9 +1814,15 @@ def _quick_check(changed: list[str], trusted: bool = False, at_merge: bool = Fal
     quick = {**_cached_targeted_run(quick_cmd, state, drop_flaky=True, limit=RELATED_TIMEOUT if at_merge else None,
                                     parallel=parallel, settles=trusted)}
     which = f"the changed modules' tests: {', '.join(files)}{left_out}"
+    if earlier:
+        which = f"only the test files changed since the first look: {', '.join(files)}; {earlier}"
     if quick["ok"]:
         if not trusted and at_merge:
-            return left_to_merge(f"{quick['summary']} ({which})", quick, _tests_fact("related", quick))
+            result = left_to_merge(f"{quick['summary']} ({which})", quick, _tests_fact("related", quick))
+            if earlier or tree:
+                base["first_look"] = look if earlier else {
+                    "tree": tree, "result": result, "said": f"{quick['summary'].strip('= ')}, in {len(files)} test file(s)"}
+            return result
         if not trusted:
             _passed_related[(workspace(), state)] = (files, quick.get("test_count"), quick.get("counts"))
             return None
@@ -2024,7 +2056,9 @@ def _check(text: str, ctx) -> str:
     before.pop("full_run_due", None)
     before.pop("full_tree", None)
     before.pop("tests_run", None)
-    before.pop("merge_tests", None)
+    if before.pop("merge_tests", {}).get("status", "passed") != "passed":
+        # The whole suite found what the first look hadn't: the next check looks at all of it again
+        before.pop("first_look", None)
     state = _tree_state()
     changed = _run(["git", "-c", "core.quotePath=false", "status", "--porcelain"], 30)[1].splitlines() if state else []
     if state and before.get("state") == state:
@@ -2120,6 +2154,7 @@ def _check(text: str, ctx) -> str:
         _baseline.setdefault(root, {})["checked_state"] = _tree_state() or state
     elif not passed:
         _baseline.setdefault(root, {}).pop("checked_state", None)
+        before.pop("first_look", None)
     report["verdict"] = "done" if passed else "fix"
     if passed and ctx is not None and ctx.step == "check":
         diff, new_files, lines = changes_since_baseline()

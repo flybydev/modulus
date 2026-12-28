@@ -1312,6 +1312,189 @@ def test_a_small_change_that_its_tests_can_settle_runs_all_of_them_whatever_thei
     assert "2 passed" in result.output and "weren't run" not in result.output
 
 
+REVISE = ('{"verdict": "revise", "problems": [{"where": "pkg/m0.py:2", "problem": "Change it", "fix": "Change it"}], '
+          '"checked": "the diff"}')
+
+
+def _revised(script, *revisions, files=LARGE, request="@task add modules"):
+    """
+    Run a change the reviewer sends back once for each of `revisions`, functions that make them in the worktree. The
+    checks of the run, and what `tests` said after each check that the reviewer read.
+    """
+    from code_tools import git_flow
+
+    from modulus.core import settings
+
+    settings.set_var("REVIEW_ROUNDS", str(len(revisions) + 1))
+    said = []
+
+    def review(verdict):
+        def read():
+            said.append(git_flow._baseline[Path(WORKSPACE_OVERRIDE.get() or "")]["tests_run"])
+            return verdict
+        return read
+    result = _change(script, files, code=[lambda: _write_in_worktree(files) or "Made the change", *revisions,
+                                          *["I can't fix that"] * 4],
+                     code_review=[*[review(REVISE)] * len(revisions), review(APPROVED)]).run(request, session_id="s")
+    return [json.loads(s["output"]) for s in result.trace if s["step"] == "check"], said, result
+
+
+def _writes(files):
+    return lambda: _write_in_worktree(files) or "Revised it"
+
+
+def _looked_at(runs) -> list[list[str]]:
+    """The test files of each run at the check that wasn't of the whole suite."""
+    return [re.findall(r"tests/(\w+)\.py", command) for label, command in runs if not label and " tests/" in command]
+
+
+ALL_FOUR = ["test_m0", "test_m1", "test_m2", "test_m3"]
+SMALL_REVISION = {"pkg/m0.py": BIG + "x = 1\n"}
+FOUR_PASSED = {"scope": "related", "status": "passed", "passed": 4, "failed": 0, "skipped": 0}
+
+
+def test_after_a_revision_without_test_files_the_check_runs_no_tests_and_says_so(gated, healthy, monkeypatch):
+    script, _ = gated
+    runs = _test_runs(monkeypatch)
+    checks, said, result = _revised(script, _writes(SMALL_REVISION))
+    assert _looked_at(runs) == [ALL_FOUR] and _full_runs(runs) == ["merge"], runs
+    assert _on_origin(healthy, "pkg/m0.py") == SMALL_REVISION["pkg/m0.py"], result.output
+    # The first look's pass is told as one of the files from before the revision, and its counts aren't the final files'
+    assert said == [FOUR_PASSED, {"scope": "none"}]
+    summary = checks[1]["summary"]
+    assert summary.startswith("no tests run on the revised files") and "before the revision" in summary
+    assert "4 passed" in summary.split("before the revision", 1)[1] and "left to the merge" in summary
+    assert summary in result.output
+
+
+def test_after_a_revision_the_check_runs_only_the_test_files_it_added_or_changed(gated, healthy, monkeypatch):
+    script, _ = gated
+    runs = _test_runs(monkeypatch)
+    new = "def test_new():\n    pass\n"
+
+    def revise():
+        _write_in_worktree({**SMALL_REVISION, "tests/test_m1.py": LARGE["tests/test_m1.py"] + "\n\n" + new,
+                            "tests/test_new.py": new, "tests/sample.txt": "x\n", "tests/helpers.py": "x = 1\n"})
+        (Path(WORKSPACE_OVERRIDE.get() or "") / "tests" / "test_m3.py").unlink()
+        return "Revised it"
+    checks, said, _result = _revised(script, revise)
+    assert _looked_at(runs) == [ALL_FOUR, ["test_m1", "test_new"]] and _full_runs(runs) == ["merge"], runs
+    assert said == [FOUR_PASSED, {**FOUR_PASSED, "passed": 3}]
+    now, earlier = checks[1]["summary"].split("before the revision, the first look passed: ", 1)
+    assert "3 passed" in now and "4 passed" not in now and earlier.startswith("4 passed")
+
+
+def test_a_second_revision_runs_the_test_files_changed_since_the_first_look(gated, healthy, monkeypatch):
+    script, _ = gated
+    runs = _test_runs(monkeypatch)
+    _revised(script, _writes({"tests/test_new.py": "def test_new():\n    pass\n"}), _writes(SMALL_REVISION))
+    assert _looked_at(runs) == [ALL_FOUR, ["test_new"], ["test_new"]], runs
+
+
+def test_a_revision_whose_own_test_fails_goes_back_and_the_next_look_is_a_whole_one(gated, healthy, monkeypatch):
+    script, agents = gated
+    runs = _test_runs(monkeypatch)
+    _revised(script, _writes({"tests/test_x.py": FAILING_TEST}),
+             _writes({"tests/test_x.py": "def test_broken():\n    pass\n"}))
+    assert "tests/test_x.py::test_broken" in str(agents["code"].llm.messages[2][-1].content)
+    looks = [files for files in _looked_at(runs) if files != ["test_x"]]
+    assert looks[0] == ALL_FOUR and sorted(looks[-1]) == [*ALL_FOUR, "test_x"] and len(looks) == 2, runs
+
+
+@pytest.mark.parametrize("first", ["failed", "stopped"])
+def test_after_a_first_look_that_did_not_pass_the_next_one_is_a_first_look_too(gated, healthy, monkeypatch, first):
+    from code_tools import git_flow
+
+    script, _ = gated
+    runs = _test_runs(monkeypatch)
+    if first == "failed":
+        _change(script, {**LARGE, "tests/test_m0.py": FAILING_TEST},
+                code=[_writes({**LARGE, "tests/test_m0.py": FAILING_TEST}), _writes(LARGE)]
+                ).run("@task add modules", session_id="s")
+    else:
+        monkeypatch.setattr(git_flow, "RELATED_TIMEOUT", 0.01)      # pytest can't even start in that
+
+        def revise():
+            monkeypatch.setattr(git_flow, "RELATED_TIMEOUT", 120)
+            return _writes(SMALL_REVISION)()
+        _revised(script, revise)
+    looks = [files for files in _looked_at(runs) if files != ["test_m0"]]
+    assert looks == [ALL_FOUR, ALL_FOUR], runs
+
+
+def test_after_the_merges_whole_run_failed_the_check_takes_a_first_look_again(gated, healthy, monkeypatch):
+    script, _ = gated
+    _commit_on_origin(healthy, "tests/test_guard.py", GUARD, "Add a guard test")
+    runs = _test_runs(monkeypatch)
+    _change(script, LARGE, code=[_writes(LARGE), _writes({"pkg/m1.py": BIG + "x = 1\n"}), *["I can't fix that"] * 4]
+            ).run("@task add modules", session_id="s")
+    # What the merge step committed comes after what's uncommitted, so the order may differ
+    assert [sorted(files) for files in _looked_at(runs)[:2]] == [ALL_FOUR, ALL_FOUR], runs
+
+
+def test_after_a_whole_run_by_the_lead_failed_the_check_takes_a_first_look_again(gated, healthy, monkeypatch):
+    from code_tools import git_flow
+
+    script, _ = gated
+    _commit_on_origin(healthy, "tests/test_guard.py", GUARD, "Add a guard test")
+    runs = _test_runs(monkeypatch)
+
+    def revise_and_run_everything():
+        _write_in_worktree(SMALL_REVISION)
+        git_flow._test_run()        # what the lead's run_tests runs; the check goes by its result
+        return "Revised it"
+    _revised(script, revise_and_run_everything, _writes({"pkg/m1.py": BIG + "x = 1\n"}))
+    # Besides the failing test on its own, once more
+    looks = [sorted(files) for files in _looked_at(runs) if files != ["test_guard"]]
+    assert looks[:2] == [ALL_FOUR, ALL_FOUR], runs
+
+
+def test_a_first_look_from_before_update_branch_does_not_count_for_the_updated_files(gated, healthy, monkeypatch):
+    script, agents = gated
+    runs = _test_runs(monkeypatch)
+
+    def revise_while_origin_moves():
+        _commit_on_origin(healthy, "pkg/other.py", "def o():\n    return 1\n", "Add other")
+        return REVISE
+    _change(script, LARGE, code=[lambda: _write_in_worktree(LARGE) or "Made it", *UPDATE, "Brought it up to date"],
+            code_review=[revise_while_origin_moves, APPROVED]).run("@task add modules", session_id="s")
+    assert _was_updated(agents)
+    assert _looked_at(runs) == [ALL_FOUR, ALL_FOUR], runs
+
+
+def test_when_a_revision_changes_no_file_the_first_looks_result_still_holds(gated, healthy, monkeypatch):
+    script, _ = gated
+    runs = _test_runs(monkeypatch)
+
+    def commit_only():
+        _git(WORKSPACE_OVERRIDE.get(), "add", "-A")
+        _git(WORKSPACE_OVERRIDE.get(), "commit", "-qm", "The same files")
+        return "It's right as it is"
+    checks, said, _result = _revised(script, commit_only)
+    assert _looked_at(runs) == [ALL_FOUR] and said == [FOUR_PASSED, FOUR_PASSED], runs
+    assert checks[1]["summary"] == checks[0]["summary"]
+
+
+@pytest.mark.parametrize("case", ["not to commit", "related", "small"])
+def test_a_revision_gets_all_its_tests_where_no_full_run_follows(gated, healthy, monkeypatch, case):
+    from modulus.core import settings
+
+    script, _ = gated
+    runs, files, request = _test_runs(monkeypatch), LARGE, "@task add modules"
+    revision: dict[str, str] = SMALL_REVISION
+    if case == "not to commit":
+        request += ", don't commit"
+    else:
+        settings.set_var("REVIEW_LINES", "1")
+        if case == "related":
+            settings.set_var("TEST_SCOPE", "related")
+        else:
+            files, revision = SWAPPED, {"pkg/calc.py": "def add(a, b):\n    return a + b + 0\n"}
+    _revised(script, _writes(revision), files=files, request=request)
+    assert _looked_at(runs) == [["test_calc"] if case == "small" else ALL_FOUR] * 2, runs
+    assert _full_runs(runs) == (["check", "check"] if case == "not to commit" else []), runs
+
+
 @pytest.mark.parametrize("workers", ["", " -n 2"])
 def test_a_test_run_stopped_at_its_limit_says_which_tests_finished(gated, tmp_path, monkeypatch, workers):
     """What pytest itself prints, with and without pytest-xdist, whatever -q the project sets (`gated`: for code_tools)."""

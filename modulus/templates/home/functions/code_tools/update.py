@@ -45,7 +45,7 @@ UNDER_WAY = {"MERGE_HEAD": "merge", "CHERRY_PICK_HEAD": "cherry-pick", "REVERT_H
 # are worked out on the new snapshot when a check needs them
 RESULTS = ("check_findings", "command", "failing", "ok", "summary", "test_count", "failed_before", "undecided",
            "checked_state", "evidence", "evidence_state", "full_run_due", "full_tree", "merge_run", "merge_flaky",
-           "tests_run", "merge_tests")
+           "tests_run", "merge_tests", "first_look")
 
 # Its files may have changed, but not yet what the rest of the flow compares them with
 CUT_OFF = ("An update of this branch was cut off before it was done. Call update_branch with action=\"put_back\" to have "
