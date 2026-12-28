@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from pathlib import Path
 
 import pytest
 from hypothesis import settings
@@ -20,6 +21,8 @@ from tests.fake_language_server import server, servers  # noqa: F401  (fixtures)
 from tests.suite_lock import pytest_sessionfinish, pytest_sessionstart  # noqa: F401  (hooks)
 from tests.time_limit import pytest_configure, pytest_runtest_protocol, pytest_unconfigure  # noqa: F401  (hooks)
 
+# Without a time limit per example in every profile: a loaded machine goes past one, whatever the code does
+settings.register_profile("default", deadline=None)
 settings.register_profile("dev", max_examples=200, deadline=None)
 settings.register_profile("ci", derandomize=True, deadline=None)
 if _profile := os.environ.get("HYPOTHESIS_PROFILE"):
@@ -164,6 +167,23 @@ def clean_modulus_cwd(monkeypatch):
 def isolated_modulus_home(tmp_path_factory, monkeypatch):
     """Isolate MODULUS_HOME so tests never read or write the developer's real ~/.modulus."""
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path_factory.mktemp("modulus_home")))
+
+
+@pytest.fixture(autouse=True)
+def no_crash_logs_in_the_checkout(tmp_path_factory, monkeypatch):
+    """
+    A crash log that would go to the checkout's own .modulus, as the tests run there, goes to a folder of the test's own:
+    other tests and runs would read it as theirs, and it pushes out the person's. Elsewhere, the real rule holds.
+    """
+    from modulus.core import crash
+
+    real, own = crash.crashes_dir, tmp_path_factory.mktemp("crashes")
+    checkout = (Path(__file__).parents[1] / crash.CRASHES_SUBDIR).resolve()
+
+    def crashes_dir(project_root=None):
+        folder = real(project_root)
+        return own if folder.resolve() == checkout else folder
+    monkeypatch.setattr(crash, "crashes_dir", crashes_dir)
 
 
 @pytest.fixture(autouse=True)

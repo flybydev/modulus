@@ -122,7 +122,8 @@ def record_crash(
         except OSError:
             pass
         now = datetime.now(UTC)
-        crash_id = f"{now.strftime('%Y-%m-%dT%H-%M-%SZ')}-{uuid.uuid4().hex[:8]}"
+        # Crash logs are sorted by name, also those of one second
+        crash_id = f"{now.strftime('%Y-%m-%dT%H-%M-%S.%fZ')}-{uuid.uuid4().hex[:8]}"
         tb_text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
         cmd = list(sys.argv) if command is None else list(command)
         entry = {

@@ -323,6 +323,9 @@ def test_a_wakeup_that_cannot_reach_the_task_is_listed_with_the_error():
     inbox.schedule_wakeup(0.05, "check the build", every=60)
     assert _until(lambda: inbox.monitors()[0].ended)
     assert inbox.monitors()[0].ended["reason"] == "RuntimeError: the queue is gone"
+    # The crash log comes after that, and would go to the next test's folder
+    assert _until(list_crashes)
+    assert [crash["exception_message"] for crash in list_crashes()] == ["the queue is gone"]
 
 
 def test_a_wakeup_that_fired_and_a_command_that_exited_say_so_in_the_chat(live_home, shell):

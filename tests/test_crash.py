@@ -77,6 +77,55 @@ def test_prune_keeps_max_crashes(tmp_path, monkeypatch):
     assert len(files) == 3
 
 
+def _record(text, root):
+    saved = crash.record_crash(RuntimeError, RuntimeError(text), None, project_root=root)
+    assert saved is not None
+    return saved
+
+
+def _messages(root):
+    return [entry["exception_message"] for entry in crash.list_crashes(project_root=root)]
+
+
+def test_crashes_right_after_each_other_are_listed_and_pruned_in_order(tmp_path, monkeypatch):
+    for n in range(15):
+        _record(f"boom {n}", tmp_path)
+    assert _messages(tmp_path) == [f"boom {n}" for n in range(14, 4, -1)]
+    latest = crash.latest_crash(project_root=tmp_path)
+    assert latest is not None and latest["exception_message"] == "boom 14"
+    monkeypatch.setattr(crash, "MAX_CRASHES", 3)
+    _record("boom 15", tmp_path)
+    assert _messages(tmp_path) == ["boom 15", "boom 14", "boom 13"]
+
+
+def test_crash_logs_named_by_the_second_are_listed_read_and_pruned_with_new_ones(tmp_path, monkeypatch):
+    """0.62 and earlier named them so."""
+    old = ["2026-12-01T10-00-00Z-ffffffff", "2026-12-02T10-00-00Z-00000000"]
+    for n, crash_id in enumerate(old):
+        saved = _record(f"old {n}", tmp_path)
+        entry = {**json.loads(saved.read_text(encoding="utf-8")), "id": crash_id}
+        saved.with_name(f"{crash_id}.json").write_text(json.dumps(entry), encoding="utf-8")
+        saved.unlink()
+    new = _record("new", tmp_path)
+    assert _messages(tmp_path) == ["new", "old 1", "old 0"]
+    for asked, found in ((old[0], "old 0"), (old[1][:19], "old 1"), (new.stem, "new"), (new.stem[:23], "new"), ("latest", "new")):
+        read = crash.read_crash(asked, project_root=tmp_path)
+        assert read is not None and read["exception_message"] == found
+    monkeypatch.setattr(crash, "MAX_CRASHES", 3)
+    _record("newer", tmp_path)
+    assert _messages(tmp_path) == ["newer", "new", "old 1"]
+
+
+def test_crash_logs_of_tests_stay_out_of_the_checkout_and_go_by_the_real_rule_elsewhere(tmp_path, monkeypatch):
+    checkout = Path(__file__).resolve().parents[1]
+    assert not _record("in the checkout", checkout).resolve().is_relative_to(checkout)
+    monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    assert crash.crashes_dir() == tmp_path / "home" / ".modulus" / "crashes"
+    (tmp_path / "modulus.toml").write_text("", encoding="utf-8")
+    assert crash.crashes_dir() == Path.cwd() / ".modulus" / "crashes"
+
+
 def test_main_records_uncaught_exception_and_skips_normal_exits(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "modulus.toml").write_text("", encoding="utf-8")
