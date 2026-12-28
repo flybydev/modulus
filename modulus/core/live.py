@@ -13,7 +13,9 @@ While it runs, `modulus run` writes .modulus/run/<deployment>.json with its port
 token. The editor's Apply button and `modulus apply` use it to find the deployment and reload it
 through POST /_modulus/reload.
 """
+import contextlib
 import hashlib
+import importlib
 import json
 import os
 import secrets
@@ -30,7 +32,7 @@ from modulus.core.nodes import PROJECT_NODES_DIR
 from modulus.core.process import is_pid_alive as _alive
 from modulus.core.project import load_project, relative_path
 from modulus.core.resources.deployment import Deployment, SessionLocks
-from modulus.core.resources.registry import MissingSDK
+from modulus.core.resources.registry import MissingSDK, sdks_later
 from modulus.core.state import open_state
 
 RUN_DIR = Path(".modulus") / "run"
@@ -191,9 +193,12 @@ class LiveDeployment:
 
     def __init__(self, name: str | None = None, root: Path = Path("."),
                  pull: Callable[[Any, list[str]], bool] | None = None,
-                 profile: str | None = None):
+                 profile: str | None = None, defer_sdks: bool = False):
         self.root = root
         self.requested = name
+        # Build without importing the providers' SDKs, so a chat shows its prompt sooner: load_sdks imports them
+        self.defer_sdks = defer_sdks
+        self._sdks: set[str] = set()          # left to import, for the version being served
         # Pulls missing Ollama models for a list of agents; returns False if one couldn't be pulled
         self.pull = pull
         self.profile = profile
@@ -238,9 +243,12 @@ class LiveDeployment:
             raise ReloadError(["Some Ollama models couldn't be pulled (see the modulus run output)"])
 
         try:
-            flows, _, memories = build_flows(project, flow_names, self.deployment.memories if self.deployment else None)
+            with sdks_later() if self.defer_sdks else contextlib.nullcontext(set()) as sdks:
+                flows, _, memories = build_flows(project, flow_names,
+                                                 self.deployment.memories if self.deployment else None)
         except MissingSDK as e:
             raise ReloadError([str(e)]) from e
+        self._sdks = sdks
         self._next_fingerprints = _fingerprint(self.root, paths)
         settings.use_profile(self.profile)
         return Deployment(config, flows, memories, root=self.root, lock=self.lock, runs=self.runs,  # type: ignore[arg-type]  # SessionLocks
@@ -258,12 +266,25 @@ class LiveDeployment:
         self.version, self.updated = 1, time.time()
         return self.deployment
 
+    def load_sdks(self) -> None:
+        """Import what defer_sdks left, in the background. One that fails says why when a request uses it."""
+        modules, self._sdks = self._sdks, set()
+
+        def load() -> None:
+            for module in sorted(modules):
+                with contextlib.suppress(Exception):
+                    importlib.import_module(module)
+
+        if modules:
+            threading.Thread(target=load, name="modulus-sdks", daemon=True).start()
+
     def _swap_in(self, new: Deployment) -> None:
         """Serve `new` from now on, moving the sweeper to it: it resumes queued runs and fires schedules as `new` says."""
         old, self.deployment = self.deployment, new
         if old is not None and old.sweeping:
             old.stop_sweeper()
             new.start_sweeper()
+        self.load_sdks()
 
     def reload(self) -> dict[str, Any]:
         """Rebuild from the files on disk and swap the new version in."""

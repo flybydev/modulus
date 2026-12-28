@@ -9,6 +9,7 @@ take longer to import than the rest of Modulus, and a session uses one provider.
 import sys
 from collections.abc import Callable
 from importlib import import_module
+from types import ModuleType
 from typing import Any
 
 
@@ -24,3 +25,30 @@ def lazy_names(package: str, modules: dict[str, str]) -> Callable[[str], Any]:
         return value
 
     return load
+
+
+class BrokenSDK(ImportError):
+    """A provider's Python package is installed, but importing it fails."""
+
+
+class LazySDK:
+    """
+    A provider's SDK (`module`, which `pip install package` gives), imported when something in it is first used. A
+    thread that uses it while another imports it waits for that import: Python locks each module.
+    """
+
+    def __init__(self, module: str, package: str):
+        self._module, self._package = module, package
+
+    def _load(self) -> ModuleType:
+        try:
+            return import_module(self._module)
+        except Exception as e:
+            raise BrokenSDK(f"The Python package `{self._package}` can't be imported ({type(e).__name__}: {e}): run "
+                            f"`pip install --force-reinstall '{self._package}'` in Modulus's environment") from e
+
+    def __getattr__(self, name: str) -> Any:
+        # What Python itself looks for (copying, inspecting) isn't a use of the SDK
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return getattr(self._load(), name)

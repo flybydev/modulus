@@ -2,10 +2,15 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+from typing import TYPE_CHECKING
 
-import ollama
-
+from modulus.core.lazy import LazySDK
 from modulus.core.resources.provider.provider import Provider
+
+if TYPE_CHECKING:
+    import ollama
+else:
+    ollama = LazySDK("ollama", "ollama")
 
 DEFAULT_OLLAMA_HOST = "http://localhost:11434"
 # Seconds to wait for the list of models

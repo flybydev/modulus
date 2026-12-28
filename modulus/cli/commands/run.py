@@ -84,6 +84,8 @@ class Runner:
     def __init__(self, pull: bool = True, profile: str | None = None):
         self.pull = pull
         self.profile = profile
+        # Leave the SDKs of a flow with a terminal chat for once the chat is up (load_sdks_once_up)
+        self.defer_sdks = False
         self.lives: dict[str, LiveDeployment] = {}   # every running deployment: the chat page's hub
         self.servers: list[tuple[str, FastAPIServer]] = []
         self.lock = threading.Lock()
@@ -154,7 +156,8 @@ class Runner:
 
         print(f"[modulus] Starting flow: {name}")
         # Reloads pull models the changed agents need, unless --no-pull
-        live = LiveDeployment(name, Path("."), pull=apply_ollama_models if self.pull else None, profile=self.profile)
+        live = LiveDeployment(name, Path("."), pull=apply_ollama_models if self.pull else None, profile=self.profile,
+                              defer_sdks=self.defer_sdks and any(n.type == "terminal" for n in config.nodes.values()))
         try:
             live.start(verified=loaded)
         except ReloadError as e:
@@ -500,6 +503,23 @@ def start_flows(runner: Any, names: list[str], keep: str | None = None) -> list[
     return [name for name in names if runner.start(name)["ok"]]
 
 
+def load_sdks_once_up(chat: Any, lives: list[LiveDeployment], closed: threading.Event) -> None:
+    """Import the SDKs the flows left for later, once `chat` has drawn its prompt: before, they'd hold it up."""
+    def load() -> None:
+        for live in lives:
+            live.load_sdks()
+
+    def wait() -> None:
+        while not closed.wait(0.01):
+            app = getattr(chat, "_textual_app", None)
+            if app is not None and app.call_after_refresh(load):
+                return
+            if getattr(chat, "_in_legacy_loop", False):
+                return load()
+
+    threading.Thread(target=wait, name="modulus-sdks-wait", daemon=True).start()
+
+
 def run(deployment_name: str | None = None, open_browser: bool = True, pull: bool = True,
         everything: bool = False, session_id: str | None = None, prompt: str | None = None,
         output_format: str = "text", max_cost: float | None = None, carry_on: bool = False,
@@ -617,7 +637,10 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
     if len(names) == 1 and settings.all_vars():
         from modulus.core.resources.runtime.terminal.settings_commands import declared_setting
         approvals_var = (declared_setting(_chat_params(project, names[0]), "approvals") or {}).get("var")
+    runner.defer_sdks = True
     started = start_flows(runner, names, keep=approvals_var)
+    # A flow started later (`modulus apply`) has no chat to wait for
+    runner.defer_sdks = False
     if not started:
         return False
     if len(started) < len(names):
@@ -665,7 +688,12 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
                                 headless=headless, reports_to=reports_to, notes=notes)
             if kept:
                 chat.restore_session_settings(kept)
-            chat.run()
+            closed = threading.Event()
+            load_sdks_once_up(chat, list(runner.lives.values()), closed)
+            try:
+                chat.run()
+            finally:
+                closed.set()
             restart = chat.restart_argv
             keep = chat.session_settings()
             update_first = chat.update_first

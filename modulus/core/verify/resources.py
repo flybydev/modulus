@@ -112,11 +112,11 @@ def verify_provider(resources, config) -> Iterator[str]:
 
             from modulus.core import setup_detect
             setup_mod = sys.modules.get("modulus.cli.setup")
-            fn = getattr(setup_mod, "anthropic_signed_in", None) if setup_mod is not None else None
-            signed_in = fn() if fn is not None else setup_detect.anthropic_signed_in()
+            signed_in = getattr(setup_mod, "anthropic_signed_in", None) or setup_detect.anthropic_signed_in
             has_env = any(os.environ.get(k) for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"))
             has_profile = bool(_setting(resource.params.get("profile"), config))
-            if not provider_key(resource, config) and not has_env and not has_profile and not signed_in:
+            # Asked last: it imports the SDK, which takes longer than the rest of the checks
+            if not provider_key(resource, config) and not has_env and not has_profile and not signed_in():
                 yield (f"Provider '{resource_name}' of type 'anthropic' requires an 'api_key', "
                        f"ANTHROPIC_API_KEY in modulus.toml's [vars] or the environment, or `ant auth login`")
         elif backend.requires_api_key and not provider_key(resource, config) and not any(os.environ.get(k) for k in backend.key_env):

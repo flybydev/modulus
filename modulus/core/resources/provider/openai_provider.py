@@ -2,9 +2,15 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-from openai import OpenAI
+from typing import TYPE_CHECKING
 
+from modulus.core.lazy import LazySDK
 from modulus.core.resources.provider.provider import Provider
+
+if TYPE_CHECKING:
+    import openai
+else:
+    openai = LazySDK("openai", "openai")
 
 
 class OpenAIProvider(Provider):
@@ -17,7 +23,7 @@ class OpenAIProvider(Provider):
 
     def connect(self):
         super().connect()
-        self._client = OpenAI(api_key=self.api_key, base_url=self.params.get("base_url"))
+        self._client = openai.OpenAI(api_key=self.api_key, base_url=self.params.get("base_url"))
 
     def get_client(self):
         return self.shared_client()

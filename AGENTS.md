@@ -44,8 +44,9 @@ applications built from the features below, and the best worked example of them.
    unless a file changed since (`LoadedProject` in `core/live.py`). Every reload loads and checks again.
 3. **Build.** `core/build.py` turns configs into runtime objects. `registry.py` maps a provider
    `type` to its Provider, LLM and EmbeddingModel classes, by name: importing them imports the
-   provider's SDK, so that waits until one is built (`core/lazy.py`; `tests/test_startup.py` checks
-   that starting Modulus loads no SDK, web stack or numpy).
+   provider's SDK, so that waits until one is built, and in `modulus run` with a terminal chat until its
+   prompt is up (`LazySDK` in `core/lazy.py`, `sdks_later` in `registry.py`, `LiveDeployment.load_sdks`;
+   `tests/test_startup.py` checks this, and that starting Modulus loads no SDK, web stack or numpy).
 4. **Serve.** A flow with triggers is served: `Project.flow_service` (`core/project.py`) turns its
    triggers into an internal service config (one copy of the flow per trigger, without the
    triggers), `core/live.py` keeps it running and reloads it in place (`modulus apply`, the editor's

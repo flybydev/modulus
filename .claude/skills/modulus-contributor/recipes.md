@@ -5,7 +5,8 @@ Step-by-step recipes for the common kinds of change. AGENTS.md keeps a one-line 
 ## Add a provider backend
 
 1. `core/resources/provider/<name>_provider.py`: a `Provider` subclass with `__init__(api_key, params)`,
-   `connect()` and `get_client()`. Export it from the package `__init__.py`.
+   `connect()` and `get_client()`. Export it from the package `__init__.py`. Reach the SDK through
+   `LazySDK` as the others do, and name its `module` in the registry: the chat's prompt doesn't wait for it.
 2. `core/resources/llm/<name>_llm.py`: an `LLM` subclass. `chat(messages, system, tools, on_delta,
    timeout)` translates `Message`/`ToolCall`/`ToolResult` to the provider's format and returns an
    `LLMResponse` with `stop_reason` normalized to `end_turn`, `tool_use` or `max_tokens`. Stream

@@ -7,14 +7,18 @@
 import json
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
 
+from modulus.core.lazy import BrokenSDK, LazySDK
 from modulus.core.live import LiveDeployment, ReloadError
+from modulus.core.models import ProviderConfig
 from modulus.core.project import load_project
 from modulus.core.resources import provider as providers
 from modulus.core.resources.registry import BACKENDS, get_backend
+from modulus.core.verify.resources import verify_provider
 from tests.test_live import project
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -62,6 +66,135 @@ def test_a_missing_sdk_is_a_problem_that_names_the_package(tmp_path, monkeypatch
     with pytest.raises(ReloadError) as failed:
         LiveDeployment("default", project(tmp_path, monkeypatch)).start()
     assert "pip install 'ollama'" in failed.value.problems[0]
+
+
+def _chat_project(root: Path, provider: str, **files: str) -> Path:
+    """A project with a terminal chat and one agent on `provider` ([provider.p]'s settings)."""
+    texts = {
+        "modulus.toml": files.get("settings", ""),
+        "agents/helper.toml": f'[agent]\nprompt = "Help."\nllm = "m"\n[provider.p]\n{provider}\n'
+                              '[llm.m]\nprovider = "p"\nmodel = "some-model"\n',
+        "flows/f.toml": '[node.chat]\ntype = "terminal.chat"\nnext = ["helper"]\n[node.helper]\nagent = "helper"\n'
+                        'next = ["reply"]\n[node.reply]\ntype = "terminal.reply"\n',
+    }
+    for path, text in texts.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text)
+    return root
+
+
+WAIT = """
+import json, os, sys, time
+def wait_for(module):
+    end = time.monotonic() + 60
+    while module not in sys.modules and time.monotonic() < end:
+        time.sleep(0.01)
+    return module in sys.modules
+"""
+
+
+@pytest.mark.parametrize("kind, module", [("anthropic", "anthropic"), ("openai", "openai"),
+                                          ("gemini", "google.genai"), ("ollama", "ollama"), ("vllm", "openai")])
+def test_modulus_run_opens_the_chat_before_it_imports_the_sdk(tmp_path, kind, module):
+    root = _chat_project(tmp_path, f'type = "{kind}"\napi_key = "fake"')
+    script = WAIT + f"""
+os.chdir({str(root)!r})
+from modulus.core.resources.runtime.terminal import TerminalChat
+def opened(chat):
+    before = [m for m in {sorted(SDKS)!r} if m in sys.modules]
+    time.sleep(0.1)
+    still = [m for m in {sorted(SDKS)!r} if m in sys.modules]
+    chat._in_legacy_loop = True         # the prompt is up
+    print(json.dumps([before, still, wait_for({module!r})]))
+TerminalChat.run = opened
+from modulus.cli.commands.run import run
+assert run("f", pull=False)
+"""
+    done = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout.splitlines()[-1]) == [[], [], True]
+
+
+def test_switching_the_profile_imports_the_new_backends_sdk_in_the_background(tmp_path):
+    root = _chat_project(tmp_path, 'type = "@var:KIND"\napi_key = "fake"',
+                         settings='[vars]\nKIND = "claude_code"\n[profile.other]\nKIND = "openai"\n')
+    loaded = _loaded_after(WAIT + f"""
+os.chdir({str(root)!r})
+from modulus.core.live import LiveDeployment
+live = LiveDeployment("f", defer_sdks=True)
+live.start()
+assert live.set_profile("other")["ok"]
+assert wait_for("openai")
+""")
+    assert loaded & SDKS == {"openai"}
+
+
+def test_a_message_during_the_import_waits_for_it_and_imports_once(tmp_path, monkeypatch):
+    (tmp_path / "slow_sdk.py").write_text("import builtins, time\nbuiltins.slow_sdk_imports.append(1)\n"
+                                          "builtins.slow_sdk_started.set()\ntime.sleep(0.3)\nVALUE = 'whole'\n")
+    monkeypatch.syspath_prepend(tmp_path)
+    imports, started = [], threading.Event()
+    monkeypatch.setattr("builtins.slow_sdk_imports", imports, raising=False)
+    monkeypatch.setattr("builtins.slow_sdk_started", started, raising=False)
+    live = LiveDeployment("f", defer_sdks=True)
+    live._sdks = {"slow_sdk"}
+    live.load_sdks()
+    assert started.wait(10)
+    assert LazySDK("slow_sdk", "slow-sdk").VALUE == "whole" and len(imports) == 1
+    sys.modules.pop("slow_sdk")
+
+
+def test_a_missing_sdk_is_the_same_problem_when_its_import_is_left_for_later(tmp_path, monkeypatch):
+    root = project(tmp_path, monkeypatch)
+    monkeypatch.setitem(sys.modules, "ollama", None)
+    with pytest.raises(ReloadError) as failed:
+        LiveDeployment("default", root, defer_sdks=True).start()
+    assert "pip install 'ollama'" in failed.value.problems[0] and "isn't installed" in failed.value.problems[0]
+
+
+def test_a_broken_sdk_fails_the_request_with_its_cause_and_the_chat_goes_on(tmp_path, monkeypatch):
+    root = project(tmp_path, monkeypatch)
+    broken = tmp_path / "site" / "ollama"
+    broken.mkdir(parents=True)
+    (broken / "__init__.py").write_text("raise RuntimeError('built for another Python')\n")
+    for name in [m for m in sys.modules if m.split(".")[0] == "ollama"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.syspath_prepend(broken.parent)
+    live = LiveDeployment("default", root, defer_sdks=True)
+    deployment = live.start()
+    live.load_sdks()
+    for _ in range(2):
+        error = deployment.push("chat", "hello").error
+        assert error and "built for another Python" in error["message"]
+        assert "pip install --force-reinstall 'ollama'" in error["message"]
+    with pytest.raises(BrokenSDK):
+        LazySDK("ollama", "ollama").Client()
+
+
+NO_KEY = ("Provider 'p' of type 'anthropic' requires an 'api_key', ANTHROPIC_API_KEY in modulus.toml's [vars] or the "
+          "environment, or `ant auth login`")
+
+
+@pytest.mark.parametrize("key, env, params, signed_in, problems, asked", [
+    ("fake", None, {}, False, [], False),
+    (None, "ANTHROPIC_API_KEY", {}, False, [], False),
+    (None, "ANTHROPIC_AUTH_TOKEN", {}, False, [], False),
+    (None, "ANTHROPIC_PROFILE", {}, False, [], False),
+    (None, None, {"profile": "work"}, False, [], False),
+    (None, None, {}, True, [], True),
+    (None, None, {}, False, [NO_KEY], True),
+])
+def test_the_anthropic_check_asks_the_sdk_only_without_a_key(monkeypatch, key, env, params, signed_in, problems, asked):
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"):
+        monkeypatch.delenv(name, raising=False)
+    if env:
+        monkeypatch.setenv(env, "fake")
+    calls = []
+    # verify_provider takes modulus.cli.setup's name for it when that is loaded
+    monkeypatch.setattr("modulus.cli.setup.anthropic_signed_in", lambda: calls.append(1) or signed_in)
+    provider = ProviderConfig(name="p", type="anthropic", api_key=key, params=params)
+    assert list(verify_provider({"p": provider}, {})) == problems
+    assert bool(calls) == asked
 
 
 def test_a_repeated_key_is_a_problem_with_its_file(tmp_path, monkeypatch):

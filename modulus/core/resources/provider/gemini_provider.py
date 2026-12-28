@@ -2,10 +2,19 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-from google import genai
-from google.genai import types
+from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+from modulus.core.lazy import LazySDK
 from modulus.core.resources.provider.provider import Provider
+
+if TYPE_CHECKING:
+    from google import genai
+    from google.genai import types
+else:
+    genai = LazySDK("google.genai", "google-genai")
+    types = LazySDK("google.genai.types", "google-genai")
 
 # The most one request may take, in seconds. Google applies it as a deadline for the whole reply, so it's
 # generous: stalls are caught much sooner by the LLM (STALL_TIMEOUT in gemini_llm.py)

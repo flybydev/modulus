@@ -5,11 +5,9 @@
 import json
 from typing import Any
 
-from openai import NOT_GIVEN
-
 from modulus.core.resources.llm.llm import LLM
 from modulus.core.resources.llm.messages import LLMResponse, Message, ToolCall
-from modulus.core.resources.provider.openai_provider import OpenAIProvider
+from modulus.core.resources.provider.openai_provider import OpenAIProvider, openai
 from modulus.core.resources.tool import ToolSpec
 
 
@@ -74,14 +72,14 @@ class OpenAILLM(LLM):
              tools: list[ToolSpec] | None = None, on_delta=None, timeout=None) -> LLMResponse:
         # Not streamed yet: on_delta is never called (see LLM.chat)
         response = self.provider.get_client().responses.create(
-            timeout=timeout if timeout is not None else NOT_GIVEN,
+            timeout=timeout if timeout is not None else openai.NOT_GIVEN,
             input=self._to_input(self.without_unsupported_images(messages)),
             model=self.model,
-            instructions=system or NOT_GIVEN,
-            tools=self._to_tools(tools) if tools else NOT_GIVEN,
-            # temperature=self.params.get('temperature', NOT_GIVEN),
-            max_output_tokens=self.params.get('max_tokens') or NOT_GIVEN,
-            top_p=self.params.get('top_p', NOT_GIVEN),
+            instructions=system or openai.NOT_GIVEN,
+            tools=self._to_tools(tools) if tools else openai.NOT_GIVEN,
+            # temperature=self.params.get('temperature', openai.NOT_GIVEN),
+            max_output_tokens=self.params.get('max_tokens') or openai.NOT_GIVEN,
+            top_p=self.params.get('top_p', openai.NOT_GIVEN),
         )
 
         tool_calls = []

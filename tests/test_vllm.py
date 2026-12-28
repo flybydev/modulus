@@ -85,7 +85,7 @@ def test_vllm_provider_defaults_and_env(monkeypatch):
         captured.update(kwargs)
         return SimpleNamespace()
 
-    with patch("modulus.core.resources.provider.vllm_provider.OpenAI", side_effect=fake_openai):
+    with patch("openai.OpenAI", side_effect=fake_openai):
         provider = VLLMProvider()
         provider.connect()
 
@@ -98,7 +98,7 @@ def test_vllm_provider_defaults_and_env(monkeypatch):
 
     monkeypatch.setenv("VLLM_API_KEY", "secret-from-env")
     captured.clear()
-    with patch("modulus.core.resources.provider.vllm_provider.OpenAI", side_effect=fake_openai):
+    with patch("openai.OpenAI", side_effect=fake_openai):
         provider = VLLMProvider(params={"base_url": "http://gpu-box:8000/v1", "timeout": 30, "max_retries": 0})
         provider.connect()
 

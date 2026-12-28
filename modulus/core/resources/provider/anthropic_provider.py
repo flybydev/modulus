@@ -2,9 +2,15 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import anthropic
+from typing import TYPE_CHECKING
 
+from modulus.core.lazy import LazySDK
 from modulus.core.resources.provider.provider import Provider
+
+if TYPE_CHECKING:
+    import anthropic
+else:
+    anthropic = LazySDK("anthropic", "anthropic")
 
 
 class AnthropicProvider(Provider):

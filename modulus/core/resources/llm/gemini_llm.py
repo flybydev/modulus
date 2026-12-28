@@ -2,16 +2,16 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+from __future__ import annotations
+
 import contextvars
 import queue
 import threading
 import uuid
 
-from google.genai import types
-
 from modulus.core.resources.llm.llm import LLM
 from modulus.core.resources.llm.messages import LLMResponse, Message, ToolCall
-from modulus.core.resources.provider.gemini_provider import GeminiProvider
+from modulus.core.resources.provider.gemini_provider import GeminiProvider, types
 from modulus.core.resources.tool import ToolSpec
 
 # Seconds to wait for the first part of a reply before sending the request again (`stall_timeout`; 0

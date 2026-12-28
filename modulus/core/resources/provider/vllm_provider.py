@@ -3,10 +3,15 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import os
+from typing import TYPE_CHECKING
 
-from openai import OpenAI
-
+from modulus.core.lazy import LazySDK
 from modulus.core.resources.provider.provider import Provider
+
+if TYPE_CHECKING:
+    import openai
+else:
+    openai = LazySDK("openai", "openai")
 
 DEFAULT_VLLM_BASE_URL = "http://localhost:8000/v1"
 # The OpenAI SDK requires a non-empty api_key even when vLLM runs without auth
@@ -31,7 +36,7 @@ class VLLMProvider(Provider):
         super().connect()
         timeout = self.params.get("timeout", DEFAULT_TIMEOUT)
         max_retries = self.params.get("max_retries", DEFAULT_MAX_RETRIES)
-        self._client = OpenAI(
+        self._client = openai.OpenAI(
             api_key=self.api_key,
             base_url=self.base_url,
             timeout=timeout,
