@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from modulus.cli.commands.init import HOME_TEMPLATE
+from modulus.core.build import load_function
 from modulus.core.project import HOME_ENV
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
@@ -296,16 +298,10 @@ def test_cli_skill_add_list_update_remove(tmp_path, home, monkeypatch):
 
 
 def test_code_add_skill_asks_approval_and_becomes_immediately_loadable(tmp_path, home, monkeypatch):
-    import importlib.util
-
     from modulus.core.resources.human import asking
     from modulus.core.skills import load_skill_tool
 
-    # Load code's functions/code.py
-    code_py = Path(__file__).resolve().parents[1] / "modulus" / "templates" / "home" / "functions" / "code.py"
-    spec = importlib.util.spec_from_file_location("code_code_test", code_py)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    add_skill = load_function(f"{HOME_TEMPLATE}/functions/code.add_skill")
 
     ws = tmp_path / "workspace"
     ws.mkdir()
@@ -322,7 +318,7 @@ def test_code_add_skill_asks_approval_and_becomes_immediately_loadable(tmp_path,
         return "no"
 
     with asking(decline):
-        out = mod.add_skill(str(src))
+        out = add_skill(str(src))
     assert "Cancelled" in out
     assert not (home / "skills" / "python-ui").exists()
     assert asked and "python-ui" in asked[0]
@@ -334,7 +330,7 @@ def test_code_add_skill_asks_approval_and_becomes_immediately_loadable(tmp_path,
     ss = SkillSet(project=ws, wanted="all")
     tool = load_skill_tool(ss)
     with asking(approve):
-        out = mod.add_skill(str(src))
+        out = add_skill(str(src))
     assert "Installed skill 'python-ui'" in out
     assert (home / "skills" / "python-ui" / "SKILL.md").is_file()
     loaded = tool.call({"name": "python-ui"})
@@ -455,14 +451,9 @@ def test_skill_update_blocks_newly_introduced_risk(tmp_path, home):
 
 
 def test_code_add_skill_shows_security_warning_in_approval_prompt(tmp_path, home, monkeypatch):
-    import importlib.util
-
     from modulus.core.resources.human import asking
 
-    code_py = Path(__file__).resolve().parents[1] / "modulus" / "templates" / "home" / "functions" / "code.py"
-    spec = importlib.util.spec_from_file_location("code_code_sec_test", code_py)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    add_skill = load_function(f"{HOME_TEMPLATE}/functions/code.add_skill")
 
     ws = tmp_path / "workspace"
     ws.mkdir()
@@ -478,7 +469,7 @@ def test_code_add_skill_shows_security_warning_in_approval_prompt(tmp_path, home
         return "no"
 
     with asking(decline):
-        out = mod.add_skill(str(src))
+        out = add_skill(str(src))
     assert "Cancelled" in out
     assert asked and "SECURITY WARNING" in asked[0]
     assert "prompt_injection" in asked[0]

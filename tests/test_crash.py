@@ -2,7 +2,6 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import importlib.util
 import json
 from pathlib import Path
 
@@ -10,15 +9,9 @@ import click
 import pytest
 
 import modulus.main as main_mod
+from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core import crash
-
-
-def _load_code_module():
-    path = Path(__file__).resolve().parents[1] / "modulus" / "templates" / "home" / "functions" / "code.py"
-    spec = importlib.util.spec_from_file_location("test_code_crash_mod", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+from modulus.core.build import load_function
 
 
 def test_record_and_read_crash_log(tmp_path, monkeypatch):
@@ -169,15 +162,15 @@ def test_code_now_and_read_crash_log(tmp_path, monkeypatch):
     except AttributeError as exc:
         crash.record_crash(type(exc), exc, exc.__traceback__, project_root=project_root, command=["modulus", "code"])
 
-    code_mod = _load_code_module()
-    now_text = code_mod.now()
+    now, read_crash_log = (load_function(f"{HOME_TEMPLATE}/functions/code.{name}") for name in ("now", "read_crash_log"))
+    now_text = now()
     assert "Recent crash log:" in now_text
     assert "AttributeError" in now_text
     assert "read_crash_log" in now_text
 
-    report = code_mod.read_crash_log()
+    report = read_crash_log()
     assert "Exception: AttributeError: 'Event' object has no attribute 'response'" in report
     assert "Traceback (most recent call last):" in report
 
-    listing = code_mod.read_crash_log(list_recent=True)
+    listing = read_crash_log(list_recent=True)
     assert "AttributeError" in listing
