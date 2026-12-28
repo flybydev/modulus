@@ -102,7 +102,7 @@ A session that [reports to another](running.md#messaging-between-sessions) puts 
 | Kind | What it is | `standing` | `data` |
 | --- | --- | --- | --- |
 | `question` | Something in the worker waits for an answer. It's answered with an `answer` on the worker's socket, and the report's `id` is the question's | true | `task`, `task_title`, `person_only`, `chain`, `passed_to` |
-| `outcome` | A request or a queued merge of the worker ended, or a message sent to it never ran | false | `task`, `status`, `merge`, `rounds`, `job` |
+| `outcome` | A request or a queued merge of the worker ended, or a message sent to it never ran | false | `task`, `status`, `result`, `merge`, `rounds`, `notes`, `job` |
 | `answer` | A question that [went up](#questions-that-go-up) from this session was answered, by a session or the person. It doesn't wake the agent, which reads it with the next report that does | false | `question` (its id), `by` (the session that answered, empty for the person or when it wasn't said), `answer`, `chain` |
 
 | Field | What it is |
@@ -135,9 +135,13 @@ Files in the mailbox's `if-gone` folder have the same fields and a `lock`: the p
 
 - `task`: the number of the worker's task.
 - `status`: how the request ended (`done`, `error` or `stopped`). `closed` is for a session that closed with its job open, and `died` for one whose process ended without closing it.
-- `merge`: what became of the work, an object with `merged`, `queued`, `commit`, `branch`, `worktree` and `why_not_merged`, as in [`task_done`](running.md#watching-answering-and-sending-from-a-program).
+- `result`: what the request came to, an object with `answer` (the last one) or `error`, both cut where the `text` cuts them, `cost` (dollars), `elapsed` (seconds), `questions` (how many it asked), and `risks`: what it left open, a list of short texts. The coding agent's are the failures you chose to leave as known issues, and the problems its reviewer listed although it approved the change.
+- `merge`: what became of the work, an object with `merged`, `queued`, `commit`, `branch`, `worktree` and `why_not_merged`, as in [`task_done`](running.md#watching-answering-and-sending-from-a-program), and the evidence for it: `tests`, an object with `scope` (`full`, `related` or `none`), `status` (`passed`, `failed` or `stopped`) and the counts `passed`, `failed` and `skipped`, each when it's known; and `files`, an object with `count` and `paths` (at most 50, relative to the repository).
 - `rounds`: the answers the request gave before its last one, oldest first, when its flow went round a loop: a list of objects with `round` (from 1), `answer` and `why` (what sent that answer back, such as the review, or empty). For a request that failed or was stopped, all it had answered by then. They're cut where the `text` cuts them.
+- `notes`: what the task said in automatic turns that weren't [reported](#jobs), oldest first: a list of objects with `at` (seconds since 1970) and `answer`.
 - `job`: how the task's [job](#jobs) stands. A worker without workers of its own has none.
+
+**Secrets** (keys, tokens, and the values of environment variables named like one) are taken out of an outcome's `text`, `summary` and `data` before anything is cut.
 
 **Earlier answers in the `text`** come last, after the result, and are marked as earlier, since a later round may have corrected them. The result and what became of the work go first when room is short: the earlier answers get what is left, and of those the middle ones are cut first, then the first one. A session without `outcome.rounds` (Modulus 0.60.0 and earlier) tells the last answer only, and one that gets such an outcome needs nothing new: its agent reads the `text`.
 
@@ -172,7 +176,7 @@ A session can report to another and have workers of its own. Its request ends on
 - **`stalled`:** nothing goes on, but something is left: the coordinator's plan has parts that aren't done, its last request didn't finish or ended with a question, or a worker's own job is stalled. It takes a message to go on.
 - **`done`:** neither. A worker that is open but idle doesn't hold a job open.
 
-**When it's reported.** Each request that ends is reported, with the job. The exception is an automatic turn that ended well, merged nothing, didn't end with a question and left a job open that was last reported as `open`. A change of the counts alone isn't reported: read them from the registry entry or the snapshot. A job that becomes `stalled` or `done` between requests gets an `outcome` without a `status`.
+**When it's reported.** Each request that ends is reported, with the job. The exception is an automatic turn that ended well, merged nothing, didn't end with a question and left a job open that was last reported as `open`. What such a turn said isn't lost: it goes with the task's next outcome, whatever that is about, in its `notes` and before the result in its `text`. It's kept on disk until then, and a crash is reported with it. When there's no room for it with what is kept already, the turn is reported at once. A change of the counts alone isn't reported: read them from the registry entry or the snapshot. A job that becomes `stalled` or `done` between requests gets an `outcome` without a `status`.
 
 **`done` is reported once,** also when the session restarts in between: the note that the job is open is on disk, in the mailbox's `jobs` folder, which is the session's own. A session that closes, or turns to another conversation, reports its open job with the status `closed`.
 
@@ -201,6 +205,8 @@ These rules hold between sessions that follow them: `from`, `from_session` and a
 | Lines of output in one `output` request | 200 |
 | The text of an `outcome` | 30 KB; a longer one is cut, and says so |
 | The earlier answers in it, together | 12 KB, or what the rest of the text leaves; the same for `rounds` |
+| The `notes` in it, together | 6 KB; a turn that would go over it is reported at once |
+| The `risks` in it | 10 of up to 300 characters, and then how many more there are |
 
 ## How it changes
 

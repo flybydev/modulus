@@ -11,7 +11,10 @@ report of its own, `push_merge`. A request that took several rounds is told with
 
 A request that's over isn't a job that's done: while the task coordinates workers that are at it (jobs.py), the outcome
 says that the job is open. What such a task does with its workers' reports is told only when something changed for the
-coordinator, because each report costs it a turn.
+coordinator, because each report costs it a turn. What it said meanwhile is kept (jobs.py) and goes with the next outcome.
+
+What's known as fields is in the report's `data` too, so a program can check a claim at its source. Secrets are taken out
+of all of it, before anything is cut: half a key isn't recognized any more.
 
 `push_outcome` is the only place that knows how an outcome reaches the coordinator: through its mailbox
 (modulus/core/reports.py), so one that's closed or restarting gets it when it's back.
@@ -25,11 +28,12 @@ import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from rich.text import Text
 
 from modulus.core import merge_queue, reports
+from modulus.core.crash import scrub_secrets, scrub_value
 from modulus.core.protocol import OUTCOME
 from modulus.core.resources.human import ends_with_question
 from modulus.core.resources.inbox import is_automatic
@@ -37,17 +41,30 @@ from modulus.core.resources.llm.prices import money
 from modulus.core.resources.runtime.terminal.formatting import duration
 from modulus.core.resources.runtime.terminal.host import ChatHost
 from modulus.core.resources.runtime.terminal.jobs import Job, busy
-from modulus.core.resources.runtime.terminal.rounds import Round, ask_flow, cut_to, earlier, json_size, told
+from modulus.core.resources.runtime.terminal.rounds import (
+    Round,
+    ask_flow,
+    cut_to,
+    earlier,
+    json_size,
+    read_risks,
+    read_rounds,
+    told,
+)
 from modulus.core.resources.runtime.terminal.task import Task, _TaskConsole
 
 # What a flow's `merge` event says of a request's work, passed on in `task_done`
-MERGE_FIELDS = ("merged", "queued", "commit", "branch", "worktree", "why_not_merged")
+MERGE_FIELDS = ("merged", "queued", "commit", "branch", "worktree", "why_not_merged", "tests", "files")
+# How many of the changed files the text names
+NAMED_FILES = 3
 # The room for a result or an error in an outcome, in bytes as JSON: several can come in one turn of the coordinator
 MAX_RESULT_BYTES = 24 * 1024
 # The same for the whole message, whose reasons and queued messages have no limit of their own
 MAX_OUTCOME_BYTES = 30 * 1024
 # For why work wasn't merged, which comes before how the job stands: that must not be what's cut
 MAX_REASON_BYTES = 4 * 1024
+
+T = TypeVar("T")
 
 
 def push_outcome(coordinator: str, text: str, *, session_id: str, task_id: int, report_id: str | None = None,
@@ -59,10 +76,11 @@ def push_outcome(coordinator: str, text: str, *, session_id: str, task_id: int, 
     the same `report_id`, takes its place. `data` is what of it is known as fields (docs/protocol.md).
     """
     try:
+        text = scrub_secrets(text)
         report = reports.Report(
             report_id or f"outcome-{uuid.uuid4().hex}", OUTCOME, coordinator, session_id,
             f"--- Report from session {session_id}, task #{task_id} ---\n{text}",
-            summary=quoted(text), data={"task": task_id, **(data or {})})
+            summary=quoted(text), data={"task": task_id, **scrub_value(data or {})})
         if if_gone is not None:
             reports.post_if_gone(report, if_gone)
             return None
@@ -81,8 +99,9 @@ def push_merge(coordinator: str, branch: str, facts: dict[str, Any], said: str, 
     Give the coordinator the outcome of a queued merge of `branch`: its facts, as the `merge` event has them, and what
     else there is to say (`said`). `if_gone` and the result are push_outcome's.
     """
-    text = "\n\n".join(part for part in (f"The queued merge of {branch} ended.\n{merge_line(facts)}", said.strip()) if part)
-    return push_outcome(coordinator, capped(text, MAX_OUTCOME_BYTES), session_id=session_id, task_id=task_id,
+    head = "\n".join(line for line in (f"The queued merge of {branch} ended.", merge_line(facts), evidence_line(facts)) if line)
+    text = "\n\n".join(part for part in (head, said.strip()) if part)
+    return push_outcome(coordinator, capped(scrub_secrets(text), MAX_OUTCOME_BYTES), session_id=session_id, task_id=task_id,
                         report_id=f"merge-{re.sub(r'[^A-Za-z0-9_-]', '-', branch)}", if_gone=if_gone,
                         data={"merge": _merge_fields(facts)})
 
@@ -97,8 +116,8 @@ def capped(text: str, room: int = MAX_RESULT_BYTES) -> str:
 
 
 def quoted(text: str, limit: int = 160) -> str:
-    """A message in one line, to say which one is meant."""
-    line = " ".join(text.split())
+    """A message in one line, without secrets, to say which one is meant."""
+    line = " ".join(scrub_secrets(text).split())
     return f'"{line if len(line) <= limit else line[:limit - 3] + "..."}"'
 
 
@@ -116,8 +135,23 @@ def merge_line(facts: dict[str, Any]) -> str:
     where = " in ".join(part for part in (f"on branch {branch}" if branch else "", str(worktree or "")) if part)
     if where and not branch:
         where = f"in {where}"
-    why = capped(str(facts.get("why_not_merged") or "no reason was given").rstrip("."), MAX_REASON_BYTES)
+    why = capped(scrub_secrets(str(facts.get("why_not_merged") or "no reason was given")).rstrip("."), MAX_REASON_BYTES)
     return f"Not merged: {why}{f'. The work is {where}' if where else ''}."
+
+
+def evidence_line(facts: dict[str, Any]) -> str:
+    """Which tests ran on a request's work and which files it changed, in a line; nothing when its flow didn't say."""
+    tests, files, said = facts.get("tests"), facts.get("files"), []
+    if isinstance(tests, dict) and tests.get("scope"):
+        counts = ", ".join(f"{tests[key]} {key}" for key in ("passed", "failed", "skipped") if tests.get(key) is not None)
+        said.append("No tests ran" if tests["scope"] == "none" else
+                    f"Tests ({tests['scope']}): {tests.get('status') or 'result not known'}{f' ({counts})' if counts else ''}")
+    if isinstance(files, dict) and isinstance(count := files.get("count"), int):
+        paths = files.get("paths")
+        names = [str(path) for path in paths[:NAMED_FILES]] if isinstance(paths, list) else []
+        listed = ", ".join([*names, *([f"{count - len(names)} more"] if count > len(names) else [])]) if names else ""
+        said.append(f"{count} file{'' if count == 1 else 's'} changed{f': {listed}' if listed else ''}")
+    return f"{'. '.join(said)}." if said else ""
 
 
 def kept_work(event: Any) -> dict[str, Any]:
@@ -133,11 +167,17 @@ def kept_work(event: Any) -> dict[str, Any]:
             "why_not_merged": f"the request {how} before its work was merged"}
 
 
-def _outcome_text(done: dict[str, Any], request: str, after: list[str], job: Job | None = None,
-                  rounds: list[Round] | None = None) -> tuple[str, list[dict[str, Any]]]:
+def _said_since(notes: list[dict[str, Any]]) -> str:
+    """What the task said in turns that weren't reported (jobs.py), in words; nothing without any."""
+    return "\n\n".join(["Said since the last report, oldest first:", *(one["answer"] for one in notes)]) if notes else ""
+
+
+def _outcome(done: dict[str, Any], request: str, after: list[str], job: Job | None = None,
+             rounds: list[Round] | None = None, risks: list[str] | None = None,
+             notes: list[dict[str, Any]] | None = None) -> tuple[str, dict[str, Any]]:
     """
-    An outcome in words, and the earlier answers in it as data. The facts come first, so a cut answer never hides them,
-    and the earlier ones of the request's `rounds` last, in the room the rest leaves.
+    An outcome in words, and its `result` and `rounds` as data, from a `task_done` without secrets. The facts come first,
+    so a cut answer never hides them, and the earlier answers of the request's `rounds` last, in the room the rest leaves.
     """
     status = done.get("status")
     head = {"done": "finished (done)", "error": "failed (error)"}.get(str(status), str(status))
@@ -149,17 +189,27 @@ def _outcome_text(done: dict[str, Any], request: str, after: list[str], job: Job
         spent.append(duration(done["elapsed"]))
     if done.get("questions") is not None:
         spent.append(f"{done['questions']} question{'' if done['questions'] == 1 else 's'} asked")
-    lines = [f"{head}: {quoted(request)}", merge_line(done), " · ".join(spent), *after]
+    lines = [line for line in (f"{head}: {quoted(request)}", merge_line(done), evidence_line(done), " · ".join(spent), *after)
+             if line]
+    if risks:
+        lines += ["Left open:", *(f"- {risk}" for risk in risks)]
+    if notes:
+        lines += ["", _said_since(notes)]
+    result = {key: done[key] for key in ("cost", "elapsed", "questions") if done.get(key) is not None}
+    if risks:
+        result["risks"] = risks
     said = str(done.get("result") or done.get("error") or "").strip()
     if said:
         left = MAX_OUTCOME_BYTES - json_size("\n".join(lines)) - 200
-        lines += ["", "Error:" if status == "error" else "Result:", capped(said, max(0, min(MAX_RESULT_BYTES, left)))]
+        said = capped(said, max(0, min(MAX_RESULT_BYTES, left)))
+        result["error" if status == "error" else "answer"] = said
+        lines += ["", "Error:" if status == "error" else "Result:", said]
     elif status == "done":
         lines += ["", "It gave no answer."]
-    text = "\n".join(line for n, line in enumerate(lines) if line or n > 2)
+    text = "\n".join(lines)
     before = earlier(rounds or [], str(done.get("result") or ""))
     also, data = told(before, str(status), len(rounds or []), MAX_OUTCOME_BYTES - json_size(text) - 10)
-    return (f"{text}\n\n{also}" if also else text), data
+    return (f"{text}\n\n{also}" if also else text), {**({"result": result} if result else {}), **({"rounds": data} if data else {})}
 
 
 class OutcomesMixin(ChatHost):
@@ -256,22 +306,45 @@ class OutcomesMixin(ChatHost):
                 lost = self._take_lost(task)
                 if (job is not None and job.state == "open" == self._job_told(task) and done.get("status") == "done"
                         and is_automatic(request) and not lost and not task.merge
-                        and not ends_with_question(str(done.get("result") or ""))):
-                    # It only went on with its job, and asks nothing. What the coordinator would do about that is nothing
+                        and not ends_with_question(str(done.get("result") or ""))
+                        and self._keep_note(task, str(done.get("result") or ""))):
+                    # It only went on with its job, and asks nothing: what it said can wait for the next outcome
                     task.more_to_come = False
                     return
                 after = [*lost, *self._follows(task, job)]
-            rounds, problem = ask_flow(lambda: self._hook("rounds"), trace) if trace else ([], "")
-            if problem:
-                _TaskConsole(self, task).print(Text(
-                    f"  Session {self.reports_to[:8]} was told without the request's earlier answers: the flow's `rounds` "
-                    f"function failed: {problem}", style="yellow"))
-            text, before = _outcome_text(done, request, after, job, rounds)
-            data = {"status": done.get("status"), **({"merge": _merge_fields(done)} if "merged" in done else {}),
-                    **({"rounds": before} if before else {})}
-            self._push(task, text, data, job)
+            rounds = self._ask_flow(task, "rounds", trace, read_rounds, "the request's earlier answers")
+            risks = self._ask_flow(task, "risks", trace, read_risks, "what the request left open")
+            notes = self._notes(task)
+            text, said = _outcome(scrub_value(done), request, after, job, rounds, risks, notes)
+            data = {"status": done.get("status"), **({"merge": _merge_fields(done)} if "merged" in done else {}), **said}
+            self._push(task, text, data, job, notes)
         finally:
             task.telling = False
+
+    def _ask_flow(self, task: Task, name: str, trace: list[dict[str, Any]], read: Callable[[Any], list[T]],
+                  what: str) -> list[T]:
+        """What the flow's function `name` says of a request's run. Without it, `what` is missing, and the chat says so."""
+        found, problem = ask_flow(lambda: self._hook(name), trace, read=read) if trace else ([], "")
+        if problem:
+            _TaskConsole(self, task).print(Text(
+                f"  Session {str(self.reports_to)[:8]} was told without {what}: the flow's `{name}` function failed: {problem}",
+                style="yellow"))
+        return found
+
+    def _keep_note(self, task: Task, answer: str) -> bool:
+        """Hold what a turn said for the next outcome. False when it can't be held, so it has to be told now."""
+        try:
+            return self.reporting is not None and self.reporting.jobs.keep(task, answer)
+        except Exception:
+            return False        # a full disk, say: the outcome says so if it can't be written either
+
+    def _notes(self, task: Task) -> list[dict[str, Any]]:
+        """What the task said in turns that weren't reported."""
+        try:
+            return self.reporting.jobs.notes(task) if self.reporting is not None else []
+        except Exception as exc:
+            _TaskConsole(self, task).print(Text(f"  What task #{task.id} said meanwhile can't be read: {exc}", style="yellow"))
+            return []
 
     def _follows(self, task: Task, job: Job | None) -> list[str]:
         """What the task does next, and how its job stands, a line each (caller holds _input_lock)."""
@@ -302,14 +375,18 @@ class OutcomesMixin(ChatHost):
                 return False        # a request began meanwhile, and tells it itself
         return self._push(task, job.line(), {}, job)
 
-    def _push_job_left(self, coordinator: str, session: str, task: Task, job: Job) -> None:
-        """The session `session` closes, or this chat leaves it: tell its coordinator that a job of it isn't done."""
+    def _push_job_left(self, coordinator: str, session: str, task: Task, job: Job, notes: list[dict[str, Any]]) -> None:
+        """
+        The session `session` closes, or this chat leaves it: tell its coordinator that a job of it isn't done, and what
+        the task said that wasn't reported (`notes`: the chat's `reporting` is gone by now).
+        """
+        said, data = f"\n\n{_said_since(notes)}" if notes else "", {"job": job.data(), **({"notes": notes} if notes else {})}
         if job.state == "done":
-            push_outcome(coordinator, job.line(), session_id=session, task_id=task.id, data={"job": job.data()})
+            push_outcome(coordinator, job.line() + said, session_id=session, task_id=task.id, data=data)
             return
         push_outcome(coordinator, "The session closed, or turned to another conversation, while its job was open. Its "
-                     f"workers' reports wait for it until it's back (--resume {session}).\nThen: {job.line()}",
-                     session_id=session, task_id=task.id, data={"status": "closed", "job": job.data()})
+                     f"workers' reports wait for it until it's back (--resume {session}).\nThen: {job.line()}{said}",
+                     session_id=session, task_id=task.id, data={"status": "closed", **data})
 
     def _idle_notice(self, task: Task) -> list[str] | None:
         """
@@ -330,12 +407,13 @@ class OutcomesMixin(ChatHost):
         self._push(task, text, {}, job)
 
     def _tell_dismissed(self, task: Task) -> None:
-        """The task is gone: tell the coordinator about messages that were still queued in it."""
+        """The task is gone: tell the coordinator about messages that were still queued in it, and what it said last."""
         with self._input_lock:
             unrun, task.sent = task.sent, []
-        if unrun:
-            self._push(task, "\n".join(f"The queued message {quoted(one)} didn't run: its task was dismissed."
-                                       for one in unrun))
+        if unrun or self._notes(task):
+            self._push(task, "\n".join(["The task was dismissed."] if not unrun else
+                                       [f"The queued message {quoted(one)} didn't run: its task was dismissed."
+                                        for one in unrun]))
 
     def _tell_closing(self) -> None:
         """The session is closing: tell the coordinator what it leaves unfinished. Queued merges stop, and tell it too."""
@@ -352,19 +430,27 @@ class OutcomesMixin(ChatHost):
             self._push(task, text)
         self._outcomes_over = True
 
-    def _push(self, task: Task, text: str, data: dict[str, Any] | None = None, job: Job | None = None) -> bool:
-        """Tell the coordinator `text`, and how the task's job stands. False when it couldn't be written."""
+    def _push(self, task: Task, text: str, data: dict[str, Any] | None = None, job: Job | None = None,
+              notes: list[dict[str, Any]] | None = None) -> bool:
+        """
+        Tell the coordinator `text`, how the task's job stands, and what the task said in turns that weren't reported:
+        `notes`, when `text` has them already. False when it couldn't be written.
+        """
         if not self.reports_to or self._outcomes_over:
             return False
+        if notes is None and (notes := self._notes(task)):
+            text = f"{text}\n\n{_said_since(notes)}"
         jobs = self.reporting.jobs if self.reporting is not None and job is not None else None
         problem = push_outcome(
-            self.reports_to, capped(text, MAX_OUTCOME_BYTES), session_id=self.session_id, task_id=task.id,
+            self.reports_to, capped(scrub_secrets(text), MAX_OUTCOME_BYTES), session_id=self.session_id, task_id=task.id,
             report_id=jobs.report_id(task) if jobs is not None and job is not None and job.state == "done" else None,
-            data={**(data or {}), **({"job": job.data()} if job is not None else {})})
+            data={**(data or {}), **({"notes": notes} if notes else {}), **({"job": job.data()} if job is not None else {})})
         if problem:
             _TaskConsole(self, task).print(Text(
                 f"  Session {self.reports_to[:8]}, which this one reports to, wasn't told: {problem}", style="yellow"))
             return False
+        if notes and self.reporting is not None:
+            self.reporting.jobs.notes_told(task, len(notes))
         if jobs is not None and job is not None:
             jobs.was_told(task, job)
         return True

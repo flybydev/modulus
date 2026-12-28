@@ -127,6 +127,7 @@ def test_the_fields_of_an_outcome_say_what_its_text_says(live):
             send("the job", MANAGER)
             assert await soon(lambda: reports.pending(BOSS))
             [told] = reports.pending(BOSS)
+            assert told.data.pop("result")["answer"] == "handed out"
             assert told.data == {"task": 1, "status": "done", "job": {
                 "state": "open", "running": 1, "merging": 0, "blocked": 0, "waits_for": []}}
             reports.close(BOSS, told.id)
@@ -139,7 +140,9 @@ def test_the_fields_of_an_outcome_say_what_its_text_says(live):
         async with running(worker_chat(answer)):
             send("add g")
             assert await soon(lambda: reports.pending(BOSS))
-            assert reports.pending(BOSS)[0].data == {"task": 1, "status": "done", "merge": merged}
+            [told] = reports.pending(BOSS)
+            assert told.data.pop("result")["answer"] == "did add g"
+            assert told.data == {"task": 1, "status": "done", "merge": merged}
     asyncio.run(_run())
 
 

@@ -366,9 +366,13 @@ def tell_if_died(entry: dict[str, Any], home: Path | None = None) -> bool:
             f"or its terminal was killed), with {', '.join(doing)}. How far that got isn't known: look at its work "
             "before you hand it out again.")
     try:
+        # What it said and hadn't reported yet (terminal/jobs.py), which goes with the job's note below
+        notes = [one for task in jobs for one in (job_note(session, task, home) or {}).get("notes") or []]
+        if notes:
+            text = "\n\n".join([text, "Said since the last report, oldest first:", *(one["answer"] for one in notes)])
         post(Report(f"died-{session}", protocol.OUTCOME, coordinator, session, text,
                     summary=f"session {session[:8]} is gone", pane=str(entry.get("rex_block") or ""),
-                    data={"task": (busy or jobs)[0], "status": "died"}), home)
+                    data={"task": (busy or jobs)[0], "status": "died", **({"notes": notes} if notes else {})}), home)
     except OSError:
         return False
     except ValueError:

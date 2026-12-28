@@ -8,8 +8,9 @@ a loop (the review asked for changes, the tests failed) ends with its last answe
 what was put right.
 
 Which steps of a run gave an answer, only its flow knows: the chat's `rounds` function is given the run's trace, and
-returns every round's answer, the last one's too, as `{"answer": ..., "why": what sent it back}`. Nothing that goes wrong
-with it may keep the outcome from being told.
+returns every round's answer, the last one's too, as `{"answer": ..., "why": what sent it back}`. Its `risks` function is
+given the same, and returns what the run left open, as short texts. Nothing that goes wrong with either may keep the
+outcome from being told.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ import json
 import threading
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
-from typing import Any
+from typing import Any, TypeVar
 
 from modulus.core.crash import scrub_secrets
 
@@ -27,10 +28,14 @@ MAX_EARLIER_BYTES = 12 * 1024
 # How long the outcome waits for the flow's function
 ROUNDS_SECONDS = 2.0
 MAX_WHY_CHARS = 200
+MAX_RISKS = 10
+MAX_RISK_CHARS = 300
 # An answer that would be cut to less than this is left out
 _LEAST_BYTES = 200
 # What the note that an answer was cut takes
 _NOTE_BYTES = 80
+
+T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -57,26 +62,37 @@ def cut_to(text: str, room: int) -> str:
     return f"{text[:low]}\n[cut here: the first {low} of {len(text)} characters]"
 
 
-def _read(said: Any) -> list[Round]:
+def read_rounds(said: Any) -> list[Round]:
     if not isinstance(said, list) or not all(isinstance(one, dict) and isinstance(one.get("answer"), str) for one in said):
         raise ValueError("it didn't return a list of {\"answer\", \"why\"}")
     return [Round(n, one["answer"].strip(), " ".join(str(one.get("why") or "").split())[:MAX_WHY_CHARS])
             for n, one in enumerate(said, 1)]
 
 
-def ask_flow(hook: Callable[[], Any], trace: list[dict[str, Any]], seconds: float | None = None) -> tuple[list[Round], str]:
+def read_risks(said: Any) -> list[str]:
+    """One line each, without secrets, and how many more there are when it's a long list."""
+    if not isinstance(said, list) or not all(isinstance(one, str) for one in said):
+        raise ValueError("it didn't return a list of texts")
+    risks = [line for one in said if (line := " ".join(scrub_secrets(one).split()))]
+    risks = [one if len(one) <= MAX_RISK_CHARS else f"{one[:MAX_RISK_CHARS - 3]}..." for one in risks]
+    over = len(risks) - MAX_RISKS
+    return risks if over <= 0 else [*risks[:MAX_RISKS], f"and {over} more"]
+
+
+def ask_flow(hook: Callable[[], Any], trace: list[dict[str, Any]], seconds: float | None = None,
+             read: Callable[[Any], list[T]] = read_rounds) -> tuple[list[T], str]:
     """
-    The rounds of a run, from the function `hook()` returns (None: the flow has none), and "". No rounds, and why, when it
-    fails or isn't done in time.
+    What the function `hook()` returns (None: the flow has none) says of a run, as `read` makes of it, and "". Nothing,
+    and why, when it fails or isn't done in time.
     """
-    found: list[Round] = []
+    found: list[T] = []
     failed: list[BaseException] = []
 
     def work() -> None:
         try:
             function = hook()
             if function is not None:
-                found.extend(_read(function(trace)))
+                found.extend(read(function(trace)))
         except BaseException as exc:
             failed.append(exc)
 
@@ -93,9 +109,8 @@ def ask_flow(hook: Callable[[], Any], trace: list[dict[str, Any]], seconds: floa
 
 def earlier(rounds: list[Round], result: str) -> list[Round]:
     """The rounds whose answer the outcome doesn't have already: without the last one, when `result` holds it."""
-    if rounds and rounds[-1].answer in result:
-        rounds = rounds[:-1]
-    return [replace(one, answer=scrub_secrets(one.answer), why=scrub_secrets(one.why)) for one in rounds]
+    rounds = [replace(one, answer=scrub_secrets(one.answer), why=scrub_secrets(one.why)) for one in rounds]
+    return rounds[:-1] if rounds and rounds[-1].answer in scrub_secrets(result) else rounds
 
 
 def _render(rounds: list[Round], status: str, total: int) -> str:

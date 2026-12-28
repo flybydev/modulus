@@ -75,6 +75,10 @@ def without_time(text):
     return [line for line in text.splitlines() if "questions asked" not in line]
 
 
+def untimed(data):
+    return {**data, "result": {k: v for k, v in data["result"].items() if k != "elapsed"}}
+
+
 # ---------- how they read ----------
 
 def test_an_outcome_has_the_last_answer_first_and_then_the_earlier_ones_in_order(live):
@@ -92,7 +96,7 @@ def test_an_outcome_of_one_round_is_what_it_was(live):
     plain = report_of(chat_with(None))
     one = report_of(chat_with(lambda _trace: THREE[-1:]))
     assert without_time(one.text) == without_time(plain.text) and one.text.endswith("Result:\nFixed the two points.")
-    assert one.data == plain.data and "rounds" not in one.data
+    assert untimed(one.data) == untimed(plain.data) and "rounds" not in one.data
 
 
 @pytest.mark.parametrize("error, how", [
@@ -210,7 +214,7 @@ def test_a_rounds_function_that_fails_or_hangs_costs_the_outcome_nothing(live, m
     began = time.monotonic()
     failed = report_of(chat)
     assert time.monotonic() - began < 20
-    assert without_time(failed.text) == without_time(plain.text) and failed.data == plain.data
+    assert without_time(failed.text) == without_time(plain.text) and untimed(failed.data) == untimed(plain.data)
     assert "told without the request's earlier answers" in transcript(chat) and problem in transcript(chat)
 
 

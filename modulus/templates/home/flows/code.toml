@@ -14,6 +14,8 @@ diff = "functions/code.changes"
 revert = "functions/code.revert"
 # The answers a request gave before its last one (the review or the tests sent it back), for the session this one reports to
 rounds = "functions/code.rounds"
+# What it left open (known issues, remarks of a review that approved the change), for the same session
+risks = "functions/code.risks"
 resume_command = "modulus run code --resume {session}"
 next = ["coding"]
 

@@ -17,22 +17,30 @@ A task has a job from when a worker of its is busy (or is starting, or has repor
 What a worker is doing is read from its registry entry. The session this one reports to is told by outcomes.py when a
 request ends, and by `look` when the state changes without one. The note that a job is open is on disk
 (reports.job_note), so "done" is told once, also when the session restarts in between.
+
+The same note has what the task said in automatic turns that weren't reported (`keep`): a problem that a coordinator only
+states reaches the session above with the next outcome, whatever that is about.
 """
 
 from __future__ import annotations
 
 import os
+import threading
 import time
 from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
 from modulus.core import merge_queue, protocol, reports
+from modulus.core.crash import scrub_secrets
+from modulus.core.resources.runtime.terminal.rounds import json_size
 from modulus.core.session_bus import with_session_context
 
 # How often `look` looks. A state that changed has to be there twice before it's told: a worker that just ended a
 # request may be about to get the next one
 LOOK_SECONDS = 2.0
+# The room for what a task said that wasn't reported, together, in bytes as JSON. What doesn't fit is reported at once
+MAX_NOTES_BYTES = 6 * 1024
 
 
 def _count(n: int, one: str, many: str) -> str:
@@ -130,6 +138,8 @@ class Jobs:
         # The state each task's job had at the last look
         self._seen: dict[int, str] = {}
         self._looked = 0.0
+        # Held while a job's note on disk is changed: a request's thread and the reports' both do
+        self._noting = threading.Lock()
 
     def of(self, task: Any, read: Collection[str] = ()) -> Job | None:
         """
@@ -155,13 +165,14 @@ class Jobs:
         stalled = sum("stalled" in states for who, states in doing.items() if who not in blocked | running)
         starting = reports.pane_starting(self.session, task.id, worker=True)
         back = len(reports.restarting(self.session) - set(doing)) if mine(None) else 0
-        note = reports.job_note(self.session, task.id)
-        if note is None:
-            if not (running or blocked or merging or waiting or starting or stalled):
-                return None
-            reports.note_job(self.session, task.id, {"since": time.time(), "told": "", "up": self.coordinator})
-        elif note.get("restarting"):
-            reports.note_job(self.session, task.id, {**note, "restarting": None})
+        with self._noting:
+            note = reports.job_note(self.session, task.id)
+            if note is None:
+                if not (running or blocked or merging or waiting or starting or stalled):
+                    return None
+                reports.note_job(self.session, task.id, {"since": time.time(), "told": "", "up": self.coordinator})
+            elif note.get("restarting"):
+                reports.note_job(self.session, task.id, {**note, "restarting": None})
         waits = [text for n, text in (
             (news, _count(news, "report of a worker not handled yet", "reports of workers not handled yet")),
             (starting, "a worker starting"),
@@ -198,10 +209,37 @@ class Jobs:
     def was_told(self, task: Any, job: Job) -> None:
         """The coordinator has heard the job's state. One that's done is over."""
         self._seen.pop(task.id, None)
-        if job.state == "done":
-            reports.drop_job(self.session, task.id)
-        elif (note := reports.job_note(self.session, task.id)) is not None and note.get("told") != job.state:
-            reports.note_job(self.session, task.id, {**note, "told": job.state})
+        with self._noting:
+            if job.state == "done":
+                reports.drop_job(self.session, task.id)
+            elif (note := reports.job_note(self.session, task.id)) is not None and note.get("told") != job.state:
+                reports.note_job(self.session, task.id, {**note, "told": job.state})
+
+    def notes(self, task: Any) -> list[dict[str, Any]]:
+        """What the task said that its coordinator wasn't told yet, oldest first: {"at": when, "answer": the text}."""
+        return list((reports.job_note(self.session, task.id) or {}).get("notes") or [])
+
+    def keep(self, task: Any, answer: str) -> bool:
+        """Hold what an automatic turn said for the next outcome. False when there's no room: it has to be told now."""
+        answer = scrub_secrets(answer.strip())
+        if not answer:
+            return True
+        with self._noting:
+            note = reports.job_note(self.session, task.id)
+            if note is None:
+                return False
+            notes = [*(note.get("notes") or []), {"at": time.time(), "answer": answer}]
+            if sum(json_size(one["answer"]) for one in notes) > MAX_NOTES_BYTES:
+                return False
+            reports.note_job(self.session, task.id, {**note, "notes": notes})
+        return True
+
+    def notes_told(self, task: Any, count: int) -> None:
+        """The coordinator has the first `count` notes."""
+        with self._noting:
+            note = reports.job_note(self.session, task.id)
+            if note is not None:
+                reports.note_job(self.session, task.id, {**note, "notes": (note.get("notes") or [])[count:]})
 
     def look(self) -> None:
         """Every LOOK_SECONDS: bring what's shown up to date, and tell what changed while no request ran."""
@@ -239,9 +277,11 @@ class Jobs:
             if note is None:
                 continue
             if getattr(self.chat, "restart_argv", None):
-                reports.note_job(self.session, task.id, {**note, "restarting": time.time()})
+                with self._noting:
+                    note = reports.job_note(self.session, task.id) or note
+                    reports.note_job(self.session, task.id, {**note, "restarting": time.time()})
                 continue
             job = self.of(task)
             if job is not None and self.coordinator:
-                self.chat._push_job_left(self.coordinator, self.session, task, job)
+                self.chat._push_job_left(self.coordinator, self.session, task, job, self.notes(task))
             reports.drop_job(self.session, task.id)
