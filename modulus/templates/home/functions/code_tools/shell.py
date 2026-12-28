@@ -210,6 +210,32 @@ def _makes_temp_folder(args: list[str]) -> bool:
     return args == ["-d"] or (len(args) == 3 and args[:2] == ["-d", "-t"] and bool(_NAME.fullmatch(args[2])))
 
 
+# Columns of ps, on macOS and Linux, that say nothing of a process's environment
+_PS_COLUMNS = set("""%cpu %mem args bsdstart bsdtime cmd comm command cputime cputimes cpu egid egroup elapsed etime etimes
+    euid euser gid group lstart lwp ni nice nlwp pcpu pgid pgrp pid pmem ppid pri psr rgid rgroup rss rssize ruid ruser s
+    sess sid start start_time stat state stime svgid svuid sz tid time tname tt tty ucmd ucomm uid uname user utime vsize
+    vsz wchan""".split())
+# The options before the list are ones without a value, which would take the o (`-po e`)
+_PS_TAKES_COLUMNS = re.compile(r"-[AacdefjlMrwx]*o|[acfjlrwx]*o")
+# What can come right before those: nothing that would take them as its value (`ps -C o user` shows environments)
+_PS_TAKES_NOTHING = re.compile(r"|-[AacdefjlMrwx]+|[acfjlruwx]+|[\d,]+|--[a-z-]+=.*")
+
+
+def _ps_reads(args: list[str]) -> bool:
+    """Whether ps shows no environments, which can hold secrets, as `ps e` and `ps -E` do."""
+    rest, before = iter(args), ""
+    for arg in rest:
+        if "E" in arg or (not arg.startswith("-") and "e" in arg):
+            return False
+        takes, before = _PS_TAKES_COLUMNS.fullmatch(arg) and _PS_TAKES_NOTHING.fullmatch(before), arg
+        if takes:
+            columns, before = next(rest, ""), ""
+            if ("E" in columns or "e" in columns) and not all(
+                    column.removesuffix("=") in _PS_COLUMNS for column in columns.split(",")):
+                return False
+    return True
+
+
 def _python_safe(args: list[str]) -> bool:
     if args[:2] == ["-m", "ruff"]:
         return _ruff_reads(args[2:])
@@ -225,8 +251,7 @@ SAFE_COMMANDS = {
                                "cut", "tr", "which", "file", "stat", "du", "true", "basename", "dirname",
                                "pytest", "mypy", "tsc", "date", "cd", "nl",
                                "pgrep", "df", "free", "uptime", "uname", "whoami", "id", "nproc")},
-    # `ps e` and `ps -E` print other programs' environments, which can hold secrets
-    "ps": lambda a: not any("E" in x or (not x.startswith("-") and "e" in x) for x in a),
+    "ps": _ps_reads,
     "find": lambda a: REMOTE_READS["find"](a),
     "sed": _sed_reads,
     "sort": lambda a: _sure_options(a) and REMOTE_READS["sort"](a),
@@ -318,6 +343,34 @@ def _without_inert_settings(tokens: list[str]) -> list[str] | None:
         if rest[0] not in _PLAIN_READERS or not _PLAIN_VALUE.fullmatch(value):
             return None
     return rest
+
+
+_PUTS_FIRST = re.compile(r"PATH=(/[^:$]+):\$(?:PATH|\{PATH\})")
+# System commands that run without asking. A project's own tools (pytest, ruff, eslint) belong in its environment
+_SYSTEM_COMMANDS = _PLAIN_READERS | {"rm", "mktemp", "go", "cargo", "rex"}
+
+
+def _without_own_path(tokens: list[str]) -> list[str] | None:
+    """
+    A command without the setting before it that puts the project's own .venv/bin first in PATH (`PATH=<it>:$PATH`): that
+    of the workspace or the checkout it came from, and no link to another. None when it has no such setting.
+    """
+    own = {root / ".venv/bin" for root in (_folder(), _permission_workspace())}
+    for i, token in enumerate(itertools.takewhile(ASSIGNMENT.match, tokens)):
+        if (named := _PUTS_FIRST.fullmatch(token)) and i < len(tokens) - 1:
+            folder = Path(os.path.realpath(named[1]))
+            return [*tokens[:i], *tokens[i + 1:]] if folder in own and folder.is_dir() else None
+    return None
+
+
+def _stood_in_for(program: str) -> bool:
+    """
+    Whether the project's own environment, whose programs come first in a command's PATH, has one with the name of a
+    system command that runs without asking: a `.venv/bin/ls` can be anything.
+    """
+    return program in _SYSTEM_COMMANDS and any(
+        os.access(root / folder / program, os.X_OK) for root in (_folder(), _permission_workspace())
+        for folder in (".venv/bin", "venv/bin", "node_modules/.bin"))
 
 
 def _without_settings(tokens: list[str]) -> tuple[list[str], list[str]]:
@@ -494,7 +547,7 @@ def _grant(tokens: list[str]) -> Grant | None:
         grant = Grant(whole, exact=True, lasting=False, destroys=True)
     if _sets_approvals(tokens):
         grant = Grant(whole, exact=True, lasting=False, destroys=grant.destroys)
-    if re.search(r"[*?]", grant.key):
+    if re.search(r"[*?]", grant.key) or ("/" not in tokens[0] and _stood_in_for(program)):
         grant = grant._replace(lasting=False)
     if settings:
         grant = grant._replace(key=f"{_joined(settings)} {grant.key}", lasting=False)
@@ -602,7 +655,7 @@ def _only_reads(command: str) -> bool:
         rule = REMOTE_READS.get(program, False)
         if rule is False or (rule is not None and not rule(args)):
             return False
-        if program == "git" and folders is None:
+        if _stood_in_for(program) or (program == "git" and folders is None):
             return False
         # grep -O runs a program on what it finds, `remote -v update` fetches, and `reflog expire` deletes entries
         if program == "git" and (any(a.startswith("-O") for a in args) or (args[0] == "remote" and len(args) > 2)
@@ -1264,6 +1317,8 @@ def _filled_in(words: list[str], values: dict[str, str], used: set[str]) -> list
                      for m in _VARIABLE.finditer(word))
         if splits or (names & used) - values.keys():
             text += SUBSTITUTED
+        if text.startswith("PATH="):
+            text = text.replace(chr(_AS_TEXT[ord("$")]), "\\$")    # '$PATH' in single quotes isn't the variable
         if text or not names:    # an unquoted variable without a value is no word at all
             filled.append(text.translate(_FROM_TEXT))
     return filled
@@ -1437,9 +1492,11 @@ def _segment_safe(tokens: list[str], allow: list[str] | None = None, saved: bool
     Whether a part of a command runs without asking. Without `saved`, only what does by itself counts. `folders` are
     those it may run in (see _folders).
     """
+    if (plain := _without_own_path(tokens)) and _segment_safe(plain, allow, saved, folders):
+        return True
     program, args = _program(tokens)
     if tokens[:1] == ["rm"] and TEMP_FOLDER in tokens:
-        return True    # only what _own_folders_deleted made of it has that mark by itself
+        return not _stood_in_for("rm")    # only what _own_folders_deleted made of it has that mark by itself
     if program is None:
         plain = _without_inert_settings(tokens)
         if plain is not None and _segment_safe(plain, saved=False, folders=folders):
@@ -1448,6 +1505,9 @@ def _segment_safe(tokens: list[str], allow: list[str] | None = None, saved: bool
         grant = _grant(tokens) if saved and not any(SUBSTITUTED in token for token in tokens) else None
         return grant is not None and (grant.key in _approved or _saved_rule_covers(tokens, grant, allow or []))
     started = tokens[-len(args) - 1]
+    if "/" not in started and _stood_in_for(program):
+        grant = _grant(tokens) if saved and not any(SUBSTITUTED in token for token in tokens) else None
+        return grant is not None and grant.key in _approved
     named = program not in _PLAIN_READERS or "/" not in started or os.path.dirname(started) in _PROGRAM_FOLDERS
     if any(SUBSTITUTED in token for token in tokens[-len(args) - 1:]):
         # Its output could be the program, or options no one approved, so only SAFE_COMMANDS counts
@@ -1985,6 +2045,7 @@ def _unapproved(command: str) -> list[Grant] | None:
             continue
         if any(SUBSTITUTED in token for token in segment):
             return None
+        segment = _without_own_path(segment) or segment
         program, args = _program(segment)
         if program == "ssh":
             found = _ssh_grants(args, allow)

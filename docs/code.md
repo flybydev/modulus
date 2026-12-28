@@ -250,6 +250,8 @@ The coder can read anything in the workspace and change files freely when the wo
   - `cd <folder> &&` and pipes between reads. After a `cd` out of the workspace, a redirect to or from a file asks, and so do git, tests and builds.
   - A setting with a plain word as its value (`FOO=bar`) before a program that runs none of the project's code (`ls`, `grep`, `git log`). It asks when the name is one that decides what runs or where settings are read from (`PATH`, `LD_*`, `DYLD_*`, `GIT_*`, `PYTHON*`, `HOME`, `SSH*`, anything ending in `PATH`, `PAGER`, `EDITOR` or `OPTIONS`), and before tests and scripts, which can read any setting (`UPDATE_GOLDENS=1 pytest`).
   - `ruff check` and `ruff format --check` or `--diff` on any path, and `pyright` on those in the workspace. A project whose ruff settings say `fix = true` has `ruff check` change files even so.
+  - `ps`, also with a list of columns (`ps -axo pid,etime,command`). With an option that shows the environment of processes (`ps e`, `ps -E`) it asks.
+  - Any of these with the project's own environment first in `PATH` (`PATH=<repository>/.venv/bin:$PATH pytest`), and a rule or a yes for a command covers it with that too. Any other `PATH=` asks. If `.venv/bin` or `node_modules/.bin` holds a program with the name of a system command (`ls`, `git`), that name asks, as it isn't the system's command that would run; a saved rule doesn't change that, a yes for the session does.
   - `modulus answer <session>` without an answer, `modulus events` without `--output`, and `rex capture` on this machine.
   - `rm -rf "$d"` of a folder the same command made with `d=$(mktemp -d)`, with nothing added to the path, when `d` is set only once.
 

@@ -490,6 +490,8 @@ def test_a_queued_merge_leaves_word_for_a_crash_until_it_has_ended(gated, health
     reports.close(BOSS, reports.pending(BOSS)[0].id)
     ahead.go.set()
     assert "Merged into" in told()[0]
+    # It takes its word back after it told the outcome, so a crash in between loses nothing, and before it lets go
+    wait_for(lambda: not Path(merge.lock).exists())
     folder = live_dir().parent / "reports" / BOSS / "if-gone"
     assert not list(folder.glob("*.json"))
 
