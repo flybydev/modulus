@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable
 from typing import Annotated
 
-from code_tools.permissions import ONLY_THIS, Action, permit
+from code_tools.permissions import ONLY_THIS, SETTINGS, Action, permit
 from code_tools.shell import (
     _approve,
     _refuse_denied,
@@ -24,6 +24,7 @@ from code_tools.shell import (
     dangerous_reason,
     denied_by,
     destructive_reason,
+    settings_changed,
 )
 from code_tools.state import (
     _approved,
@@ -129,12 +130,15 @@ def _pane_action(question: str, key: str, covers: str, doing: str, needs: str, c
     secrets = _secrets_in(command)
     as_it_is = bool(needed and (destroys or secrets))
     parts = [ONLY_THIS + command] if as_it_is else [grant.key for grant in needed]
+    settings = settings_changed(command) if command else None
     # A dangerous command, or one that can't be split into parts, is only ever approved this once
-    once = not safe and not parts
+    once = settings is not None or (not safe and not parts)
     if danger:
         question += f"\n\nWarning: {danger}. This command always requires one-time approval."
     elif destroys:
         question += f"\n\nDestructive: {destroys}."
+    if settings:
+        question += f"\n\nIt may change {settings}, {SETTINGS}, so it's asked about each time."
     if not once:
         named = ["only this exact command"] if as_it_is else [f"`{part}`" for part in parts]
         question += "\n\nNeeds your approval: " + ", ".join(named if key in _approved else [covers, *named])
@@ -142,6 +146,7 @@ def _pane_action(question: str, key: str, covers: str, doing: str, needs: str, c
         "terminal", question, summary=summary, command=command, keys=() if once else (key, *parts), danger=danger,
         destructive=destroys, secrets=secrets, denied=denied_by(command) if command else None,
         in_workspace=not other, lasting=not other and not as_it_is and all(grant.lasting for grant in needed), doing=doing,
+        person_decides=settings is not None,
         needs=f"{needs} needs a person's approval, and no one can approve it here")
 
 

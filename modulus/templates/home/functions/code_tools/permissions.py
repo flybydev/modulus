@@ -23,6 +23,7 @@ automatic turn of its own: the action isn't its own, and this ladder has already
 step 1 refuses never becomes a question, and a hard limit (2) is marked so that answer_session refuses a yes to it.
 """
 
+import difflib
 import json
 import os
 import re
@@ -438,6 +439,8 @@ def _saved(action: Action) -> bool:
     # A repository may come with rules for its commands, but it doesn't open folders, sites, panes or sessions to the agent
     allow = _rules(own=True)[0]
     if action.path is not None:
+        if _only_now(action):
+            return False
         path = action.path.resolve()
         return (any(_covers(rule, action, "") for rule in (*_approved, *allow))
                 or any(path == folder or folder in path.parents for folder in added_folders()))
@@ -517,7 +520,8 @@ def reach(path: str, kind: Literal["read", "write"], change: str = "") -> Path:
     root = workspace()    # raises for one that's too broad, whatever the path
     full = (root / os.path.expanduser(path)).resolve()
     unasked = _in_workspace(full) or in_session_folder(full) or any(folder in full.parents for folder in added_folders())
-    if kind == "write" and unasked and (what := decides_what_runs(full)):
+    settings = kind == "write" and project_settings(full)    # files._keep asks about these, with the change
+    if kind == "write" and unasked and not settings and (what := decides_what_runs(full)):
         raise ValueError(f"{path} is {what}, which decides what runs without a question: the file tools don't change it. "
                          f"If the person asked for this change, make it with run_command, which asks them")
     if _in_workspace(full):
@@ -536,6 +540,8 @@ def reach(path: str, kind: Literal["read", "write"], change: str = "") -> Path:
             raise ValueError("this is a @plan request: write your plan and ask the person to approve it with ask_user "
                              "(choices \"approve\" and \"change it\") before changing any file")
     _keep_to_worktree(path, full)
+    if settings:
+        return full
     refused = permit(path_action(kind, full, change))
     if refused:
         raise ValueError(refused)
@@ -545,15 +551,72 @@ def reach(path: str, kind: Literal["read", "write"], change: str = "") -> Path:
 def decides_what_runs(full: Path) -> str:
     """
     What a file is when it decides which code or commands run without a question, else "": git's own folder, whose
-    settings and hooks name programs, or a file of permission rules. In any letter case, as macOS and Windows find them.
-    The commit message that the commit skill writes there is only text.
+    settings and hooks name programs, a file of permission rules, or the settings of the project in use. In any letter
+    case, as macOS and Windows find them. The commit message that the commit skill writes there is only text.
     """
     if any(part.casefold() == ".git" for part in full.parts) and full.parts[-2:] != (".git", "MODULUS_COMMIT_MSG"):
         return "in git's own folder"
     rules = (Path.cwd(), _user_file().parent, _permission_workspace() / ".modulus", _folder() / ".modulus")
     if str(full).casefold() in {str((folder / PERMISSIONS).resolve()).casefold() for folder in rules}:
         return "a file of permission rules"
-    return ""
+    return SETTINGS if project_settings(full) else ""
+
+
+SETTINGS = "the settings of the project in use"
+LEAVE_SETTINGS = "Leave the file as it is, and say in your answer which change it needs and why"
+
+
+def settings_files() -> list[Path]:
+    """
+    The settings and hooks of the project this session was loaded from, which decide what is asked about and which
+    commands run by themselves, and their copy in the worktree the agent works in: the merge makes that one the project's.
+    """
+    project = Path.cwd().resolve()    # modulus runs in the folder of the project it loaded
+    folders = [project]
+    its, here = _checkout(project), _checkout(_folder())
+    if its and here and its[1] == here[1]:
+        folders.append(here[0] / project.relative_to(its[0]))
+    return [folder / name for folder in dict.fromkeys(folders) for name in ("modulus.toml", "hooks.toml")]
+
+
+def _checkout(folder: Path) -> tuple[Path, Path] | None:
+    """The top folder of the checkout a folder is in, and the git folder it shares with the repository's worktrees."""
+    for top in (folder, *folder.parents):
+        git = top / ".git"
+        try:
+            if git.is_file():
+                own = top / git.read_text(encoding="utf-8").partition("gitdir:")[2].strip()
+                common = own / "commondir"
+                return top, (own / common.read_text(encoding="utf-8").strip() if common.is_file() else own).resolve()
+            if git.is_dir():
+                return top, git.resolve()
+        except (OSError, ValueError):
+            return None
+    return None
+
+
+def project_settings(full: Path) -> bool:
+    """Whether a file is one of settings_files(), through a link and in any letter case too."""
+    named = {str(path).casefold() for file in settings_files() for path in (file, file.resolve())}
+    return not named.isdisjoint({str(full).casefold(), str(full.resolve()).casefold()})
+
+
+def settings_action(file: Path, before: str | None, after: str | None) -> Action:
+    """
+    The action of changing one of settings_files() from one text to another (None: there's no file). The question shows
+    all of the change, and only the person's yes to it counts, for this once.
+    """
+    lines = list(difflib.unified_diff((before or "").splitlines(), (after or "").splitlines(), "before", "after", n=2,
+                                      lineterm=""))[2:]
+    change = "\n".join(lines) or "(no line changes, only how the lines or the file end)"
+    verb = "Delete" if after is None else "Create" if before is None else "Change"
+    shown = "\n".join(f"  {line}" for line in change.splitlines())
+    return Action(
+        "write", f"{verb} {_tilde(file)}, {SETTINGS}?\n\n{shown}\n\nIt decides what runs without a question, so each "
+                 f"change to it is asked about.",
+        summary=f"{verb.lower()} {file}, {SETTINGS}", path=file, change=change, person_decides=True,
+        doing=f"{verb.lower()} {file}", needs=f"changing {file}, {SETTINGS}, needs a person's approval, and no one can "
+                                             f"approve it here", otherwise=LEAVE_SETTINGS)
 
 
 def _keep_to_worktree(path: str, full: Path) -> None:
@@ -658,6 +721,11 @@ def _ask(action: Action, verdict: Verdict | None = None, hard: bool = False) -> 
     return _answered(action, answer, verdict, hard)
 
 
+def _only_now(action: Action) -> bool:
+    """Whether nothing but the person's yes to this very action allows it: no rule, folder, mode or classifier."""
+    return action.person_decides and not action.keys
+
+
 def _alone(action: Action) -> bool:
     """Whether an answer to several actions at once is only ever a yes for now to this one."""
     return bool(action.destructive or action.secrets)
@@ -683,8 +751,13 @@ def _choices(action: Action, hard: bool = False) -> list[str]:
     return [*choices, YES_WORKSPACE + covers, NO, YES_EVERYWHERE + covers]
 
 
-def _batch_item(action: Action) -> BatchItem:
-    """How the action is put when several wait for the person: in a line, with what "for this session" would cover."""
+def _batch_item(action: Action) -> BatchItem | None:
+    """
+    How the action is put when several wait for the person: in a line, with what "for this session" would cover. None
+    for one they have to see whole, which is asked about by itself.
+    """
+    if _only_now(action):
+        return None
     lines = (action.command or action.brief).strip().splitlines() or [""]
     text = _one_line(lines[0], 160) + (f" (+{len(lines) - 1} more lines)" if len(lines) > 1 else "")
     if action.kind == "terminal":
@@ -836,7 +909,8 @@ def _what_would_allow(action: Action, hard: bool) -> str:
         ways.append(f"a rule in permissions.toml (allow = {json.dumps(list(action.keys), ensure_ascii=False)})")
     mode = approval_mode()
     if is_unattended():
-        if action.kind == "command" and not action.secrets and _unattended_approval_policy() == "deny":
+        if action.kind == "command" and not action.secrets and not action.person_decides and (
+                _unattended_approval_policy() == "deny"):
             ways.append('UNATTENDED_APPROVAL_POLICY = "classifier"')
     elif mode == "ask" and not action.secrets and not action.person_decides:
         ways.append('CODE_APPROVALS = "auto" (`/permissions mode auto` in a chat)')

@@ -551,6 +551,26 @@ def covered(since: float, session: str | None = None) -> set[str]:
     return out
 
 
+def _settings_refused(root: Path, plan: dict[str, tuple[Path, dict]]) -> dict[str, str]:
+    """
+    The settings of the project in use that the agent's own undo may not put back, and why: that's a change to them like
+    any other, so it's asked about, before any file is written.
+    """
+    from code_tools.permissions import permit, project_settings, settings_action
+
+    def text(file: Path) -> str | None:
+        return file.read_bytes().decode("utf-8", errors="replace") if file.is_file() else None
+    refused = {}
+    for rel, (folder, entry) in plan.items():
+        file = (root / rel).resolve()
+        if entry.get("skipped") or not project_settings(file):
+            continue
+        before, after = text(file), text(_blob(folder, rel)) if entry["existed"] else None
+        if before != after and (why := permit(settings_action(file, before, after))):
+            refused[rel] = why
+    return refused
+
+
 def restore(since: float, session: str | None = None, into: Path | None = None) -> str:
     """
     Put back the files changed by `session`'s requests that started at or after `since`, in the origin checkout
@@ -569,11 +589,12 @@ def restore(since: float, session: str | None = None, into: Path | None = None) 
         for rel, entry in _manifest(folder)["files"].items():
             newest_wrote.setdefault(rel, entry.get("wrote"))
             plan[rel] = (folder, entry)
+    refused = _settings_refused(root, plan) if into is not None else {}
     restored, deleted, skipped = [], [], []
     for rel in sorted(plan):
         folder, entry = plan[rel]
         file = root / rel
-        if entry.get("skipped"):
+        if entry.get("skipped") or rel in refused:
             skipped.append(rel)
             continue
         wrote_hash = newest_wrote.get(rel)
@@ -612,6 +633,7 @@ def restore(since: float, session: str | None = None, into: Path | None = None) 
         lines.append(f"Deleted {len(deleted)} new file(s): {', '.join(deleted[:10])}")
     if skipped:
         lines.append(f"Left {len(skipped)} file(s) alone: {', '.join(skipped[:10])}")
+    lines += [f"{rel}: {why}" for rel, why in refused.items()]
     return "\n".join(lines) or NOTHING_CHANGED
 
 

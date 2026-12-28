@@ -12,7 +12,15 @@ from typing import TYPE_CHECKING, Annotated, Literal
 
 from code_tools import diagnostics, rewind
 from code_tools.line_matcher import LineMatcher, TooSlow
-from code_tools.permissions import WITHDRAWN, Action, _deny_rule, permit, reach
+from code_tools.permissions import (
+    WITHDRAWN,
+    Action,
+    _deny_rule,
+    permit,
+    project_settings,
+    reach,
+    settings_action,
+)
 from code_tools.state import (
     MAX_LINE_CHARS,
     MAX_READ_LINES,
@@ -586,8 +594,18 @@ def _proposed(changes: list[dict[str, str]]) -> str:
     return "\n".join(lines)
 
 
-def _keep(file: Path) -> Path | None:
-    """Before a write: keep the file as it is, for /undo, and outside the workspace in a backup too (returned)."""
+def _keep(file: Path, before: str | None, after: str) -> Path | None:
+    """
+    Before a write: ask about a change to the settings of the project in use, and keep the file as it is, for /undo,
+    and outside the workspace in a backup too (returned).
+    """
+    if before != after and project_settings(file):
+        was = file.read_bytes() if file.is_file() else None
+        if refused := permit(settings_action(file, before, after)):
+            raise ValueError(refused)
+        if (file.read_bytes() if file.is_file() else None) != was:
+            raise ValueError(f"{_shown(file)} changed while the person was asked about your change, so nothing was "
+                             f"written: read it again first")
     backup = rewind.back_up(file) if _outside(file) else None
     rewind.record(file)
     return backup
@@ -634,7 +652,7 @@ def edit_file(path: Annotated[str, FILE],
     _may_edit(file, creating=False, matched=True)
     text = _read_exact(file)
     updated, at, count, new = _replace(text, path, old, new, replace_all)
-    backup = _keep(file)
+    backup = _keep(file, text, updated)
     _write_exact(file, updated)
     what = f"Replaced {count} occurrences in {path}" if replace_all else f"Edited {path}"
     from modulus.core.resources.llm.messages import ToolOutput
@@ -699,7 +717,7 @@ def multi_edit(path: Annotated[str, FILE],
         except ValueError as e:
             raise ValueError(f"edit {n} of {len(edits)} didn't apply, so the file wasn't changed: {e}")
         landed.append((at, put))
-    backup = _keep(file)
+    backup = _keep(file, original, text)
     _write_exact(file, text)
     from modulus.core.resources.llm.messages import ToolOutput
     return ToolOutput(f"Made {len(edits)} edits to {path}:\n" + "\n...\n".join(_snippet(text, at, put) for at, put in landed)
@@ -717,7 +735,7 @@ def write_file(path: Annotated[str, FILE],
     _may_edit(file, creating=not existed)
     before = file.read_text(encoding="utf-8", errors="replace") if existed else ""
     file.parent.mkdir(parents=True, exist_ok=True)
-    backup = _keep(file)
+    backup = _keep(file, before if existed else None, content)
     file.write_text(content, encoding="utf-8")
     from modulus.core.resources.llm.messages import ToolOutput
     return ToolOutput(f"{'Replaced' if existed else 'Created'} {path} ({len(content.splitlines())} lines)"

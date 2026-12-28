@@ -16,7 +16,7 @@ import time
 from collections import Counter
 from collections.abc import Collection, Iterator, Mapping
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Any, NamedTuple
 
@@ -24,16 +24,20 @@ from code_tools import rewind
 from code_tools.diagnostics import tells_errors
 from code_tools.git_flow import _full_suite, _processes_of, _share, test_command
 from code_tools.permissions import (
+    LEAVE_SETTINGS,
     ONLY_THIS,
+    SETTINGS,
     Action,
     _folder,
     _matches,
     _permission_workspace,
     _rules,
     _scrubbed,
+    _tilde,
     decides_what_runs,
     permit,
     secrets_action,
+    settings_files,
 )
 from code_tools.state import (
     COMMAND_TIMEOUT,
@@ -955,7 +959,7 @@ def _redirect_target_ok(target: str, writing: bool) -> bool:
     """
     if target == "/dev/null":
         return True
-    if not target or any(c in target for c in "$`*?[~{\\" + SUBSTITUTED) or target.startswith("-"):
+    if not target or any(c in target for c in "$`*?[~{\\" + SUBSTITUTED) or target.startswith(("-", "!")):
         return False
     try:
         root = workspace().resolve()
@@ -1556,7 +1560,9 @@ _WRAPPERS: dict[str, tuple[str, set[str]]] = {
 }
 # Shell words a command can follow in the same segment
 _SHELL_KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "{", "!"}
-_REDIRECT_OPS = {">", ">>", ">|", "&>", ">&", "<", "<<", "<<<", "<>"}
+# The last four are zsh's, which a terminal pane may run
+_REDIRECT_OPS = {">", ">>", ">|", "&>", "&>>", ">&", "<", "<<", "<<<", "<>", ">>|", "&>|", "&>>|", ">&|"}
+_OPERATOR = re.compile(r"(?:&>>|&>|>&|>>|>)\|?|<<<|<<|<>|<|&&|\|\||;;|[();|&\n]")
 _SUBSHELL_CMD = re.compile(r"\$\(([^()]+)\)|`([^`]+)`")
 
 
@@ -1592,15 +1598,20 @@ def _dangerous_delete_target(target: str) -> str | None:
     return None
 
 
-def _split_for_danger(command: str) -> list[list[str]]:
-    """Split a command into segments for danger inspection, handling subshells, &, and redirects."""
+def _split_for_danger(command: str, redirects: bool = False) -> list[list[str]]:
+    """
+    Split a command into segments for danger inspection, handling subshells, &, and redirects. With `redirects`, their
+    operators and files stay among the words.
+    """
     cleaned = command.replace("2>&1", " ").replace("2>/dev/null", " ")
     try:
         lexer = shlex.shlex(cleaned, posix=True, punctuation_chars="();<>|&\n")
         lexer.whitespace = " \t\r"
         lexer.whitespace_split = True
         lexer.commenters = ""    # else a comment takes its line break with it, and hides the next command
-        tokens = list(lexer)
+        # Operators that follow each other come as one token: the `);` in `(cd x); rm y`
+        tokens = [part for token in lexer for part in (
+            _OPERATOR.findall(token) if token and not token.strip(_OPERATORS) else [token])]
     except ValueError:
         out: list[list[str]] = []
         for chunk in re.split(r"&&|\|\||[;|&()\n]", cleaned):
@@ -1625,6 +1636,15 @@ def _split_for_danger(command: str) -> list[list[str]]:
         if tok in _REDIRECT_OPS:
             if segments[-1] and segments[-1][-1].isdigit():
                 segments[-1].pop()
+            if tokens[i + 1:i + 2] == ["("]:
+                i += 1    # >(tee x) runs a command, which is a segment of its own
+                continue
+            if tokens[i + 1:i + 2] == ["!"]:
+                del tokens[i + 1]    # zsh's `>! file`, also written `>!file`
+            elif i + 1 < len(tokens):
+                tokens[i + 1] = tokens[i + 1].removeprefix("!")
+            if redirects:
+                segments[-1] += tokens[i:i + 2]
             i += 2  # skip operator and its target
             continue
         segments[-1].append(tok)
@@ -2013,6 +2033,8 @@ def command_is_safe(command: str, _outer: Known | None = None, saved: bool = Tru
     """
     if dangerous_reason(command):
         return False
+    if saved and settings_changed(command):
+        return False
     if saved and ONLY_THIS + command in _approved:
         return True
     split = _split(command, _outer)
@@ -2023,6 +2045,184 @@ def command_is_safe(command: str, _outer: Known | None = None, saved: bool = Tru
     folders = _folders(command, segments, _start)
     return (all(_segment_safe(segment, allow, saved, folders) for segment in segments)
             and all(command_is_safe(part, known, saved, folders) for part in inner))
+
+
+# Programs that change none of the files they're given, though they may ask for another reason
+_LEAVES_FILES = _EXPORTS | {"for", "case", "read", "test", "[", "[[", "more", "bat", "cmp", "jq", "md5", "md5sum",
+                            "shasum", "sha1sum", "sha256sum", "printf", "ssh"}
+# Their subcommands that do so too, whatever a message in them says
+_LEAVE_FILES = {"git": GIT_READ | {"add", "commit", "push", "reset", "tag"}, "gh": {"pr", "issue"},
+                "modulus": {"run", "send", "answer"}}
+# Programs whose last argument is the file or folder they write to, and the others are only read
+_COPIES = {"cp", "rsync", "scp", "ditto", "install"}
+# What only running the command fills in: variables and substitutions
+_FILLED_IN = re.compile(rf"\$\{{[^}}]*\}}|\$\w*|`|{SUBSTITUTED}")
+# {a,b}, which is written out before the command runs
+_BRACES = re.compile(r"(?<!\$)\{[^{}]*,[^{}]*\}")
+
+
+def settings_changed(command: str) -> Path | None:
+    """
+    The file of settings_files() that a command changes, as far as its text tells, or None: it's named, by a pattern
+    or a variable too, where something is written, or by a program that isn't known to leave it alone. Nothing a script
+    or a program does by itself is seen here.
+    """
+    if command_is_safe(command, saved=False):
+        return None
+    plain = re.sub(r"[\\'\"]", "", command).casefold()
+    return next((file for file in settings_files() if _changes(command, file, file.name in plain, {_folder()})), None)
+
+
+def _changes(command: str, file: Path, mentioned: bool, folders: set[Path], depth: int = 0) -> bool:
+    """
+    Whether a command run in one of `folders` may change `file`. `mentioned`: its name is somewhere in the command, so a
+    variable or what a pipe passes on may be it.
+    """
+    if depth > 4:
+        return mentioned
+    if any(_changes(found.group(1) or found.group(2), file, mentioned, folders, depth + 1)
+           for found in _SUBSHELL_CMD.finditer(command)):
+        return True
+    text = _strip_heredocs(command) or command
+    # A `cd` in a subshell, a pipe or a loop, or one that may not run, leaves other commands where they were
+    apart = _LONE_AMPERSAND.search(text) or re.search(r"[()|]|\b(?:for|while|until)\b", text)
+    for segment in _split_for_danger(text, redirects=True):
+        words: list[str] = []
+        written: list[str] = []
+        read: list[str] = []
+        rest = iter(segment)
+        for word in rest:
+            if word in _REDIRECT_OPS:
+                (written if ">" in word else read).append(next(rest, ""))
+            else:
+                words.append(word)
+        if any(_may_name(word, file, mentioned, folders) for word in written):
+            return True
+        piped = any(os.path.basename(word) == "xargs" for word in words)
+        words = _unwrapped(words)
+        if words[:2] == ["uv", "run"]:
+            words = words[2:]
+        if not words:
+            continue
+        program, args = os.path.basename(words[0]), words[1:]
+        if program in ("cd", "pushd"):
+            there = [arg for arg in args if arg not in ("-P", "-L", "--")]
+            to = _PWD.sub(".", there[0]) if there else "~"
+            if _FILLED_IN.search(to) or to == "-":
+                folders = folders | ({file.parent} if mentioned else set())
+                continue
+            led = {folder / os.path.expanduser(to) for folder in folders}
+            folders = led if not apart and all(map(os.path.isdir, led)) else folders | led
+            continue
+        if program == "eval" or program in SHELLS and any(_has_short_flag(arg, "c") for arg in args):
+            at = 0 if program == "eval" else next(i for i, arg in enumerate(args) if _has_short_flag(arg, "c")) + 1
+            if _changes(" ".join(args if program == "eval" else args[at:at + 1]), file, mentioned, folders, depth + 1):
+                return True
+            continue
+        if program in _LEAVES_FILES or not piped and _segment_safe(words, saved=False):
+            continue
+        if program == "git":
+            while args and args[0].startswith("-"):
+                if args[0] == "-C" and args[1:]:
+                    folders = folders | {folder / os.path.expanduser(args[1]) for folder in folders}
+                args = args[2 if args[0] in _GIT_VALUES else 1:]
+            if any(arg.startswith("--ou") and _may_name(arg, file, mentioned, folders) for arg in args):
+                return True
+            if "--cached" in args or ("--staged" in args and "--worktree" not in args):
+                continue
+        if program in _LEAVE_FILES and args[:1] and args[0] in _LEAVE_FILES[program]:
+            continue
+        if program == "git" and args:
+            program, args = f"git {args[0]}", args[1:]
+        if program in _COPIES or program in ("mv", "git mv"):
+            if _copied_onto(args, file, mentioned, folders):
+                return True
+            if program in _COPIES:
+                continue
+            if not any(arg.startswith(("-t", "--target")) for arg in args):
+                args = args[:-1]    # what's left is what goes away
+        if program in ("patch", "git apply", "git am") and (mentioned or any(
+                _has_text(folder / os.path.expanduser(word), file.name) for word in [*args, *read] for folder in folders)):
+            return True
+        if program in ("rm", "mv", "rmdir", "trash", "git rm", "git mv", "git checkout", "git restore") and any(
+                (folder / os.path.expanduser(arg)).resolve() in file.parents for arg in args for folder in folders
+                if not arg.startswith("-")):
+            return True
+        if any(_may_name(arg, file, mentioned, folders) for arg in args) or piped and mentioned:
+            return True
+        # A program on standard input, or handed down a pipe
+        if (program in SHELLS or _INTERPRETER.fullmatch(program)) and all(arg.startswith("-") for arg in args) and (
+                mentioned and ("|" in text or _may_name(command, file, mentioned, folders))):
+            return True
+    return False
+
+
+def _may_name(word: str, file: Path, mentioned: bool, folders: Collection[Path]) -> bool:
+    """Whether a word of a command, or a piece of it (`of=x`, a program's text), names `file`, or may."""
+    pieces = {word, *re.split(r"[\s=:,;|&<>()\[\]'\"]+", word)}
+    if _has_short_flag(word, ""):
+        pieces.add(word[2:])    # -omodulus.toml
+    if word.startswith(":"):
+        pieces.add(word.lstrip(":/"))    # git's name for a file from the top
+    if "://" in word:
+        pieces.add(word.rsplit("/", 1)[-1])    # a download is named like this
+    targets = {str(path).casefold() for path in (file, file.resolve())}
+
+    def places(piece: str) -> Iterator[str]:
+        for folder in folders:
+            yield os.path.normpath(folder / os.path.expanduser(piece))
+
+    try:
+        if len(pieces) > 1 and any(Path(place).resolve() == file.parent
+                                   for piece in pieces - {"", "."} for place in places(piece)):
+            folders = {*folders, file.parent}    # a program that names the folder may put the two together
+        for piece in {_BRACES.sub("*", piece) for piece in pieces - {""}}:
+            loose = _FILLED_IN.sub("*", _PWD.sub(".", piece))
+            if loose != piece and not mentioned:
+                continue
+            if _GLOB.search(loose):
+                patterns = [loose] if loose != piece and loose.startswith("*") else places(loose)
+                if any(fnmatch.fnmatchcase(target, pattern.casefold()) for pattern in patterns for target in targets):
+                    return True
+            elif any(not targets.isdisjoint({place.casefold(), str(Path(place).resolve()).casefold()})
+                     for place in places(loose)):
+                return True
+    except (OSError, RuntimeError, ValueError):
+        return mentioned    # links in a circle, or a name that's too long
+    return False
+
+
+def _copied_onto(args: list[str], file: Path, mentioned: bool, folders: Collection[Path]) -> bool:
+    """Whether copying or moving with these arguments may put something in the place of `file`."""
+    names = [arg for arg in args if not arg.startswith("-")]
+    named = next((args[i + 1] for i, arg in enumerate(args[:-1]) if arg in ("-t", "--target-directory")), "") or next(
+        (arg.partition("=")[2] for arg in args if arg.startswith("--target-directory=")), "")
+    if not named:
+        *names, named = names or [""]
+    if not names or not named:
+        return False
+    if _may_name(named, file, mentioned, folders):
+        return True
+    for folder in folders:
+        into = (folder / os.path.expanduser(named)).resolve()
+        if into in file.parents and any(arg.startswith("--del") for arg in args):
+            return True    # rsync --delete
+        for name in names:
+            whole = name.endswith(("/", "/.", "/..")) or name in (".", "..")    # what's in the folder, not the folder
+            pattern = str(folder / os.path.expanduser(name))
+            for source in map(Path, glob.glob(pattern) or [pattern.rpartition(":")[2]]):
+                landed = into if whole else into / source.name
+                if (landed == file or landed in file.parents) and (
+                        mentioned or os.path.lexists(source / file.relative_to(landed))):
+                    return True
+    return False
+
+
+def _has_text(path: Path, text: str) -> bool:
+    try:
+        return path.is_file() and text in path.read_text(encoding="utf-8", errors="replace").casefold()
+    except OSError:
+        return False
 
 
 def _unapproved(command: str) -> list[Grant] | None:
@@ -2234,7 +2434,8 @@ def command_action(command: str, contained: bool = False) -> Action:
     each time.
     """
     danger = dangerous_reason(command)
-    needed = [] if danger else _unapproved(command)
+    settings = settings_changed(command)
+    needed = [] if danger or settings else _unapproved(command)
     keys = [grant.key for grant in needed or []]
     named = ", ".join(f"`{k}`" for k in keys)
     destroys = destructive_reason(command)
@@ -2246,9 +2447,12 @@ def command_action(command: str, contained: bool = False) -> Action:
         needs = f"\n\nNeeds your approval: {named}"
     else:
         needs = ""
+    if settings:
+        needs += (f"\n\nIt may change {_tilde(settings)}, {SETTINGS}, which decides what runs without a question, so it's "
+                  f"asked about each time.")
     # Split at quotes and commas too, as a Python snippet names files
     secrets = _secrets_in(command) or _secrets_in(command, r"[\s'\"(),=]+")
-    as_it_is = not danger and (needed is None or bool(destroys or secrets))
+    as_it_is = not danger and not settings and (needed is None or bool(destroys or secrets))
     where = _where_shown()
     details = {"command": command, "where": where, "needs": keys}
     if danger or destroys:
@@ -2256,7 +2460,7 @@ def command_action(command: str, contained: bool = False) -> Action:
     scripts = _scripts_outside(command) if _reports_to_another() else []
     if scripts:
         details["scripts"] = scripts
-    return Action(
+    action = Action(
         "command", f"Run this command in {where}?\n\n  $ {command}{needs}", command=command,
         keys=(ONLY_THIS + command,) if as_it_is else tuple(keys),
         covers="only this exact command" if as_it_is else _covers_text(needed or []),
@@ -2267,6 +2471,11 @@ def command_action(command: str, contained: bool = False) -> Action:
         allowed=command_is_safe(command) and not command_is_safe(command, saved=False), contained=contained,
         otherwise=("Allowed without asking: " + ", ".join(sorted(SAFE_COMMANDS)) + " (read-only git, tests and checks)"),
         details=details)
+    if settings is None:
+        return action
+    return replace(action, contained=False, person_decides=True, otherwise=LEAVE_SETTINGS,
+                   needs=f"this command may change {settings}, {SETTINGS}, which needs a person's approval, and no one can "
+                         f"approve it here")
 
 
 # The script a repository runs all its checks with, the whole test suite included
