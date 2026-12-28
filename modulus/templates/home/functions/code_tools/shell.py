@@ -2,6 +2,8 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import fnmatch
+import glob
 import itertools
 import math
 import os
@@ -12,7 +14,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,10 +26,12 @@ from code_tools.git_flow import _full_suite, _processes_of, _share, test_command
 from code_tools.permissions import (
     ONLY_THIS,
     Action,
+    _folder,
     _matches,
     _permission_workspace,
     _rules,
     _scrubbed,
+    decides_what_runs,
     permit,
     secrets_action,
 )
@@ -586,15 +590,19 @@ def _remote_segments(command: str) -> list[list[str]] | None:
 def _only_reads(command: str) -> bool:
     """
     Whether a command changes nothing here whatever has been approved: every part of it is in REMOTE_READS, by its
-    plain name (a path could be a script of the repository's), with no substitution and no redirect to a file.
+    plain name (a path could be a script of the repository's), with no substitution and no redirect to a file. Git only
+    in this checkout: the settings of another folder can name programs it runs.
     """
     segments = _remote_segments(command)
+    folders = _folders(command, segments or [])
     for tokens in segments or []:
         program, args = _program(tokens)
         if program is None or not any(token == program for token in tokens[:len(tokens) - len(args)]):
             return False
         rule = REMOTE_READS.get(program, False)
         if rule is False or (rule is not None and not rule(args)):
+            return False
+        if program == "git" and folders is None:
             return False
         # grep -O runs a program on what it finds, `remote -v update` fetches, and `reflog expire` deletes entries
         if program == "git" and (any(a.startswith("-O") for a in args) or (args[0] == "remote" and len(args) > 2)
@@ -833,6 +841,7 @@ def _split(command: str, outer: Known | None = None) -> tuple[list[list[str]], l
             return None
         cleaned, inner, _ = found
         marks = iter([SUBSTITUTED + TEMP_FOLDER if _MAKES_TEMP_FOLDER.fullmatch(part)
+                      else "$PWD" if part.strip() == "pwd"
                       else _LISTED if _lists_names(part) else SUBSTITUTED for part in inner])
         cleaned = re.sub(SUBSTITUTED, lambda mark: next(marks), cleaned)
     parsed = _parse(cleaned, outer=outer)
@@ -903,7 +912,7 @@ def _redirect_target_ok(target: str, writing: bool) -> bool:
         inside = resolved.relative_to(root)
     except (OSError, ValueError):
         return False
-    return not (writing and {".git", ".modulus"} & set(inside.parts))
+    return not (writing and (".modulus" in map(str.casefold, inside.parts) or decides_what_runs(resolved)))
 
 
 def _mark_quoted(text: str) -> str | None:
@@ -1112,6 +1121,8 @@ def _literal_settings(words: list[str], at: int) -> list[_Set] | None:
         if name not in SAFE_ENV and (name in SHELL_BEHAVIOR_VARS or name in os.environ or not literal
                                      or _SHELL_FILLS_IN.fullmatch(name)):
             return None
+        if name in _LOADS_CODE and name in os.environ:
+            return None    # programs get it already, so they get the new value too
         # A folder of its own and a list of names keep their marks: the text isn't known, but what it is
         unknown = not literal or (SUBSTITUTED in value and value not in (SUBSTITUTED + TEMP_FOLDER, _LISTED))
         sets.append(_Set(name, None if unknown else value, at))
@@ -1302,14 +1313,136 @@ def _saved_rule_covers(tokens: list[str], grant: Grant, allow: list[str]) -> boo
                for form in forms for rule in allow)
 
 
-def _segment_safe(tokens: list[str], allow: list[str] | None = None, saved: bool = True) -> bool:
-    """Whether a part of a command runs without asking. Without `saved`, only what does by itself counts."""
+# Allowed programs that run code of the folder they work in, or programs that its settings name: tests and builds, and
+# git (core.fsmonitor)
+_RUNS_FOLDERS_CODE = {"git", "pytest", "mypy", "python", "python3", "npm", "npx", "tsc", "eslint", "pyright", "go", "cargo", "uv",
+                      "modulus"}
+# A command that begins with a `cd` and goes on in that folder
+_BEGINS_WITH_CD = re.compile(r"\s*cd\s+[^\s;&|()<>]+\s*(?:&&|;|\n)")
+# Text whose value isn't there to read: a variable, a substitution, a brace list
+_UNREAD = re.compile(rf"\$[\w{{(@*]|`|\{{[^}}]*,|{SUBSTITUTED}")
+# Links that lead back up give a folder ever more names
+_MOST_FOLDERS = 100
+_PWD = re.compile(r"\$PWD\b|\$\{PWD\}")
+_GLOB = re.compile(r"[*?\[]")
+
+
+def _inside(path: Path) -> bool:
+    """Whether a path is in the workspace or the checkout it came from."""
+    try:
+        path = path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False    # links in a circle, or a name that's too long
+    return any(path == root or root in path.parents for root in {_folder(), _permission_workspace()})
+
+
+def _folders(command: str, segments: list[list[str]], start: Collection[Path] | None = ()) -> set[Path] | None:
+    """
+    The folders a command's parts may run in, all of them in the workspace or the checkout it came from: `start` (the
+    workspace when it's empty) and where each `cd` leads. None when one may lead elsewhere, or can't be told.
+    """
+    if start is None:
+        return None
+    folders = set(start) or {_folder()}
+    targets: list[str] = []
+    for words in map(_unwrapped, segments):
+        if words and words[0] in ("cd", "pushd", "popd", "builtin"):
+            args = [_PWD.sub(".", word) for word in words[1:] if word not in ("-P", "-L", "--")]
+            if words[0] != "cd" or len(args) != 1 or args[0].startswith("-") or _GLOB.search(args[0]) or (
+                    _UNREAD.search(args[0]) or "CDPATH" in os.environ):
+                return None
+            targets.append(os.path.expanduser(args[0]))
+    # A loop goes through its parts again, and a part written twice is in `segments` once
+    plain = re.sub(r"[\\'\"]", "", command)
+    again = re.search(r"\b(?:for|while|until)\b", plain) or len(re.findall(r"\bcd\b", plain)) > len(targets)
+    # In a link's folder, `cd ..` goes to where the link is, and `cd -P ..` (or `set -P`) to above where it leads
+    goes_up = any(".." in target for target in targets)
+    before: set[Path] = set()
+    while targets and folders != before:
+        rerun, before = bool(before), set(folders)
+        for i, target in enumerate(targets):
+            led = {folder / target for folder in folders}
+            if goes_up:
+                led |= {Path(os.path.normpath(path)) for path in led}
+            if len(led) > _MOST_FOLDERS or not all(map(_inside, led)):
+                return None
+            led = {path.resolve() for path in led} | {path for path in led if goes_up and ".." not in path.parts}
+            there = set(filter(os.path.isdir, led))
+            if not rerun and i == 0 and there == led and _BEGINS_WITH_CD.match(command):
+                folders = led
+            else:
+                folders = folders | (there if rerun else led)
+        if not again:
+            break
+    return folders
+
+
+def _names_outside(word: str, folders: Collection[Path]) -> bool:
+    """Whether an argument or setting names, or may name, a place outside the workspace: `/tmp/x.py`, `--rootdir=/tmp`."""
+    word = _PWD.sub(".", word)
+    # Names git printed are files of the workspace, and pytest reads more arguments from @file
+    if _UNREAD.search(word.replace(_LISTED, "")) or word.startswith("@"):
+        return True
+    pieces = {word, word.partition("=")[2], *re.split(r"[\s=:,]+", word)}
+    if re.match(r"-[^-]", word):
+        # A short option, or several, can have its value joined to it: -c/tmp/x.ini, -qclink.ini
+        pieces |= {word[i:] for i in range(2, len(word))}
+    for piece in pieces:
+        # `.?` finds `..` too, and any name a pattern finds can be a link
+        if _GLOB.search(piece) and (
+                any(part[:1] == "." and fnmatch.fnmatchcase("..", part) for part in piece.split("/")) or not all(
+                    _inside(Path(name)) for folder in folders for name in glob.glob(str(folder / piece)))):
+            return True
+        found = re.search(r"/|~|(?<![\w.])\.\.(?![\w.])", piece)
+        if not found and not any(os.path.islink(folder / piece) for folder in folders):
+            continue
+        path = Path(os.path.expanduser(piece[found.start():] if found and piece.startswith("-") else piece))
+        for full in (folder / path for folder in folders):
+            # A virtual environment's python is a link to the one it was made with
+            interpreter = _INTERPRETER.fullmatch(path.name) and _inside(full.parent)
+            if path != Path(os.devnull) and not interpreter and not _inside(full):
+                return True
+    return False
+
+
+def _works_outside(tokens: list[str], folders: Collection[Path] | None) -> bool:
+    """
+    Whether a part of a command may run code from outside the workspace and the checkout it came from: a program there
+    that's only named like an allowed one, or one that runs a folder's code and works there or is pointed there.
+    """
+    program, args = _program(tokens)
+    if program is None:
+        return False
+    folders = folders if folders is None else set(folders) or {_folder()}
+    at = os.path.expanduser(_PWD.sub(".", os.path.dirname(tokens[-len(args) - 1])))
+    if at and (_UNREAD.search(at) or _GLOB.search(at)):
+        return True
+    if at and program not in _PLAIN_READERS and at not in _PROGRAM_FOLDERS | set(os.get_exec_path()) and not (
+            all(_inside(folder / at) for folder in folders or [Path(os.path.abspath(os.sep))])):
+        return True
+    python = program in ("python", "python3")
+    if program not in _RUNS_FOLDERS_CODE or python and args == ["--version"]:
+        return False
+    if folders is None:
+        return True
+    # Git's own options for another folder ask already. A path that git or these modules are given is only read
+    reads = program == "git" or python and args[:1] == ["-m"] and args[1:2] in (["ruff"], ["py_compile"], ["compileall"])
+    loads = [setting.partition("=")[2] for setting in tokens[:-len(args) - 1] if setting.partition("=")[0] in _LOADS_CODE]
+    return any(_names_outside(word, folders) for word in (loads if reads else [*loads, *args]))
+
+
+def _segment_safe(tokens: list[str], allow: list[str] | None = None, saved: bool = True,
+                  folders: Collection[Path] | None = ()) -> bool:
+    """
+    Whether a part of a command runs without asking. Without `saved`, only what does by itself counts. `folders` are
+    those it may run in (see _folders).
+    """
     program, args = _program(tokens)
     if tokens[:1] == ["rm"] and TEMP_FOLDER in tokens:
         return True    # only what _own_folders_deleted made of it has that mark by itself
     if program is None:
         plain = _without_inert_settings(tokens)
-        if plain is not None and _segment_safe(plain, saved=False):
+        if plain is not None and _segment_safe(plain, saved=False, folders=folders):
             return True
         # What $(...) prints could be options no one approved
         grant = _grant(tokens) if saved and not any(SUBSTITUTED in token for token in tokens) else None
@@ -1318,7 +1451,7 @@ def _segment_safe(tokens: list[str], allow: list[str] | None = None, saved: bool
     named = program not in _PLAIN_READERS or "/" not in started or os.path.dirname(started) in _PROGRAM_FOLDERS
     if any(SUBSTITUTED in token for token in tokens[-len(args) - 1:]):
         # Its output could be the program, or options no one approved, so only SAFE_COMMANDS counts
-        if not named or SUBSTITUTED in started or program in _OPTIONS_MATTER:
+        if not named or SUBSTITUTED in started or program in _OPTIONS_MATTER or _works_outside(tokens, folders):
             return False
         rule = SAFE_COMMANDS.get(program, False)
         return rule is None or (rule is not False and bool(rule(args)))
@@ -1331,6 +1464,8 @@ def _segment_safe(tokens: list[str], allow: list[str] | None = None, saved: bool
         return saved and _ssh_grants(args, allow or []) == []
     rule = SAFE_COMMANDS.get(program, False)
     if rule is False or not named or (program in _OPTIONS_MATTER and any(_HIDES_OPTION.search(a) for a in args)):
+        return False
+    if _works_outside(tokens, folders):
         return False
     return True if rule is None else bool(rule(args))
 
@@ -1744,9 +1879,11 @@ def _writes_workspace_files(command: str) -> bool:
             if target in ("/dev/null", "-") or target.startswith("&"):
                 continue
             try:
-                _resolve(target)
+                file = _resolve(target)
             except ValueError:
                 continue
+            if decides_what_runs(file):
+                continue    # the file tools don't change it
             return True
     return bool(_PYTHON_HEREDOC.search(command) and _PYTHON_WRITES.search(command))
 
@@ -1806,11 +1943,13 @@ def workaround_reason(command: str, background: bool = False) -> str | None:
     return None
 
 
-def command_is_safe(command: str, _outer: Known | None = None, saved: bool = True) -> bool:
+def command_is_safe(command: str, _outer: Known | None = None, saved: bool = True,
+                    _start: Collection[Path] | None = ()) -> bool:
     """
     True when every program in the command, in its loops and in its substitutions ($(...) and backticks), is one that
-    runs without asking, with no redirects outside the workspace. `_outer` is for the commands in a substitution:
-    the variables the command around them sets. Without `saved`, what the person allowed doesn't count.
+    runs without asking, with no redirects outside the workspace. `_outer` and `_start` are for the commands in a
+    substitution: the variables the command around them sets, and the folders it may be in. Without `saved`, what the
+    person allowed doesn't count.
     """
     if dangerous_reason(command):
         return False
@@ -1821,8 +1960,9 @@ def command_is_safe(command: str, _outer: Known | None = None, saved: bool = Tru
         return False
     segments, inner, known = split
     allow = _rules()[0] if saved else []
-    return (all(_segment_safe(segment, allow, saved) for segment in segments)
-            and all(command_is_safe(part, known, saved) for part in inner))
+    folders = _folders(command, segments, _start)
+    return (all(_segment_safe(segment, allow, saved, folders) for segment in segments)
+            and all(command_is_safe(part, known, saved, folders) for part in inner))
 
 
 def _unapproved(command: str) -> list[Grant] | None:
@@ -1838,9 +1978,10 @@ def _unapproved(command: str) -> list[Grant] | None:
     if not segments:
         return None
     allow = _rules()[0]
+    folders = _folders(command, segments)
     needed: list[Grant] = []
     for segment in segments:
-        if _segment_safe(segment, allow):
+        if _segment_safe(segment, allow, folders=folders):
             continue
         if any(SUBSTITUTED in token for token in segment):
             return None
@@ -2200,7 +2341,7 @@ def run_command(command: Annotated[str, "The command line"],
         # No worktree keeps this from the person's files, so no approval, saved rule or sandbox makes it run
         if not _only_reads(command):
             raise ValueError("not run: this request works in the person's own checkout, where only commands that read "
-                             "run (ls, grep, git log, ...: no tests, scripts, substitutions or redirects). Answer "
+                             "run (ls, grep, git log, ...: no tests, scripts, substitutions or redirects, and git only here). Answer "
                              "from reading, or if the answer takes running it, call hand_over: it asks the person, "
                              "and on their yes the quick agent runs it in a worktree")
     elif not command_is_safe(command):

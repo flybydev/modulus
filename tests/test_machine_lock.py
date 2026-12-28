@@ -151,7 +151,9 @@ def test_tests_that_passed_before_the_wait_run_again_when_the_files_changed_duri
     assert ["--ignore=tests/test_calc.py" in command for command in runs] == [True, False]
 
 
-def test_runs_of_some_tests_do_not_wait(repo, said):
+def test_runs_of_some_tests_do_not_wait(repo, said, monkeypatch):
+    # The interpreter is in neither the temporary repo nor PATH otherwise, and a program at an unknown path asks
+    monkeypatch.setenv("PATH", os.pathsep.join([os.path.dirname(sys.executable), os.environ.get("PATH", "")]))
     (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
     with machine_lock.hold(NAME):
         for run in (lambda: code("run_tests")(paths=["tests/test_calc.py"]), lambda: code("run_tests")(keyword="add"),

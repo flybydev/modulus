@@ -516,6 +516,10 @@ def reach(path: str, kind: Literal["read", "write"], change: str = "") -> Path:
     """
     root = workspace()    # raises for one that's too broad, whatever the path
     full = (root / os.path.expanduser(path)).resolve()
+    unasked = _in_workspace(full) or in_session_folder(full) or any(folder in full.parents for folder in added_folders())
+    if kind == "write" and unasked and (what := decides_what_runs(full)):
+        raise ValueError(f"{path} is {what}, which decides what runs without a question: the file tools don't change it. "
+                         f"If the person asked for this change, make it with run_command, which asks them")
     if _in_workspace(full):
         return full
     if in_session_folder(full):
@@ -536,6 +540,20 @@ def reach(path: str, kind: Literal["read", "write"], change: str = "") -> Path:
     if refused:
         raise ValueError(refused)
     return full
+
+
+def decides_what_runs(full: Path) -> str:
+    """
+    What a file is when it decides which code or commands run without a question, else "": git's own folder, whose
+    settings and hooks name programs, or a file of permission rules. In any letter case, as macOS and Windows find them.
+    The commit message that the commit skill writes there is only text.
+    """
+    if any(part.casefold() == ".git" for part in full.parts) and full.parts[-2:] != (".git", "MODULUS_COMMIT_MSG"):
+        return "in git's own folder"
+    rules = (Path.cwd(), _user_file().parent, _permission_workspace() / ".modulus", _folder() / ".modulus")
+    if str(full).casefold() in {str((folder / PERMISSIONS).resolve()).casefold() for folder in rules}:
+        return "a file of permission rules"
+    return ""
 
 
 def _keep_to_worktree(path: str, full: Path) -> None:
