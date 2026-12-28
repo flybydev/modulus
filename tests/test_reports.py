@@ -545,15 +545,21 @@ def test_a_question_that_died_with_its_worker_is_withdrawn(live):
     asyncio.run(_run())
 
 
-def test_a_burst_from_two_workers_is_one_turn(live):
+def test_a_burst_from_two_workers_is_one_turn(live, monkeypatch):
     turns, answers = [], []
     one = chat_as(WORKER, BOSS, asker(answers, "From one?"))
     two = chat_as(OTHER, BOSS, asker(answers, "From two?"))
 
     async def _run():
         async with running(coordinator(turns)), running(one), running(two):
-            ask(one)
-            ask(two)
+            # They come close together however long this machine takes for the second one
+            with monkeypatch.context() as patch:
+                patch.setattr(reporting, "SETTLE_SECONDS", 60.0)
+                ask(one)
+                assert await _wait_for(lambda: len(ids()) == 1)
+                await quiet(turns, 0, 0.3)
+                ask(two)
+                assert await _wait_for(lambda: len(ids()) == 2)
             assert await _wait_for(lambda: turns)
             await quiet(turns, 1)
             text = turns[0][0]
