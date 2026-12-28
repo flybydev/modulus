@@ -2,6 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import errno
 import fnmatch
 import glob
 import itertools
@@ -963,11 +964,11 @@ def _redirect_target_ok(target: str, writing: bool) -> bool:
         return False
     try:
         root = workspace().resolve()
-        resolved = (root / target).resolve()
+        resolved = _no_circle(_no_circle(root / target).resolve())
         if not writing and readable_outside(resolved):
             return True
         inside = resolved.relative_to(root)
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         return False
     return not (writing and (".modulus" in map(str.casefold, inside.parts) or decides_what_runs(resolved)))
 
@@ -1386,10 +1387,22 @@ _PWD = re.compile(r"\$PWD\b|\$\{PWD\}")
 _GLOB = re.compile(r"[*?\[]")
 
 
+def _no_circle(path: Path) -> Path:
+    """The path itself. Raises OSError when links in it go in a circle: from Python 3.13 on, Path.resolve() doesn't."""
+    try:
+        path.stat()
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise
+    return path
+
+
 def _inside(path: Path) -> bool:
     """Whether a path is in the workspace or the checkout it came from."""
     try:
-        path = path.resolve()
+        path = _no_circle(_no_circle(path).resolve())
+        if path != path.resolve():
+            return False    # resolve() can leave the links after a circle as they are: nowhere/../circle/../link
     except (OSError, RuntimeError, ValueError):
         return False    # links in a circle, or a name that's too long
     return any(path == root or root in path.parents for root in {_folder(), _permission_workspace()})
@@ -2173,7 +2186,7 @@ def _may_name(word: str, file: Path, mentioned: bool, folders: Collection[Path])
             yield os.path.normpath(folder / os.path.expanduser(piece))
 
     try:
-        if len(pieces) > 1 and any(Path(place).resolve() == file.parent
+        if len(pieces) > 1 and any(_no_circle(Path(place).resolve()) == file.parent
                                    for piece in pieces - {"", "."} for place in places(piece)):
             folders = {*folders, file.parent}    # a program that names the folder may put the two together
         for piece in {_BRACES.sub("*", piece) for piece in pieces - {""}}:
@@ -2184,7 +2197,7 @@ def _may_name(word: str, file: Path, mentioned: bool, folders: Collection[Path])
                 patterns = [loose] if loose != piece and loose.startswith("*") else places(loose)
                 if any(fnmatch.fnmatchcase(target, pattern.casefold()) for pattern in patterns for target in targets):
                     return True
-            elif any(not targets.isdisjoint({place.casefold(), str(Path(place).resolve()).casefold()})
+            elif any(not targets.isdisjoint({place.casefold(), str(_no_circle(Path(place).resolve())).casefold()})
                      for place in places(loose)):
                 return True
     except (OSError, RuntimeError, ValueError):

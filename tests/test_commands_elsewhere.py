@@ -7,7 +7,9 @@ Git, tests and builds run a folder's own code and settings: without a question o
 came from. And what decides about that, git's own folder and the permission rules, isn't changed without one either.
 """
 
+import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -103,6 +105,36 @@ def test_naming_a_place_outside_the_workspace_asks(repo, out, command):
     "python -m unittest discover -spkg"])
 def test_what_stays_in_the_workspace_or_only_reads_runs_as_before(repo, out, command):
     assert shell.command_is_safe(command.replace("OUT", str(out)).replace("REPO", str(repo)))
+
+
+@pytest.fixture(params=["this Python's resolve", "3.13's resolve"])
+def any_resolve(request, monkeypatch):
+    """Path.resolve() as it is here, and as it is from Python 3.13 on, where links in a circle don't raise."""
+    if request.param == "3.13's resolve":
+        monkeypatch.setattr(Path, "resolve", lambda self, strict=False: Path(os.path.realpath(self, strict=strict)))
+
+
+@pytest.mark.parametrize("path", ["circle", "circle/x", "nowhere/../circle", "circle/../link/x", "nowhere/../circle/../link/x"])
+def test_links_in_a_circle_are_not_inside_the_workspace(repo, out, any_resolve, path):
+    assert not shell._inside(repo / path)
+    assert not shell.command_is_safe(f"pytest {path}")
+
+
+@pytest.mark.parametrize("path", ["new.py", "nowhere/new.py", "deep/new.py", "here/pkg", "a" * 300])
+def test_a_path_that_isnt_there_yet_is_still_inside_the_workspace(repo, out, any_resolve, path):
+    assert shell._inside(repo / path)
+
+
+@pytest.mark.parametrize("word", ["circle", "circle/x", "of=circle/x"])
+def test_links_in_a_circle_may_name_a_file_the_command_mentions(repo, out, any_resolve, word):
+    file = repo / "modulus.toml"
+    assert shell._may_name(word, file, True, {repo})
+    assert not shell._may_name(word, file, False, {repo})
+
+
+@pytest.mark.parametrize("command", ["echo x > circle", "echo x > circle/x", "cat < circle"])
+def test_a_redirect_through_links_in_a_circle_asks(repo, out, any_resolve, command):
+    assert not shell.command_is_safe(command)
 
 
 def test_the_checkout_a_worktree_came_from_counts_as_the_workspace(repo, tmp_path):
