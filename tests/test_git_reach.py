@@ -18,10 +18,11 @@ from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
 from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 from modulus.core.resources.human import asking
+from tests.tool_parts import shell
 
 load_function(f"{HOME_TEMPLATE}/functions/code.run_command")    # puts code_tools within reach
 
-from code_tools import permissions, rex, shell, state  # noqa: E402
+from code_tools import permissions, rex, state  # noqa: E402
 
 BEYOND = """
 git push

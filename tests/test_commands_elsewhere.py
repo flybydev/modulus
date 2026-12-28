@@ -18,10 +18,11 @@ from modulus.core.build import load_function
 from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 from modulus.core.resources.human import asking
 from modulus.core.session_bus import with_session_context
+from tests.tool_parts import shell
 
 load_function(f"{HOME_TEMPLATE}/functions/code.run_command")    # puts code_tools within reach
 
-from code_tools import files, permissions, shell  # noqa: E402
+from code_tools import files, permissions  # noqa: E402
 
 PROGRAMS = ["git status", "pytest -q", "python -m pytest", "python -m unittest", "mypy .", "npm test", "npx tsc", "npx eslint .",
             "tsc", "go test ./...", "go build", "cargo test", "uv run pytest", "pyright", "modulus verify",

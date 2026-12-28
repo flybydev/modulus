@@ -53,4 +53,4 @@ class Parts:
 
 
 git_flow = Parts("git_flow")
-shell = Parts("shell")
+shell = Parts("shell", "shell_read", "shell_danger", "shell_calls")

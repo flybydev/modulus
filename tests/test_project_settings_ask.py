@@ -19,10 +19,11 @@ from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 from modulus.core.resources.human import NoOneToAsk, _person_only, asking, unattended
 from modulus.core.scope import Scope, with_scope
 from modulus.core.worktree import merge_flow_branch
+from tests.tool_parts import shell
 
 load_function(f"{HOME_TEMPLATE}/functions/code.run_command")    # puts code_tools within reach
 
-from code_tools import files, permissions, rewind, rex, shell  # noqa: E402
+from code_tools import files, permissions, rewind, rex  # noqa: E402
 
 ASK, ALLOW = '[vars]\nCODE_APPROVALS = "ask"\n', '[vars]\nCODE_APPROVALS = "allow"\n'
 HOOK = '[[hook]]\nevent = "request_start"\ncommand = "echo hi"\n'

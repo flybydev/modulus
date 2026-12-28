@@ -420,7 +420,7 @@ def test_add():
 def test_only_code_counts_as_a_weakened_test(repo, old, new, found):
     from types import SimpleNamespace
 
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     (repo / "tests/test_calc.py").write_text(PROSE_TEST)
     subprocess.run(["git", "commit", "-qam", "prose"], cwd=repo, check=True)
@@ -434,7 +434,7 @@ def test_only_code_counts_as_a_weakened_test(repo, old, new, found):
 def test_removed_assertions_count_in_a_test_file_that_is_gone_or_broken(repo, after):
     from types import SimpleNamespace
 
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     code("baseline")("change the test", SimpleNamespace(outputs={}, step="baseline"))
     file = repo / "tests/test_calc.py"
@@ -451,7 +451,7 @@ def _weakened(repo, before: dict[str, str], after: dict[str, str | None]) -> lis
     """What the check says of the tests when the files `before` become `after` (None: deleted)."""
     from types import SimpleNamespace
 
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     for name, body in before.items():
         (repo / name).write_text(body)
@@ -530,7 +530,7 @@ def test_an_assertion_between_new_quotes_counts_as_removed(repo):
     """Its own line is the same before and after, and may be far from the lines that changed."""
     from types import SimpleNamespace
 
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     steps = "".join(f"    x{n} = {n}\n" for n in range(10))
     body = f"{steps}    assert add(2, 3) == 5\n{steps}"
@@ -547,7 +547,7 @@ def test_an_assertion_between_new_quotes_counts_as_removed(repo):
 def test_a_check_that_cannot_list_the_changed_files_runs_the_whole_suite(repo, monkeypatch, fails):
     from types import SimpleNamespace
 
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     lead = SimpleNamespace(outputs={"lead": "done"}, step="check")
     code("baseline")("break add", lead)
@@ -714,7 +714,7 @@ def test_pyright_from_a_virtualenv_is_told_its_python(repo, monkeypatch):
     for name in ("pyright", "python"):
         (bin_dir / name).write_text("#!/bin/sh\n")
         (bin_dir / name).chmod(0o755)
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     commands, _ = git_flow.check_commands()
     [pyright] = [c for c in commands if "pyright" in c]
@@ -2098,7 +2098,7 @@ def test_a_comment_doesnt_hide_the_next_line():
 
 
 def test_a_program_is_allowed_per_host(repo):
-    from code_tools import shell
+    from tests.tool_parts import shell
     with asking(lambda q, c: c[1]):
         assert code("_approve")("ssh build1 'cd src && make -j4'") is None
     assert shell._approved >= {"ssh build1: make"}
@@ -2117,7 +2117,7 @@ def test_allowing_a_host_for_good_saves_the_scoped_rule(repo, tmp_path, monkeypa
     with asking(lambda q, c: c[2]):
         assert code("_approve")("ssh build1 uptime") is None
     assert "ssh build1: read-only commands" in Path("permissions.toml").read_text()
-    from code_tools import shell
+    from tests.tool_parts import shell
     shell._approved.clear()
     assert code("command_is_safe")("ssh build1 uptime") and not code("command_is_safe")("ssh build1 reboot")
 
@@ -2206,7 +2206,7 @@ def _agent_running(command, **settings):
 
 
 def test_a_silent_command_moves_to_the_background_instead_of_ending_the_request(repo, monkeypatch):
-    from code_tools import shell
+    from tests.tool_parts import shell
     monkeypatch.setattr(shell, "command_is_safe", lambda command: True)
     agent, results = _agent_running("sleep 1.5; echo built", stall_timeout=0.4)
     assert agent.message("go") == "ok"
@@ -2216,7 +2216,7 @@ def test_a_silent_command_moves_to_the_background_instead_of_ending_the_request(
 
 
 def test_a_command_using_the_cpu_is_left_to_finish(repo, monkeypatch):
-    from code_tools import shell
+    from tests.tool_parts import shell
     monkeypatch.setattr(shell, "command_is_safe", lambda command: True)
     busy = f"{sys.executable} -c 'import time; end = time.time() + 5\nwhile time.time() < end: pass'; echo built"
     agent, results = _agent_running(busy, stall_timeout=2.2)
@@ -2225,7 +2225,7 @@ def test_a_command_using_the_cpu_is_left_to_finish(repo, monkeypatch):
 
 
 def test_without_read_process_a_silent_command_runs_to_its_own_timeout(repo, monkeypatch):
-    from code_tools import shell
+    from tests.tool_parts import shell
     monkeypatch.setattr(shell, "command_is_safe", lambda command: True)
     agent, results = _agent_running("sleep 2; echo built", stall_timeout=0.3)
     del agent.tools["read_process"]
@@ -2388,7 +2388,9 @@ def test_starting_a_background_job_on_a_busy_machine_says_so(repo, monkeypatch):
     ("git push origin main", "off", True),
 ])
 def test_with_the_sandbox_on_only_commands_it_cant_contain_ask(repo, monkeypatch, command, network, asks):
-    from code_tools import shell, state
+    from code_tools import state
+
+    from tests.tool_parts import shell
 
     settings = {"SANDBOX": "on", "SANDBOX_NETWORK": network}
     monkeypatch.setattr(state, "_var", lambda name: settings.get(name))
@@ -2405,7 +2407,9 @@ def test_with_the_sandbox_on_only_commands_it_cant_contain_ask(repo, monkeypatch
     ("git push --force origin main", True),             # dangerous
 ])
 def test_code_approvals_allow_still_asks_for_destructive_commands(repo, monkeypatch, command, asks):
-    from code_tools import shell, state
+    from code_tools import state
+
+    from tests.tool_parts import shell
 
     settings = {"CODE_APPROVALS": "allow"}
     monkeypatch.setattr(state, "_var", lambda name: settings.get(name))
@@ -2482,9 +2486,8 @@ def test_a_test_that_passes_when_run_again_does_not_send_the_change_back(repo):
 def test_only_the_failing_tests_run_on_the_files_from_before_the_change(repo, monkeypatch):
     from types import SimpleNamespace
 
-    from code_tools import git_flow
-
     from modulus.core import settings
+    from tests.tool_parts import git_flow
 
     # test_calc fails before the change and after it: an old failure, settled without a second whole suite
     (repo / "pkg/other.py").write_text("def two():\n    return 2\n")
@@ -2516,9 +2519,10 @@ def test_only_the_failing_tests_run_on_the_files_from_before_the_change(repo, mo
 def test_a_module_most_tests_import_skips_the_pre_run_of_its_tests(repo, monkeypatch):
     from types import SimpleNamespace
 
-    from code_tools import git_flow, impact
+    from code_tools import impact
 
     from modulus.core import settings
+    from tests.tool_parts import git_flow
 
     for i in range(3):
         (repo / f"tests/test_uses_{i}.py").write_text(f"from pkg.calc import add\n\n\ndef test_{i}():\n    assert add\n")
@@ -2614,7 +2618,7 @@ def test_tests_that_read_a_data_file_naming_what_changed_are_related(repo, old, 
     """No import leads from the tests to the tools: they are loaded by path, as plugins and an agent's tools are."""
     from types import SimpleNamespace
 
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     golden = {"tools": [{"name": "update", "description": 'Bring your branch up to date, and say "done".'}]}
     files = {"plugins/tools.py": TOOLS, "tests/golden/ui/surface.json": json.dumps(golden),
@@ -2789,8 +2793,10 @@ def _commit(repo, files):
 def test_files_with_accents_in_their_names_are_seen(repo):
     from types import SimpleNamespace
 
-    from code_tools import git_flow, impact
+    from code_tools import impact
     from code_tools.state import _tree_state
+
+    from tests.tool_parts import git_flow
 
     (repo / "docs").mkdir()
     (repo / "docs/léeme.md").write_text("hola\n")
@@ -2900,7 +2906,7 @@ def test_a_type_checker_runs_after_an_edit_and_its_errors_on_changed_lines_come_
 
 
 def test_the_whole_suite_runs_on_every_core_when_the_project_has_pytest_xdist(repo, monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     probes = []
 
@@ -2956,7 +2962,7 @@ def test_revert_takes_back_chosen_hunks_in_the_checkout(repo):
 
 
 def test_static_checks_run_in_parallel_and_cache_per_tree_state(repo, monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     calls: list[str] = []
     monkeypatch.setattr(git_flow, "check_commands", lambda: (["check_a", "check_b"], []))
@@ -2981,7 +2987,7 @@ def test_static_checks_run_in_parallel_and_cache_per_tree_state(repo, monkeypatc
 
 
 def test_targeted_tests_cache_and_full_suite_skips_already_passed_related_files(repo, monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     (repo / ".gitignore").write_text("__pycache__/\n*.pyc\n")
     ran: list[str] = []
@@ -3010,9 +3016,8 @@ def test_targeted_tests_cache_and_full_suite_skips_already_passed_related_files(
 def test_failures_whose_comparison_could_not_finish_are_not_called_new(repo, monkeypatch, many):
     from types import SimpleNamespace
 
-    from code_tools import git_flow
-
     from modulus.core import settings
+    from tests.tool_parts import git_flow
 
     settings.set_var("TEST_SCOPE", "full")
     if many:
@@ -3041,7 +3046,7 @@ def test_failures_whose_comparison_could_not_finish_are_not_called_new(repo, mon
 
 
 def test_only_runs_that_have_to_finish_are_without_a_time_limit(repo, monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     limits, real = [], git_flow._run_tests_in
 
@@ -3060,7 +3065,7 @@ def test_only_runs_that_have_to_finish_are_without_a_time_limit(repo, monkeypatc
 def test_check_does_not_flag_test_weakening_when_related_files_are_skipped(repo, monkeypatch):
     from types import SimpleNamespace
 
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     (repo / ".gitignore").write_text("__pycache__/\n*.pyc\n")
     (repo / "tests/test_other.py").write_text("def test_other():\n    assert True\n")
@@ -3085,7 +3090,7 @@ def test_check_does_not_flag_test_weakening_when_related_files_are_skipped(repo,
 
 
 def test_named_tests_finds_parent_package_test_file(repo):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     (repo / "pkg/sub").mkdir(parents=True)
     (repo / "pkg/sub/engine.py").write_text("x = 1\n")
@@ -3094,9 +3099,8 @@ def test_named_tests_finds_parent_package_test_file(repo):
 
 
 def test_run_python_uses_workspace_pythonpath_and_project_venv(repo, tmp_path, monkeypatch):
-    from code_tools import shell
-
     from modulus.core.resources.agent import ORIGIN_WORKSPACE
+    from tests.tool_parts import shell
 
     (repo / "mymod.py").write_text("VALUE = 42\n", encoding="utf-8")
     (repo / "src").mkdir()
@@ -3128,8 +3132,9 @@ def test_run_python_uses_workspace_pythonpath_and_project_venv(repo, tmp_path, m
 
 
 def test_run_python_guards_secrets_file_writes_and_still_running(repo, monkeypatch):
-    from code_tools import shell
     from code_tools.state import StillRunning
+
+    from tests.tool_parts import shell
 
     monkeypatch.setattr(shell, "_sandbox_or_approve", lambda _cmd: None)
     monkeypatch.setattr(shell, "sandbox_on", lambda: False)

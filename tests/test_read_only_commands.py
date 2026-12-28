@@ -14,10 +14,11 @@ from hypothesis import strategies as st
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
 from modulus.core.resources.human import asking
+from tests.tool_parts import shell
 
 load_function(f"{HOME_TEMPLATE}/functions/code.run_command")    # puts code_tools within reach
 
-from code_tools import permissions, shell  # noqa: E402
+from code_tools import permissions  # noqa: E402
 
 # The fixtures only set up a folder and an empty home, the same for every example
 PROPERTY = settings(deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
