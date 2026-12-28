@@ -11,6 +11,8 @@ import pytest
 from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 from tests.test_code import code
 
+code("permit")    # loads the code agent's functions, so that tests without a repository can import code_tools too
+
 
 def _git(cwd, *args):
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
@@ -611,7 +613,7 @@ def test_a_change_lands_on_a_main_that_moved_without_the_persons_untracked_file(
     ("do not commit uv.lock or build/", ["build/out.js"], True), ("do not commit pkg/uv.lock", ["uv.lock"], False),
     ("merge it when it's done", ["a.py"], False),
 ])
-def test_which_requests_ask_for_the_change_not_to_be_committed(repo, request_text, changed, asks):
+def test_which_requests_ask_for_the_change_not_to_be_committed(request_text, changed, asks):
     from code_tools import git_flow
 
     assert git_flow._asks_not_to_commit(request_text, changed) is asks
@@ -648,7 +650,7 @@ def test_which_requests_ask_for_the_change_not_to_be_committed(repo, request_tex
     ("uv.lock is untracked, don't commit it", ["uv.lock"], True),
     ("uv.lock is untracked, don't commit it. Don't commit the fix either", ["a.py"], True),
 ])
-def test_not_committing_it_can_mean_an_untracked_file_rather_than_the_change(repo, request_text, changed, asks):
+def test_not_committing_it_can_mean_an_untracked_file_rather_than_the_change(request_text, changed, asks):
     from code_tools import git_flow
 
     assert git_flow._asks_not_to_commit(request_text, changed) is asks
@@ -678,7 +680,7 @@ FILES_NOT_TO_COMMIT = ["uv.lock", "untracked files", "the lockfile", "untracked 
     (", then report what you did", False), (" and don't push", False), (", please.", False), (", so leave it alone", False),
     (" and make sure the tests pass", False), (" and fix a.py", False), (", because I need it", False), (" and commit the rest", False),
 ])
-def test_files_not_to_commit_may_be_followed_by_the_change(repo, files, more, asks):
+def test_files_not_to_commit_may_be_followed_by_the_change(files, more, asks):
     from code_tools import git_flow
 
     assert git_flow._asks_not_to_commit(f"Fix the bug. Don't commit {files}{more}", ["a.py"]) is asks
@@ -692,7 +694,7 @@ def test_files_not_to_commit_may_be_followed_by_the_change(repo, files, more, as
     ("don't commit notes.md or the lockfile", ["a.py", "uv.lock"], True),
     ("don't commit local file changes", ["a.py"], True),
 ])
-def test_each_thing_not_to_commit_counts(repo, request_text, changed, asks):
+def test_each_thing_not_to_commit_counts(request_text, changed, asks):
     from code_tools import git_flow
 
     assert git_flow._asks_not_to_commit(request_text, changed) is asks
@@ -712,7 +714,7 @@ def test_each_thing_not_to_commit_counts(repo, request_text, changed, asks):
     "Add this case:\n```python\n(\"Write it up, don't commit\", True)\n```\nand run it", "Add:\n~~~\ndon't commit\n~~~",
     'Add these cases:\n- "don\'t commit"\n- "no commits"',
 ])
-def test_a_request_that_only_quotes_not_to_commit_does_not_ask_it(repo, request_text):
+def test_a_request_that_only_quotes_not_to_commit_does_not_ask_it(request_text):
     from code_tools import git_flow
 
     assert git_flow.ASKS_NOT_TO_COMMIT.search(request_text)
@@ -738,7 +740,7 @@ def test_a_request_that_only_quotes_not_to_commit_does_not_ask_it(repo, request_
     'Fix "the parser, and don\'t commit', "Fix `the parser, don't commit, and `b`", "Fix it:\n```\ncode\n\nDon't commit",
     'Fix "the parser\n\nDon\'t commit\n\nand the lexer"', "test_a[1] fails, fix it, don't commit [now]",
 ])
-def test_not_to_commit_counts_when_the_request_itself_says_it_or_may(repo, request_text):
+def test_not_to_commit_counts_when_the_request_itself_says_it_or_may(request_text):
     from code_tools import git_flow
 
     assert git_flow._asks_not_to_commit(request_text, ["a.py"]) is True
@@ -756,7 +758,7 @@ def test_not_to_commit_counts_when_the_request_itself_says_it_or_may(repo, reque
     "Fix it, never commit it because I will", "Fix it. You should never commit it", '"Fix the parser, never commit it"',
     'The owner said: "fix it, commit nothing"', "There's an untracked uv.lock. Fix the parser, never commit it",
 ])
-def test_more_ways_to_ask_for_no_commit(repo, request_text):
+def test_more_ways_to_ask_for_no_commit(request_text):
     from code_tools import git_flow
 
     assert git_flow._asks_not_to_commit(request_text, ["a.py"]) is True
@@ -778,7 +780,7 @@ def test_more_ways_to_ask_for_no_commit(repo, request_text):
     "Fix how \"don\u2019t commit\" is read", "Fix how \u201cdon\u2019t commit\u201d is read", "Fix how \u2018don\u2019t commit\u2019 is read",
     "Fix how 'don\u2019t commit' is read", 'Fix how "commit nothing" is read', "Fix the case `never commit it`",
 ])
-def test_what_is_still_no_request_for_no_commit(repo, request_text):
+def test_what_is_still_no_request_for_no_commit(request_text):
     from code_tools import git_flow
 
     assert git_flow._asks_not_to_commit(request_text, ["a.py"]) is False
