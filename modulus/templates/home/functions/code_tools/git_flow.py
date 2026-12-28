@@ -431,8 +431,9 @@ def _cached_targeted_run(cmd: str, state: str, drop_flaky: bool = False, limit: 
     """
     Run a targeted test command or reuse the cached result for this exact tree state. Past `limit` seconds it's
     stopped, and the result is what finished; without one it has to finish (see _run_tests_in). With `parallel` it runs
-    on as many of RELATED_WORKERS cores as are free on the machine. With `settles`, passing saves a run of the whole
-    suite: on fewer cores it gets more time, so that a busy machine doesn't add full runs.
+    on as many of RELATED_WORKERS cores as are free on the machine, and once more on one when none ran because of that.
+    With `settles`, passing saves a run of the whole suite: on fewer cores it gets more time, so that a busy machine
+    doesn't add full runs.
     """
     root = workspace()
     key = (root, state, cmd)
@@ -444,7 +445,12 @@ def _cached_targeted_run(cmd: str, state: str, drop_flaky: bool = False, limit: 
         run_cmd = f"{cmd} -n {share.cores}" if parallel and share.cores > 1 else cmd
         if limit and parallel and settles:
             limit *= min(wanted / share.cores, RELATED_PATIENCE)
-        result = _run_tests_in(root, run_cmd, limit=limit, so_far=True) if limit else _run_tests_in(root, run_cmd)
+
+        def run(command: str) -> dict:
+            return _run_tests_in(root, command, limit=limit, so_far=True) if limit else _run_tests_in(root, command)
+        result = run(run_cmd)
+        if run_cmd != cmd and (result["code"] == 5 or XDIST_MISMATCH in result["output"]):
+            result = run(cmd)
         if drop_flaky:
             result = _drop_flaky(result)
     if state:
@@ -452,6 +458,9 @@ def _cached_targeted_run(cmd: str, state: str, drop_flaky: bool = False, limit: 
     return result
 
 
+# pytest-xdist runs nothing when its processes don't find the same tests (names made from a set, a time or a process ID).
+# When none are left to run (exit code 5), it doesn't say how many were deselected
+XDIST_MISMATCH = "Different tests were collected between gw"
 # pytest command -> whether pytest-xdist loads with it (see _parallel)
 _xdist: dict[str, bool] = {}
 
@@ -459,10 +468,11 @@ _xdist: dict[str, bool] = {}
 def _parallel(command: str) -> str:
     """
     The whole suite on every core: ` -n auto` when the command is pytest and the project has pytest-xdist, unless
-    TEST_PARALLEL = "off" or the command already says how. Targeted runs of a few files stay serial: starting a
-    worker per core costs more than they take.
+    TEST_PARALLEL = "off" or the command already says how. For runs of some tests it only tells whether they can run on
+    several cores (see _many_tests, _cached_targeted_run).
     """
-    if "pytest" not in command or " -n " in f" {command} " or (_var("TEST_PARALLEL") or "auto").lower() == "off":
+    if "pytest" not in command or " -n " in f" {command} " or PYTEST_PROCESSES.search(command) \
+            or (_var("TEST_PARALLEL") or "auto").lower() == "off":
         return ""
     if command not in _xdist:
         code, _ = _run([*shlex.split(command), "-p", "xdist", "--version"], 60)
@@ -1046,8 +1056,31 @@ def _why_not_compared(undecided: dict[str, str], where: str = "before the change
     return f"it can't be told whether {which} (there, {'; '.join(dict.fromkeys(undecided.values()))})"
 
 
+def _many_tests(files: list[str], counts: dict[str, int]) -> bool:
+    """Whether these tests are worth starting several processes for, given each test file's number of test functions."""
+    return len(_files_of(files)) > RELATED_SERIAL or sum(counts.get(f, "::" in f) for f in files) > RELATED_SERIAL_TESTS
+
+
+def _tests_named(names: list[str], counts: dict[str, int]) -> list[str]:
+    """The test files and single tests that some paths stand for, named as in `counts`: a folder is the files in it."""
+    found: list[str] = []
+    for name in names:
+        file, *test = name.split("::", 1)
+        full = _resolve(file)
+        rel = full.relative_to(workspace()).as_posix()
+        if full.is_dir():
+            found += [f for f in counts if rel == "." or f.startswith(f"{rel}/")]
+        else:
+            found.append("::".join([rel, *test]))
+    return list(dict.fromkeys(found))
+
+
 def _targeted_tests(paths: list[str], keyword: str, changed: bool) -> str:
-    """Run only some tests (pytest): the given files, the changed files' own tests, and/or a -k filter."""
+    """
+    Run only some tests (pytest): the given files, the changed files' own tests, and/or a -k filter. On several cores
+    under the check's conditions (see RELATED_SERIAL). A keyword counts as every test it chooses from: starting the
+    processes for a few costs seconds, and running many on one core minutes.
+    """
     command = test_command()
     if command is None:
         return "no test command found (set TEST_COMMAND)"
@@ -1067,7 +1100,11 @@ def _targeted_tests(paths: list[str], keyword: str, changed: bool) -> str:
     args = " ".join(shlex.quote(f) for f in files) + (f" -k {shlex.quote(keyword)}" if keyword else "")
     marker_arg = " -m 'not slow'" if skip_slow else ""
     cmd = f"{command}{marker_arg} {args}".strip()
-    result = _cached_targeted_run(cmd, _tree_state(), limit=TEST_TIMEOUT)
+    counts = impact.test_counts(workspace())
+    parallel = _many_tests(_tests_named(files or ["."], counts), counts) and bool(_parallel(command))
+    # A test that fails only beside others would send the agent after a bug its change doesn't have
+    result = _cached_targeted_run(cmd, _tree_state(), drop_flaky=parallel, limit=TEST_TIMEOUT, parallel=parallel)
+    on_several = parallel and _processes_of(result["command"]) > 1
     deselected_match = re.search(r"\b(\d+) deselected\b", result["output"]) if skip_slow else None
     deselected = int(deselected_match.group(1)) if deselected_match else 0
     if skip_slow and result["code"] == 5 and deselected > 0:
@@ -1076,6 +1113,15 @@ def _targeted_tests(paths: list[str], keyword: str, changed: bool) -> str:
     lines = [f"$ {result['command']}", f"Result: {result['summary']}"]
     if deselected > 0:
         lines.append(f"{deselected} slow tests skipped; run_tests with no arguments runs them")
+    elif skip_slow and on_several:
+        lines.append("Slow tests, if there are any, were skipped (pytest doesn't count them on several cores); run_tests "
+                     "with no arguments runs them")
+    if result.get("flaky"):
+        lines.append("The tests that passed when run again don't count as failures, though the output below has them: they "
+                     "may depend on timing, or share something (a file, a port) with a test that ran beside them.")
+    if on_several and len(result["failing"]) > FLAKY_RERUN:
+        lines.append(f"{len(result['failing'])} failures are too many to run again on one core, so some may come from "
+                     "running beside others: pass a single test in paths (file::test) to see it run alone.")
     if result["failing"] and "failing" in before:
         known_failing = set(before["failing"])
         new = sorted(set(result["failing"]) - known_failing)
@@ -1833,9 +1879,10 @@ def _review_diff(diff_command: str, new_files: list[str]) -> str:
 
 # A change's related tests when the merge can run the whole suite: more than RELATED_SERIAL files or
 # RELATED_SERIAL_TESTS test functions of them run on up to RELATED_WORKERS cores (where the project has pytest-xdist),
-# fewer when the machine's are taken (see _share). They stop after RELATED_TIMEOUT seconds with what they found so far: a
-# first look that takes that long isn't worth more, and the merge's run decides. Tests that can settle the change get
-# more time on fewer cores, up to RELATED_PATIENCE times as much: cut short, they would cost a run of the whole suite
+# fewer when the machine's are taken (see _share), and so do the ones an agent picks with run_tests. The check's stop
+# after RELATED_TIMEOUT seconds with what they found so far: a first look that takes that long isn't worth more, and the
+# merge's run decides. Tests that can settle the change get more time on fewer cores, up to RELATED_PATIENCE times as
+# much: cut short, they would cost a run of the whole suite
 RELATED_SERIAL = 3
 RELATED_SERIAL_TESTS = 50
 RELATED_WORKERS = 4
@@ -1935,8 +1982,7 @@ def _quick_check(changed: list[str], trusted: bool = False, at_merge: bool = Fal
         if at_merge:
             # Verbose, so that a run stopped at its limit has named the tests that finished
             quick_cmd += PYTEST_VERBOSE
-            many = len(_files_of(files)) > RELATED_SERIAL or sum(counts.get(f, "::" in f) for f in files) > RELATED_SERIAL_TESTS
-            parallel = many and bool(_parallel(command))
+            parallel = _many_tests(files, counts) and bool(_parallel(command))
         # A copy: the summary is added to below
         return {**_cached_targeted_run(quick_cmd, state, drop_flaky=True, limit=RELATED_TIMEOUT if at_merge else None,
                                        parallel=parallel, settles=trusted)}

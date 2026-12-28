@@ -618,6 +618,111 @@ def test_the_agents_own_runs_of_some_tests_take_a_core(repo, said, monkeypatch, 
     assert during[4:] == [1]
 
 
+def _test_files(repo, *bodies):
+    for number, body in enumerate(bodies):
+        (repo / f"tests/test_many_{number}.py").write_text(body)
+    return [f"tests/test_many_{number}.py" for number in range(len(bodies))]
+
+
+def test_the_agents_chosen_tests_run_on_several_cores_when_there_are_many(repo, said, monkeypatch, ten_cores):
+    from code_tools import git_flow
+
+    one = "def test_one():\n    pass\n"
+    files = _test_files(repo, one, one, one, "".join(f"def test_{n}():\n    pass\n" for n in range(51)))
+    command = f"{sys.executable} -m pytest -q -p no:cacheprovider"
+    monkeypatch.setenv("CODE_TEST_COMMAND", command)
+    during: list = []
+    others: list = []
+
+    def run(command, *args, **kwargs):
+        during.append((command, len(taken()) - sum(share.cores for share in others)))
+        return 0, "1 passed"
+    monkeypatch.setattr(git_flow, "run_process", run)
+    run_tests = code("run_tests")
+
+    def cores(**chosen):
+        shown = run_tests(**chosen).splitlines()[0]
+        ran, held = during[-1]
+        assert shown == f"$ {ran}"                      # what is shown is what ran
+        assert held == (int(ran.rpartition(" -n ")[2]) if " -n " in ran else 1)
+        return held
+    assert cores(paths=files[:3]) == 1
+    assert cores(paths=files) == 4
+    assert cores(paths=[files[3]]) == 4                 # one file with many tests
+    assert cores(paths=[str(repo / files[3])]) == 4     # however it's written
+    assert cores(paths=[f"{files[3]}::test_1"]) == 1
+    assert cores(paths=["tests"]) == 4                  # a folder is the files in it
+    assert cores(keyword="one") == 4                    # a keyword picks from all of them
+    assert cores(paths=files[:1], keyword="one") == 1
+    # What others hold isn't taken
+    thread, _ = in_thread(lambda: others.append(machine_lock.share(8)))
+    thread.join(30)
+    (repo / "pkg/new.py").write_text("")                # else the result is a known one
+    assert cores(paths=files) == 2
+    others.pop().release()
+    # Told not to, or how
+    settings.set_var("TEST_PARALLEL", "off")
+    (repo / "pkg/new.py").write_text("a = 1\n")
+    assert cores(paths=files) == 1
+    settings.set_var("TEST_PARALLEL", "auto")
+    for own in (" -n 3", " -n3"):
+        monkeypatch.setenv("CODE_TEST_COMMAND", command + own)
+        run_tests(paths=files)
+        assert during[-1] == (f"{command}{own} {' '.join(files)}", 3)
+    # Without pytest-xdist
+    monkeypatch.setenv("CODE_TEST_COMMAND", command)
+    monkeypatch.setattr(git_flow, "_xdist", {command: False})
+    (repo / "pkg/new.py").write_text("b = 1\n")
+    assert cores(paths=files) == 1
+
+
+def test_a_failure_only_beside_other_tests_isnt_shown_to_the_agent_as_one(repo, said, ten_cores):
+    pytest.importorskip("xdist")
+    beside = "import os\n\n\ndef test_alone():\n    assert 'PYTEST_XDIST_WORKER' not in os.environ\n"
+    fine = "def test_fine():\n    pass\n"
+    files = _test_files(repo, beside, "def test_broken():\n    assert False\n", fine, fine)
+    result = code("run_tests")(paths=files)
+    ran, summary = result.splitlines()[:2]
+    assert ran.endswith(" -n 4")
+    assert "2 failed, 2 passed" in summary
+    assert summary.endswith("passed when run again: tests/test_many_0.py::test_alone")
+    assert "don't count as failures" in result
+
+
+def test_too_many_failures_to_run_again_are_said_to_be_unsure(repo, said, ten_cores):
+    pytest.importorskip("xdist")
+    fails = "import pytest\n\n\n@pytest.mark.parametrize('n', range(6))\ndef test_it(n):\n    assert False\n"
+    result = code("run_tests")(paths=_test_files(repo, fails, fails, fails, fails))
+    assert "24 failures are too many to run again on one core" in result
+
+
+def test_tests_that_cannot_run_on_several_cores_run_on_one(repo, said, ten_cores):
+    pytest.importorskip("xdist")
+    named = "import os\n\nimport pytest\n\n\n@pytest.mark.parametrize('n', [os.getpid()])\ndef test_it(n):\n    pass\n"
+    files = _test_files(repo, named, named, named, named)
+    result = code("run_tests")(paths=files)
+    ran, summary = result.splitlines()[:2]
+    assert "4 passed" in summary and " -n " not in ran and "gw1" not in result
+
+
+@pytest.mark.parametrize("all_slow", [True, False])
+def test_skipped_slow_tests_are_told_on_several_cores(repo, said, ten_cores, all_slow):
+    pytest.importorskip("xdist")
+    (repo / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\npythonpath = ["."]\nmarkers = ["slow: slow tests"]\n')
+    code("baseline")("add tests", SimpleNamespace(outputs={}, step="baseline"))
+    slow = "import pytest\n\n\n@pytest.mark.slow\ndef test_slow():\n    pass\n"
+    _test_files(repo, *[slow + ("" if all_slow else "\n\ndef test_fast():\n    pass\n")] * 4)
+    result = code("run_tests")(changed=True)
+    if all_slow:
+        assert "4 slow tests skipped; run_tests with no arguments runs them" in result
+        assert "exit code 5" not in result
+    else:
+        ran, summary = result.splitlines()[:2]
+        assert ran.endswith(" -n 4") and "4 passed" in summary
+        assert "Slow tests, if there are any, were skipped" in result
+
+
 @pytest.mark.parametrize("command, processes", [
     ("pytest tests/a.py", 1), ("python -m pytest -q -n 4 tests/a.py", 4), ("uv run pytest -n4 a.py", 4),
     ("pytest --numprocesses=3 a.py", 3), ("pytest -n auto a.py", 10), ("pytest -n 0 a.py", 1),
