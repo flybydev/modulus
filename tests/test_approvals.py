@@ -22,7 +22,6 @@ from modulus.core.build import load_function
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.human import ALL_NO, ALL_SESSION, ALL_YES, ONE_BY_ONE, asking, batch_item
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
-from modulus.core.resources.runtime.terminal import chat as terminal_chat
 from modulus.core.resources.runtime.terminal import textual_app
 from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
 from modulus.core.resources.tool import Function, function
@@ -131,13 +130,9 @@ def test_approvals_asked_at_the_same_time_are_one_question(repo, session, key, p
         (person, "allowed" if ran else "declined", True)] * 3
 
 
-def test_choosing_one_by_one_asks_each_in_order(repo, session, monkeypatch):
-    # Put once all three ask, not after a moment: on a loaded machine one can ask later than that
-    monkeypatch.setattr(terminal_chat, "GATHER_SECONDS", 10.0)
-
+def test_choosing_one_by_one_asks_each_in_order(repo, session):
     async def drive(pilot, task):
-        await until(lambda: len(task.gathering) == 3)
-        pilot.app.chat.put_gathered(task)
+        await until(lambda: task.questions)
         listed = [line.split("$ ")[1].split("  (")[0] for line in task.questions[0]["question"].splitlines()[2:]]
         await pilot.press("3")
         await until(lambda: len(task.questions) == 3)
