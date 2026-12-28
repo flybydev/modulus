@@ -278,8 +278,9 @@ def test_ui_contract_task_list(size):
 
 @pytest.mark.parametrize("size", SIZES)
 def test_ui_contract_command_approval(size, monkeypatch):
+    from tests.tool_parts import shell as shell_mod
+
     w, h = size
-    shell_mod = _load_home_code_tool_module("shell")
     monkeypatch.setattr(shell_mod, "workspace", lambda: pathlib.Path("/workspace"))
     monkeypatch.setattr(shell_mod, "_approved", set())
     question, choices, info = _capture_approval_prompt(lambda: shell_mod.run_command("git push origin main"))
@@ -304,8 +305,9 @@ def test_ui_contract_command_approval(size, monkeypatch):
 
 @pytest.mark.parametrize("size", SIZES)
 def test_ui_contract_long_command_approval(size, monkeypatch):
+    from tests.tool_parts import shell as shell_mod
+
     w, h = size
-    shell_mod = _load_home_code_tool_module("shell")
     monkeypatch.setattr(shell_mod, "workspace", lambda: pathlib.Path("/workspace"))
     monkeypatch.setattr(shell_mod, "_approved", set())
     body = "\n".join(f"line {i:02d} of the generated script" for i in range(1, 61))

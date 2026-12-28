@@ -55,7 +55,7 @@ async def _soon(check: Callable[[], Any], timeout: float = 10.0) -> bool:
 
 @pytest.fixture
 def shell(tmp_path, monkeypatch) -> Iterator[Any]:
-    from code_tools import shell as module
+    from tests.tool_parts import shell as module
 
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
     monkeypatch.setattr(module, "_approve", lambda _command: None)

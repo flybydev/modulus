@@ -16,10 +16,11 @@ import pytest
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
 from modulus.core.resources.human import pause_on_ask
+from tests.tool_parts import git_flow
 
 load_function(f"{HOME_TEMPLATE}/functions/code.check")      # puts code_tools on sys.path
 
-from code_tools import git_flow, suite_watch  # noqa: E402
+from code_tools import suite_watch  # noqa: E402
 
 A, B = "tests/test_a.py::test_a", "tests/test_b.py::test_b[x y]"
 STALL, BETWEEN, LONGEST = suite_watch.NO_PROGRESS, suite_watch.BETWEEN_TESTS, suite_watch.LONGEST

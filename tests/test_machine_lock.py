@@ -37,7 +37,7 @@ def quick_polls(monkeypatch):
 @pytest.fixture
 def said(repo, monkeypatch):
     """What a flow step's log shows."""
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
     lines: list[str] = []
     monkeypatch.setitem(git_flow._step_log, "now", lines.append)
     git_flow._step_stopped.clear()
@@ -78,7 +78,7 @@ def release_after(lock, seconds):
 # ----------------------------
 
 def test_two_sessions_never_run_the_whole_suite_at_once(repo, said, monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     running, most, go = [], [], threading.Event()
 
@@ -112,13 +112,13 @@ def _check(repo, said):
 
 
 def _verify_merged(repo, said):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
     return git_flow._verify_merged(str(repo), [])
 
 
 @pytest.mark.parametrize("full_run", [_check, _verify_merged])
 def test_the_flows_own_full_runs_wait_their_turn(repo, said, monkeypatch, full_run):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     runs = []
     monkeypatch.setattr(git_flow, "_run_tests_in",
@@ -133,7 +133,7 @@ def test_the_flows_own_full_runs_wait_their_turn(repo, said, monkeypatch, full_r
 
 
 def test_tests_that_passed_before_the_wait_run_again_when_the_files_changed_during_it(repo, said, monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     runs = []
     monkeypatch.setattr(git_flow, "_run_tests_in",
@@ -173,7 +173,7 @@ def _merge_commit(repo):
 
 
 def test_the_merges_reruns_of_failing_tests_do_not_wait(repo, said, monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     _merge_commit(repo)
     name, runs, others = "tests/test_calc.py::test_add", [], []
@@ -203,7 +203,7 @@ def test_the_merges_reruns_of_failing_tests_do_not_wait(repo, said, monkeypatch)
 
 def test_a_failing_test_the_origin_branch_does_not_have_does_not_hide_its_old_failures(repo, said):
     # pytest runs nothing when one of the names it's given doesn't exist
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     (repo / "tests/test_calc.py").write_text(
         (repo / "tests/test_calc.py").read_text() + "\n\ndef test_new():\n    assert False\n")
@@ -215,7 +215,7 @@ def test_a_failing_test_the_origin_branch_does_not_have_does_not_hide_its_old_fa
 def test_a_run_that_stopped_at_its_first_failure_does_not_pass_the_merge_when_that_one_was_flaky(repo, said, tmp_path,
                                                                                                monkeypatch):
     # With -x pytest exits 1 as well, with the test the merge breaks never run
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     settings.set_var("TEST_PARALLEL", "off")
     monkeypatch.setenv("CODE_TEST_COMMAND", f"{sys.executable} -m pytest -q -p no:cacheprovider -x")
@@ -232,7 +232,7 @@ def test_a_run_that_stopped_at_its_first_failure_does_not_pass_the_merge_when_th
 
 
 def test_tests_the_origin_branch_does_not_have_are_set_aside_in_one_go(repo, said, monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     path = repo / "tests/test_calc.py"
     path.write_text(path.read_text() + "".join(f"\n\ndef test_new_{n}():\n    assert False\n" for n in range(9)))
@@ -247,7 +247,7 @@ def test_tests_the_origin_branch_does_not_have_are_set_aside_in_one_go(repo, sai
 
 
 def test_reruns_that_cannot_run_are_given_up_on(repo, said, monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     runs, names = [], [f"tests/test_calc.py::test_{n}" for n in range(60)]
     monkeypatch.setattr(git_flow, "_run_tests_in", lambda folder, command, label=None: runs.append(command) or {
@@ -257,7 +257,7 @@ def test_reruns_that_cannot_run_are_given_up_on(repo, said, monkeypatch):
 
 
 def test_without_test_names_to_run_again_the_whole_suite_is_compared(repo, said, monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     _merge_commit(repo)
     monkeypatch.setenv("CODE_TEST_COMMAND", "go test ./...")
@@ -269,7 +269,7 @@ def test_without_test_names_to_run_again_the_whole_suite_is_compared(repo, said,
 
 
 def test_the_full_run_on_the_merged_result_uses_every_core(repo, said, monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     runs = []
     monkeypatch.setattr(git_flow, "_parallel", lambda command: " -n auto")
@@ -280,7 +280,7 @@ def test_the_full_run_on_the_merged_result_uses_every_core(repo, said, monkeypat
 
 
 def test_a_stopped_request_stops_waiting_and_runs_nothing(repo, said, monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     runs, stop = [], threading.Event()
     monkeypatch.setattr(git_flow, "_run_tests_in", lambda *args: runs.append(args))
@@ -304,14 +304,14 @@ def test_a_stopped_request_stops_waiting_and_runs_nothing(repo, said, monkeypatc
     ("git commit -m 'run pytest'", False),
 ])
 def test_which_commands_are_full_runs(repo, command, full):
-    from code_tools import shell
+    from tests.tool_parts import shell
     assert shell._runs_full_suite(command) is full
 
 
 @pytest.mark.parametrize("command, full", [("npm test", True), ("npm test --silent", True), ("npm test parser", False),
                                            ("npm run build", False)])
 def test_the_projects_own_test_command_is_a_full_run(repo, monkeypatch, command, full):
-    from code_tools import shell
+    from tests.tool_parts import shell
     monkeypatch.setenv("CODE_TEST_COMMAND", "npm test --silent")
     assert shell._runs_full_suite(command) is full
 
@@ -340,7 +340,7 @@ def test_a_steps_time_limit_counts_the_run_and_not_the_wait_for_it(tmp_path, mon
 
 
 def test_a_commands_timeout_does_not_count_the_wait(repo, said, monkeypatch):
-    from code_tools import shell
+    from tests.tool_parts import shell
     monkeypatch.setattr(shell, "command_is_safe", lambda command: True)
     (repo / "check.sh").write_text("echo checked\n")
     release_after(machine_lock.hold(NAME), 2.5)
@@ -371,7 +371,7 @@ def test_waiting_for_another_merge_does_not_count_against_a_time_limit(repo):
 # ----------------------------
 
 def test_a_dead_holders_turn_is_taken_over_at_once(repo, said, monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
     monkeypatch.setattr(git_flow, "_run_tests_in", lambda folder, command, label=None: {"command": command, **PASSED})
     gone = subprocess.Popen([sys.executable, "-c", ""])
     gone.wait()
@@ -446,7 +446,7 @@ def test_runs_of_some_tests_share_the_cores_and_get_few_beside_a_full_run(ten_co
 
 @pytest.mark.parametrize("count, one, beside", [(1, 1, 1), (2, 1, 1), (4, 3, 1), (64, 4, 4)])
 def test_small_and_large_machines(repo, monkeypatch, count, one, beside):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     monkeypatch.setattr(machine_lock, "cores", lambda: count)
     assert git_flow._workers(git_flow.RELATED_WORKERS) == one and shares(one) == [one]
@@ -479,7 +479,7 @@ def test_a_run_with_its_own_number_of_processes_waits_beside_a_full_run_and_then
 
 def test_a_command_with_its_own_number_of_processes_says_that_it_waits_beside_a_full_run(repo, said, ten_cores,
                                                                                          monkeypatch):
-    from code_tools import shell
+    from tests.tool_parts import shell
     monkeypatch.setattr(machine_lock, "SHARE_WAIT", 0.1)
     full = machine_lock.hold(NAME)
     with shell._turn("pytest -n auto tests/test_calc.py"):
@@ -559,7 +559,7 @@ def test_a_run_with_its_own_number_of_processes_waits_for_as_many_cores(ten_core
 
 
 def test_without_the_shared_state_tests_run_as_if_alone(repo, said, tmp_path, monkeypatch, ten_cores):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     (tmp_path / "not-a-folder").write_text("")
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "not-a-folder"))
@@ -572,7 +572,7 @@ def test_without_the_shared_state_tests_run_as_if_alone(repo, said, tmp_path, mo
 
 def test_the_checks_related_run_uses_the_cores_it_gets_and_more_time_when_that_saves_a_full_run(repo, said, monkeypatch,
                                                                                                ten_cores):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     runs: list = []
     monkeypatch.setattr(git_flow, "_run_tests_in", lambda folder, command, label=None, limit=0, so_far=False:
@@ -592,7 +592,7 @@ def test_the_checks_related_run_uses_the_cores_it_gets_and_more_time_when_that_s
 
 
 def test_the_agents_own_runs_of_some_tests_take_a_core(repo, said, monkeypatch, ten_cores):
-    from code_tools import git_flow, shell
+    from tests.tool_parts import git_flow, shell
 
     code("baseline")("fix add", SimpleNamespace(outputs={}, step="baseline"))
     (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
@@ -625,7 +625,7 @@ def _test_files(repo, *bodies):
 
 
 def test_the_agents_chosen_tests_run_on_several_cores_when_there_are_many(repo, said, monkeypatch, ten_cores):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     one = "def test_one():\n    pass\n"
     files = _test_files(repo, one, one, one, "".join(f"def test_{n}():\n    pass\n" for n in range(51)))
@@ -732,16 +732,15 @@ def test_skipped_slow_tests_are_told_on_several_cores(repo, said, ten_cores, all
     ("grep -rn pytest .", 0), ("ssh box pytest a.py", 0), ("ls", 0),
 ])
 def test_how_many_cores_a_command_counts_for(repo, ten_cores, command, processes):
-    from code_tools import git_flow, shell
+    from tests.tool_parts import git_flow, shell
 
     assert shell._processes_of_some_tests(command) == processes
     assert git_flow._processes_of("go test ./parser") == 10         # there's no telling
 
 
 def test_some_tests_in_the_background_keep_their_core_until_they_exit(repo, said, monkeypatch, ten_cores):
-    from code_tools import shell
-
     from modulus.core.resources import agent as agents
+    from tests.tool_parts import shell
     monkeypatch.setattr(shell, "command_is_safe", lambda command: True)
     (repo / "tests/test_long.py").write_text("import time\n\n\ndef test_long():\n    time.sleep(600)\n")
     pid = code("run_command")(f"{sys.executable} -m pytest tests/test_long.py", background=True).split()[1]
@@ -755,7 +754,7 @@ def test_some_tests_in_the_background_keep_their_core_until_they_exit(repo, said
 
 
 def test_reruns_of_failing_tests_share_the_cores(repo, said, monkeypatch, ten_cores):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     runs: list = []
     monkeypatch.setattr(git_flow, "_parallel", lambda command: " -n auto")
@@ -771,9 +770,8 @@ def test_reruns_of_failing_tests_share_the_cores(repo, said, monkeypatch, ten_co
 
 
 def test_a_full_run_in_the_background_keeps_its_turn_until_it_exits(repo, said, monkeypatch):
-    from code_tools import shell
-
     from modulus.core.resources import agent as agents
+    from tests.tool_parts import shell
     monkeypatch.setattr(shell, "command_is_safe", lambda command: True)
     (repo / "check.sh").write_text("echo started\nexec sleep 60\n")
     started = code("run_command")("bash check.sh", background=True)

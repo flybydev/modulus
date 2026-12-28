@@ -27,10 +27,11 @@ from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalA
 from modulus.core.resources.tool import Function, function
 from tests.fakes import ScriptedLLM
 from tests.test_session_bus import make_chat
+from tests.tool_parts import shell
 
 load_function(f"{HOME_TEMPLATE}/functions/code.permit")    # puts the code agent's functions folder on sys.path
 
-from code_tools import permissions, shell, state  # noqa: E402
+from code_tools import permissions, state  # noqa: E402
 
 BATCH = [ALL_YES, ALL_SESSION, ONE_BY_ONE, ALL_NO]
 SESSION = "yes, for this session"

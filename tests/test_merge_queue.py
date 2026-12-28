@@ -378,7 +378,7 @@ def test_a_conflict_only_the_person_can_settle_is_queued_and_told_to_the_coordin
 
 
 def test_a_look_for_conflicts_that_breaks_does_not_stop_the_merge(gated, healthy, worker, monkeypatch, capsys):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     def broken(*_args, **_more):
         raise RuntimeError("no space left")
@@ -460,7 +460,7 @@ def test_a_small_change_that_its_tests_settled_gets_no_full_run_from_queueing(ga
 
 
 def test_stopping_the_next_request_does_not_stop_a_merge_that_waits(gated, healthy, worker):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     script, _ = gated
     ahead, cancel = Ahead(healthy), threading.Event()
@@ -707,7 +707,7 @@ def test_a_change_that_needs_the_persons_files_is_reported_as_applied_uncommitte
 
 
 def test_a_queued_merge_has_time_for_two_full_runs_and_its_wait_does_not_count(gated, healthy, worker, monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     script, _ = gated
     (healthy / "pkg/mine.py").write_text("x = 1\n")
@@ -731,7 +731,7 @@ def test_a_queued_merge_has_time_for_two_full_runs_and_its_wait_does_not_count(g
 
 
 def test_a_queued_merge_that_runs_out_of_time_says_where_the_work_is(gated, healthy, worker, monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     script, _ = gated
     monkeypatch.setattr(git_flow, "QUEUED_MERGE_SECONDS", 0.001)

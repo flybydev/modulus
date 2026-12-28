@@ -134,20 +134,6 @@ def output_file(name: str) -> Path:
     return folder / name
 
 
-def _resolve_read(path: str) -> Path:
-    """
-    A path to read: one inside the workspace, a saved command output (which lives outside it), or a file git ignores
-    in the person's checkout (a worktree doesn't have those).
-    """
-    try:
-        return _resolve(path)
-    except ValueError:
-        full = Path(os.path.expanduser(path)).resolve()
-        if readable_outside(full):
-            return full
-        raise
-
-
 def session_folder(create: bool = False) -> Path | None:
     """
     A folder of this chat session's own, outside every worktree, kept across its requests (a worktree is made again

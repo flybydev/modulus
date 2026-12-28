@@ -26,6 +26,7 @@ from modulus.core.resources.tool import Function
 from modulus.core.scope import with_scope
 from tests.fakes import ScriptedLLM, tool_call
 from tests.test_session_bus import make_chat
+from tests.tool_parts import shell as code_shell
 
 _FUNCS_DIR = str(Path(__file__).resolve().parent.parent / "modulus" / "templates" / "home" / "functions")
 if _FUNCS_DIR not in sys.path:
@@ -34,7 +35,6 @@ if _FUNCS_DIR not in sys.path:
 from code_tools import files as code_files  # noqa: E402
 from code_tools import meta as code_meta  # noqa: E402
 from code_tools import permissions  # noqa: E402
-from code_tools import shell as code_shell  # noqa: E402
 
 
 def test_auto_turn_run_command_waits_for_the_person_without_blocking(tmp_path, monkeypatch):

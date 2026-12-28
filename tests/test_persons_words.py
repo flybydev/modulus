@@ -105,7 +105,7 @@ def test_an_agents_tools_and_hooks_get_the_persons_request_and_its_model_all_of_
 
 @pytest.mark.parametrize("asked, route", [("commit this", "quick"), ("git status", "ask")])
 def test_a_short_request_keeps_its_route(live, asked, route):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     assert json.loads(git_flow.route_rules(with_also(asked, CAME)))["route"] == route
 

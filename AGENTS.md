@@ -194,6 +194,8 @@ rm -rf "$ci_home"
   temporary git repository for the code agent in `tests/test_code.py`, and a temporary folder for run
   checkpoints (`tests/conftest.py`). Follow that pattern. Live model runs cost money: do them only
   when asked, against a copy of a repository, not the working tree.
+- To patch a name of the code agent's `git_flow` or `shell`, import those from `tests/tool_parts.py`, not `code_tools`: the
+  patch reaches every module their code is in, and a name none of them has is an error.
 - One test file per area, named for it (`tests/test_<area>.py`): list `tests/` to find it. The less obvious ones:
   `test_faults.py` (fault injection, with `tests/faults.py`), `test_resume_properties.py` (crash consistency),
   `test_replays.py` (with `tests/replay.py` and `tests/replays/`), `test_llm_golden.py` (with `tests/golden/`),

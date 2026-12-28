@@ -132,7 +132,7 @@ def test_schedule_wakeup_respects_20_cap():
 
 
 def test_run_command_notify_validation_and_delivery(tmp_path, monkeypatch):
-    from code_tools import shell
+    from tests.tool_parts import shell
 
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
     monkeypatch.setattr(shell, "_approve", lambda _cmd: None)
@@ -644,7 +644,7 @@ def test_task_runner_queued_message_formatting():
 
 
 def test_notify_on_validation_errors(tmp_path, monkeypatch):
-    from code_tools import shell as shell_mod
+    from tests.tool_parts import shell as shell_mod
 
     monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
     monkeypatch.setattr(shell_mod, "_approved", {"python3 -c"})
@@ -668,7 +668,7 @@ def test_notify_on_validation_errors(tmp_path, monkeypatch):
 
 
 def test_notify_on_wakes_while_running_ignores_non_matching_and_stop_ends_it(tmp_path, monkeypatch):
-    from code_tools import shell as shell_mod
+    from tests.tool_parts import shell as shell_mod
 
     monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
     monkeypatch.setattr(shell_mod, "_approved", {f"{Path(sys.executable).name} -c"})
@@ -719,7 +719,7 @@ def test_notify_on_wakes_while_running_ignores_non_matching_and_stop_ends_it(tmp
 
 
 def test_notify_on_cooldown_batches_matches_with_context(tmp_path, monkeypatch):
-    from code_tools import shell as shell_mod
+    from tests.tool_parts import shell as shell_mod
 
     monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
     monkeypatch.setattr(shell_mod, "_approved", {f"{Path(sys.executable).name} -c"})
@@ -761,7 +761,7 @@ def test_notify_on_cooldown_batches_matches_with_context(tmp_path, monkeypatch):
 
 
 def test_notify_and_notify_on_both_work(tmp_path, monkeypatch):
-    from code_tools import shell as shell_mod
+    from tests.tool_parts import shell as shell_mod
 
     monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
     monkeypatch.setattr(shell_mod, "_approved", {f"{Path(sys.executable).name} -c"})
@@ -792,7 +792,7 @@ def test_notify_and_notify_on_both_work(tmp_path, monkeypatch):
 
 
 def test_notify_on_cancelled_with_task_inbox(tmp_path, monkeypatch):
-    from code_tools import shell as shell_mod
+    from tests.tool_parts import shell as shell_mod
 
     monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
     monkeypatch.setattr(shell_mod, "_approved", {f"{Path(sys.executable).name} -c"})
@@ -815,7 +815,7 @@ def test_notify_on_cancelled_with_task_inbox(tmp_path, monkeypatch):
 
 def test_background_process_ids_are_monotonic(tmp_path, monkeypatch):
     """Stopping an earlier background process must not cause the next ID to collide with a running one."""
-    from code_tools import shell as shell_mod
+    from tests.tool_parts import shell as shell_mod
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(shell_mod, "_approved", {"python3 -c"})
@@ -1016,7 +1016,7 @@ def test_lost_notify_watcher_delivers_single_notice_on_restart(tmp_path, monkeyp
 
 def test_recurring_timer_fires_repeatedly_and_stops_on_watchers_stop(tmp_path, monkeypatch):
     """schedule_wakeup(..., every=...) re-arms after each delivery, shows interval in /watchers, and stops on /watchers stop."""
-    from code_tools import shell as shell_mod
+    from tests.tool_parts import shell as shell_mod
 
     delivered: list[tuple[int, str]] = []
     chat = _make_persistent_chat(tmp_path, monkeypatch, "sess-recur", delivered)

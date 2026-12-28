@@ -1,0 +1,56 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+`git_flow` and `shell` of the code agent's tools, for tests, however many modules each is in.
+
+A name is looked up where the code that uses it is, so a patch on the module it's defined in misses the others that
+imported it, without a word. Here a name is read from whichever part has it and set in every part that has it:
+`monkeypatch.setattr(git_flow, "run_process", fake)` stays right when code moves to a module of its own. List that here.
+"""
+
+import importlib
+from collections import ChainMap
+from types import ModuleType
+from typing import Any
+
+from modulus.cli.commands.init import HOME_TEMPLATE
+from modulus.core.build import load_function
+
+load_function(f"{HOME_TEMPLATE}/functions/code.check")      # puts code_tools within reach
+
+
+class Parts:
+    """The modules of `code_tools` with these names, as one."""
+
+    def __init__(self, *modules: str):
+        object.__setattr__(self, "_modules", modules)
+
+    def _parts(self) -> list[ModuleType]:
+        return [importlib.import_module(f"code_tools.{module}") for module in self._modules]
+
+    @property
+    def __dict__(self) -> ChainMap[str, Any]:
+        """Every part's names: monkeypatch takes the value it puts back from here in newer pytests."""
+        return ChainMap(*(vars(part) for part in self._parts()))
+
+    def _having(self, name: str) -> list[ModuleType]:
+        if having := [part for part in self._parts() if hasattr(part, name)]:
+            return having
+        raise AttributeError(f"none of {', '.join(self._modules)} has {name!r}")
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._having(name)[0], name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        having = self._having(name)
+        # One value is all monkeypatch keeps to put back
+        if any(getattr(part, name) is not getattr(having[0], name) for part in having):
+            raise AttributeError(f"{name!r} isn't the same thing in each of {', '.join(p.__name__ for p in having)}")
+        for part in having:
+            setattr(part, name, value)
+
+
+git_flow = Parts("git_flow")
+shell = Parts("shell")

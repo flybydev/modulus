@@ -20,6 +20,7 @@ from modulus.core.resources.human import Waiting, asking, steering, unattended, 
 from modulus.core.resources.llm.messages import LLMResponse
 from modulus.core.resources.tool import Function
 from tests.fakes import ScriptedLLM, tool_call
+from tests.tool_parts import git_flow, shell
 
 
 def code(name):
@@ -28,7 +29,7 @@ def code(name):
 
 code("permit")    # puts the code agent's functions folder on sys.path
 
-from code_tools import permissions, rex, shell, state  # noqa: E402
+from code_tools import permissions, rex, state  # noqa: E402
 
 ORDINARY = "touch made.txt"
 SHORT = ["yes", "yes, for this session", "yes, always in this workspace", "no", "yes, always in every project"]
@@ -246,7 +247,7 @@ def test_the_home_templates_commented_out_defaults_are_the_ones_the_code_uses(tm
     import re
     import tomllib
 
-    from code_tools import git_flow, minor_edits
+    from code_tools import minor_edits
 
     from modulus.core.resources.notify import parse_enabled, parse_max_per_hour
     monkeypatch.chdir(tmp_path)

@@ -349,7 +349,7 @@ def test_modulus_answer_from_the_coordinators_commands_cant_say_yes_to_a_hard_li
 
 
 def test_a_background_command_knows_the_session_that_runs_it(live, monkeypatch):
-    from code_tools import shell
+    from tests.tool_parts import shell
 
     monkeypatch.setenv("MODULUS_CWD", str(live))
     monkeypatch.setattr(shell, "_approve", lambda command: None)

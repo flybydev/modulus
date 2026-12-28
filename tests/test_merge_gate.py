@@ -535,7 +535,7 @@ def test_findings_from_before_the_change_are_not_blamed_on_it(gated, repo, lint_
 
 
 def test_findings_that_cannot_be_compared_send_the_change_back_and_say_so(gated, repo, lint_runs, monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     script, agents = gated
     _commit_on_origin(repo, "pkg/lib.py", "# OLD\n", "lib")
@@ -862,7 +862,7 @@ def test_a_question_after_unmerged_work_sees_it_and_keeps_it(gated, repo, tmp_pa
 
 def _test_runs(monkeypatch) -> list[tuple[str, str]]:
     """The label and command of each test run from here on, as they're run."""
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
     runs: list[tuple[str, str]] = []
     real = git_flow._run_tests_in
     monkeypatch.setattr(git_flow, "_run_tests_in", lambda folder, command, label=None, **limit:
@@ -1181,9 +1181,8 @@ def test_when_every_failure_counts_an_old_one_still_stops_the_merge(gated, repo)
 
 @pytest.mark.parametrize("scope, where", [("auto", "merge"), ("full", "check")])
 def test_a_whole_run_that_could_not_finish_is_neither_a_pass_nor_a_failure(gated, healthy, monkeypatch, scope, where):
-    from code_tools import git_flow
-
     from modulus.core import settings
+    from tests.tool_parts import git_flow
 
     settings.set_var("TEST_SCOPE", scope)
     script, agents = gated
@@ -1211,7 +1210,7 @@ STUCK_RERUN = "the tests couldn't finish: no test finished for 12 minutes; still
 
 def _reruns_get_stuck(monkeypatch, *labels: str) -> list[str]:
     """Runs whose label has one of these in it can't finish; the others are real. The labels of all runs."""
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
     ran, real = [], git_flow._run_tests_in
 
     def run(folder, command, label=None, **limit):
@@ -1260,7 +1259,7 @@ def test_new_failing_tests_do_not_run_the_whole_suite_on_the_files_from_before(g
 
 
 def test_related_tests_that_take_too_long_leave_the_change_to_the_merge(gated, healthy, monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     monkeypatch.setattr(git_flow, "RELATED_TIMEOUT", 0.01)      # pytest can't even start in that
     script, _ = gated
@@ -1270,7 +1269,7 @@ def test_related_tests_that_take_too_long_leave_the_change_to_the_merge(gated, h
 
 
 def test_related_tests_that_end_without_naming_a_failure_say_how_they_ended(gated, healthy, monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     # As tests/time_limit.py ends a hung test's process: exit code 1, no summary, the reason above a long stack
     dump = "tests/test_m0.py::test_m0 \n\ntests/test_m0.py::test_m0 was still running after 300 seconds.\n\n" \
@@ -1291,7 +1290,7 @@ def test_related_tests_that_end_without_naming_a_failure_say_how_they_ended(gate
 
 def _cut_short(monkeypatch, output: str) -> list[str]:
     """Stop each related run at its limit with `output` so far; other commands run. The related runs' commands."""
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
     cut, real = [], git_flow.run_process
 
     def run(command, folder, timeout, *args, **kwargs):
@@ -1337,7 +1336,7 @@ def test_a_failure_in_a_run_cut_short_that_passes_when_run_again_is_left_to_the_
 
 
 def test_a_first_look_runs_the_changed_tests_and_the_nearest_others_up_to_its_share(gated, healthy, monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     # pkg/m0.py is imported by test_near_*, and by test_a_far through pkg/uses.py
     near = "from pkg.m0 import f1\n\n\ndef test_one():\n    assert f1() == 1\n\n\ndef test_two():\n    pass\n"
@@ -1383,7 +1382,7 @@ NEW_HELP = {**LARGE, "agents/lead.toml": 'description = "Give a change to a chea
 
 def test_a_changed_description_that_a_golden_file_has_goes_back_before_the_merge(gated, healthy, monkeypatch):
     """The share is full with the change's own tests: the one that names the recorded file runs all the same, first."""
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     _recorded(healthy, SURFACE)
     monkeypatch.setattr(git_flow, "FIRST_LOOK_TESTS", 4)
@@ -1398,7 +1397,7 @@ def test_a_changed_description_that_a_golden_file_has_goes_back_before_the_merge
 
 
 def test_the_tests_of_recorded_files_count_in_the_first_looks_share_and_have_a_cap(monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     monkeypatch.setattr(git_flow, "FIRST_LOOK_TESTS", 10)
     monkeypatch.setattr(git_flow, "RECORDED_TESTS", 4)
@@ -1425,7 +1424,7 @@ def test_the_tests_of_recorded_files_count_in_the_first_looks_share_and_have_a_c
 
 def test_a_test_pytest_does_not_find_by_name_has_its_whole_file_run(gated, healthy, monkeypatch):
     """A project's own rules for what is a test: pytest ends without running anything when it finds one name of a few not."""
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     _recorded(healthy, SURFACE + "\n\ntest_surface.__test__ = False\n")
     # Another one that is found stays the one test it is
@@ -1441,7 +1440,7 @@ def test_a_test_pytest_does_not_find_by_name_has_its_whole_file_run(gated, healt
 
 
 def test_a_small_change_that_its_tests_can_settle_runs_all_of_them_whatever_their_share(gated, healthy, monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     _commit_on_origin(healthy, "tests/test_uses.py", "from pkg.calc import add\n\n\ndef test_uses():\n    assert add(1, 1)\n",
                       "Add another test")
@@ -1462,9 +1461,8 @@ def _revised(script, *revisions, files=LARGE, request="@task add modules"):
     Run a change the reviewer sends back once for each of `revisions`, functions that make them in the worktree. The
     checks of the run, and what `tests` said after each check that the reviewer read.
     """
-    from code_tools import git_flow
-
     from modulus.core import settings
+    from tests.tool_parts import git_flow
 
     settings.set_var("REVIEW_ROUNDS", str(len(revisions) + 1))
     said = []
@@ -1544,7 +1542,7 @@ def test_a_revision_whose_own_test_fails_goes_back_and_the_next_look_is_a_whole_
 
 @pytest.mark.parametrize("first", ["failed", "stopped"])
 def test_after_a_first_look_that_did_not_pass_the_next_one_is_a_first_look_too(gated, healthy, monkeypatch, first):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     script, _ = gated
     runs = _test_runs(monkeypatch)
@@ -1574,7 +1572,7 @@ def test_after_the_merges_whole_run_failed_the_check_takes_a_first_look_again(ga
 
 
 def test_after_a_whole_run_by_the_lead_failed_the_check_takes_a_first_look_again(gated, healthy, monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     script, _ = gated
     _commit_on_origin(healthy, "tests/test_guard.py", GUARD, "Add a guard test")
@@ -1639,7 +1637,7 @@ def test_a_revision_gets_all_its_tests_where_no_full_run_follows(gated, healthy,
 @pytest.mark.parametrize("workers", ["", " -n 2"])
 def test_a_test_run_stopped_at_its_limit_says_which_tests_finished(gated, tmp_path, monkeypatch, workers):
     """What pytest itself prints, with and without pytest-xdist, whatever -q the project sets (`gated`: for code_tools)."""
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = -q\n")
     (tmp_path / "test_some.py").write_text(
@@ -1690,7 +1688,7 @@ def test_a_change_applied_to_the_working_tree_gets_the_whole_suite_with_the_pers
 
 
 def test_the_merge_has_time_for_a_run_without_the_persons_files_and_one_with_them(gated, healthy, monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     script, _ = gated
     (healthy / "pkg" / "mine.py").write_text("x = 1\n")            # the person's, uncommitted
@@ -1710,7 +1708,7 @@ def test_the_merge_has_time_for_a_run_without_the_persons_files_and_one_with_the
 
 def test_work_whose_whole_run_did_not_finish_gets_one_before_a_later_request_merges_it(gated, healthy, tmp_path,
                                                                                        monkeypatch):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     script, _ = gated
     store, runs = RunStore(tmp_path, "code"), _test_runs(monkeypatch)
@@ -1770,7 +1768,7 @@ def _merge_with_a_slow_check(gated, repo, tmp_path, monkeypatch, also=None):
     test process and that one's child write their pids to; and the checkout as it was before the merge. The limit runs
     out once that test is running, however long a busy machine takes to get there (a real clock stands still during a
     pytest run, which has limits of its own). `also` are more files the change makes."""
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     script, _ = gated
     started, before = tmp_path / "started", {}
@@ -1852,7 +1850,7 @@ def test_a_merge_whose_check_runs_out_of_time_leaves_only_the_branch_it_names(ga
 @pytest.mark.parametrize("dirty", [False, True])
 def test_a_merge_that_runs_out_of_time_while_it_is_applied_puts_the_checkout_back(gated, repo, tmp_path, monkeypatch,
                                                                                   dirty):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     script, _ = gated
     monkeypatch.setenv("CODE_TEST_COMMAND", "true")
@@ -2280,7 +2278,7 @@ def test_a_flow_worktree_idle_for_a_day_is_removed_but_its_branch_kept(repo, tmp
 
 
 def _merge_approval(monkeypatch, value):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
     real = git_flow._var
     monkeypatch.setattr(git_flow, "_var", lambda name, **kw: value if name == "MERGE_APPROVAL" else real(name, **kw))
 
@@ -2392,7 +2390,7 @@ def test_a_change_left_uncommitted_as_asked_has_its_tests_and_files_too(gated, h
 
 @pytest.mark.parametrize("scope", ["auto", "full"])
 def test_related_and_other_tests_run_apart_are_counted_together(repo, scope):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     (repo / "tests/test_more.py").write_text("import pytest\n\n\ndef test_a():\n    pass\n\n\n@pytest.mark.skip\ndef test_b():\n"
                                              "    pass\n")
@@ -2451,7 +2449,7 @@ def test_the_answer_ends_with_what_was_checked_and_changed(gated, repo):
 
 
 def test_the_checked_line_is_only_a_result_about_the_merged_files(gated, monkeypatch, tmp_path):
-    from code_tools import git_flow
+    from tests.tool_parts import git_flow
 
     monkeypatch.setattr(git_flow, "workspace", lambda: tmp_path)
     monkeypatch.setattr(git_flow, "_run", lambda args, timeout: (0, ""))
