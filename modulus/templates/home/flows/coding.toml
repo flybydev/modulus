@@ -148,7 +148,7 @@ next = [
 # that doesn't match is sent back to it, and "revise" hands the problems to the lead agent
 [node.review]
 agent = "code_review"
-output_schema = { type = "object", required = ["verdict", "problems", "checked"], properties = { verdict = { type = "string", enum = ["approved", "revise"] }, problems = { type = "array", items = { type = "object", required = ["where", "problem", "fix"], properties = { where = { type = "string" }, problem = { type = "string" }, fix = { type = "string" } } } }, checked = { type = "string" } } }
+output_schema = { type = "object", required = ["verdict", "problems", "checked"], properties = { verdict = { type = "string", enum = ["approved", "revise"] }, problems = { type = "array", items = { type = "object", required = ["where", "problem", "fix"], properties = { where = { type = "string" }, problem = { type = "string" }, fix = { type = "string" } } } }, checked = { type = "string" }, not_read = { type = "array", items = { type = "string" } } } }
 retries = 1
 next = [
     { to = "prepare_commit", if = { json = "verdict", value = "approved" } },

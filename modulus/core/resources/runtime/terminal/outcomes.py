@@ -35,6 +35,7 @@ from rich.text import Text
 from modulus.core import merge_queue, reports
 from modulus.core.crash import scrub_secrets, scrub_value
 from modulus.core.protocol import OUTCOME
+from modulus.core.resources.agent import CUT_SHORT
 from modulus.core.resources.human import ends_with_question
 from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.llm.prices import money
@@ -44,9 +45,11 @@ from modulus.core.resources.runtime.terminal.jobs import Job, busy
 from modulus.core.resources.runtime.terminal.rounds import (
     Round,
     ask_flow,
+    cut_short,
     cut_to,
     earlier,
     json_size,
+    last_agent_cut,
     read_risks,
     read_rounds,
     told,
@@ -174,7 +177,7 @@ def _said_since(notes: list[dict[str, Any]]) -> str:
 
 def _outcome(done: dict[str, Any], request: str, after: list[str], job: Job | None = None,
              rounds: list[Round] | None = None, risks: list[str] | None = None,
-             notes: list[dict[str, Any]] | None = None) -> tuple[str, dict[str, Any]]:
+             notes: list[dict[str, Any]] | None = None, cut: str = "") -> tuple[str, dict[str, Any]]:
     """
     An outcome in words, and its `result` and `rounds` as data, from a `task_done` without secrets. The facts come first,
     so a cut answer never hides them, and the earlier answers of the request's `rounds` last, in the room the rest leaves.
@@ -189,13 +192,16 @@ def _outcome(done: dict[str, Any], request: str, after: list[str], job: Job | No
         spent.append(duration(done["elapsed"]))
     if done.get("questions") is not None:
         spent.append(f"{done['questions']} question{'' if done['questions'] == 1 else 's'} asked")
-    lines = [line for line in (f"{head}: {quoted(request)}", merge_line(done), evidence_line(done), " · ".join(spent), *after)
+    stopped = f"Cut short: {CUT_SHORT[cut]}, so work may be left open." if cut else ""
+    lines = [line for line in (f"{head}: {quoted(request)}", stopped, merge_line(done), evidence_line(done), " · ".join(spent), *after)
              if line]
     if risks:
         lines += ["Left open:", *(f"- {risk}" for risk in risks)]
     if notes:
         lines += ["", _said_since(notes)]
     result = {key: done[key] for key in ("cost", "elapsed", "questions") if done.get(key) is not None}
+    if cut:
+        result["cut_short"] = cut
     if risks:
         result["risks"] = risks
     said = str(done.get("result") or done.get("error") or "").strip()
@@ -305,7 +311,7 @@ class OutcomesMixin(ChatHost):
             with self._input_lock:
                 lost = self._take_lost(task)
                 if (job is not None and job.state == "open" == self._job_told(task) and done.get("status") == "done"
-                        and is_automatic(request) and not lost and not task.merge
+                        and is_automatic(request) and not lost and not task.merge and not last_agent_cut(trace)
                         and not ends_with_question(str(done.get("result") or ""))
                         and self._keep_note(task, str(done.get("result") or ""))):
                     # It only went on with its job, and asks nothing: what it said can wait for the next outcome
@@ -315,7 +321,8 @@ class OutcomesMixin(ChatHost):
             rounds = self._ask_flow(task, "rounds", trace, read_rounds, "the request's earlier answers")
             risks = self._ask_flow(task, "risks", trace, read_risks, "what the request left open")
             notes = self._notes(task)
-            text, said = _outcome(scrub_value(done), request, after, job, rounds, risks, notes)
+            cut = cut_short(rounds, trace) if done.get("status") == "done" else ""
+            text, said = _outcome(scrub_value(done), request, after, job, rounds, risks, notes, cut)
             data = {"status": done.get("status"), **({"merge": _merge_fields(done)} if "merged" in done else {}), **said}
             self._push(task, text, data, job, notes)
         finally:

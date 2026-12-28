@@ -428,6 +428,8 @@ class Flow:
                 if ran.last_subagents:
                     entry["subagents"] = list(ran.last_subagents)
                 entry["warnings"] = list(ran.last_warnings)
+                if ran.last_cut_short:
+                    entry["cut_short"] = ran.last_cut_short
                 entry["tokens"] = token_totals(ran.last_turns, ran.llm)
                 if ran.last_cost:
                     entry["cost"] = round(ran.last_cost, 6)
@@ -515,18 +517,19 @@ class Flow:
                     entry["truncated"] = True
                 final[name] = (ran, output, ran.last_answered, list(ran.last_tool_calls), entry)
 
+            cut = {"cut_short": entry["cut_short"]} if entry.get("cut_short") else {}
             if EXIT in targets:
                 entry["exit"] = True
                 emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": entry["route"],
                       "next": [], "dropped": [], "exit": True, "preview": output[:PREVIEW_CHARS],
-                      **answer_of(step, output, targets)})
+                      **answer_of(step, output, targets), **cut})
                 self._save(final, query, session_id, checkpoint)
                 return self._finished(FlowResult(output, trace), checkpoint)
 
             entry["next"] = deliver(name, targets, output, entry)
             emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": entry["route"],
                   "next": entry["next"], "skipped": entry["skipped"], "dropped": entry["dropped"], "exit": False,
-                  "preview": output[:PREVIEW_CHARS], **answer_of(step, output, targets)})
+                  "preview": output[:PREVIEW_CHARS], **answer_of(step, output, targets), **cut})
             if not entry["next"]:
                 results.append((name, output))
             return None

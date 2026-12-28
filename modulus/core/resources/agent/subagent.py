@@ -15,7 +15,7 @@ from typing import Any
 
 from modulus.core.crash import scrub_secrets, scrub_value
 from modulus.core.resources.agent.helpers import HelperHandle, next_helper_id, register_helper
-from modulus.core.resources.agent.loop import MAX_AGENT_DEPTH, WORKSPACE_OVERRIDE, Agent
+from modulus.core.resources.agent.loop import CUT_SHORT, MAX_AGENT_DEPTH, WORKSPACE_OVERRIDE, Agent
 from modulus.core.resources.human import asking_as, steering
 from modulus.core.resources.inbox import current_inbox
 from modulus.core.resources.tool import Tool, ToolSpec
@@ -69,9 +69,21 @@ def _with_result(reply: str | None, result: dict[str, Any]) -> str:
     """
     The helper's answer, then one line the caller can rely on whatever the helper wrote: status (applied,
     no_changes, conflict, or patch when it isn't meant to be applied), files_changed, diff_stat, tests (its last
-    test run, or null when it ran none), and conflicts or files not applied when there are any.
+    test run, or null when it ran none), cut_short (why it had to stop before it was finished) when it was, and
+    conflicts or files not applied when there are any.
     """
     return f"{reply or ''}\n\n{RESULT_TAG} {json.dumps(result)}"
+
+
+def _cut(agent: Agent) -> dict[str, str]:
+    return {"cut_short": agent.last_cut_short} if agent.last_cut_short else {}
+
+
+def _with_cut(reply: str, agent: Agent) -> str:
+    """The answer of a helper without a result line, saying so when it had to stop before it was finished."""
+    if not agent.last_cut_short:
+        return reply
+    return f"{reply}\n\n[cut short: {CUT_SHORT[agent.last_cut_short]}, so this answer may be incomplete]"
 
 
 # How much of an agent's answer its step_done carries, for whoever shows it (characters)
@@ -200,7 +212,7 @@ class AgentTool(Tool):
                 if self.isolation == "worktree":
                     reply = self._run_in_worktree(agent, task, remaining)
                 else:
-                    reply = agent.message(task, save=False, timeout=remaining)
+                    reply = _with_cut(agent.message(task, save=False, timeout=remaining), agent)
                 return reply
         except Exception as e:
             error = f"{type(e).__name__}: {e}"
@@ -211,7 +223,7 @@ class AgentTool(Tool):
                 self._record_subagent_entry(caller, agent, task, reply, error, elapsed)
             if emit:
                 emit({"event": "step_done", **where, "depth": 1, "elapsed": elapsed,
-                      "route": None, "next": [], "cost": agent.last_cost or None, **_answer(reply),
+                      "route": None, "next": [], "cost": agent.last_cost or None, **_answer(reply), **_cut(agent),
                       **({"error": error} if error else {})})
 
     def _working_as(self, agent: Agent, task: str, caller: Agent | None):
@@ -237,6 +249,7 @@ class AgentTool(Tool):
             "tool_calls": scrub_value([r.to_trace() for r in agent.last_tool_calls]),
             "cost": round(agent.last_cost, 6) if agent.last_cost else 0.0,
             "elapsed": elapsed,
+            **_cut(agent),
         }
         if agent.last_subagents:
             sub_entry["subagents"] = list(agent.last_subagents)
@@ -258,7 +271,7 @@ class AgentTool(Tool):
         if top.returncode != 0 or not top.stdout.strip():
             if not self.apply:
                 raise ValueError(f"{self.name} needs a git repository: without one it would change the files here")
-            return agent.message(task, save=False, timeout=remaining)
+            return _with_cut(agent.message(task, save=False, timeout=remaining), agent)
         repo_root = top.stdout.strip()
         with _WORKTREE_APPLY_LOCK:
             snap_oid = _snapshot_working_tree(repo_root)
@@ -295,7 +308,7 @@ class AgentTool(Tool):
                 pass
             shutil.rmtree(wt_dir, ignore_errors=True)
         result: dict[str, Any] = {"files_changed": changed_files, "diff_stat": _diff_stat(numstat),
-                                   "tests": _last_tests(agent)}
+                                   "tests": _last_tests(agent), **_cut(agent)}
         if ignored:
             # The snapshot holds no ignored files, so these (build output, logs) were written by the helper
             result["not_applied"] = ignored[:20]
@@ -382,7 +395,7 @@ class AgentTool(Tool):
                     if self.isolation == "worktree":
                         reply = self._run_in_worktree(agent, task, timeout)
                     else:
-                        reply = agent.message(task, save=False, timeout=timeout)
+                        reply = _with_cut(agent.message(task, save=False, timeout=timeout), agent)
                 handle.result = reply
             except BaseException as exc:
                 error = f"{type(exc).__name__}: {scrub_secrets(str(exc))}"
@@ -391,7 +404,7 @@ class AgentTool(Tool):
                 elapsed = round(time.monotonic() - started, 3)
                 if caller is not None:
                     self._record_subagent_entry(caller, agent, task, reply, error, elapsed)
-                handle.report_done(**_answer(reply), **({"error": error} if error else {}))
+                handle.report_done(**_answer(reply), **_cut(agent), **({"error": error} if error else {}))
                 handle.done.set()
                 handle.deliver_if_needed()
 

@@ -92,6 +92,21 @@ _STREAK = "\0failed in a row"
 REPEAT_NOTE = ("\n\n[modulus: this is the {n}th time you've made exactly this call and got exactly this result. "
                "Doing it again won't change anything: read the result above, and fix what it says needs fixing "
                "somewhere else, or try another approach.]")
+# How many rounds of tool calls before its limit an agent is told of it (fewer when the limit is under
+# LONG_ITER), and again at the last one
+ROUNDS_AHEAD = 5
+ROUNDS_AHEAD_SHORT = 2
+LONG_ITER = 25
+ROUNDS_NOTE = ("\n\n[modulus: {left} left for this request, then your tools are switched off and you have to answer. Finish "
+               "what matters most, and say in your answer what is still open or wasn't checked.]")
+# The most rounds an agent gets each time it goes on at its limit (`continue_at_limit`): with a high limit of its own,
+# nothing else might stop it, because a subscription's calls cost nothing
+CONTINUE_ROUNDS = 80
+CONTINUE_NOTE = ("\n\n[modulus: you reached your limit of {used} rounds of tool calls, and go on with {more} more ({which}). "
+                 "If the work is done, answer now; otherwise carry on with what's left.]")
+# Why an agent had to answer before it was finished with its tools (Agent.last_cut_short), in words
+CUT_SHORT = {"rounds": "it reached its limit of rounds of tool calls", "budget": "its budget was used up",
+             "repeats": "it kept making the same tool call with the same result"}
 # Warn once a model's request fills this much of its context window
 CONTEXT_WARNING = 0.8
 # Errors after which a model's fallback is tried (`fallback` on an [llm] block): overloaded, rate limited,
@@ -448,7 +463,8 @@ class Agent:
                  escalate_llm: LLM | None = None,
                  skills=None, stall_timeout: float | None = None,
                  tool_timeout: float | None = None, hooks=None, deferred_tools: list[str] | None = None,
-                 output_schema: dict[str, Any] | None = None):
+                 output_schema: dict[str, Any] | None = None, continue_at_limit: int = 0,
+                 rounds_function: Callable[[], int] | None = None):
         self.name = name
         # A JSON Schema its final answer must match (see structured.py); a flow node can set its own
         self.output_schema = output_schema
@@ -459,6 +475,13 @@ class Agent:
         self.tools = tools or {}
         # Max number of model turns that may request tools before the agent must answer
         self.max_iter = max_iter
+        # A function that says it for each request instead (`max_tool_iterations_function`), by the size of the work
+        self.rounds_function = rounds_function
+        # How many times it goes on at that limit, with as many rounds again (CONTINUE_ROUNDS at most)
+        self.continue_at_limit = continue_at_limit
+        # Why the last request had to answer before it was finished with its tools: a key of CUT_SHORT. None: it
+        # ended by itself
+        self.last_cut_short: str | None = None
         self.memories = memories or []
         # "exchanges": save each request and answer to the agent's (writable) vector memories
         self.remember = remember
@@ -545,7 +568,7 @@ class Agent:
         """
         twin = copy.copy(self)
         twin.last_tool_calls, twin.last_memory_events, twin.last_thinking = [], [], []
-        twin.last_turns, twin.last_warnings = [], []
+        twin.last_turns, twin.last_warnings, twin.last_cut_short = [], [], None
         twin.last_subagents = []
         twin._subagents_lock = threading.Lock()
         twin.last_answered, twin.last_stop_reason, twin.last_conversation = False, None, None
@@ -561,7 +584,8 @@ class Agent:
     def adopt(self, fork: "Agent") -> None:
         """Take on what a fork of this agent last did, so `last_*` here describe its latest request."""
         for key in ("last_tool_calls", "last_memory_events", "last_thinking", "last_turns", "last_subagents",
-                    "last_warnings", "last_answered", "last_stop_reason", "last_conversation", "budget"):
+                    "last_warnings", "last_answered", "last_stop_reason", "last_cut_short", "last_conversation",
+                    "budget"):
             setattr(self, key, getattr(fork, key))
 
     def _context(self, function: Callable[[], str] | None, key: str) -> str | None:
@@ -575,6 +599,19 @@ class Agent:
             if self.on_event:
                 self.on_event({"event": "warning", "text": self.last_warnings[-1]})
             return None
+
+    def _round_limit(self) -> int:
+        """How many rounds of tool calls this request may take."""
+        if self.rounds_function is None:
+            return self.max_iter
+        try:
+            return max(1, int(self.rounds_function()))
+        except Exception as e:
+            self.last_warnings.append(f"its max_tool_iterations_function failed, so its limit is {self.max_iter} rounds: "
+                                      f"{type(e).__name__}: {e}")
+            if self.on_event:
+                self.on_event({"event": "warning", "text": self.last_warnings[-1]})
+            return self.max_iter
 
     def context_report(self, session_id: str | None = None) -> dict[str, Any]:
         """
@@ -1231,7 +1268,8 @@ class Agent:
                     self.load_tools([n for n in names if isinstance(n, str)])
         emit = self.on_event or (lambda event: None)
         context = self.llm.context_window() if hasattr(self.llm, "context_window") else None
-        max_turns = self.max_iter + 1
+        self.last_cut_short = None
+        max_turns = self._round_limit() + 1
         repeats: dict[str, int] = {}
 
         def warn(text: str) -> None:
@@ -1561,10 +1599,21 @@ class Agent:
         # Nothing left to spend before it starts (the flow, or the agent that handed it this task, used it up)
         spent = self._used_up()
         if spent is not None:
+            self.last_cut_short = "budget"
             return (f"[{self.name} didn't start: the budget of {money(spent.limit)} is used up "
                     f"({money(spent.spent)} spent)]"), False
 
-        # Up to max_iter rounds of tool use, then one final turn without tools to force an answer
+        # Up to `limit` rounds of tool use, then one final turn without tools to force an answer
+        own_limit = limit = max_turns - 1
+        used = continued = 0
+        unsent: list[ToolResult] = []      # the newest round's results, until the model is sent them
+
+        def tell(note: str) -> None:
+            # With the newest thing the model hasn't seen, not in the system prompt: the provider's prompt cache stays
+            # valid. After a pass without tool calls that's a user message: the person's, a hook's or a correction
+            newest = unsent[-1] if unsent else messages[-1]
+            newest.content += note
+
         stuck = None
         broke = None
         cleared = False
@@ -1574,7 +1623,25 @@ class Agent:
         compact_again_at = 0        # after one that wasn't enough, the size at which it's worth trying again
         stop_continues = 0
         corrections = 0
-        for _ in range(self.max_iter):
+        while True:
+            if used >= limit:
+                if not used or continued >= self.continue_at_limit:
+                    break
+                continued += 1
+                more = min(own_limit, CONTINUE_ROUNDS)
+                limit += more
+                max_turns += more
+                which = f"{continued} of {self.continue_at_limit}"
+                warn(f"{self.name} reached its limit of {used} rounds of tool calls with work open: it goes on with "
+                     f"{more} more ({which})")
+                tell(CONTINUE_NOTE.format(used=used, more=more, which=which))
+            elif used and continued >= self.continue_at_limit:
+                left = limit - used
+                if left in (1, ROUNDS_AHEAD if own_limit >= LONG_ITER else ROUNDS_AHEAD_SHORT):
+                    tell(ROUNDS_NOTE.format(
+                        left="1 round of tool calls is" if left == 1 else f"{left} rounds of tool calls are"))
+            used += 1
+            unsent = []
             try:
                 response = chat()
             except _SteerNow:
@@ -1767,6 +1834,7 @@ class Agent:
                                                            *self._timings.pop(call.id, (None, None)),
                                                            purpose=purpose))
             messages.append(Message(role="tool", tool_results=results))
+            unsent = results
             interject()
             if stuck:
                 warn(f"stopped calling tools: it made the same {stuck} call {REPEAT_STOP} times with the same result")
@@ -1801,6 +1869,7 @@ class Agent:
         # Out of tool budget (or going round in circles): tools stay defined (providers require it
         # when history contains tool calls), but we tell the model to stop calling them and ignore
         # any further calls.
+        self.last_cut_short = "repeats" if stuck else "budget" if broke is not None else "rounds" if used else None
         messages.append(Message(role="user", content=(
             f"You have made the same {stuck} call {REPEAT_STOP} times with the same result, so tools are "
             "switched off. Answer now with what you have, and say plainly what didn't work and why."
@@ -1809,11 +1878,12 @@ class Agent:
             "now: say what you finished, what's left to do, and how to carry on."
             if broke is not None else
             "You have reached the tool call limit. Do not call any more tools; "
-            "answer now using the information you have."
+            "answer now using the information you have, and say what is still open or wasn't checked."
         )))
         while True:
             try:
                 response = chat()
+                self.last_turns[-1]["text"] = ""    # it's the answer, also when it came with tool calls
                 break
             except _SteerNow:
                 if not interject():
@@ -1822,7 +1892,7 @@ class Agent:
         text = response.text or (f"[{self.name} stopped: it kept making the same {stuck} call]" if stuck else
                                  f"[{self.name} stopped: its budget of {money(broke.limit)} is used up "
                                  f"({money(broke.spent)} spent)]" if broke is not None else
-                                 f"[{self.name} stopped after {self.max_iter} rounds of tool calls without answering]")
+                                 f"[{self.name} stopped after {limit} rounds of tool calls without answering]")
         if self.output_schema and response.text:
             # No rounds left to correct it: a matching answer is used, anything else fails the step
             value, problem = structured.parse_answer(response.text, self.output_schema)

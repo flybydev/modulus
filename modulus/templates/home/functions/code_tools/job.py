@@ -51,13 +51,18 @@ def _file(session: str | None, root: Path | str = ".") -> Path | None:
 
 
 def _read(file: Path | None) -> dict[str, Any]:
-    """The job in a file: {"asked": [{"request", "task"}], "plan": [...], "decisions": [...]}, empty without one."""
+    """
+    The job in a file: {"asked": [{"request", "task"}], "plan": [...], "decisions": [...], "last_decision": n}, empty
+    without one. `last_decision` is the highest number a decision had, 0 when an older version wrote the file.
+    """
     try:
         found = json.loads(file.read_text(encoding="utf-8")) if file is not None else {}
     except (OSError, ValueError):
         found = {}
     found = found if isinstance(found, dict) else {}
-    return {key: found[key] if isinstance(found.get(key), list) else [] for key in ("asked", "plan", "decisions")}
+    last = found.get("last_decision")
+    return {**{key: found[key] if isinstance(found.get(key), list) else [] for key in ("asked", "plan", "decisions")},
+            "last_decision": last if isinstance(last, int) else 0}
 
 
 def _write(file: Path, job: dict[str, Any]) -> None:
@@ -104,7 +109,7 @@ def begin(ctx, task: str = "", replace: bool = True) -> None:
                 job["asked"].append(entry)
             job["asked"] = job["asked"][:1] + job["asked"][1:][-ADDED_KEPT:]
         else:
-            job = {"asked": [entry], "plan": [], "decisions": []}
+            job = {"asked": [entry], "plan": [], "decisions": [], "last_decision": 0}
         try:
             _write(file, job)
             for old in file.parent.glob("*.json"):
@@ -114,43 +119,96 @@ def begin(ctx, task: str = "", replace: bool = True) -> None:
             pass    # the coordinator still gets the task, as its message
 
 
-@function("Write the plan of your job: the whole list each time, one item per part. Mark each item \"[ ] \" to do, "
+def _plan_item(item: str, before: str = "") -> str:
+    """An item as the plan keeps it. With `before`, the item it takes the place of, a mark alone changes only the mark."""
+    item = re.sub(r"^\s*\d+\.\s+(?=\[)", "", item)      # its number in the view, copied along
+    if before and (mark := re.fullmatch(r"\s*\[( |>|x|X)\]\s*", item)):
+        return f"[{mark.group(1).lower()}] {before[4:]}"
+    match = meta.TODO_LINE.match(item)
+    if not match:
+        raise ValueError(f"start each item with [ ], [>] or [x]: {item!r}")
+    return f"[{match.group(1).lower()}] {match.group(2).strip()}"
+
+
+def _numbered_plan(plan: list[str]) -> list[str]:
+    return [f"{n}. {item}" for n, item in enumerate(plan, 1)]
+
+
+@function("Write the plan of your job, one item per part: the whole list with `items`, or one item by its number in your view "
+          "with `change` and `to`, `add` or `remove`, which is cheaper once there is a plan. Mark each item \"[ ] \" to do, "
           "\"[>] \" in progress (several can be, one per worker), or \"[x] \" done. It stays in your view for the whole job, however many "
           "reports come in, so say in each item who has it and which files it owns, and keep it current.")
-def write_plan(items: Annotated[list[str], "Every item, like \"[x] Parser (worker 3f2a, core/parser.py)\", "
-                                           "\"[ ] Docs for the new setting\""]) -> str:
+def write_plan(items: Annotated[list[str] | None, "The whole plan: every item, like \"[x] Parser (worker 3f2a, core/parser.py)\", "
+                                                  "\"[ ] Docs for the new setting\""] = None,
+               change: Annotated[int, "The number of the one item to change, with `to`"] = 0,
+               to: Annotated[str, "What that item says now, or only its new mark, like \"[x]\""] = "",
+               add: Annotated[str, "One item to add at the end"] = "",
+               remove: Annotated[int, "The number of the one item to take out. The items after it move up a number: "
+                                       "to take out several, begin with the highest"] = 0) -> str:
     from modulus.core.resources.agent import report_current_step
 
-    plan, now = [], []
-    for item in items:
-        match = meta.TODO_LINE.match(item)
-        if not match:
-            raise ValueError(f"start each item with [ ], [>] or [x]: {item!r}")
-        mark, text = match.group(1).lower(), match.group(2).strip()
-        plan.append(f"[{mark}] {text}")
-        if mark == ">":
-            now.append(text)
-    # Also the workspace's todo list, where the first agent sees how the job is going
-    save_todos(workspace(), plan)
+    if not items and (change or add or remove):
+        items = None        # some models fill in every argument
+    if sum((items is not None, bool(change), bool(add), bool(remove))) != 1:
+        raise ValueError("give one of these: items (the whole plan), change with to, add, or remove")
+    if bool(change) != bool(to.strip()):
+        raise ValueError("change and to go together: the item's number, and what it says now")
     file = _current()
-    if file is not None:
-        with _lock:
-            _write(file, {**_read(file), "plan": plan})
-    report_current_step("; ".join(now) or None)
+    if file is None and items is None:
+        raise ValueError("there's no conversation that a plan is kept for: write the whole plan with items")
+    with _lock:
+        job = _read(file)
+        plan = [str(item) for item in job["plan"]] if items is None else [_plan_item(item) for item in items]
+        if (change or remove) and not 1 <= (change or remove) <= len(plan):
+            raise ValueError(f"the plan has no item {change or remove}: it has {len(plan)}")
+        if change:
+            plan[change - 1] = _plan_item(to, plan[change - 1])
+        elif add:
+            plan.append(_plan_item(add))
+        elif remove:
+            del plan[remove - 1]
+        if file is not None:
+            _write(file, {**job, "plan": plan})
+        # Also the workspace's todo list, where the first agent sees how the job is going
+        save_todos(workspace(), plan)
+    report_current_step("; ".join(item[4:] for item in plan if item.startswith("[>]")) or None)
     done = sum(item.startswith("[x]") for item in plan)
-    return "\n".join([f"{done}/{len(plan)} done", *plan])
+    shown = _numbered_plan(plan)
+    if change or add:
+        shown = [shown[change - 1]]     # the others are as they were (for an added one: the last)
+    return "\n".join([f"{done}/{len(plan)} done", *shown])
+
+
+def _numbered(decisions: list[Any]) -> dict[int, str]:
+    """
+    A job's decisions by number, the newest last. Each is kept as "3. text", so its number stays when another is dropped
+    and an older version still shows it. One without a number, from such a version, gets the next.
+    """
+    found: dict[int, str] = {}
+    for entry in decisions:
+        match = re.match(r"(\d+)\. (.+)", str(entry), re.DOTALL)
+        if match and int(match.group(1)) not in found:
+            found[int(match.group(1))] = match.group(2)
+        else:
+            found[max(found, default=0) + 1] = str(entry)
+    return found
 
 
 @function("Record a decision about your job, so it stays in your view when the conversation it was made in no longer does: "
           "what the person chose or ruled out, how parts fit together, what you told a worker that others must match. "
-          "Record it as soon as it's made. Not progress, which belongs in the plan.")
-def record_decision(decision: Annotated[str, "The decision and why, in a sentence or two"],
+          "Record it as soon as it's made. Not progress, which belongs in the plan. When it changes an earlier one, say which with "
+          "`replaces`, and `drop` one that no longer holds: your view has only what still does.")
+def record_decision(decision: Annotated[str, "The decision and why, in a sentence or two (empty when you only drop one)"] = "",
                     new_job: Annotated[bool, "True when the person's latest request is a different job, not more of the "
                                              "one in your view: the earlier requests, decisions and plan are dropped"]
-                    = False) -> str:
+                    = False,
+                    replaces: Annotated[int, "The number of the decision this one takes the place of"] = 0,
+                    drop: Annotated[int, "The number of a decision that no longer holds"] = 0) -> str:
     text = " ".join((decision or "").split())
-    if not text:
+    if not text and (not drop or replaces or new_job):
         raise ValueError("say what was decided")
+    if new_job and (replaces or drop):
+        raise ValueError("new_job drops all earlier decisions: leave out replaces and drop")
     if len(text) > DECISION_CHARS:
         raise ValueError(f"say it in at most {DECISION_CHARS} characters, and keep the details in your session folder")
     file = _current()
@@ -161,11 +219,21 @@ def record_decision(decision: Annotated[str, "The decision and why, in a sentenc
         # With one request there's no earlier job to drop: its decisions are this one's
         dropped = job["asked"][:-1] if new_job else []
         if dropped:
-            job = {"asked": job["asked"][-1:], "plan": [], "decisions": []}
-        if text not in job["decisions"]:
-            job["decisions"].append(text)
-        _write(file, job)
-    said = f"Recorded ({len(job['decisions'])} for this job)"
+            job = {"asked": job["asked"][-1:], "plan": [], "decisions": [], "last_decision": 0}
+        decisions = _numbered(job["decisions"])
+        for number in (replaces, drop):
+            if number and number not in decisions:
+                raise ValueError(f"there's no decision {number}: the job has {', '.join(map(str, sorted(decisions))) or 'none'}")
+        # A dropped one's number isn't used again: the conversation or a worker's brief may still name it
+        last = max([job["last_decision"], *decisions])
+        for number in {replaces, drop} - {0}:
+            del decisions[number]
+        if text and text not in decisions.values():
+            decisions[replaces or last + 1] = text
+        _write(file, {**job, "decisions": [f"{number}. {one}" for number, one in decisions.items()],
+                      "last_decision": max([last, *decisions])})
+    number = next((n for n, one in decisions.items() if one == text), 0)
+    said = (f"Recorded as decision {number}" if text else f"Dropped decision {drop}") + f" ({len(decisions)} for this job)"
     if dropped:
         gone = "\n".join(f"- {' '.join((entry.get('request') or entry.get('task') or '').split())[:200]}" for entry in dropped)
         said += (". Write the new job's plan with todo_write now. No longer in your view (record what still counts as a "
@@ -218,13 +286,15 @@ def job_now() -> str:
     # Its own plan instead of the workspace's todo list, which another chat in this checkout may have written
     parts = [meta.now(with_todos=False)]
     job = _read(file)
-    plan = [str(item) for item in job["plan"]]
+    items = [str(item) for item in job["plan"]]
+    plan = _numbered_plan(items)
     if plan:
         if sum(map(len, plan)) > PLAN_CHARS:
-            left = [item for item in plan if not item.startswith("[x]")]
+            left = [line for line, item in zip(plan, items) if not item.startswith("[x]")]
             plan = [f"({len(plan) - len(left)} finished items left out)", *left]
         parts.append("## Your plan for the job\n\n" + _clip_middle("\n".join(plan), PLAN_CHARS))
-    decisions, left_out = _newest([f"- {text}" for text in job["decisions"]], DECISIONS_CHARS)
+    decisions, left_out = _newest([f"{number}. {text}" for number, text in _numbered(job["decisions"]).items()],
+                                  DECISIONS_CHARS)
     if decisions:
         parts.append("## Decisions made for the job"
                      + (f" (without the {left_out} oldest)" if left_out else "") + "\n\n" + "\n".join(decisions))

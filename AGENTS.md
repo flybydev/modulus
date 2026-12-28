@@ -85,6 +85,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | What merging two commits gives, without a checkout; where a branch's own work starts, and whether it has landed already | `modulus/core/branches.py` |
 | Providers, LLMs, embeddings | `modulus/core/resources/{provider,llm,embedding}/` |
 | Agent loop, agent tools, budgets, compaction | `modulus/core/resources/agent/` (`budget.py`, `loop.py`, `subagent.py`) |
+| Work cut short by the limit of tool rounds, a budget or a repeated call: the warning before it, going on (`continue_at_limit`), and `cut_short` in the trace, `step_done`, a helper's result and an outcome; the reviewer's limit by size and the files it didn't read | `_loop_body` in `modulus/core/resources/agent/loop.py`, `cut_short` in `modulus/core/resources/runtime/terminal/rounds.py`, `modulus/templates/home/functions/code_tools/review.py`; `tests/test_cut_short.py` |
 | Prices and cost | `modulus/core/resources/llm/prices.py` (built-in prices; `[prices]` in modulus.toml) |
 | Asking the person running a request | `modulus/core/resources/human.py` (`ask_user`; the terminal chat answers; `ask_later` keeps a question from an automatic turn until the person is back) |
 | Lifecycle hooks (`[[hook]]` shell commands around requests and tool calls, workspace approval) | `modulus/core/hooks.py` (`HookSet`), `Agent._run_hooks` in `modulus/core/resources/agent/loop.py` |

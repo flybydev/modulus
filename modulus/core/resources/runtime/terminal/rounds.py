@@ -8,7 +8,8 @@ a loop (the review asked for changes, the tests failed) ends with its last answe
 what was put right.
 
 Which steps of a run gave an answer, only its flow knows: the chat's `rounds` function is given the run's trace, and
-returns every round's answer, the last one's too, as `{"answer": ..., "why": what sent it back}`. Its `risks` function is
+returns every round's answer, the last one's too, as `{"answer": ..., "why": what sent it back}`, with `cut_short` (a key
+of the agent package's CUT_SHORT) when the agent had to stop before it was finished. Its `risks` function is
 given the same, and returns what the run left open, as short texts. Nothing that goes wrong with either may keep the
 outcome from being told.
 """
@@ -22,6 +23,7 @@ from dataclasses import asdict, dataclass, replace
 from typing import Any, TypeVar
 
 from modulus.core.crash import scrub_secrets
+from modulus.core.resources.agent import CUT_SHORT
 
 # The room for all the earlier answers together, in bytes as JSON, when the outcome has that much left
 MAX_EARLIER_BYTES = 12 * 1024
@@ -44,6 +46,12 @@ class Round:
     answer: str
     # What sent it back for another round, "" when nothing did or it isn't known
     why: str = ""
+    # Why its agent had to stop before it was finished, "" when it ended by itself
+    cut_short: str = ""
+
+    def data(self) -> dict[str, Any]:
+        said = asdict(self)
+        return said if self.cut_short else {key: value for key, value in said.items() if key != "cut_short"}
 
 
 def json_size(text: str) -> int:
@@ -65,8 +73,37 @@ def cut_to(text: str, room: int) -> str:
 def read_rounds(said: Any) -> list[Round]:
     if not isinstance(said, list) or not all(isinstance(one, dict) and isinstance(one.get("answer"), str) for one in said):
         raise ValueError("it didn't return a list of {\"answer\", \"why\"}")
-    return [Round(n, one["answer"].strip(), " ".join(str(one.get("why") or "").split())[:MAX_WHY_CHARS])
-            for n, one in enumerate(said, 1)]
+    return [Round(n, one["answer"].strip(), " ".join(str(one.get("why") or "").split())[:MAX_WHY_CHARS],
+                  _reason(one.get("cut_short"))) for n, one in enumerate(said, 1)]
+
+
+def _reason(said: Any) -> str:
+    return said if isinstance(said, str) and said in CUT_SHORT else ""
+
+
+def last_agent_cut(trace: list[dict[str, Any]]) -> str:
+    """Why the last agent in a run's trace had to stop before it was finished, "" when it ended by itself."""
+    return _last_agent_cut(trace) or ""
+
+
+def _last_agent_cut(trace: list[dict[str, Any]]) -> str | None:
+    """The same, but None when no agent is in the trace: one before these steps may be the last."""
+    for entry in reversed(trace):
+        if steps := entry.get("steps") or entry.get("trace"):
+            cut = _last_agent_cut(steps)
+            if cut is not None:
+                return cut
+        elif entry.get("agent"):
+            return _reason(entry.get("cut_short"))
+    return None
+
+
+def cut_short(rounds: list[Round], trace: list[dict[str, Any]]) -> str:
+    """
+    Why the agent that gave a request's answer had to stop before it was finished, or "". Agents that come after it (a
+    reviewer, one that writes the commit message) don't count, and only the flow's `rounds` tells them apart.
+    """
+    return rounds[-1].cut_short if rounds else last_agent_cut(trace)
 
 
 def read_risks(said: Any) -> list[str]:
@@ -152,6 +189,6 @@ def told(rounds: list[Round], status: str, total: int, room: int) -> tuple[str, 
         kept[n] = replace(kept[n], answer=_cut(answer, json_size(answer) - over - _NOTE_BYTES))
     text = _render(kept, status, total)
     if json_size(text) <= room:
-        return text, [asdict(one) for one in kept]
+        return text, [one.data() for one in kept]
     text = f"Earlier answers in this request were left out, for lack of room: {len(rounds)}."
     return (text if json_size(text) <= room else ""), []

@@ -33,10 +33,12 @@ type = "conversation"
 
 1. It recalls from its memories: earlier turns of the conversation (replayed as real messages, tool calls included) and notes from vector memory that match the request.
 2. It calls its model with its prompt, what it recalled and the request.
-3. If the model asks for tools, they run (several read-only ones at the same time), their results go back, and the model is called again. This repeats up to `max_tool_iterations` rounds, then the model must answer.
+3. If the model asks for tools, they run (several read-only ones at the same time), their results go back, and the model is called again. This repeats up to `max_tool_iterations` rounds, then the model must answer. A few rounds before that limit (5, or 2 when the limit is under 25), and again at the last one, a note with the newest tool result (or message) tells it how many are left, so it finishes what matters and says what is open.
 4. It saves the exchange to its memories, and reports what it cost.
 
 Tool errors (bad arguments, an unknown tool, an exception) go back to the model as errors so it can correct itself, instead of failing the request. If the model makes exactly the same call with exactly the same result three times, the result it gets says so; after five, its tools are switched off and it has to answer with what it has. When six tool calls in a row fail, each a little different (an edit whose text never matches, a command retried with new flags), the sixth result tells it to stop and rethink, and a warning ("6 tool calls failed in a row: it may be stuck") goes to the chat and to programs following the session.
+
+An agent that had to answer before it was finished with its tools was cut short: `cut_short` says why (`rounds`, the limit above; `budget`, its `max_cost`; `repeats`, the same call over and over) in its step of the trace and in its `step_done` event. When another agent handed it the task, that agent is told with the answer.
 
 ## `[agent]` settings
 
@@ -47,6 +49,8 @@ Tool errors (bad arguments, an unknown tool, an exception) go back to the model 
 | `tools`, `memory` | The tool and memory blocks it uses. A tool name can be an MCP block, which brings all of the server's tools. |
 | `description` | One line, shown in the editor's library. |
 | `max_tool_iterations` | Rounds of tool calls before it must answer (default 5). |
+| `max_tool_iterations_function` | A function (`"functions/<file>.<fn>"`, without arguments) that returns that number for each request instead, by the size of the work. `max_tool_iterations` counts when it fails, and a limit you set with `/turns` wins over it. |
+| `continue_at_limit` | How many times it goes on by itself when it reaches that limit with work open (default 0): in the same conversation, with as many rounds again, 80 at most. The chat says so each time. `max_cost` still ends it. |
 | `max_cost` | The most one request may cost, in dollars, with the agents it hands work to. When it's spent, its tools are switched off and it answers with what it has. |
 | `stall_timeout` | Seconds without progress (streamed tokens, tool calls, or sub-agent events) before the agent aborts with a `StallError`. Pauses automatically while waiting on `ask_user`. A command a tool runs counts as progress for as long as it's alive, so a long quiet build isn't a stall: the code agent moves a silent one to the background and carries on, and otherwise the command's own timeout ends it. |
 | `hooks` | `true` runs the lifecycle hooks (see Lifecycle hooks below) around this agent's requests and tool calls. |

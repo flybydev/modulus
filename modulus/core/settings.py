@@ -176,4 +176,6 @@ def apply_to_project(project: Any) -> None:
             # A tool loop limit only changes agents that loop: one that makes a single call (a router) keeps 1
             if key == "max_tool_iterations" and int(params.get(key, 2) or 0) <= 1:
                 continue
+            if key == "max_tool_iterations":
+                params.pop("max_tool_iterations_function", None)    # the person's number, not the function's
             params[key] = value

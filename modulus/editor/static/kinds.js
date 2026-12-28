@@ -90,6 +90,8 @@ const KIND_DEFS = {
           { key: "prompt", kind: "prompt" },
           { key: "description", kind: "text", placeholder: "What this agent does", hint: "Shown in the library and when placing the agent in a flow" },
           { key: "max_tool_iterations", kind: "number", placeholder: "5" },
+          { key: "max_tool_iterations_function", kind: "string", placeholder: "functions/file.fn", function_path: true, hint: "A function that returns the limit for each request instead, by the size of the work" },
+          { key: "continue_at_limit", kind: "number", placeholder: "0", hint: "How many times it goes on at that limit when work is still open, with as many rounds again (80 at most)" },
           { key: "max_cost", kind: "number", placeholder: "1.00", hint: "The most one request may cost, in dollars, with the agents it hands tasks to" },
           { key: "stall_timeout", kind: "number", placeholder: "180", hint: "Seconds without progress before aborting a stalled request" },
           { key: "tool_timeout", kind: "number", placeholder: "120", hint: "Maximum seconds a single tool call may run before timing out" },

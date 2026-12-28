@@ -22,7 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Annotated, Any
 
-from code_tools import commit_message, impact, last_change, rewind, suite_watch
+from code_tools import commit_message, impact, last_change, review, rewind, suite_watch
 from code_tools.diagnostics import tells_errors
 from code_tools.state import (
     SENSITIVE,
@@ -2033,12 +2033,28 @@ def _new_failures(result: dict, related: bool = False) -> tuple[bool, list[str],
     return not left and (bool(result["failing"]) or before.get("ok") is False), new, undecided
 
 
+def _cut_short(ctx, step: str) -> str:
+    """Why a step's agent had to stop before it was finished, in words; "" when it ended by itself."""
+    from modulus.core.resources.agent import CUT_SHORT
+
+    last = next((entry for entry in reversed(getattr(ctx, "trace", None) or []) if entry.get("step") == step), {})
+    return CUT_SHORT.get(last.get("cut_short") or "", "")
+
+
 def _check(text: str, ctx) -> str:
     """
     After a change: run the tests if any file changed, and compare with the baseline. JSON with "passed": true
     when nothing fails that didn't fail before (or nothing changed), and what failed otherwise.
     """
     root = workspace()
+    if ctx is not None and ctx.step == "check_quick" and (cut := _cut_short(ctx, "quick")):
+        # Not finished, so there's nothing to test yet
+        ctx.notice(f"The lead agent takes over, because the quick agent was cut short: {cut}")
+        return json.dumps({"passed": False, "command": None, "summary": f"the quick agent was cut short: {cut}",
+                           "new_failures": [], "verdict": "fix", "cut_short": True, "note": (
+                               "The quick agent had to stop before it was finished; its change so far is in the working tree, "
+                               "and no tests ran on it. Take over: check it with git diff, and do what's left of the "
+                               "request. What it said: " + (ctx.outputs.get("quick") or "")[:3000])})
     _watch_step(ctx)
     # A resumed run's leftover work, committed when its worktree closed, is part of the change: back in the working
     # tree it is checked as changed (a clean tree would look like nothing changed) and committed with a real message
@@ -2750,6 +2766,8 @@ def prepare_commit(text: str, ctx) -> str:
     """
     from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE
 
+    if "review" in getattr(ctx, "outputs", {}):
+        review.tell_not_read(ctx, _json(ctx.outputs["review"]))
     orig_ws = ORIGIN_WORKSPACE.get()
     orig_br = ORIGIN_BRANCH.get()
     if not orig_ws or not orig_br or not _is_git():
@@ -2851,6 +2869,8 @@ def _sent_back(step: dict) -> str:
         count = len(data.get("problems") or [])
         return f"the review asked for changes ({count} problem{'' if count == 1 else 's'})"
     if name in ("check", "check_quick"):
+        if data.get("cut_short"):
+            return said
         if verdict == "fix":
             return f"the checks failed: {said}" if said else "the checks failed"
         if name == "check_quick" and verdict == "review":
@@ -2872,7 +2892,8 @@ def rounds(trace: list[dict]) -> list[dict[str, str]]:
         output = step.get("output")
         if step.get("step") in ("quick", "lead"):
             if isinstance(output, str) and output.strip() and not re.match(r"\s*ESCALATE:", output):
-                found.append({"answer": output.strip(), "why": ""})
+                found.append({"answer": output.strip(), "why": "",
+                              **({"cut_short": step["cut_short"]} if step.get("cut_short") else {})})
         elif found:
             why = _sent_back(step)
             if why and (step.get("step") != "give_up" or not found[-1]["why"]):

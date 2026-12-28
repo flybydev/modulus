@@ -463,6 +463,9 @@ def build_agent(name: str, config_data: dict[str, Any], reuse_memories: dict[str
         name, llm, load_prompt(agent_config.prompt, model=llm.get_model() if hasattr(llm, "get_model") else None),
         tools=_agent_tools(agent_config.tools, tools),
         max_iter=agent_config.params.get("max_tool_iterations", DEFAULT_MAX_ITER),
+        rounds_function=(load_function(agent_config.params["max_tool_iterations_function"])
+                         if agent_config.params.get("max_tool_iterations_function") else None),
+        continue_at_limit=agent_config.params.get("continue_at_limit", 0),
         memories=[memories[m] for m in agent_config.memory],
         remember=agent_config.params.get("remember", "exchanges"),
         today=bool(agent_config.params.get("today", True)),

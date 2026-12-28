@@ -14,6 +14,8 @@ deferred_tools = ["list_terminals", "open_terminal", "read_terminal", "send_term
 skill_dirs = ["~/.agents/skills", "~/.claude/skills", "@cwd/.modulus/skills", "@cwd/.claude/skills"]
 memory = ["session", "notes"]
 max_tool_iterations = 80
+# At that limit with work open it goes on in the same conversation, this many times, with as many rounds again (80 at most)
+continue_at_limit = 2
 # Once a request's prompt reaches this many tokens, older tool results in it are cleared, then the work
 # is summarized: every model call resends the whole request, so a small context is faster and cheaper
 # Summaries of long requests are written by the cheap tier
@@ -106,7 +108,7 @@ agent = "code_worker"
 # Each call runs in its own temporary git worktree (in parallel when several are asked in one turn) and applies its changes back
 isolation = "worktree"
 background = true
-description = "Hand a well-defined change to a cheaper agent that edits files in its own git worktree: renames, adding a test you've described, applying the same change in several places, mechanical updates. Several delegate calls in one turn run in parallel and their changes are applied back to the workspace automatically. Each result ends with a `[delegate result]` JSON line: status (applied, no_changes or conflict), files_changed, diff_stat, tests (the worker's last test run, or null) and conflicts (with the patch, when it couldn't be applied). The flow runs the full test suite before the change lands, so workers shouldn't count on running ignored-folder tools like .venv. Say exactly what to change and where."
+description = "Hand a well-defined change to a cheaper agent that edits files in its own git worktree: renames, adding a test you've described, applying the same change in several places, mechanical updates. Several delegate calls in one turn run in parallel and their changes are applied back to the workspace automatically. Each result ends with a `[delegate result]` JSON line: status (applied, no_changes or conflict), files_changed, diff_stat, tests (the worker's last test run, or null), cut_short (only when it had to stop before it was finished) and conflicts (with the patch, when it couldn't be applied). The flow runs the full test suite before the change lands, so workers shouldn't count on running ignored-folder tools like .venv. Say exactly what to change and where."
 
 [tool.review]
 type = "agent"

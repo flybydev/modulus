@@ -60,7 +60,7 @@ def verify_agent(resource, config, root: Path | None = None) -> Iterator[str]:
     if conversations > 1:
         yield "Agent has more than one conversation memory; use one"
 
-    for key in ("context", "turn_context"):
+    for key in ("context", "turn_context", "max_tool_iterations_function"):
         context = resource.params.get(key)
         if context is not None:
             problem = "it should be \"functions/<file>.<function>\"" if not isinstance(context, str) or "." not in context \
@@ -68,6 +68,10 @@ def verify_agent(resource, config, root: Path | None = None) -> Iterator[str]:
             if problem:
                 yield f"Agent's {key} = {context!r} can't be used: {problem}"
 
+    again = resource.params.get("continue_at_limit", 0)
+    if not isinstance(again, int) or isinstance(again, bool) or again < 0:
+        yield ("Agent has invalid 'continue_at_limit': expected how many times it may go on at its limit of tool rounds, "
+               "like 2, or 0 for never")
     if not positive_number(resource.params.get("max_cost")):
         yield "Agent has invalid 'max_cost': expected the most one request may cost, in dollars, like 0.50"
     if not positive_number(resource.params.get("stall_timeout")):

@@ -749,6 +749,82 @@ def test_a_request_while_the_job_is_under_way_is_added_to_it(working_flow):
     assert "One worker for the docs" in message and DECISION not in message
 
 
+def _view(script, agents, *calls):
+    """What the tool calls of one turn return, and the plan and decisions in the coordinator's next message."""
+    script(coordinator=[*calls, "OK"]).run(REPORT, session_id="s")
+    sent = agents["coordinator"].llm.messages[-1]
+    returned = [r.content for m in sent for r in m.tool_results or []][-len(calls):]
+    _, _, message = _report(script, agents)
+    return returned, message[message.index("## Your plan"):]
+
+
+def test_one_item_of_the_plan_changes_without_writing_the_others_again(working_flow):
+    script, agents = working_flow
+    _start_job(script)
+    returned, view = _view(script, agents, tool_call("todo_write", change=1, to="[x]"),
+                           tool_call("todo_write", add="[ ] Docs (worker b3)"),
+                           tool_call("todo_write", items=[], change=2, to="2. [>] Reports (worker b9)"))
+    assert returned[0] == f"1/2 done\n1. [x] {PLAN[0][4:]}" and returned[1] == "1/3 done\n3. [ ] Docs (worker b3)"
+    assert f"1. [x] {PLAN[0][4:]}\n2. [>] Reports (worker b9)\n3. [ ] Docs (worker b3)" in view
+    returned, view = _view(script, agents, tool_call("todo_write", remove=2))
+    assert returned == [f"1/2 done\n1. [x] {PLAN[0][4:]}\n2. [ ] Docs (worker b3)"] and "Reports" not in view
+
+
+@pytest.mark.parametrize("arguments, problem", [
+    ({"change": 3, "to": "[x]"}, "no item 3"), ({"change": -1, "to": "[x]"}, "no item -1"), ({"remove": 9}, "no item 9"),
+    ({"change": 1}, "go together"), ({"add": "Docs"}, "start each item"), ({"add": "[ ] a", "remove": 1}, "give one of these"),
+    ({}, "give one of these"),
+])
+def test_a_plan_is_left_alone_by_a_change_that_cant_be_made(working_flow, arguments, problem):
+    script, agents = working_flow
+    _start_job(script)
+    [returned], view = _view(script, agents, tool_call("todo_write", **arguments))
+    assert problem in returned and all(item in view for item in PLAN)
+
+
+def test_a_decision_is_replaced_or_dropped_and_the_others_keep_their_numbers(working_flow):
+    script, agents = working_flow
+    _start_job(script)
+    _view(script, agents, tool_call("record_decision", decision="Release as 2.1"),
+          tool_call("record_decision", decision="Docs come last"))
+    returned, view = _view(script, agents, tool_call("record_decision", decision="Release as 3.0", replaces=2),
+                           tool_call("record_decision", drop=1), tool_call("record_decision", drop=7))
+    assert "decision 2 (3 for" in returned[0] and "Dropped decision 1 (2 for" in returned[1] and "no decision 7" in returned[2]
+    assert "3. Docs come last\n2. Release as 3.0" in view and "2.1" not in view and DECISION not in view
+
+
+def test_the_number_of_a_dropped_decision_isnt_used_again(working_flow):
+    script, agents = working_flow
+    _start_job(script)
+    _view(script, agents, tool_call("record_decision", decision="Release as 2.1"), tool_call("record_decision", drop=2),
+          tool_call("todo_write", change=1, to="[x]"))
+    returned, view = _view(script, agents, tool_call("record_decision", decision="Docs come last"))
+    assert "decision 3 (2 for" in returned[0] and "3. Docs come last" in view
+    # Also when none is left
+    returned, view = _view(script, agents, tool_call("record_decision", drop=1), tool_call("record_decision", drop=3),
+                           tool_call("record_decision", decision="Two workers"))
+    assert "Dropped decision 3 (0 for" in returned[1] and "decision 4 (1 for" in returned[2] and "4. Two workers" in view
+
+
+def test_items_taken_out_from_the_highest_number_down_are_the_ones_meant(working_flow):
+    script, agents = working_flow
+    _start_job(script)
+    _, view = _view(script, agents, tool_call("todo_write", items=["[ ] A", "[ ] B", "[ ] C", "[ ] D"]),
+                    tool_call("todo_write", remove=3), tool_call("todo_write", remove=1))
+    assert "1. [ ] B\n2. [ ] D" in view
+    described = agents["coordinator"].tools["todo_write"].spec().parameters["properties"]["remove"]["description"]
+    assert "begin with the highest" in described
+
+
+def test_decisions_kept_by_an_older_version_get_numbers(working_flow):
+    script, agents = working_flow
+    _start_job(script)
+    [file] = Path(".modulus/jobs").glob("*.json")
+    file.write_text(json.dumps({**json.loads(file.read_text()), "decisions": ["First", "7. Second", "Third"]}))
+    _, view = _view(script, agents, tool_call("record_decision", drop=7))
+    assert "1. First\n8. Third" in view and "Second" not in view
+
+
 def test_a_correction_before_there_is_a_plan_doesnt_push_the_job_out(working_flow):
     script, agents = working_flow
     script(modulus=_escalated("Migrate billing/"), coordinator=["Which names?"]).run(ASKED, session_id="s")
