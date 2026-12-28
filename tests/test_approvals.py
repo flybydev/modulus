@@ -70,7 +70,8 @@ async def until(condition, seconds=10.0):
 def session(repo, monkeypatch):
     """
     Run a chat whose model makes these commands' tool calls side by side in one turn, then says "done". `drive` gets
-    the app's pilot and task while the questions are open.
+    the app's pilot and task while the questions are open. The chat puts together what is asked within a moment: here
+    it waits until each call of the first turn has asked, which takes longer than that on a loaded machine.
     """
     monkeypatch.setenv("MODULUS_DISABLE_SESSION_BUS", "1")
     monkeypatch.setenv("MODULUS_CWD", str(repo))
@@ -86,6 +87,15 @@ def session(repo, monkeypatch):
         agent = Agent("code", ScriptedLLM(*calls, "done"), "p",
                       tools={"run_command": Function("run_command", run_command)})
         chat = make_chat(agent.message)
+        put_gathered = chat.put_gathered
+
+        def put_once_all_ask(task):
+            deadline = time.monotonic() + 10
+            while (isinstance(threading.current_thread(), threading.Timer) and task.gathering
+                   and len(chat._live_questions(task)) < len(turns[0]) and time.monotonic() < deadline):
+                time.sleep(0.02)
+            put_gathered(task)
+        monkeypatch.setattr(chat, "put_gathered", put_once_all_ask)
 
         async def main():
             app = ModulusTerminalApp(chat)
@@ -165,7 +175,7 @@ def test_a_hard_limit_is_asked_alone_and_yes_to_all_doesnt_allow_it(repo, sessio
                 assert asked["choices"] == ["yes", "no"] and "batch" not in asked
                 if len(seen) == 1:
                     # Answering puts what is held by then: one that asks later would be a question of its own
-                    await until(lambda: len(task.gathering) == 2)
+                    await until(lambda: len(pilot.app.chat._live_questions(task)) == 3)
                 await pilot.press("2")
             else:
                 assert len(asked["batch"]) == 2
