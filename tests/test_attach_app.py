@@ -133,6 +133,9 @@ def long_pause(monkeypatch):
     from modulus.core.resources.runtime.terminal import textual_app
 
     monkeypatch.setattr(textual_app, "KEPT_QUESTION_PAUSE", 3600.0)
+    # As on a machine that has just started, where the clock is still near 0
+    clock, started = time.monotonic, time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: clock() - started)
 
 
 @pytest.mark.parametrize("waits", [False, True], ids=["arrives after", "waits already"])

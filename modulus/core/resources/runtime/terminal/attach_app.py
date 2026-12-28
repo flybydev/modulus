@@ -187,7 +187,7 @@ class AttachApp(App[None]):
             if msg.get("id"):
                 asked = {k: v for k, v in msg.items() if k != "type"}
                 # Just after another one went, the rest of that pause holds for this one
-                asked["put_at"] = self._gone_at.get(asked.get("task_id") or self.focus_task, 0.0)
+                asked["put_at"] = self._gone_at.get(asked.get("task_id") or self.focus_task, float("-inf"))
                 self.questions[str(msg["id"])] = asked
             self._refresh_bottom()
         elif kind == "question_answered":

@@ -68,6 +68,16 @@ def test_a_good_message_stays_as_it_is(message):
     assert usable(message, "", RECENT) == (message, "")
 
 
+def test_a_first_line_that_says_none_gives_way_to_the_subject_below():
+    """What the agent wrote for ce5b644, whose subject became "None"."""
+    real = "Add a 1,000-line cap on Python files under modulus/\n\nAdds test_python_files_stay_within_their_size."
+    for first in ("feat: none", "None"):
+        assert usable(f"{first}\n\n{real}", "", RECENT) == (real, f"the first line \"{first}\" isn't a subject")
+        for body in ("", "\n\nIt was flaky.", "\n\nThe cap is new, and\nits list only shrinks"):
+            assert usable(first + body, "", RECENT, last=True)[0] is None
+    assert usable("Add none to the choices", "", RECENT)[0] == "Add none to the choices"
+
+
 @pytest.mark.parametrize("last", [False, True])
 @pytest.mark.parametrize("message, why", [
     ("## Summary\nI changed things", 'starts with "#"'),

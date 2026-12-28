@@ -2748,6 +2748,8 @@ _PREFIX_BAN = re.compile(r"(?:\b(?:no|not|never|without|avoid)\b|n't\b)(?!\s+(?:
                          r"|(?:conventional.commits?|prefix(?:es)?)\s+(?:(?:are|is)\s+not|aren't|isn't)\b", re.IGNORECASE)
 # "modulus/core: ", "net/http: ": a folder as the prefix, which some repositories use
 _FOLDER_PREFIX = re.compile(r"^[\w.-]+(?:/[\w.-]+)+:\s+(?=\S)")
+# What the commit agent wrote for "no prefix", as in "feat: none", with its subject below
+_NO_SUBJECT = re.compile(r"\W*(?:none|null|n/?a|no (?:prefix|type|scope|subject))\W*", re.IGNORECASE)
 # A subject that says how many files changed, which older versions wrote
 _COUNTS_FILES = re.compile(r"^(?:Update|Change|Modify|Edit) .+ and \d+ (?:other|more) files?$", re.IGNORECASE)
 
@@ -2853,6 +2855,13 @@ def _usable_commit_message(raw: str, rules: str = "", recent: list[str] | None =
             prefix = None
     if prefix and prefix.end() == len(first):
         return None, "its subject was only a prefix"
+    if _NO_SUBJECT.fullmatch(first[prefix.end():] if prefix else first):
+        below, _, body = rest.strip().partition("\n")
+        why = f"the first line \"{first}\" isn't a subject"
+        if not below or below.endswith(".") or body and not body.startswith("\n"):
+            return None, why    # what follows is a body
+        message, problem = _usable_commit_message(rest, rules, recent, request, diff, last, files)
+        return message, problem or why
     if prefix and (prefix.re is _FOLDER_PREFIX or not _uses_prefixes(rules, recent)):
         problem = f"the prefix \"{prefix.group(0).strip()}\" isn't used in this repository"
         first = first[prefix.end():]

@@ -560,6 +560,9 @@ def test_a_key_doesnt_answer_a_question_that_takes_the_place_of_one_that_just_we
 
 @pytest.mark.parametrize("before", ["nothing", "answered with a key", "went long ago"])
 def test_a_key_answers_a_question_at_once_when_none_just_went(monkeypatch, before):
+    # As on a machine that has just started, where the clock is still near 0
+    clock, started = time.monotonic, time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: clock() - started)
     monkeypatch.setattr(textual_app, "KEPT_QUESTION_PAUSE", 0.0 if before == "went long ago" else 3600.0)
     worker, got = worker_that(lambda: None)
 

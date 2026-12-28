@@ -383,7 +383,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
 
     def _legacy_loop(self) -> bool:
         """Single-task legacy input loop."""
-        interrupted = 0.0
+        interrupted = float("-inf")
         while True:
             with self._input_lock:
                 if self._selected_queued is not None:

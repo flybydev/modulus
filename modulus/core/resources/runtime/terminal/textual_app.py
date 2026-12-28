@@ -382,7 +382,7 @@ class ModulusTerminalApp(App[bool]):
         self.chat = chat
         self._orig_console = chat.console
         self._proxy_console = _TextualConsoleProxy(self, chat.console)
-        self._interrupted_at: float = 0.0
+        self._interrupted_at = float("-inf")
         self._question_lock = getattr(chat, "_input_lock", None) or threading.RLock()
         self._question_buf: str = ""
         self._busy_tasks: set[int] = set()
@@ -494,7 +494,7 @@ class ModulusTerminalApp(App[bool]):
         one after it came by itself, and any that comes within the pause, which each ignored one starts again.
         """
         now = time.monotonic()
-        early = bool(asked.get("unseen")) or now - asked.get("put_at", 0.0) < KEPT_QUESTION_PAUSE
+        early = bool(asked.get("unseen")) or now - asked.get("put_at", float("-inf")) < KEPT_QUESTION_PAUSE
         if early:
             asked["unseen"], asked["put_at"] = False, now
             self._refresh_bottom()
@@ -794,7 +794,7 @@ class ModulusTerminalApp(App[bool]):
             task = chat.tasks.tasks.get(tid) if chat is not None and tid is not None else None
             if task is not None:
                 # Just after another one went, the rest of that pause holds for this one
-                asked["put_at"] = max(asked.get("put_at", 0.0), task.gone_at)
+                asked["put_at"] = max(asked.get("put_at", task.gone_at), task.gone_at)
             if first:
                 q.appendleft(asked)
             else:

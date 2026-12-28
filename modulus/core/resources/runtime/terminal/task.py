@@ -73,8 +73,9 @@ class Task:
     # Held while questions are taken off and put again, when they're in neither of these: a withdrawal in between would
     # miss them. Taken before the chat's own lock, never while holding it
     putting: threading.RLock = field(default_factory=threading.RLock, repr=False)
-    # When a question last left the screen without a key pressed here (question_gone)
-    gone_at: float = 0.0
+    # When a question last left the screen without a key pressed here (question_gone). Never is minus infinity: the
+    # monotonic clock counts from when the machine started, so there 0 can be a moment ago
+    gone_at: float = float("-inf")
     spent: dict[str, Any] = field(
         default_factory=lambda: {"cost": 0.0, "requests": 0, "input": 0, "output": 0}
     )
