@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -60,6 +61,56 @@ def pytest_xdist_make_scheduler(config, log):
 
         return WorkStealingScheduling(config, log)
     return None
+
+
+# The most cases one test function may have
+CASE_LIMIT = 40
+# The tests that had more when the limit came, with their number then. The list may only get shorter: once a test loops
+# over its cases, its entry goes
+CASES_OVER_LIMIT = {
+    "tests/test_brief_sessions.py::test_anything_less_plain_does_not": 45,
+    "tests/test_code.py::test_a_substitution_that_could_do_harm_still_asks": 41,
+    "tests/test_code.py::test_dangerous_reason_detects_destructive_commands": 46,
+    "tests/test_code.py::test_destructive_commands_say_what_they_do": 45,
+    "tests/test_commands_elsewhere.py::test_naming_a_place_outside_the_workspace_asks": 78,
+    "tests/test_git_reach.py::test_what_counts_as_staying_really_leaves_the_rest_of_the_repository_alone": 82,
+    "tests/test_git_reach.py::test_what_reaches_beyond_a_flow_worktree_asks_whatever_is_allowed": 133,
+    "tests/test_git_reach.py::test_what_reads_or_changes_only_the_worktree_is_allowed_as_before": 86,
+    "tests/test_merge_origin.py::test_files_not_to_commit_may_be_followed_by_the_change": 448,
+    "tests/test_project_settings_ask.py::test_no_saved_rule_covers_a_command_that_changes_them": 74,
+    "tests/test_read_only_commands.py::test_a_command_that_looks_like_reading_and_isnt_asks": 249,
+    "tests/test_read_only_commands.py::test_a_command_that_only_reads_runs_without_a_question": 63,
+    "tests/test_search.py::test_a_glob_means_the_same_in_every_way": 64,
+    "tests/test_search.py::test_a_pattern_means_the_same_in_every_way": 112,
+    "tests/test_search.py::test_no_glob_brings_in_what_may_hold_secrets": 120,
+}
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(collector):
+    """
+    A test function with more than CASE_LIMIT cases is an error of its file. A file (or class) is always collected
+    whole, and only then narrowed down to the case or -k that was asked for, so the count is the same in every run.
+    """
+    report = yield
+    if not report.passed or not isinstance(collector, (pytest.Module, pytest.Class)):
+        return report
+
+    cases = Counter(f"{collector.nodeid}::{getattr(item, 'originalname', None) or item.name}"
+                    for item in report.result if isinstance(item, pytest.Function))
+    wrong = []
+    for test, count in cases.items():
+        if count > max(CASE_LIMIT, CASES_OVER_LIMIT.get(test, 0)):
+            listed = f" and its entry in CASES_OVER_LIMIT says {CASES_OVER_LIMIT[test]}" if test in CASES_OVER_LIMIT else ""
+            wrong.append(f"{test} has {count} cases: the limit is {CASE_LIMIT}{listed}. Make it one test that loops over "
+                         "the cases and reports every one that's wrong, or keep only those that fail for different reasons.")
+    for test in CASES_OVER_LIMIT:
+        if test.rpartition("::")[0] == collector.nodeid and cases[test] <= CASE_LIMIT:
+            now = f"has {cases[test]} cases now" if cases[test] else "is gone"
+            wrong.append(f"{test} {now}: remove its entry from CASES_OVER_LIMIT in tests/conftest.py.")
+    if wrong:
+        report.outcome, report.longrepr, report.result = "failed", "\n".join(wrong), []
+    return report
 
 
 def _is_local_address(sock, address) -> bool:

@@ -176,8 +176,10 @@ rm -rf "$ci_home"
   `until(condition, what)` from `tests/tui_helpers.py`, and type with its `type_text` when the keys aren't what's tested.
 - `tests/conftest.py` keeps the suite fast: test runs that a test starts itself get no parallel workers and skip plugins
   they don't use (`inner_test_runs_start_fast`), git is the real one rather than Apple's `/usr/bin/git` stub, and an idle
-  pytest-xdist worker takes tests from a busy one. A long table of cheap cases is one test with a loop that names what
-  differs, not hundreds of parametrized tests.
+  pytest-xdist worker takes tests from a busy one.
+- Many cheap cases of one function are one test that loops over them and reports every case that's wrong. A test
+  function with more than 40 cases fails when it's collected (`CASE_LIMIT` in `tests/conftest.py`). The older ones over
+  it are listed there in `CASES_OVER_LIMIT`, which may only get shorter: turn one into a loop and remove its entry.
 - A test still running after 300 seconds is ended as hung, with its name and every thread's stack in the output
   (`tests/time_limit.py`). Give one test another limit with `@pytest.mark.time_limit(600)`; keep it under
   700, since the code agent ends a full run where no test has finished for 720 (`suite_watch.py`).

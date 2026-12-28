@@ -23,6 +23,7 @@ You're changing Modulus itself. AGENTS.md is the full guide; this is the working
 ## Tests
 
 - For a bug, write the failing test first, see it fail, then fix the code.
+- Test each behavior once, with the few cases that would fail for different reasons. Many cheap cases of one function are one test that loops over them and reports every case that's wrong, not a `@pytest.mark.parametrize` table: a test function with more than 40 cases fails (`CASE_LIMIT` in `tests/conftest.py`). Don't multiply lists of inputs together (stacked `parametrize`), and ask only for the fixtures the test uses. Before adding a helper or a pattern, look for one to extend or replace.
 - Add or update tests in the area's test file. Tests never call a real model or network service: use the fakes (`ScriptedLLM` and `tool_call` in `tests/fakes.py`, the fake clients in `tests/test_gemini.py` and `tests/test_anthropic.py`, a temporary git repository for the code agent in `tests/test_code.py`).
 - A change to concurrency, cancellation, checkpoints or resume needs a test from `tests/faults.py`, a property in `tests/test_flow_properties.py`, or a property in `tests/test_resume_properties.py`, because example tests rarely catch these bugs.
 - Run `scripts/check.sh` (ruff, pyright and the tests): it's exactly what CI runs. Not inside a flow (you have an origin branch): run the related tests, and the flow runs the whole suite at the merge.
