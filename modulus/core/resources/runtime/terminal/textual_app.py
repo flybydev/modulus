@@ -49,6 +49,7 @@ from modulus.core.resources.runtime.terminal.formatting import (
     inline_markdown,
 )
 from modulus.core.resources.runtime.terminal.reporting import Reporting, next_queued
+from modulus.core.resources.runtime.terminal.sent import AttachedText
 from modulus.core.resources.runtime.terminal.task import REQUEST_STOPPED, TRANSCRIPT_MAX_ITEMS, cancel_asked
 from modulus.core.resources.runtime.terminal.views import View, trim, whole
 
@@ -287,10 +288,6 @@ class _TextualConsoleProxy:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._base, name)
-
-
-class AttachedText(str):
-    """Input that came from an attached viewer; the transcript line says so."""
 
 
 try:
@@ -615,6 +612,7 @@ class ModulusTerminalApp(App[bool]):
             on_stop=self.chat.stop_background,
             on_output=self.chat.shell_output,
             reports_to=self.chat.reports_to,
+            keeps=True,
         )
         try:
             server.start()

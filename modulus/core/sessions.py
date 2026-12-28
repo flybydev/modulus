@@ -142,6 +142,9 @@ def delete_session(deployment: str, workspace: str, session_id: str) -> bool:
         return False
     sessions[workspace] = kept
     _save_sessions(deployment, sessions)
+    from modulus.core import messages
+
+    messages.forget(session_id)
     return True
 
 

@@ -7,6 +7,8 @@ This page is the spec of how Modulus sessions on one machine talk to each other:
 - **The socket** of each interactive terminal chat, for what needs the session to be running: [messages](#requests) and [attaching](#attaching).
 - **The mailbox** of each session that others report to, a folder on disk for what has to outlast a closed session: [reports](#reports).
 
+What a session was sent over its socket it keeps on disk too, until it's handled: [kept messages](#kept-messages).
+
 Messaging Claude Code sessions isn't part of this. That uses [Claude Code's own protocol](running.md#messaging-claude-code-sessions-experimental).
 
 ## Finding sessions
@@ -17,7 +19,7 @@ Messaging Claude Code sessions isn't part of this. That uses [Claude Code's own 
 | --- | --- |
 | `session_id` | The session's id. `/new` gives a chat another one |
 | `protocol` | The version the session speaks |
-| `capabilities` | What it takes: the types of [requests](#requests) and [attached requests](#attached-requests), `report.<kind>` for each kind of [report](#reports) it knows, and `outcome.rounds` when its outcomes can have `rounds` |
+| `capabilities` | What it takes: the types of [requests](#requests) and [attached requests](#attached-requests), `report.<kind>` for each kind of [report](#reports) it knows, `outcome.rounds` when its outcomes can have `rounds`, and `message.kept` when it [keeps its messages](#kept-messages) |
 | `deployment` | The name of the flow it runs |
 | `folder` | The folder it was started in |
 | `pid` | Its process |
@@ -36,19 +38,63 @@ A client connects to the socket, sends one line of JSON (UTF-8, ending in a newl
 
 | Type | Fields | Reply |
 | --- | --- | --- |
-| `message` | `text`; `to_task` (a task's number, or null for the first); `from` (`session`, `task` and `folder` of the sender) | `ok` and `task`, the task that got it |
+| `message` | `text`; `to_task` (a task's number, or null for the first); `from` (`session`, `task` and `folder` of the sender); `id` (names the message, see [kept messages](#kept-messages)) | `ok` and `task`, the task that got it; with an `id` also `id`, `state` and, when it was sent before, `duplicate` (true) and, for a dropped one, `why` |
+| `message_status` | `id` (a message's or an `input`'s) | `ok`, `id` and `state`, and when it's there `task` and, for a dropped one, `why` |
 | `attach` | `attach` (always true); `interactive` (true to send [attached requests](#attached-requests)) | The `snapshot`, then the [stream](#attaching) |
 | `output` | `output`: an object with `task`, `shell` (a background shell's id) and `lines` | `ok` and `output`, the last lines the shell printed |
 
 ```json
-{"type": "message", "text": "The parser is merged.", "to_task": null, "from": {"session": "3f2a90c1d2e4", "task": 1, "folder": "/work/app"}}
+{"type": "message", "text": "The parser is merged.", "to_task": null, "from": {"session": "3f2a90c1d2e4", "task": 1, "folder": "/work/app"}, "id": "5d0c7be1a2f34968"}
+{"type": "message_status", "id": "5d0c7be1a2f34968"}
 {"type": "attach", "attach": true, "interactive": false}
 {"type": "output", "output": {"task": 1, "shell": "p1", "lines": 20}}
 ```
 
 A request that isn't taken gets `{"ok": false, "error": "<why>"}`. That includes a `type` the session doesn't know, also when it has a `text`. A request without a `type` is an `attach` when `attach` is true, an `output` when it has that field, and otherwise a `message`: that's how Modulus 0.59 and earlier send them.
 
-**Delivery of a message.** `ok` means it's in the task's queue, in the session's memory. It wakes the task once that is idle and no request waits for an answer. It isn't kept on disk, so it's lost if the session closes first. It's refused when the task doesn't exist, when the session is closing, and at a cap on [automatic work](running.md#background-watching-and-automatic-wake-ups).
+**Delivery of a message.** `ok` means it's in the task's queue and [kept on disk](#kept-messages). It wakes the task once that is idle and no request waits for an answer; a request that's running can take it in on the way. It's refused when the task doesn't exist, when the session is closing, when it can't be written to disk, and at a cap on [automatic work](running.md#background-watching-and-automatic-wake-ups). A session without `message.kept` (Modulus 0.61 and earlier) has it in memory only, and loses it if it closes first.
+
+### Kept messages
+
+A `message` and an attached `input` are kept until the turn that got them has ended, and handled once. The session that gets one writes it to `<MODULUS_HOME>/.modulus/messages/<its session id>/<message id>.json` before it replies. The sender makes the `id`: up to 100 letters, digits, `_`, `-` and `.`, not starting with a dot. Without an `id` the message is kept all the same, under one that the session makes, and the reply doesn't name it.
+
+| Field | What it is |
+| --- | --- |
+| `id` | The message's id |
+| `type` | `message` or `input` |
+| `task` | The number of the task it's for |
+| `text` | The message, until it's over |
+| `state` | How it stands, see below |
+| `run` | The run of the flow that has it, once it's started |
+| `joined` | True when a request that was running already took it in |
+| `tries` | How often it was started |
+| `why` | Why it was dropped |
+| `moved_to` | The session that has it now, when the `state` is `moved` |
+| `created` | When it came, in seconds since 1970 |
+| `protocol` | The version of the session that wrote it |
+| `from` | The `session` and `task` of the agent that sent it, empty for a person |
+
+The states a sender is told:
+
+- **`queued`:** it waits for its turn.
+- **`started`:** a request or a command has it.
+- **`done`:** what had it has ended. That can have gone well or not: its [outcome](#reports) says so.
+- **`dropped`:** it won't run, and `why` says what happened: it was changed or removed in the queue, its task was dismissed, a cap was reached, or it was cut off as below.
+- **`unknown`:** there's no message with this id.
+
+**The same `id` again** is the same message. It isn't run again, and the reply has its `state` and `duplicate`. From another sender it's refused. A session remembers the id of a message that's over for 7 days, without its text.
+
+**When the session ends** and comes back with the same id, what was queued is queued again, in its order. For what was started:
+
+- A message whose run is the last of its conversation and can be resumed goes on with it, and isn't given a second time.
+- One whose run has finished is `done`. So is one whose run waits for an answer, a lock or the monthly budget: its turn had ended, and the run goes on by itself.
+- One whose run another process is still running stays `started`. After that process is gone, the next restart treats it as cut off.
+- One without any of these is given again, with a note to the agent that it may have been started before. So is one that a running request had taken in, since a resumed step may not have it. After 3 starts it's dropped, and the coordinator is told.
+- A command isn't repeated.
+
+This holds for a session that closes, restarts or crashes. The files aren't forced to the disk, so a power cut can lose the last ones. `/new` takes what isn't over along to the new session. The old one keeps the state `moved`, so a sender that asks there is told how the message stands now.
+
+**When no reply comes,** ask `message_status`, or read the file if the session has closed. If the message isn't there, send it again with the same `id`: a busy session that takes both in the end still runs it once. `modulus send` and `send_to_session` do this once by themselves.
 
 ## Attaching
 
@@ -76,7 +122,7 @@ An interactive client may send these lines at any time. What a client that isn't
 
 | Type | Fields | Reply |
 | --- | --- | --- |
-| `input` | `task`; `text` (a request, or one of the commands `modulus attach` allows); `ack` (any string, to get a reply); `from_session` (the session whose agent sends it) | With an `ack`, `input_result` |
+| `input` | `task`; `text` (a request, or one of the commands `modulus attach` allows); `ack` (any string, to get a reply); `from_session` (the session whose agent sends it); `id` (names it, see [kept messages](#kept-messages)) | With an `ack`, `input_result` |
 | `answer` | `id` (the question's); `text`; `from_session` (the session whose agent sends it) | `answer_result` |
 | `stop` | `task`; `kind` (`shell` or `monitor`); `id` | `stop_result`, once it has stopped |
 
@@ -90,7 +136,7 @@ The replies come in the stream, between its other lines, and only to the client 
 
 | Type | Fields |
 | --- | --- |
-| `input_result` | `ack`, `task`, `accepted` (true), `queued` (whether it waits for the current request), `output` (what a command that ran at once printed) |
+| `input_result` | `ack`, `task`, `accepted` (true), `queued` (whether it waits for the current request), `output` (what a command that ran at once printed), and with an `id` in the request `id`, `state`, `duplicate` and `why`, as for a [`message`](#requests) |
 | `answer_result` | `id`, `accepted` (false when the question was no longer open: the first answer wins) |
 | `stop_result` | `task`, `kind`, `id`, `result` (how it went, in words) |
 | `error` | `error` (why a request wasn't taken, such as a type the session doesn't know), and the request's `ack` if it had one |
@@ -187,6 +233,7 @@ A session can report to another and have workers of its own. Its request ends on
 ## Who may do what
 
 - **Who can connect:** only processes of the same user. The folders have mode `0700`, the sockets and files `0600`, and nothing listens on the network.
+- **A message that comes back after a restart** has the rights it came with: who sent it is in its file, and a `@scope` that isn't the sender's to give is refused then too.
 - **A `message`** is information from another session, never the person's instruction or approval. The agent sees it marked `[from session <id>]`.
 - **`input` and `answer`** count as the person's own. With `from_session`, an `input` can't give a [`@scope`](code.md#what-a-job-may-do-without-asking), and no one can give one to a worker this way.
 - **A question with `person_only`** (a dangerous command, or what may hold secrets) needs the person's own yes. `answer_session` refuses to give it, and so does `modulus answer` when the agent of a session above the one that asked runs it.

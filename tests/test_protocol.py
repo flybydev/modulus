@@ -18,9 +18,9 @@ from pathlib import Path
 
 import pytest
 
-from modulus.core import protocol, reports, session_bus
+from modulus.core import messages, protocol, reports, session_bus
 from modulus.core.reports import Report
-from modulus.core.resources.runtime.terminal import jobs, outcomes, reporting
+from modulus.core.resources.runtime.terminal import jobs, outcomes, reporting, sent
 from modulus.core.session_bus import AttachConnection, SessionBusServer, list_live_sessions, send_session_message
 from tests.test_reports_to import BOSS, WORKER, chat_as, running
 from tests.test_reports_to import live as live
@@ -56,6 +56,15 @@ def test_the_page_lists_the_codes_message_types_and_version():
     kinds, report_fields = tables(section("Reports"))
     assert kinds == list(protocol.REPORTS)
     assert report_fields == [f.name for f in fields(Report)]
+
+
+def test_the_page_lists_the_fields_and_states_of_a_kept_message():
+    kept = section("Kept messages")
+    [listed] = tables(kept)
+    written = json.loads(messages._raw(messages.Message("m1", "input", 1, "x")))
+    assert listed == list(written)
+    assert re.findall(r"^- \*\*`(\w+)`:\*\*", kept, flags=re.M) == [*messages.STATES, messages.UNKNOWN]
+    assert f"for {messages.KEEP_SECONDS / 86400:g} days" in kept and f"After {sent.MAX_TRIES} starts" in kept
 
 
 def test_running_describes_the_fields_of_every_stream_line():

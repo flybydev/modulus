@@ -337,11 +337,15 @@ class InputMixin(ChatHost):
         idx = self._selected_queued
         if idx is None or not (0 <= idx < len(self._queued)):
             return
-        msg = self._draft.strip()
+        msg, before = self._draft.strip(), self._queued[idx]
+        if msg == before.strip():
+            return      # only looked at: a sent message stays one
         if msg:
             self._queued[idx] = msg
+            self.sent.drop(before, "it was changed in the queue")
         elif delete_if_empty:
             del self._queued[idx]
+            self.sent.drop(before, "it was removed from the queue")
 
     def _select_queued(self, delta: int) -> None:
         """Move the queued-message selection up (-1) or down (+1) (caller holds _input_lock)."""

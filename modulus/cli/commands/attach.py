@@ -12,6 +12,8 @@ from typing import TextIO
 
 import typer
 
+from modulus.core import messages
+from modulus.core.messages import UNKNOWN, valid_id
 from modulus.core.reports import chain_above
 from modulus.core.resources.human import pick
 from modulus.core.session_bus import (
@@ -20,6 +22,7 @@ from modulus.core.session_bus import (
     AttachConnection,
     find_live_session,
     list_live_sessions,
+    message_state,
 )
 
 
@@ -196,8 +199,27 @@ def answer_question(session: str | None, question_id: str | None = None, text: s
         conn.close()
 
 
-def send(session: str | None, text: str, task: int | None = None) -> int:
+def message_status(session: str, message_id: str) -> int:
+    """Print how a message to a session stands, also when that has closed; the exit code is 1 when it isn't there."""
+    entry, problem = find_live_session(session)
+    if entry is None and not (messages.folder() / session).is_dir():
+        _print_json({"id": message_id, "error": f"{problem} For one that has closed, give its whole id."})
+        return 2
+    try:
+        found = message_state(str(entry["session_id"]) if entry is not None else session, message_id)
+    except (OSError, ValueError) as exc:
+        _print_json({"id": message_id, "error": str(exc)})
+        return 2
+    _print_json(found)
+    return 1 if found["state"] == UNKNOWN else 0
+
+
+def send(session: str | None, text: str, task: int | None = None, message_id: str | None = None) -> int:
     """Send a session a message, or a command like /budget off, as the person's own; prints JSON; the exit code."""
+    if message_id is not None and not valid_id(message_id):
+        _print_json({"accepted": False, "error": "an id has up to 100 letters, digits, _, - and ., and doesn't start "
+                                                 "with a dot"})
+        return 2
     entry, code = _pick_live_session(session)
     if entry is None:
         return code
@@ -209,11 +231,11 @@ def send(session: str | None, text: str, task: int | None = None) -> int:
     try:
         target = task if task is not None else int(conn.snapshot.get("focused") or 1)
         try:
-            done = conn.send_and_wait(target, text)
+            done = conn.send_and_wait(target, text, id=message_id or "")
         except OSError as exc:
             _print_json({"task": target, "accepted": False, "error": str(exc)})
             return 1
-        _print_json({"task": target, "accepted": True, **done})
+        _print_json({"task": target, "accepted": True, "kept": "id" in done, **done})
         return 0
     finally:
         conn.close()

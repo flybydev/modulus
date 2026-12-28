@@ -153,7 +153,7 @@ def send_to_session(
     To a worker (a session that reports to this one, or runs in a Rex pane it opened), the message is a request of its
     own, as if typed there: it waits its turn when the worker is busy, and is never lost in a running request. To any
     other session it is data marked as from this session, and the person is asked until they allow that session for longer.
-    Refuses to message the current session.
+    The message is kept until it's handled, also when the session restarts. Refuses to message the current session.
     """
     from modulus.core.session_bus import current_session_context, send_session_message
 
@@ -212,9 +212,12 @@ def send_to_session(
             outcome = send(target_sid, body)
         except (OSError, TimeoutError) as exc:
             return f"Error: session {short_target} didn't confirm the message: {exc}"
-        how = "queued: it starts when the current request ends" if outcome.get("queued") else "started"
+        # A reply that came late can find the message over already
+        over = {"done": "handled already", "dropped": f"it won't run: {outcome.get('why') or 'it was dropped'}"}
+        how = ("queued: it starts when the current request ends" if outcome.get("queued") else
+               over.get(str(outcome.get("state")), "started"))
         return (f"Sent to session {target_sid[:8]} task #{to_task} as a request ({how})"
-                + (", in a new conversation" if fresh else "") + renamed
+                + (", in a new conversation" if fresh else "") + _kept(outcome) + renamed
                 + (". It reports to this session: how the request ends arrives here by itself."
                    if my_sid and target.get("reports_to") == my_sid else
                    ". watch_session wakes you when it finishes or asks; it follows the pane through /new."))
@@ -230,7 +233,13 @@ def send_to_session(
     if not res.get("ok"):
         return f"Error: {res.get('error', 'failed to deliver message')}"
     delivered_task = res.get("task", 1 if task is None else task)
-    return f"Sent message to session {short_target} task #{delivered_task}."
+    return f"Sent message to session {short_target} task #{delivered_task}{_kept(res)}."
+
+
+def _kept(reply: dict) -> str:
+    if reply.get("id"):
+        return f", message id {reply['id']}"
+    return ", not kept on disk: that session runs an older Modulus, and loses it if it closes first"
 
 
 def answer_session(

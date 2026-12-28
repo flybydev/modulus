@@ -33,7 +33,7 @@ from typing import Any
 
 from rich.text import Text
 
-from modulus.core import protocol, reports
+from modulus.core import messages, protocol, reports
 from modulus.core.reports import Report
 from modulus.core.resources.human import question_summary
 from modulus.core.resources.runtime.terminal.formatting import clip
@@ -79,11 +79,12 @@ class _Failures:
 def next_queued(chat: Any, task: Any) -> str | None:
     """
     Take the message whose turn it is off a task's queue (caller holds the chat's _input_lock). A notice becomes what
-    the reports say now, and is skipped when none waits any more.
+    the reports say now, and is skipped when none waits any more. A chat that closes starts nothing new.
     """
-    while task.queued:
+    while task.queued and not chat.sent.quitting():
         text = task.queued.popleft()
         if not isinstance(text, ReportNotice):
+            chat.sent.take(task, text)
             return text
         message = chat.reporting.take(task) if chat.reporting is not None else None
         if message is not None:
@@ -248,6 +249,7 @@ class Reporting:
                 print(f"[modulus] warning: reports between sessions failed, and are tried again: {exc}", file=sys.stderr)
 
     def _run(self) -> None:
+        self._try(messages.prune)
         if self.coordinator:
             self._try(self._find_left_behind)
         while not self._stopped.is_set():

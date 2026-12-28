@@ -84,6 +84,7 @@ class TaskRunnerMixin(ChatHost):
             self.tasks.dismiss(tid)
             ids = sorted(self.tasks.tasks)
             self._selected_task = ids[min(idx, len(ids) - 1)] if ids else None
+        self.sent.dismissed(task)
         self._tell_dismissed(task)
         self._save_session_tasks()
         return True
@@ -173,6 +174,7 @@ class TaskRunnerMixin(ChatHost):
                     self.tasks.dismiss(tid)
                 removed = len(doomed)
             for t in gone:
+                self.sent.dismissed(t)
                 self._tell_dismissed(t)
             self._save_session_tasks()
             self.console.print(
@@ -636,6 +638,8 @@ class TaskRunnerMixin(ChatHost):
         # 3. For every task, rebuild its transcript and resume any unfinished run.
         with self._input_lock:
             all_tasks = sorted(self.tasks.tasks.values(), key=lambda t: t.id)
+        if not legacy:
+            self.sent.restore(latest_by_sid, RESUMED_STATUSES)
 
         resumed = 0
         for task in all_tasks:
@@ -688,6 +692,7 @@ class TaskRunnerMixin(ChatHost):
                 task.started = time.monotonic()
                 task.doing = "resuming"
                 task.activity = p_activity
+                self.sent.resumes(task, record.id)
                 self._request_began(task, prompt_text)
                 task.spent["cost"] = max(float(task.spent.get("cost") or 0.0), float(record.data.get("cost") or 0.0))
 
@@ -726,6 +731,7 @@ class TaskRunnerMixin(ChatHost):
                         p_task.activity = None
                         p_task.event = None
                     self._settle(p_task, p_event)
+                    self.sent.ended(p_task)
                     self._count(p_act, task=p_task)
                     self._push_done(p_task, self._publish_task_done(p_task, cost=p_act.cost, by_agent=p_act.cost_by_agent,
                                                                     questions=p_act.questions))

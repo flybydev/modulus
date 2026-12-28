@@ -86,6 +86,10 @@ class Task:
     telling: bool = False
     sent: list[str] = field(default_factory=list)
     more_to_come: bool = False
+    # The kept message (sent.py) that's off the queue and not claimed yet, and those the running request was given, as
+    # (session, message id)
+    taken: Any = None
+    handling: list[tuple[str, str]] = field(default_factory=list)
     inbox: Any = None
     # What the person's last request here may do without asking (@scope), also in the automatic turns after it
     scope: Scope | None = None

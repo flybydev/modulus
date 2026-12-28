@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 from .apply import apply
-from .attach import answer_question, attach, events, send, start, stop
+from .attach import answer_question, attach, events, message_status, send, start, stop
 from .budget import budget
 from .code import code
 from .config import config
@@ -41,6 +41,7 @@ __all__ = [
     "init_home",
     "insights",
     "install",
+    "message_status",
     "new_flow",
     "pack_setup",
     "pr_command",

@@ -341,7 +341,7 @@ def test_textual_chat_delivers_session_message_to_right_task_and_cleans_up(
                 from_info={"session": "peer-5678", "task": 1},
                 home=home,
             )
-            assert res == {"ok": True, "task": t2.id}
+            assert res == {"ok": True, "task": t2.id, "id": res["id"], "state": "queued"}
 
             for _ in range(100):
                 if done.is_set():
@@ -406,7 +406,7 @@ def test_session_message_waits_while_question_is_open(
                 from_info={"session": "peer-1111", "task": 1},
                 home=home,
             )
-            assert res == {"ok": True, "task": 1}
+            assert res == {"ok": True, "task": 1, "id": res["id"], "state": "queued"}
 
             # Give the tick loop time to run — the message must NOT answer the question or run yet
             await asyncio.sleep(0.25)
@@ -452,7 +452,7 @@ def test_session_message_waits_for_running_background_task(short_home, monkeypat
                 from_info={"session": "peer-2222", "task": 1},
                 home=home,
             )
-            assert res == {"ok": True, "task": t2.id}
+            assert res == {"ok": True, "task": t2.id, "id": res["id"], "state": "queued"}
             await asyncio.sleep(0.2)
             assert ran == []
             assert len(t2.queued) == 1

@@ -19,7 +19,7 @@ VERSION = 1
 UNVERSIONED = 0
 
 # The one-line requests a session's socket takes
-REQUESTS = ("message", "attach", "output")
+REQUESTS = ("message", "message_status", "attach", "output")
 # What an interactive client sends once it's attached, and what only the client that sent it gets back
 ATTACH_REQUESTS = ("input", "answer", "stop")
 ATTACH_REPLIES = ("input_result", "answer_result", "stop_result", "error")
@@ -35,12 +35,15 @@ REPORTS = (QUESTION, OUTCOME, ANSWER)
 # An outcome's `data` and text have the answers of the request's earlier rounds, when its flow tells them
 OUTCOME_ROUNDS = "outcome.rounds"
 
-CAPABILITIES = (*REQUESTS, *ATTACH_REQUESTS, *(f"report.{kind}" for kind in REPORTS), OUTCOME_ROUNDS)
+# A `message` or `input` with an `id` is kept on disk until it's handled, and handled once (messages.py)
+MESSAGE_KEPT = "message.kept"
+
+CAPABILITIES = (*REQUESTS, *ATTACH_REQUESTS, *(f"report.{kind}" for kind in REPORTS), OUTCOME_ROUNDS, MESSAGE_KEPT)
 
 
-def spoken() -> dict[str, Any]:
-    """What a session says of itself in its registry entry and its snapshot."""
-    return {"protocol": VERSION, "capabilities": list(CAPABILITIES)}
+def spoken(keeps: bool = True) -> dict[str, Any]:
+    """What a session says of itself in its registry entry and its snapshot; `keeps`: it keeps its messages."""
+    return {"protocol": VERSION, "capabilities": [c for c in CAPABILITIES if keeps or c != MESSAGE_KEPT]}
 
 
 def unknown(what: str, kind: Any) -> str:

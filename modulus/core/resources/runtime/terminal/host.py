@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from modulus.core.resources.background import Background
     from modulus.core.resources.runtime.terminal.activity import Activity
     from modulus.core.resources.runtime.terminal.paste import _PasteStore
+    from modulus.core.resources.runtime.terminal.sent import SentMessages
     from modulus.core.resources.runtime.terminal.task import Task, TaskManager
     from modulus.core.resources.runtime.terminal.view_state import TerminalViewState
     from modulus.core.resources.runtime.terminal_protocols import TerminalReports
@@ -56,6 +57,7 @@ class ChatHost:
     _textual_app: Any
     _on_inbox_deliver: Any
     reporting: Any
+    sent: SentMessages
 
     if TYPE_CHECKING:
         @property

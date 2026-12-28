@@ -54,6 +54,8 @@ _CLIENT_TIMEOUT_SECONDS = 5.0
 # How long a viewer's connection stays open after a send to it failed, for the messages it had already sent
 _DRAIN_SECONDS = 1.0
 _MAYBE_SENT = "the message may have been delivered, so check `modulus events` before sending it again"
+# How long to wait for a session to say how a message stands, before its file is read instead
+_STATUS_SECONDS = 2.0
 # What the attach stream sends: a line above this is skipped, and a client reads up to it
 MAX_STREAM_BYTES = 1024 * 1024
 ATTACH_QUEUE_SIZE = 512
@@ -276,7 +278,7 @@ class SessionBusServer:
         session_id: str,
         deployment: str,
         folder: str,
-        on_message: Callable[[int | None, dict[str, Any] | None, str], int],
+        on_message: Callable[..., int | dict[str, Any]],
         tasks: list[dict[str, Any]] | None = None,
         home: Path | None = None,
         max_bytes: int = MAX_MESSAGE_BYTES,
@@ -287,8 +289,12 @@ class SessionBusServer:
         on_stop: Callable[[int, str, str], str] | None = None,
         on_output: Callable[[int, str, int], str] | None = None,
         reports_to: str | None = None,
+        keeps: bool = False,
     ) -> None:
         self.reports_to = reports_to
+        # `on_message` and `on_input` take an `id`, and keep what they're given (modulus/core/messages.py)
+        self._keeps = keeps
+        self._home = home
         self._on_input = on_input
         self._on_answer = on_answer
         self._on_stop = on_stop
@@ -321,7 +327,7 @@ class SessionBusServer:
     def _entry_dict(self) -> dict[str, Any]:
         entry: dict[str, Any] = {
             "session_id": self.session_id,
-            **protocol.spoken(),
+            **protocol.spoken(self._keeps),
             "deployment": self.deployment,
             "folder": self.folder,
             "pid": os.getpid(),
@@ -489,7 +495,7 @@ class SessionBusServer:
                 task = req.get("task")
                 if not isinstance(task, int) or isinstance(task, bool) or self._on_input is None:
                     return refused("invalid input request")
-                done = self._on_input(task, text, **sender)
+                done = self._on_input(task, text, **sender, **self._message_id(req))
                 if not req.get("ack"):
                     return None
                 return {"type": "input_result", "ack": req["ack"], "task": task, "accepted": True, **(done or {})}
@@ -518,6 +524,26 @@ class SessionBusServer:
         threading.Thread(target=run, name=f"attach-stop-{id}", daemon=True).start()
         return None
 
+    def _message_id(self, req: dict[str, Any]) -> dict[str, str]:
+        """The id a message came with, for a session that keeps its messages. ValueError when it can't be one."""
+        from modulus.core.messages import valid_id
+
+        if not self._keeps or req.get("id") is None:
+            return {}
+        if not valid_id(req["id"]):
+            raise ValueError(f"invalid message id: {str(req['id'])[:80]!r}")
+        return {"id": req["id"]}
+
+    def _message_status(self, message_id: Any) -> dict[str, Any]:
+        from modulus.core import messages
+
+        if not messages.valid_id(message_id):
+            return {"ok": False, "error": f"invalid message id: {str(message_id)[:80]!r}"}
+        try:
+            return {"ok": True, **messages.status(self.session_id, message_id, self._home)}
+        except (OSError, ValueError) as exc:
+            return {"ok": False, "error": str(exc)}
+
     def _handle_output(self, asked: Any) -> dict[str, Any]:
         task, shell, lines = (asked.get(k) for k in ("task", "shell", "lines")) if isinstance(asked, dict) else (None,) * 3
         if (type(task) is not int or not isinstance(shell, str) or type(lines) is not int     # a bool is an int too
@@ -541,7 +567,7 @@ class SessionBusServer:
                 except Exception as exc:
                     _send_json_line(conn, {"ok": False, "error": f"snapshot failed: {exc}"})
                     return
-            snap = {"ok": True, "type": "snapshot", "session_id": self.session_id, **protocol.spoken(),
+            snap = {"ok": True, "type": "snapshot", "session_id": self.session_id, **protocol.spoken(self._keeps),
                     "folder": self.folder,
                     "deployment": self.deployment, **({"reports_to": self.reports_to} if self.reports_to else {}),
                     **snap}
@@ -685,6 +711,9 @@ class SessionBusServer:
             if kind == "output":
                 _send_json_line(conn, self._handle_output(req.get("output")))
                 return
+            if kind == "message_status":
+                _send_json_line(conn, self._message_status(req.get("id")))
+                return
             to_task = req.get("to_task")
             if to_task is not None and (not isinstance(to_task, int) or isinstance(to_task, bool) or to_task < 1):
                 _send_json_line(conn, {"ok": False, "error": f"invalid to_task: {to_task!r}"})
@@ -698,11 +727,11 @@ class SessionBusServer:
                 _send_json_line(conn, {"ok": False, "error": "'from' must be an object"})
                 return
             try:
-                task_id = self.on_message(to_task, sender, text)
+                taken = self.on_message(to_task, sender, text, **self._message_id(req))
             except Exception as exc:
                 _send_json_line(conn, {"ok": False, "error": str(exc)})
                 return
-            _send_json_line(conn, {"ok": True, "task": task_id})
+            _send_json_line(conn, {"ok": True, **(taken if isinstance(taken, dict) else {"task": taken})})
         except OSError:
             pass
         finally:
@@ -819,8 +848,14 @@ def send_session_message(
     from_info: dict[str, Any] | None = None,
     home: Path | None = None,
     timeout: float = _CLIENT_TIMEOUT_SECONDS,
+    id: str = "",
 ) -> dict[str, Any]:
-    """Send a JSON-line message to a live session's Unix socket and return the JSON response."""
+    """
+    Send a JSON-line message to a live session's Unix socket and return the JSON response. One with an `id` in it comes
+    from a session that keeps the message until it's handled; `id` is the one to give it (default: a new one).
+    """
+    from modulus.core.messages import new_id
+
     sock_path = _resolve_socket_path(session_id, home=home)
     if not sock_path.exists():
         return {"ok": False, "error": f"session '{session_id}' is not running"}
@@ -830,13 +865,65 @@ def send_session_message(
         "from": from_info or {},
         "text": text,
     }
+    keeps = protocol.MESSAGE_KEPT in (_registry_entry(session_id, home).get("capabilities") or [])
+    if keeps:
+        payload["id"] = id = id or new_id()
     raw = (json.dumps(payload) + "\n").encode("utf-8")
     if len(raw) - 1 > MAX_MESSAGE_BYTES:
         return {"ok": False, "error": f"message exceeds {MAX_MESSAGE_BYTES} byte limit"}
+    reply, unsure = _ask(sock_path, raw, timeout)
+    if not keeps or not unsure:
+        return reply
+    if found := _arrived(session_id, id, home):
+        return {"ok": True, **found}
+    # With the same id it can't run twice, also when the session takes the first one after all
+    reply, unsure = _ask(sock_path, raw, timeout)
+    if not unsure and reply.get("ok"):
+        return reply
+    if found := _arrived(session_id, id, home):
+        return {"ok": True, **found}
+    return {"ok": False, "id": id, "error": f"{reply.get('error')}; {_not_there(id)}"}
+
+
+def _not_there(message_id: str) -> str:
+    return (f"the message isn't there now, though a busy session may still take it. Sending it again with the id "
+            f"{message_id} is safe: it runs once")
+
+
+def message_state(session_id: str, message_id: str, home: Path | None = None,
+                  timeout: float = _STATUS_SECONDS) -> dict[str, Any]:
+    """
+    How a message to a session stands (messages.status): asked of the session, or read from its file when that's closed or
+    doesn't answer.
+    """
+    from modulus.core import messages
+
+    raw = (json.dumps({"type": "message_status", "id": message_id}) + "\n").encode("utf-8")
+    reply, _ = _ask(_resolve_socket_path(session_id, home=home), raw, timeout)
+    if reply.get("ok") and reply.get("state"):
+        return {k: v for k, v in reply.items() if k != "ok"}
+    return messages.status(session_id, message_id, home)
+
+
+def _arrived(session_id: str, message_id: str, home: Path | None) -> dict[str, Any] | None:
+    """How a message whose reply never came stands, or None when it isn't there."""
+    from modulus.core.messages import UNKNOWN
+
+    try:
+        found = message_state(session_id, message_id, home)
+    except (OSError, ValueError):
+        return None
+    return found if found["state"] != UNKNOWN else None
+
+
+def _ask(sock_path: Path, raw: bytes, timeout: float) -> tuple[dict[str, Any], bool]:
+    """Send a one-line request. The reply or the error, and whether the session may have taken it without saying so."""
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
+    sent = False
     try:
         s.connect(str(sock_path))
+        sent = True
         try:
             s.sendall(raw)
         except (BrokenPipeError, ConnectionResetError):
@@ -845,22 +932,22 @@ def send_session_message(
                 try:
                     data = json.loads(reply_raw.decode("utf-8"))
                     if isinstance(data, dict):
-                        return data
+                        return data, False
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     pass
-            return {"ok": False, "error": "connection closed by peer"}
+            return {"ok": False, "error": "connection closed by peer"}, True
         try:
             s.shutdown(socket.SHUT_WR)
         except OSError:
             pass
         reply_raw, err = _read_json_line(s, max_bytes=MAX_MESSAGE_BYTES)
         if err is not None:
-            return {"ok": False, "error": err}
+            return {"ok": False, "error": err}, True
         assert reply_raw is not None
         resp = json.loads(reply_raw.decode("utf-8"))
-        return resp if isinstance(resp, dict) else {"ok": False, "error": "invalid response"}
+        return (resp, False) if isinstance(resp, dict) else ({"ok": False, "error": "invalid response"}, True)
     except (OSError, ValueError) as exc:
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": str(exc)}, sent
     finally:
         try:
             s.close()
@@ -897,6 +984,10 @@ def find_live_session(prefix: str, home: Path | None = None) -> tuple[dict[str, 
     if len(matches) > 1:
         return None, f"'{prefix}' matches {len(matches)} sessions; give more of the id."
     return matches[0], ""
+
+
+class _Unconfirmed(OSError):
+    """A message was sent, and the session didn't say whether it took it."""
 
 
 class AttachConnection:
@@ -974,26 +1065,62 @@ class AttachConnection:
         """Type `text` into a task as the person's own input (plain text or an allowed command)."""
         self._send(self._input(task_id, text))
 
-    def send_and_wait(self, task_id: int, text: str, timeout: float = _CLIENT_TIMEOUT_SECONDS) -> dict[str, Any]:
-        """Send `text` to a task and wait for the session to take it: {"queued", "output"?}. OSError if it doesn't."""
+    def send_and_wait(self, task_id: int, text: str, timeout: float = _CLIENT_TIMEOUT_SECONDS,
+                      id: str = "") -> dict[str, Any]:
+        """
+        Send `text` to a task and wait for the session to take it: {"queued", "output"?}, and from a session that keeps
+        its messages the message's "id" (`id`, or a new one) and "state". OSError if it doesn't take it.
+        """
+        from modulus.core.messages import QUEUED, new_id
+
+        if protocol.MESSAGE_KEPT not in (self.snapshot.get("capabilities") or []):
+            return self._send_once(task_id, text, timeout, "")
+        id = id or new_id()
+        why: OSError
+        try:
+            return self._send_once(task_id, text, timeout, id)
+        except _Unconfirmed as exc:
+            why = exc
+        if (found := _arrived(self._session_id, id, self._home)) is None:
+            # With the same id it can't run twice, also when the session takes the first one after all
+            try:
+                again = AttachConnection(self._session_id, self._home, timeout)
+            except OSError:
+                again = None
+            try:
+                if again is not None:
+                    return again._send_once(task_id, text, timeout, id)
+            except _Unconfirmed as exc:
+                why = exc
+            finally:
+                if again is not None:
+                    again.close()
+            found = _arrived(self._session_id, id, self._home)
+        if found is None:
+            raise OSError(f"{str(why).partition(';')[0]}; {_not_there(id)}") from why
+        return {"queued": found["state"] == QUEUED, **found}
+
+    def _send_once(self, task_id: int, text: str, timeout: float, id: str) -> dict[str, Any]:
         ack = secrets.token_hex(8)
         deadline = time.monotonic() + timeout
         self._sock.settimeout(timeout)
         try:
-            self._send({**self._input(task_id, text), "ack": ack})
+            self._send({**self._input(task_id, text), "ack": ack, **({"id": id} if id else {})})
             while (msg := self._read_line(deadline)) is not None:
                 if msg.get("ack") == ack:
                     if msg.get("type") == "error":
                         raise OSError(str(msg.get("error") or "the session refused the message"))
-                    return {k: v for k, v in msg.items() if k in ("queued", "output")}
+                    return {k: v for k, v in msg.items() if k in ("queued", "output", "id", "state", "why", "duplicate")}
                 if msg.get("type") == "closed":
                     break
         except TimeoutError as exc:
-            raise OSError(f"the session did not confirm the message in time (one started before 0.25 never does); "
-                          f"{_MAYBE_SENT}") from exc
+            raise _Unconfirmed(f"the session did not confirm the message in time (one started before 0.25 never does); "
+                               f"{_MAYBE_SENT}") from exc
+        except (BrokenPipeError, ConnectionResetError) as exc:
+            raise _Unconfirmed(f"the session closed the connection; {_MAYBE_SENT}") from exc
         finally:
             self._sock.settimeout(None)
-        raise OSError(f"the session closed the connection; {_MAYBE_SENT}")
+        raise _Unconfirmed(f"the session closed the connection; {_MAYBE_SENT}")
 
     def shell_output(self, task_id: int, shell: str, lines: int) -> str:
         """The last lines a task's shell printed, also for a read-only client (see shell_output)."""

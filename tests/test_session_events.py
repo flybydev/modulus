@@ -311,7 +311,9 @@ def test_send_waits_its_turn_and_never_answers_an_open_question(short_home: Path
             assert await _wait_for(lambda: task.questions)
             result = await asyncio.to_thread(_send_from_a_program, "live-send-1", "yes")
             assert result.exit_code == 0, result.output
-            assert _lines(result.output) == [{"task": 1, "accepted": True, "queued": True}]
+            [line] = _lines(result.output)
+            assert line == {"task": 1, "accepted": True, "kept": True, "queued": True, "id": line["id"],
+                            "state": "queued"}
             assert not answers and task.questions
 
             # A command runs at once, and says what it printed
@@ -381,6 +383,7 @@ def test_a_busy_session_that_never_confirms_doesnt_hold_the_sender(wait: str):
     ours, theirs = socket.socketpair()
     conn = object.__new__(AttachConnection)
     conn._sock, conn._buf, conn._send_lock = ours, b"", threading.Lock()
+    conn.snapshot = {}      # an older version names no capabilities
     stop = threading.Event()
 
     def stream() -> None:

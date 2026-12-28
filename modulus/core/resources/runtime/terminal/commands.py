@@ -53,6 +53,10 @@ class CommandsMixin(ChatHost):
 
     def handle(self, text: str, task: Any = None) -> bool:
         """Run a message or a /command. Returns False to quit."""
+        with self.sent.command(self._active_task(task), text):
+            return self._handle(text, task)
+
+    def _handle(self, text: str, task: Any) -> bool:
         if not text:
             return True
         target = self._active_task(task)
@@ -107,7 +111,9 @@ class CommandsMixin(ChatHost):
                 if target is not None:
                     target.session_id = new_sid
                 if target is None or target.id == 1:
-                    self.session_id = new_sid
+                    with self._input_lock:
+                        self.sent.move(self.session_id, new_sid)
+                        self.session_id = new_sid
                     ws = os.environ.get("MODULUS_CWD") or os.getcwd()
                     # A worker's new conversation still reports to the session that started it
                     record_session(self.deployment.name, ws, self.session_id, reports_to=self.reports_to)
@@ -739,7 +745,9 @@ class CommandsMixin(ChatHost):
                 self.console.print(Text(f"  No session matching {pick!r}", style="yellow"))
                 return
             from modulus.core.sessions import record_session
-            self.session_id = chosen
+            with self._input_lock:
+                self.sent.move(self.session_id, chosen)
+                self.session_id = chosen
             self._forget_scopes()
             # Each session has its own link: _restore_tasks reads the chosen one's
             self.reports_to = None

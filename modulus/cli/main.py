@@ -139,10 +139,15 @@ def events(session: str | None = typer.Argument(None, help="Session id or prefix
 
 @app.command()
 def send(session: str = typer.Argument(..., help="Session id or prefix"),
-         text: str = typer.Argument(..., help="The message, or a command like '/budget off'"),
-         task: int | None = typer.Option(None, "--task", "-t", help="The task's number (default: the one on screen)")) -> None:
+         text: str | None = typer.Argument(None, help="The message, or a command like '/budget off'"),
+         task: int | None = typer.Option(None, "--task", "-t", help="The task's number (default: the one on screen)"),
+         message_id: str | None = typer.Option(None, "--id", help="The message's id (default: a new one): with the same id it runs once, however often it's sent"),
+         status: str | None = typer.Option(None, "--status", help="Print how the message with this id stands, instead of sending one")) -> None:
     """Send a live chat session a message or a command, as if typed there; it never answers an open question."""
-    code = commands.send(session, text, task=task)
+    if (text is None) == (status is None):
+        raise typer.BadParameter("give the message to send, or --status with the id of one")
+    code = commands.message_status(session, status) if text is None and status is not None else \
+        commands.send(session, text or "", task=task, message_id=message_id)
     if code:
         raise typer.Exit(code)
 

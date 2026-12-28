@@ -24,6 +24,7 @@ from rich.table import Table
 from rich.text import Text
 
 from modulus.core import merge_queue, scope
+from modulus.core.messages import DROPPED
 from modulus.core.resources.agent.budget import Budget
 from modulus.core.resources.attachments import ImageStore, with_images
 from modulus.core.resources.background import Background, Monitor, background_of, stop_one, together
@@ -55,6 +56,7 @@ from modulus.core.resources.runtime.terminal.listening import name as listening_
 from modulus.core.resources.runtime.terminal.outcomes import OutcomesMixin, quoted
 from modulus.core.resources.runtime.terminal.paste import _PasteStore
 from modulus.core.resources.runtime.terminal.reporting import Reporting, ReportNotice
+from modulus.core.resources.runtime.terminal.sent import AttachedText, SentMessages, SentText, with_id
 from modulus.core.resources.runtime.terminal.task import REQUEST_STOPPED, Task, TaskManager, _clip_title, _TaskConsole
 from modulus.core.resources.runtime.terminal.task_runner import TaskRunnerMixin
 from modulus.core.resources.runtime.terminal.view_state import TerminalViewState
@@ -113,6 +115,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         self.reports_to = reports_to
         # Requests that another session's agent sent as input and that haven't begun: not the person's words
         self._from_agents: list[str] = []
+        # What other sessions and programs sent, on disk until it's handled
+        self.sent = SentMessages(self)
         # No terminal (`modulus start`): the full chat runs, driven only over the session bus
         self.headless = headless
         # Sent as if typed, once the chat is up (`modulus --message`): a session started from a script or another
@@ -392,8 +396,6 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         promises: taken in mid-request, it could land in an agent that can't act on it (the one writing the commit
         message) and be gone with that request, as a coordinating session's task once was. So do workers' reports.
         """
-        from modulus.core.resources.runtime.terminal.textual_app import AttachedText
-
         with self._input_lock:
             task.steer_now.clear()
             if task.selected_queued is not None and task.id == self.tasks.focused:
@@ -411,6 +413,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                     keep.append(item)
                 else:
                     take.append(expanded)
+                    self.sent.joins(task, item)
             task.queued = keep
             self._person_said(task, *take)
             return take
@@ -607,6 +610,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         hook = None
         with self._input_lock:
             if task.id not in self.tasks.tasks:
+                self.sent.drop(text, "its task was dismissed")
                 return
             task.queued.append(text)
             hook = self._on_inbox_deliver
@@ -626,8 +630,12 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         to_task: int | None,
         sender: dict[str, Any] | None,
         text: str,
-    ) -> int:
-        """Queue a message received over the local session bus into `to_task` (default task 1)."""
+        id: str = "",
+    ) -> int | dict[str, Any]:
+        """
+        Queue a message received over the local session bus into `to_task` (default task 1), and return that task. With an
+        `id`, how the message stands: one that was sent before isn't queued again.
+        """
         from modulus.core.session_bus import format_session_message
 
         target_id = 1 if to_task is None else to_task
@@ -635,6 +643,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             task = self.tasks.tasks.get(target_id)
         if task is None:
             raise ValueError(f"unknown task #{target_id}")
+        info = sender or {}
+        if known := self.sent.known(id, str(info.get("session") or "")):
+            return known
         inbox = self._ensure_task_inbox(task)
         if inbox._closed:
             raise ValueError("session is closing")
@@ -648,9 +659,11 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                     task.id, f"automatic wake-ups paused: {reason}", urgency="high"
                 )
             raise ValueError(f"automatic wake-ups paused: {reason}")
-        formatted = format_session_message(sender, text)
-        self._deliver_automatic(task, formatted)
-        return target_id
+        kept, known = self.sent.keep(id, "message", target_id, text, info)
+        if known:
+            return known
+        self._deliver_automatic(task, with_id(SentText(format_session_message(sender, text)), kept))
+        return {"id": kept, "state": "queued", "task": target_id} if id else target_id
 
     ATTACH_COMMANDS = frozenset({"/new", "/compact", "/undo", "/diff", "/context", "/rewind", "/budget", "/watchers",
                                  "/cost", "/usage", "/profile", "/hooks", "/parallel", *settings_commands.COMMANDS})
@@ -659,19 +672,22 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
     LIVE_COMMANDS = frozenset({"/budget", "/cost", "/usage", "/watchers", "/hooks", "/profile", "/parallel",
                                *(c for c in settings_commands.COMMANDS if c != "/compact")})
 
-    def deliver_attached_input(self, task_id: int, text: str, sender: str = "") -> dict[str, Any]:
+    def deliver_attached_input(self, task_id: int, text: str, sender: str = "", id: str = "") -> dict[str, Any]:
         """Input from an attached viewer or `modulus send`: the person's own input (not session data), marked as attached.
 
         Only plain text and an allow-list of commands are accepted; stop is `/parallel stop #id`. It never
         answers an open question: a message for a busy task waits its turn. Returns `queued` (it waits), and
-        `output` for a command that ran at once. `sender` is the session whose agent sent it, if one did.
+        `output` for a command that ran at once. `sender` is the session whose agent sent it, if one did. With an `id`,
+        how the message stands too: one that was sent before isn't run again.
         """
-        from modulus.core.resources.runtime.terminal.textual_app import AttachedText, capture_output
+        from modulus.core.resources.runtime.terminal.textual_app import capture_output
 
         app = self._textual_app
         text = text.strip()
         if app is None or not text:
             raise ValueError("nothing to deliver")
+        if known := self.sent.known(id, sender):
+            return {"queued": known["state"] == "queued", **known}
         if text.startswith("!"):
             raise ValueError("shell escapes are not allowed from an attached viewer")
         command = text.split()[0].lower() if text.startswith("/") else ""
@@ -685,41 +701,51 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             raise ValueError("/review on its own runs in the chat itself; /review <lines> sets the threshold")
         if command and command not in self.ATTACH_COMMANDS and not flow_command:
             raise ValueError(f"command not allowed from an attached viewer: {text.split()[0]}")
+        with self._input_lock:
+            if task_id not in self.tasks.tasks:
+                raise ValueError(f"unknown task #{task_id}")
+        kept, known = self.sent.keep(id, "input", task_id, text, {"session": sender})
+        if known:
+            return {"queued": known["state"] == "queued", **known}
+
+        def stands(state: str) -> dict[str, Any]:
+            return {"id": kept, "state": state} if id else {}
+
         if sender and sender != self.reports_to and command in ("", "/parallel"):
             self._from_agents.append(self._pastes.expand(text[len(command):]).strip())
         if command and (command in self.LIVE_COMMANDS or flow_command):
             with self._input_lock:
-                task = self.tasks.tasks.get(task_id)
-            if task is None:
-                raise ValueError(f"unknown task #{task_id}")
+                task = self.tasks.tasks[task_id]
             _TaskConsole(self, task).print(app._format_queued_transcript(AttachedText(text)))
-            with capture_output() as printed:
+            with self.sent.at_once(kept), capture_output() as printed:
                 self.handle(text, task=task)
-            return {"queued": False, "output": printed.getvalue().strip()}
+            return {"queued": False, "output": printed.getvalue().strip(), **stands("done")}
         with self._input_lock:
             task = self.tasks.tasks.get(task_id)
             if task is None:
+                self.sent.drop(with_id(AttachedText(text), kept), "its task was dismissed")
                 raise ValueError(f"unknown task #{task_id}")
+            waits = with_id(AttachedText(text), kept)
             busy = task.id in app._busy_tasks or task.status in ("running", "waiting")
             if busy:
-                waits = AttachedText(text)
                 task.queued.append(waits)
                 if self.reports_to:
                     task.sent.append(waits)
             else:
                 # Claim the task in the same block that saw it idle, so a second dispatch can't slip in.
                 app._busy_tasks.add(task.id)
+                self.sent.take(task, waits)
         if busy:
             hook = self._on_inbox_deliver
             if hook is not None:
                 hook(task)
             self._notify_session_bus_tasks()
-            return {"queued": True}
+            return {"queued": True, **stands("queued")}
         _TaskConsole(self, task).print(app._format_queued_transcript(AttachedText(text)))
         app._dispatch_text(text, task=task)
         # Before the sender hears that it's taken: a coordinator that ends its request next sees this session at work
         self._notify_session_bus_tasks()
-        return {"queued": False}
+        return {"queued": False, **stands("started")}
 
     def _session_bus_tasks(self) -> list[dict[str, Any]]:
         with self._input_lock:
@@ -1224,10 +1250,12 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
     def run_request(self, task: Task, text: str):
         """Run one request for any task (focused or background) through the unified path."""
         event = None
+        self.sent.begins(task, text)
         try:
             event = self._run_request(task, text)
             return event
         finally:
+            self.sent.ended(task)
             if self.reporting is not None:
                 # "idle": refused by an automatic cap before it ran. "stopped": maybe before it read what it was given
                 self.reporting.turn_ended(task, ok=event is not None
@@ -1311,6 +1339,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             from modulus.core.resources.deployment import Event
             event = Event(origin=self.node, cancel=threading.Event())
         if not self._limit(event, console=task_console):
+            self.sent.ended(task, DROPPED, "the session's budget is used up")
             with self._input_lock:
                 self._request_began(task, text)
                 task.status = "error"
@@ -1365,6 +1394,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                     task.status = "idle"
                     task.doing = ""
                     skipped, task.untold = task.untold, None
+                self.sent.ended(task, DROPPED, f"automatic turns are paused: {reason}")
                 self._push(task, f"An automatic message didn't run: its automatic turns are paused ({reason}): "
                                  f"{quoted(skipped or '')}")
                 return event
@@ -1374,6 +1404,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                 # Above the chat's own budget, so /budget off while it runs doesn't lift this one
                 event.budget.parent = Budget(rem, owner="automatic work")
 
+        self.sent.runs(task, str(getattr(event, "id", "") or ""))
         reporter = self._make_unattended_reporter(task, task_console)
         auto_ctx = unattended() if is_auto_turn else nullcontext()
 

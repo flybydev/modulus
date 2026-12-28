@@ -189,6 +189,7 @@ def test_terminal_lifecycle_and_question_safety():
 
 
 def test_inbox_deliver_waits_when_question_open():
+    from modulus.core.resources.runtime.terminal.sent import SentMessages
     from modulus.core.resources.runtime.terminal.task import TaskManager
     from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
 
@@ -202,6 +203,9 @@ def test_inbox_deliver_waits_when_question_open():
             self.console = type("_C", (), {"print": staticmethod(lambda *a, **k: None)})()
             self.show_thinking = False
             self.reports = []
+            self._textual_app = None
+            self._outcomes_over = False
+            self.sent = SentMessages(self)
 
     chat = _FakeChat()
     app = object.__new__(ModulusTerminalApp)
@@ -592,6 +596,7 @@ def test_task_runner_queued_message_formatting():
     from rich.console import Console
 
     from modulus.core.resources.runtime.terminal.chat import TerminalChat
+    from modulus.core.resources.runtime.terminal.sent import SentMessages
     from modulus.core.resources.runtime.terminal.task import TaskManager
 
     chat = object.__new__(TerminalChat)
@@ -608,6 +613,7 @@ def test_task_runner_queued_message_formatting():
     chat.show_thinking = False
     chat.reports = False
     chat._pastes = type("_P", (), {"expand": staticmethod(lambda s: s)})()
+    chat.sent = SentMessages(chat)
 
     done = threading.Event()
 
@@ -837,6 +843,7 @@ def _make_persistent_chat(tmp_path, monkeypatch, session_id: str, delivered: lis
     from rich.console import Console
 
     from modulus.core.resources.runtime.terminal.chat import TerminalChat
+    from modulus.core.resources.runtime.terminal.sent import SentMessages
     from modulus.core.resources.runtime.terminal.task import TaskManager
 
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
@@ -849,6 +856,7 @@ def _make_persistent_chat(tmp_path, monkeypatch, session_id: str, delivered: lis
     chat._in_legacy_loop = False
     chat._textual_app = None
     chat._resumed = False
+    chat.sent = SentMessages(chat)
     chat.console = Console(record=True, width=120)
     dep = type("_D", (), {"name": "code", "project": type("_P", (), {"vars": {}})()})()
     chat.source = type("_S", (), {"deployment": dep})()
