@@ -67,6 +67,8 @@ GATHER_SECONDS = 0.25
 MAX_OUTPUT_CHARS = 20_000
 # How many withdrawn questions are remembered, to tell someone who answers one late
 MAX_WITHDRAWN = 50
+# How a message starts that the person (or, in a worker, the session it reports to) didn't send
+NOT_THE_PERSONS = ("[automatic]", "[agent-started", "[from session ")
 
 
 def _last_lines(background: Background, shell_id: str, lines: int) -> str | None:
@@ -1229,7 +1231,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             if self.reporting is not None:
                 # "idle": refused by an automatic cap before it ran. "stopped": maybe before it read what it was given
                 self.reporting.turn_ended(task, ok=event is not None
-                                          and task.status not in ("error", "idle", "stopped"))
+                                          and task.status not in ("error", "idle", "stopped"),
+                                          failed=event is None or task.status == "error",
+                                          by_person=not text.startswith(NOT_THE_PERSONS))
             if self.listening is not None:
                 self.listening.wake()
 
@@ -1255,7 +1259,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         for text in (self._pastes.expand(text).strip() for text in texts):
             if text in self._from_agents:
                 self._from_agents.remove(text)
-            elif not text.startswith(("[automatic]", "[agent-started", "[from session ")):
+            elif not text.startswith(NOT_THE_PERSONS):
                 task.said.append(text)
         del task.said[:-5]
 

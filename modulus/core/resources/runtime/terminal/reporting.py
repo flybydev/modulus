@@ -16,6 +16,9 @@ turn, and one answered meanwhile isn't in it. A notice with nothing left to say 
 A question that waits for a session that's gone goes to the next one up, or the person hears of it: the session that
 asked it sees to that (`_look_after`), since it's the one that is there for as long as the question is open.
 
+When a turn that was given reports fails, all that waits for its task waits longer after each failure in a row (`_held`),
+also what comes meanwhile: a wait for each report would let new ones bring turns that fail as fast as they come.
+
 It also keeps the session's registry entry the same as what its tasks do, and looks after their jobs (jobs.py).
 """
 
@@ -25,6 +28,7 @@ import os
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from rich.text import Text
@@ -32,6 +36,7 @@ from rich.text import Text
 from modulus.core import protocol, reports
 from modulus.core.reports import Report
 from modulus.core.resources.human import question_summary
+from modulus.core.resources.runtime.terminal.formatting import clip
 from modulus.core.resources.runtime.terminal.jobs import Job, Jobs
 from modulus.core.resources.runtime.terminal.task import _TaskConsole
 from modulus.core.session_bus import _registry_entry, session_alive
@@ -40,8 +45,12 @@ from modulus.core.session_bus import _registry_entry, session_alive
 POLL_SECONDS = 0.5
 # Reports that come this close together wake the coordinator once
 SETTLE_SECONDS = 1.0
-# When reports whose turn failed (the model couldn't be reached) or was stopped are delivered again
+# When reports whose turn failed (the model couldn't be reached) or was stopped are delivered again. The wait doubles with
+# each failure in a row, up to the longest one
 RETRY_SECONDS = 60.0
+LONGEST_RETRY_SECONDS = 30 * 60.0
+# The longest wait after a failure while there's a question no turn was given yet: a worker stands still for it
+NEW_QUESTION_SECONDS = 5 * 60.0
 # How often a session with open questions looks whether those who have them are there, and how long one has to be away
 # before its questions go on. One that restarts, or doesn't say that it does (0.59), gets reports.STARTING_SECONDS
 LOOK_AFTER_SECONDS = 1.0
@@ -53,6 +62,18 @@ class ReportNotice(str):
 
 
 NOTICE = "[automatic] your workers have something for you"
+
+
+@dataclass(frozen=True)
+class _Failures:
+    """The turns of a task that were given reports and failed, in a row."""
+
+    count: int
+    last: float         # when the last one failed (time.monotonic)
+
+    def wait(self) -> float:
+        # The power is kept small: a float overflows after a thousand failures
+        return min(RETRY_SECONDS * 2 ** min(self.count - 1, 10), LONGEST_RETRY_SECONDS)
 
 
 def next_queued(chat: Any, task: Any) -> str | None:
@@ -179,6 +200,8 @@ class Reporting:
         self._posting = threading.Lock()
         # Reports a turn here was given, and until when they aren't given again
         self._told: dict[str, float] = {}
+        # By task, while its turns fail
+        self._failures: dict[int, _Failures] = {}
         # The ones the turn that's running in each task was given
         self._reading: dict[int, list[Report]] = {}
         self._wake = threading.Event()
@@ -325,8 +348,20 @@ class Reporting:
 
     def _waiting(self) -> list[Report]:
         now = time.monotonic()
-        return [r for r in reports.pending(self.session, skipped=self._skip)
-                if not r.left and self._told.get(r.id, 0.0) <= now]
+        waiting = [r for r in reports.pending(self.session, skipped=self._skip)
+                   if not r.left and self._told.get(r.id, 0.0) <= now]
+        held = {tid for tid in list(self._failures) if self._held(tid, [r for r in waiting if self._task_of(r) == tid])}
+        return [r for r in waiting if self._task_of(r) not in held] if held else waiting
+
+    def _held(self, tid: int, waiting: list[Report]) -> bool:
+        """Whether what waits for a task still has to, because its turns failed."""
+        failures = self._failures.get(tid)
+        if failures is None:
+            return False
+        wait = failures.wait()
+        if any(r.kind == protocol.QUESTION and r.id not in self._told for r in waiting):
+            wait = min(wait, NEW_QUESTION_SECONDS)
+        return time.monotonic() - failures.last < wait
 
     def _skip(self, key: str, why: str) -> None:
         if key in self._skipped:
@@ -385,10 +420,33 @@ class Reporting:
         self.jobs.show(task, job)
         return job
 
-    def turn_ended(self, task: Any, ok: bool) -> None:
-        """The task's request is over. News it was given has been read; if it failed or was stopped, all is given again."""
-        for report in self._reading.pop(task.id, []):
-            if not ok:
+    def turn_ended(self, task: Any, ok: bool, failed: bool = False, by_person: bool = False) -> None:
+        """
+        The task's request is over. News it was given has been read; if it failed or was stopped, all is given again. One
+        that `failed` (it wasn't stopped) makes the next wait longer. One that went well ends the waiting, when it was
+        given reports or was the person's own (`by_person`): another automatic one going well says little, and could
+        bring a turn that fails each time.
+        """
+        given = self._reading.pop(task.id, [])
+        if ok and (given or by_person) and self._failures.pop(task.id, None) is not None:
+            self.wake()
+        if given and failed:
+            before = self._failures.get(task.id)
+            self._failures[task.id] = _Failures(before.count + 1 if before else 1, time.monotonic())
+            if before is None:
+                self._say_waiting(task)
+        for report in given:
+            if failed:
+                self._told[report.id] = 0.0         # it waits with the rest of the task's (_held)
+            elif not ok:
                 self._told[report.id] = time.monotonic() + RETRY_SECONDS
             elif not report.standing:
                 self._try(reports.close, self.session, report.id)
+
+    def _say_waiting(self, task: Any) -> None:
+        at = time.strftime("%H:%M", time.localtime(time.time() + RETRY_SECONDS))
+        why = clip(task.error or "no reason given", 200)
+        _TaskConsole(self.chat, task).print(Text(
+            f"  Your workers' reports are waiting: the turn that was given them failed ({why}). They're tried again at {at}, "
+            "then less and less often while it keeps failing, and at once after a message of yours that goes well.",
+            style="yellow"))
