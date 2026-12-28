@@ -167,6 +167,28 @@ def test_conflicts_are_listed_and_block_the_check_until_they_are_settled(make, r
     _assert_lands_as_one_clean_change(request, ["shared.txt", "work.txt"], settled, snapshot)
 
 
+def test_a_search_for_conflict_markers_that_fails_does_not_read_as_none_left(make, repo, monkeypatch):
+    from code_tools import update
+
+    request = _conflicting(make, repo)
+    request.update()
+    real = update.git
+
+    def failing(folder, *args, **options):
+        if args[0] == "grep":
+            return subprocess.CompletedProcess(args, 128, "", "fatal: unable to read tree")
+        return real(folder, *args, **options)
+    with monkeypatch.context() as patched:
+        patched.setattr(update, "git", failing)
+        with pytest.raises(ValueError, match="unable to read tree"):
+            request.update("finish")
+        report = request.check()
+        assert not report["passed"] and "unable to read tree" in report["summary"], report
+    # The update still waits, with its markers found again
+    with pytest.raises(ValueError, match="markers are left in shared.txt"):
+        request.update("finish")
+
+
 @pytest.mark.parametrize("snapshot", [False, True])
 @pytest.mark.parametrize("committed", [False, True])
 def test_put_back_restores_everything_and_keeps_what_was_settled(make, repo, snapshot, committed):
@@ -423,7 +445,9 @@ def test_work_that_is_on_main_already_ends_as_merged(make, repo, snapshot, how):
     assert request.check()["passed"]
     report = request.merge()
     assert report["verdict"] == "merged" and "already on" in report["answer"], report
-    assert report["merge"] == {"merged": True, "branch": _git(repo, "branch", "--show-current"), "commit": head}
+    # Merged by hand, nothing on the branch tells what the change was
+    proof = {"tests": {"scope": "none"}, "files": {"count": 1, "paths": ["work.txt"]}} if how == "squashed" else {}
+    assert report["merge"] == {"merged": True, "branch": _git(repo, "branch", "--show-current"), "commit": head, **proof}
     assert _git(repo, "rev-parse", "HEAD") == head                # no empty commit on top
     assert _git(repo, "status", "--porcelain") == ("?? ideas.txt" if snapshot else "")
 

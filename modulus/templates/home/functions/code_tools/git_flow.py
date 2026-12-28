@@ -5,6 +5,7 @@
 import ast
 import contextvars
 import copy
+import io
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import shlex
 import shutil
 import sys
 import time
+import tokenize
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
@@ -44,6 +46,7 @@ from code_tools.state import (
     _tree_state,
     _var,
     _var_raw,
+    git_names,
     run_process,
     save_todos,
     workspace,
@@ -522,8 +525,35 @@ def _share(wanted: int, fixed: bool = False) -> machine_lock.MachineLock:
     return machine_lock.share(wanted, least=wanted if fixed else 1, stopped=_stopping(), on_wait=waiting)
 
 
-def _test_run(skip_files: list[str] | None = None, skipped_count: int | None = None) -> dict:
-    """Run the tests on the files as they are now, or reuse the result for this exact state of the files."""
+def _counts(summary: str) -> dict[str, int]:
+    """How many tests passed, failed (errors too) and were skipped, from pytest's summary; {} when it's not one."""
+    found = {"passed": 0, "failed": 0, "skipped": 0}
+    said = re.findall(r"(\d+) (passed|failed|errors?|skipped)\b", summary)
+    for number, how in said:
+        found["failed" if how.startswith("error") else how] += int(number)
+    return found if said else {}
+
+
+def _tests_fact(scope: str, result: dict | None = None, passed: bool | None = None) -> dict[str, Any]:
+    """
+    A test run as the `merge` event has it: its `scope` ("full", "related", or "none" when none ran), its `status`, and
+    how many tests passed, failed and were skipped in it, when that's known. `passed`: it's a pass for the change, though
+    tests that failed before too may be among the failed ones.
+    """
+    if result is None:
+        return {"scope": "none"}
+    stopped = result.get("unfinished") or result.get("cut") or result.get("code") == 124
+    good = result["ok"] if passed is None else passed
+    return {"scope": scope, "status": "stopped" if stopped else "passed" if good else "failed",
+            **(result.get("counts") or {})}
+
+
+def _test_run(skip_files: list[str] | None = None, skipped_count: int | None = None,
+              skipped_counts: dict[str, int] | None = None) -> dict:
+    """
+    Run the tests on the files as they are now, or reuse the result for this exact state of the files. Without
+    `skip_files`, which passed already, with `skipped_count` tests and those `skipped_counts` (see _counts).
+    """
     command = test_command()
     if command is None:
         return {"command": None, "ok": True, "failing": [], "summary": "no test command found (set TEST_COMMAND)",
@@ -552,6 +582,9 @@ def _test_run(skip_files: list[str] | None = None, skipped_count: int | None = N
             if skipped_count is not None and result.get("test_count") is not None:
                 result["test_count"] = result["test_count"] + skipped_count
             result["summary"] = f"{result['summary']} (+ {len(skip_files)} related file(s) already passed)"
+        rest = result.get("counts") or (dict.fromkeys(skipped_counts or {}, 0) if result["ok"] else {})
+        # Known only when both runs' are
+        result["counts"] = {how: number + skipped_counts[how] for how, number in rest.items()} if skipped_counts else {}
         result["command"] = command
     if state and not result.get("unfinished"):
         _results[key] = result
@@ -655,16 +688,18 @@ def _named_tests(changed: list[str]) -> list[str]:
 
 def related_selection(changed: list[str]) -> tuple[list[str], str | None]:
     """
-    The tests a change can affect: the ones named for its files, then the ones that import its modules,
-    directly or through others (code_tools/impact.py), at most impact.RELATED_MAX files. Also why passing them
-    isn't enough to settle the change (None when it is): a changed module or conftest.py no test reaches by
-    import, code other than Python, or too many tests for a quick run.
+    The tests a change can affect: the ones named for its files, then the ones that read a data file made from what it
+    changed, then the ones that import its modules, directly or through others (both code_tools/impact.py), at most
+    impact.RELATED_MAX files. Also why passing them isn't enough to settle the change (None when it is): a changed
+    module or conftest.py no test reaches by import, code other than Python, or too many tests for a quick run.
     """
     found = _named_tests(changed)
     # Folders git lists as untracked (a __pycache__/) and compiled files aren't part of the change
     changed = [name for name in changed if not name.endswith("/") and "__pycache__" not in Path(name).parts
                and Path(name).suffix not in (".pyc", ".pyo")]
     code = [name for name in changed if not is_doc_file(name) and not is_test_file(name)]
+    since = _baseline.get(workspace(), {}).get("snapshot") or "HEAD"
+    found += [f for f in impact.data_tests(workspace(), since, code) if f not in found]
     graph = impact.affected_tests(workspace(), code)
     gap = None
     if graph is None:
@@ -806,6 +841,7 @@ def _run_tests_now(folder: Path, command: str, label: str | None, limit: float |
             return {"command": command, "ok": False, "code": 124, "cut": True,
                     "failing": sorted({name for name, how in finished if how in ("FAILED", "ERROR")}),
                     "summary": f"stopped after {seconds:g}s, so far {', '.join(counts)}", "test_count": None,
+                    "counts": _counts(", ".join(counts)),
                     "output": _clip_middle(str(e).rstrip(), 6000), "stopped_early": True, "not_found": []}
         output, code = f"the tests didn't finish in {seconds:g}s", 124
         unnamed = output
@@ -813,7 +849,8 @@ def _run_tests_now(folder: Path, command: str, label: str | None, limit: float |
     summaries = PYTEST_SUMMARY.findall(output)
     summary = summaries[-1] if summaries else unnamed
     return {"command": command, "ok": code == 0, "code": code, "failing": failing, "summary": summary,
-            "test_count": _pytest_test_count(summary), "output": _clip_middle(output, 6000),
+            "test_count": _pytest_test_count(summary), "counts": _counts(summary) if "pytest" in command else {},
+            "output": _clip_middle(output, 6000),
             "ending": _ending(output) if code not in (0, 124) else "",
             "stopped_early": bool(PYTEST_STOPPED_EARLY.search(output)), "not_found": PYTEST_NOT_FOUND.findall(output)}
 
@@ -1389,16 +1426,63 @@ def _parametrize_case_count(source: str) -> int | None:
     return total
 
 
+def _code_lines(source: str) -> list[str] | None:
+    """
+    The lines of Python `source` without what only tells people something: comments, docstrings and other strings that are
+    a statement of their own. Any code beside them stays. None when it doesn't parse.
+    """
+    lines = source.split("\n")
+    try:
+        prose = [(*token.start, *token.end) for token in tokenize.generate_tokens(io.StringIO(source).readline)
+                 if token.type == tokenize.COMMENT]
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                said = node.value
+                assert said.end_lineno is not None and said.end_col_offset is not None
+                # ast counts columns in bytes
+                start, end = (len(lines[line - 1].encode()[:column].decode())
+                              for line, column in ((said.lineno, said.col_offset), (said.end_lineno, said.end_col_offset)))
+                prose.append((said.lineno, start, said.end_lineno, end))
+    except (SyntaxError, ValueError, IndexError, tokenize.TokenError):
+        return None
+    for first, start, last, end in prose:
+        for number in range(first, last + 1):
+            line = lines[number - 1]
+            left, right = start if number == first else 0, end if number == last else len(line)
+            lines[number - 1] = line[:left] + " " * (right - left) + line[right:]
+    return lines
+
+
 def _test_weakening(diff_command: str | None, before_count: int | None, after_count: int | None) -> list[str]:
     """
     Scan the diff since baseline for test-weakening edits (removed assertions/tests, added skips/xfails,
     renamed test files, shrunk @pytest.mark.parametrize) and check whether fewer tests were collected
-    than at the baseline.
+    than at the baseline. Comments and docstrings aren't tests: an assertion made into one is a removed assertion, also
+    when its own line stayed as it was, between new quotes.
     """
     findings: list[str] = []
     modified_py_tests: set[str] = set()
+    snapshot = _baseline.get(workspace(), {}).get("snapshot")
+    code: dict[tuple[str, bool], tuple[list[str], list[str]] | None] = {}
+
+    def as_code(name: str | None, number: int, line: str, removed: bool) -> str:
+        """Line `number` of a test file, from before the change when `removed`, without its comments and docstrings."""
+        if name is None or not name.endswith(".py"):
+            return "" if line.lstrip().startswith("//") else line
+        if (name, removed) not in code:
+            try:
+                got, source = (_run(["git", "show", f"{snapshot}:{name}"], 10) if removed else
+                               (0, (workspace() / name).read_text(encoding="utf-8")))
+            except (OSError, UnicodeDecodeError):
+                got, source = 1, ""
+            without = _code_lines(source) if got == 0 else None
+            code[name, removed] = (source.split("\n"), without) if without is not None else None
+        whole, without = code[name, removed] or ([], [])
+        # Only when it's surely that line: else it counts as it is
+        return without[number - 1] if 0 < number <= len(whole) and whole[number - 1] == line else line
     if diff_command:
-        diff_text = _run(diff_command.split(), 60)[1]
+        # With every line of the files, for the ones that stayed but are in a string now
+        diff_text = _run(["git", "-c", "core.quotePath=false", *diff_command.split()[1:], "-U1000000"], 60)[1]
         current_file: str | None = None
         old_file: str | None = None
         rename_from: str | None = None
@@ -1431,30 +1515,36 @@ def _test_weakening(diff_command: str | None, before_count: int | None, after_co
             elif current_file and is_test_file(current_file):
                 if line.startswith("-") and not line.startswith("---"):
                     body = line[1:]
+                    told = as_code(old_file, old_line, body, removed=True)
                     for label, pat in TEST_REMOVED_PATTERNS:
-                        if pat.search(body):
+                        if pat.search(told):
                             findings.append(f"{current_file}:{old_line}: {label}: {body.strip()}")
                             break
                     old_line += 1
                 elif line.startswith("+") and not line.startswith("+++"):
                     body = line[1:]
+                    told = as_code(current_file, new_line, body, removed=False)
                     for label, pat in TEST_ADDED_PATTERNS:
-                        if pat.search(body):
+                        if pat.search(told):
                             findings.append(f"{current_file}:{new_line}: {label}: {body.strip()}")
                             break
                     new_line += 1
                 elif line.startswith(" "):
+                    body = line[1:]
+                    label = next((label for label, pat in TEST_REMOVED_PATTERNS if pat.search(body)), None)
+                    if label and as_code(old_file, old_line, body, removed=True).strip() \
+                            and not as_code(current_file, new_line, body, removed=False).strip():
+                        findings.append(f"{current_file}:{new_line}: {label}: {body.strip()}")
                     old_line += 1
                     new_line += 1
-    snapshot = _baseline.get(workspace(), {}).get("snapshot")
     if snapshot and modified_py_tests:
         root = workspace()
         for rel in sorted(modified_py_tests):
             target = root / rel
             if not target.is_file():
                 continue
-            code, old_src = _run(["git", "show", f"{snapshot}:{rel}"], 10)
-            if code != 0:
+            got, old_src = _run(["git", "show", f"{snapshot}:{rel}"], 10)
+            if got != 0:
                 continue
             old_n = _parametrize_case_count(old_src)
             new_n = _parametrize_case_count(target.read_text(encoding="utf-8", errors="replace"))
@@ -1477,7 +1567,12 @@ def _snapshot() -> str | None:
 
 
 def _untracked() -> list[str]:
-    return _run(["git", "ls-files", "--others", "--exclude-standard"], 30)[1].splitlines() if _is_git() else []
+    return git_names("ls-files", "-z", "--others", "--exclude-standard") or [] if _is_git() else []
+
+
+def _numstat(*revisions: str) -> list[str]:
+    """A line for each changed file: its added and removed lines and its name, unescaped, with tabs between."""
+    return _run(["git", "-c", "core.quotePath=false", "diff", "--numstat", *revisions], 30)[1].splitlines()
 
 
 # Files no test or reviewer needs to look at: a change to only these is done once it's made
@@ -1492,13 +1587,16 @@ def is_doc_file(name: str) -> bool:
 
 
 def changed_files_since_baseline() -> list[str] | None:
-    """The files changed or created since the baseline (None without a git snapshot to compare with)."""
+    """The files changed or created since the baseline (None without a git snapshot to compare with, or when git fails)."""
     before = _baseline.get(workspace(), {})
     snapshot = before.get("snapshot")
     if not snapshot:
         return None
-    changed = [f for f in _run(["git", "diff", "--name-only", snapshot], 30)[1].splitlines() if f]
-    return sorted(set(changed) | (set(_untracked()) - set(before.get("untracked", []))))
+    changed = git_names("diff", "--name-only", "-z", snapshot)
+    untracked = git_names("ls-files", "-z", "--others", "--exclude-standard")
+    if changed is None or untracked is None:
+        return None
+    return sorted(set(changed) | (set(untracked) - set(before.get("untracked", []))))
 
 
 def is_test_file(name: str) -> bool:
@@ -1514,7 +1612,7 @@ def code_lines_since_baseline() -> int:
     if not snapshot:
         return 0
     lines = 0
-    for row in _run(["git", "diff", "--numstat", snapshot], 30)[1].splitlines():
+    for row in _numstat(snapshot):
         added, removed, name = (row.split("\t") + ["0", "0", ""])[:3]
         if not is_test_file(name) and not is_doc_file(name):
             lines += (int(added) if added.isdigit() else 0) + (int(removed) if removed.isdigit() else 0)
@@ -1535,7 +1633,7 @@ def changes_since_baseline() -> tuple[str | None, list[str], int]:
         return None, [], 0
     new_files = sorted(set(_untracked()) - set(before.get("untracked", [])))
     lines = 0
-    for row in _run(["git", "diff", "--numstat", snapshot], 30)[1].splitlines():
+    for row in _numstat(snapshot):
         added, removed = (row.split("\t") + ["0", "0"])[:2]
         lines += int(added) if added.isdigit() else 0
         lines += int(removed) if removed.isdigit() else 0
@@ -1653,9 +1751,9 @@ def _quick_check(changed: list[str], trusted: bool = False, at_merge: bool = Fal
     if not command or not state or (workspace(), state) in _results:
         return None
 
-    def left_to_merge(summary: str, result: dict | None = None) -> dict:
+    def left_to_merge(summary: str, result: dict | None = None, tests: dict[str, Any] | None = None) -> dict:
         return {"ok": True, "failing": [], "output": "", **(result or {}), "command": command, "due": True,
-                "summary": f"{summary}; the whole suite is left to the merge"}
+                "tests": tests or _tests_fact("none"), "summary": f"{summary}; the whole suite is left to the merge"}
 
     if "pytest" not in command:
         return left_to_merge("no tests run by the check (picking a change's own needs pytest)") if at_merge else None
@@ -1692,9 +1790,9 @@ def _quick_check(changed: list[str], trusted: bool = False, at_merge: bool = Fal
     which = f"the changed modules' tests: {', '.join(files)}{left_out}"
     if quick["ok"]:
         if not trusted and at_merge:
-            return left_to_merge(f"{quick['summary']} ({which})", quick)
+            return left_to_merge(f"{quick['summary']} ({which})", quick, _tests_fact("related", quick))
         if not trusted:
-            _passed_related[(workspace(), state)] = (files, quick.get("test_count"))
+            _passed_related[(workspace(), state)] = (files, quick.get("test_count"), quick.get("counts"))
             return None
         quick["summary"] = (f"{quick['summary']} ({which}; the whole suite wasn't run by the check, going by the "
                             f"change's size or TEST_SCOPE: `{command}` runs it)")
@@ -1705,15 +1803,18 @@ def _quick_check(changed: list[str], trusted: bool = False, at_merge: bool = Fal
         left = set(quick["failing"]) - set(before.get("failing", [])) - _known()
         if not left:
             # They failed before the change too: the whole suite decides
-            return left_to_merge(f"{quick['summary']} ({which})", quick) if at_merge else None
+            return left_to_merge(f"{quick['summary']} ({which})", quick,
+                                 _tests_fact("related", quick, passed=True)) if at_merge else None
         undecided = _not_compared(left, before)
         if at_merge and len(undecided) == len(left):
             # The merge compares them with the origin branch
-            return left_to_merge(f"{quick['summary']} ({which}); {_why_not_compared(undecided)}")
+            return left_to_merge(f"{quick['summary']} ({which}); {_why_not_compared(undecided)}",
+                                 tests=_tests_fact("related", quick))
     elif at_merge:
         # No test failed by name: they ran out of time, or pytest couldn't start or was ended. The merge's run tells
         # whether that's the change's doing, by comparing with the origin branch
-        return left_to_merge(f"{which} didn't run to the end ({quick['summary']})", {"ending": quick.get("ending", "")})
+        return left_to_merge(f"{which} didn't run to the end ({quick['summary']})", {"ending": quick.get("ending", "")},
+                             _tests_fact("related", quick))
     quick["summary"] = f"{quick['summary']} ({which})"
     quick["command"] = command
     return quick
@@ -1732,7 +1833,7 @@ def _code_change_size() -> tuple[int, int]:
     if not snapshot:
         return 0, 0
     lines = files = 0
-    for row in _run(["git", "diff", "--numstat", snapshot], 30)[1].splitlines():
+    for row in _numstat(snapshot):
         parts = row.split("\t")
         if len(parts) < 3 or is_doc_file(parts[2]) or is_test_file(parts[2]):
             continue
@@ -1839,9 +1940,8 @@ def _evidence(since: str) -> str:
     each changed file with its added and removed lines, from git rather than from what the agent said it did.
     """
     lines = _checked_lines()
-    stats = _run(["git", "diff", "--numstat", f"{since}..HEAD"], 30)[1].splitlines()
     files = []
-    for row in stats:
+    for row in _numstat(f"{since}..HEAD"):
         parts = row.split("\t")
         if len(parts) == 3:
             added, removed, name = parts
@@ -1923,16 +2023,22 @@ def _check(text: str, ctx) -> str:
     # What an earlier round's check left to the merge, or ran in full, was about other files
     before.pop("full_run_due", None)
     before.pop("full_tree", None)
+    before.pop("tests_run", None)
+    before.pop("merge_tests", None)
     state = _tree_state()
-    changed = _run(["git", "status", "--porcelain"], 30)[1].splitlines() if state else []
+    changed = _run(["git", "-c", "core.quotePath=false", "status", "--porcelain"], 30)[1].splitlines() if state else []
     if state and before.get("state") == state:
         _baseline.setdefault(root, {})["checked_state"] = state
         return json.dumps({"passed": True, "summary": "no files changed", "changed": [], "verdict": "done"})
     files = changed_files_since_baseline()
-    if state and before.get("state") and not files:
+    # Git couldn't say: then the whole suite tells, rather than the tests of the files it did name
+    unknown = files is None and bool(before.get("snapshot"))
+    if state and before.get("state") and not files and not unknown:
         # HEAD or index changed (e.g. a git commit) without changing any working-tree file contents
         _baseline.setdefault(root, {})["checked_state"] = state
         return json.dumps({"passed": True, "summary": "no files changed since baseline", "changed": changed[:50], "verdict": "done"})
+    # Until some run
+    before["tests_run"] = _tests_fact("none")
     if files and all(is_doc_file(f) for f in files):
         # Documentation only: no test can fail because of it, and a reviewer on the strong tier would cost
         # more than the change did
@@ -1973,14 +2079,14 @@ def _check(text: str, ctx) -> str:
     scope = (_var("TEST_SCOPE") or "auto").strip().lower()
     # Only a flow with a merge step can leave the whole suite to it
     at_merge = getattr(ctx, "step", "") in ("check", "check_quick") and _full_run_at_merge(ctx, files or [])
-    result = None if scope == "full" else _quick_check(changed, trusted=_related_tests_settle(quick_route),
-                                                       at_merge=at_merge)
+    result = None if scope == "full" or unknown else _quick_check(changed, trusted=_related_tests_settle(quick_route),
+                                                                  at_merge=at_merge)
     full = result is None
     if result is None:
         tree = _files_tree() if origin and state else ""
         passed_entry = _passed_related.get((root, state)) if state else None
-        passed_files, passed_count = passed_entry if passed_entry else (None, None)
-        result = _test_run(skip_files=passed_files, skipped_count=passed_count)
+        passed_files, passed_count, passed_counts = passed_entry if passed_entry else (None, None, None)
+        result = _test_run(skip_files=passed_files, skipped_count=passed_count, skipped_counts=passed_counts)
         if result["command"] is not None:
             # The merge relies on this run only for exactly these files: not if they changed while it waited its turn
             before["full_tree"] = tree if _results.get((root, state)) is result else ""
@@ -1993,6 +2099,7 @@ def _check(text: str, ctx) -> str:
             summary += f"; {'; '.join(check_notes)}"
         return json.dumps({"passed": True, "summary": summary, "changed": changed[:50], "verdict": "done"})
     passed, new, undecided = _new_failures(result, related=not full)
+    before["tests_run"] = result.get("tests") or _tests_fact("full" if full else "related", result, passed)
     # Fewer tests than at the baseline means something only when all of them ran
     test_count = result.get("test_count") if full else None
     summary = result["summary"]
@@ -2220,10 +2327,13 @@ def _test_merged(root: Path, origin_tree: Callable[[], Path | None]) -> str | No
     if not tests:
         return None
     whole = tests + _parallel(tests)
+    info = _baseline.setdefault(workspace(), {})
     with _full_suite():
+        # What it is until it has ended: a merge out of time leaves here
+        info["merge_tests"] = {"scope": "full", "status": "stopped"}
         result = _run_tests_in(root, whole, " (on the merged result)")
     problem = None if result["ok"] else _merge_failures(root, tests, whole, result, origin_tree)
-    info = _baseline.setdefault(workspace(), {})
+    info["merge_tests"] = _tests_fact("full", result, passed=problem is None)
     info.pop("merge_run", None)
     if problem is None:
         old = "" if result["ok"] else " (nothing that fails is new, or it passed when run again)"
@@ -2754,6 +2864,23 @@ def _not_merged(why: str, branch: str | None = None, worktree: str | None = None
             **({"worktree": worktree} if worktree else {})}
 
 
+# How many of a change's files the `merge` event names
+PROOF_FILES = 50
+
+
+def _proof(files: Iterable[str]) -> dict[str, Any]:
+    """
+    What the `merge` event says of a change besides what became of it: `tests`, the run that decided it (see _tests_fact;
+    the merge's, else the check's), and `files`, those it changed: how many, and the names of the first PROOF_FILES.
+    """
+    names = sorted(files)
+    if not names:
+        return {}
+    info = _baseline.get(workspace(), {})
+    tests = info.get("merge_tests") or info.get("tests_run")
+    return {**({"tests": tests} if tests else {}), "files": {"count": len(names), "paths": names[:PROOF_FILES]}}
+
+
 def _tell_merge(ctx, facts: dict | None) -> None:
     """Tell whoever follows the request what became of its work, as data (the chat puts it in `task_done`)."""
     emit = getattr(ctx, "emit", None)
@@ -2768,12 +2895,16 @@ def merge(text: str, ctx) -> str:
     "commit_message" in the JSON says why, so the run's history has it.
     """
     rejected: dict = {}
+    files: list[str] = []
     with _merge_in_time(ctx):
-        result = _merge(text, ctx, rejected)
+        result = _merge(text, ctx, rejected, files)
     data = json.loads(result)
+    if data.get("merge"):
+        if data["verdict"] != "queued":      # that one is kept before its merge can end
+            _keep_change(ctx, data["merge"])
+        data["merge"].update(_proof(files))
+        result = json.dumps(data)
     _tell_merge(ctx, data.get("merge"))
-    if data.get("merge") and data["verdict"] != "queued":      # that one is kept before its merge can end
-        _keep_change(ctx, data["merge"])
     if rejected:
         data["commit_message"] = rejected
         result = json.dumps(data)
@@ -2785,7 +2916,7 @@ def merge(text: str, ctx) -> str:
     return json.dumps(data)
 
 
-def _merge(text: str, ctx, rejected: dict | None = None) -> str:
+def _merge(text: str, ctx, rejected: dict | None = None, files: list[str] | None = None) -> str:
     """
     Flow step: commit uncommitted work in the isolated worktree and merge the flow branch into the
     origin branch. Returns JSON with "verdict" ("merged", "nothing", "recheck", or "fix") and "answer".
@@ -2794,8 +2925,11 @@ def _merge(text: str, ctx, rejected: dict | None = None) -> str:
     When the request ends here, "merge" holds what became of its work: `merged`, and the `commit` and `branch` it's on,
     or `why_not_merged` and the `branch` or folder (`worktree`) that has it, if any.
     `rejected` is filled in when a message of the commit agent's was: each one with why, and the subject used instead.
+    `files` gets the files of the change, once it's known that there is one (for _proof).
     """
     from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE
+
+    files = files if files is not None else []
 
     _watch_step(ctx)
     quick = getattr(ctx, "step", "") == "merge_quick"
@@ -2812,6 +2946,7 @@ def _merge(text: str, ctx, rejected: dict | None = None) -> str:
     orig_br = ORIGIN_BRANCH.get()
     _baseline.get(workspace(), {}).pop("merge_run", None)
     if not orig_ws or not orig_br or not _is_git():
+        files += changed_files_since_baseline() or []
         return json.dumps({"verdict": "nothing", "answer": _with_checks(answer), "merge": _not_merged(
             "it worked in the folder itself, with no branch to merge", worktree=str(workspace()))})
 
@@ -2868,6 +3003,7 @@ def _merge(text: str, ctx, rejected: dict | None = None) -> str:
         answer += left_out
     if status and not staged and not has_commits:
         _hand_over(held, caches, orig_ws)
+        files += held
         return json.dumps({"verdict": "nothing", "answer": answer, "merge": _not_merged(
             "it only made new files that were left out of the commit, uncommitted in the checkout",
             worktree=orig_ws) if held else _not_merged(NOTHING_CHANGED)})
@@ -2908,12 +3044,14 @@ def _merge(text: str, ctx, rejected: dict | None = None) -> str:
                 "reason": out.strip(),
             })
     if branch == orig_br:
+        files += changed_files_since_baseline() or []
         tip = _run(["git", "rev-parse", "HEAD"], 10)[1].strip()
         return json.dumps({"verdict": "nothing", "answer": _with_checks(answer),
                            "merge": {"merged": True, "commit": tip, "branch": branch}})
 
     since = work_start(root, orig_br, base)
-    if ASKS_NOT_TO_COMMIT.search(request) and _asks_not_to_commit(request, _own_files(orig_br, since if base else None)):
+    files += _own_files(orig_br, since if base else None)
+    if ASKS_NOT_TO_COMMIT.search(request) and _asks_not_to_commit(request, files):
         said, facts = _leave_uncommitted(_with_checks(answer), branch, orig_ws, orig_br, base, root, held, caches)
         return json.dumps({"verdict": "nothing", "answer": said, "merge": facts})
     decided = _merge_decision(branch, orig_br, since)
@@ -2932,7 +3070,7 @@ def _merge(text: str, ctx, rejected: dict | None = None) -> str:
     # A full run at the check counts only for exactly the files being merged: not when some were left out of the commit,
     # or a commit hook changed them
     due = due or _baseline.get(root, {}).get("full_tree", tree) != tree
-    change = _Change(answer, branch, orig_ws, orig_br, base, root, held, caches, left_out, since, due)
+    change = _Change(answer, branch, orig_ws, orig_br, base, root, held, caches, left_out, since, due, tuple(files))
     return _queue_merge(change, ctx) or _land(change, ctx)
 
 
@@ -2956,6 +3094,8 @@ class _Change:
     since: str
     # The whole suite hasn't passed on exactly these files
     due: bool
+    # The files it changed
+    files: tuple[str, ...] = ()
 
 
 def _land(change: _Change, ctx, on_landed: Callable[[str], None] | None = None) -> str:
@@ -3054,7 +3194,8 @@ def _queue_merge(change: _Change, ctx) -> str | None:
         with tree.entered(), with_session_context(**session):
             _baseline[change.root] = info
             try:
-                return _land_queued(change, stopped, teller.landed)
+                facts, said = _land_queued(change, stopped, teller.landed)
+                return {**facts, **_proof(change.files)}, said
             finally:
                 _baseline.pop(change.root, None)
 
@@ -3121,6 +3262,7 @@ class _Teller:
         self._who = {"session_id": str(session["session_id"]), "task_id": int(session["task_id"])}
         self._lock: Path | None = None
         self._commit = ""
+        self._proved: dict[str, Any] = {}
 
     def _push(self, facts: dict, said: str, if_gone: Path | None = None) -> str | None:
         from modulus.core.resources.runtime.terminal.outcomes import push_merge
@@ -3163,18 +3305,19 @@ class _Teller:
             raise OSError(problem)
 
     def landed(self, commit: str) -> None:
-        self._commit = commit
+        self._commit, self._proved = commit, _proof(self._change.files)
         self._push(self._merged(), "The worker's session ended right after that.", if_gone=self._lock)
 
     def _merged(self) -> dict:
-        return {"merged": True, "branch": self._change.orig_br, "commit": self._commit}
+        return {"merged": True, "branch": self._change.orig_br, "commit": self._commit, **self._proved}
 
     def ended(self, outcome: tuple[dict, str]) -> None:
         facts, said = outcome
         if self._commit and not facts.get("merged"):
             # Something broke after it landed
             facts, said = self._merged(), f"Then: {facts.get('why_not_merged')}. {said}"
-        last_change.settled(self._kept, self._change.branch, facts)
+        last_change.settled(self._kept, self._change.branch,
+                            {key: value for key, value in facts.items() if key not in ("tests", "files")})
         problem = self._push(facts, said)
         if problem:
             raise OSError(problem)
@@ -3186,8 +3329,44 @@ ASKS_NOT_TO_COMMIT = re.compile(r"\b(do\s*n[o']?t|don't|dont|no\s+need\s+to|with
                                 r"\bno\s+commits?\b", re.IGNORECASE)
 # The files such a request names right after it ("do not commit uv.lock or build/"): a name with an extension, or a folder
 _NAMED_FILE = r"[`\"']?(?!(?:e\.g|i\.e)\b)[\w@~./-]*(?:\.[a-z][a-z0-9_-]*|\w/)(?![\w/])[`\"']?"
-_NAMED_FILES = re.compile(rf"\s+(?:the\s+(?:file\s+)?)?({_NAMED_FILE}(?:(?:\s*,)?\s+(?:(?:and|or|nor)\s+)?{_NAMED_FILE})*)"
-                          r"(?!\s+(?:or|nor)\s+(?:this|that|it|them|any|the)\b)")
+_NAMED_FILES = re.compile(r"\s+(?:(?:the|your|my|that|this|any|an?)\s+)?(?:(?:untracked|uncommitted|local|new|generated|stray)\s+)?"
+                          rf"(?:file\s+)?({_NAMED_FILE}(?:(?:\s*,)?\s+(?:(?:and|or|nor)\s+)?{_NAMED_FILE})*)")
+# Or a kind of file, which isn't the change: "any untracked files (like uv.lock)", "the lockfile"
+_FILE_KIND = re.compile(r"\s+(?:any\s+of\s+)?(?:(?:the|your|my|that|this|those|these|any|an?)\s+)?"
+                        r"(?:(?:(?:untracked|local|generated|stray)\s+)+files?|(?P<lock>(?:\w+\s+)?lock[\s-]?files?))\b"
+                        rf"(?:,?\s+\(?(?:like|such\s+as|e\.g\.|including)\s+(?P<names>{_NAMED_FILE}"
+                        rf"(?:(?:\s*,)?\s+(?:(?:and|or)\s+)?{_NAMED_FILE})*))?", re.IGNORECASE)
+# What goes on with a list of such files, after what more its sentence says of them ("in the checkout", "(it's mine)")
+_LIST_GOES_ON = re.compile(r"(?:\((?!(?:or|and|nor|plus)\b|&)[^()]*\)|[^(.;:!?\n]|\.(?=\w))*?"
+                           r"(?<!\s)\s*\(?(?:(?:[,;]\s*)?(?<!\w)(?:(?P<sure>and/or|or|nor|plus|&|as\s+well\s+as|along\s+with|together\s+with)"
+                           r"|and)|,)(?=\s)", re.IGNORECASE)
+# What comes next is the change, or may be, unless it's known not to be: the next instruction ("and run the tests"). A word
+# that is a noun too has to have its object after it ("and fix the parser", not "and test code" or "and work in progress")
+_INSTRUCTION = re.compile(
+    r"\s+(?:but\b|please\s*(?:$|[.!;\n])|"
+    r"(?:(?:then|also|just|please|always|instead|finally|so)\s+)*(?:"
+    r"(?:don['\u2019]?t|do\s+not|never)\b|"
+    r"(?:run|rerun|say|tell|ask|make|keep|leave|let|add|write|remove|delete|ignore|skip|restore|revert|undo|install|verify|"
+    r"ensure|explain|describe|mention|send|give|put|get|go|carry|continue|finish|wait|stop|start|see|read|find|rename|move|"
+    r"create|clean|avoid|remember|use|follow|open|close|show|implement|refactor|rewrite|replace|simplify|look|try|bring|be)\b"
+    r"(?!\s+(?:(?!(?:the|an?|my|your|our|this|that|these|those|its|all|any)\b)\w+\s+){0,2}"
+    r"(?:changes?|edits?|fix(?:es)?|modifications?|commits?|work|code|stuff|refactorings?)\b)|"
+    r"(?:fix|test|build|commit|merge|change|update|check|document|release|review|report|push|tag|format|lint|patch|edit|debug|"
+    r"handle|address|solve|note|list|plan|search|set|call|pull|rebase|stage|deploy|publish)\s+"
+    r"(?:the|an?|my|your|our|this|that|these|those|its?|them|all|any|every\w*|both|only|what|whether|how|why|when|if|again|back|"
+    rf"{_NAMED_FILE})(?!\w)))", re.IGNORECASE)
+# Or more about the files (", it's mine"), after which the list may still go on
+_REMARK = re.compile(
+    r"\s+(?:(?:it|this|that|these|those|they|you|there|here)(?:['\u2019]\w+|\s+(?:is|isn|are|aren|was|wasn|were|must|should|"
+    r"shouldn|will|won|would|has|have|had|can|cannot|may|might|came|appeared|belongs?|stays?)\b)|"
+    r"(?:i(?!\.)|we|he|she|they|which|who|because|since|as|if(?!\s+any\b)|when|once|unless|until|while|although|though)\b)",
+    re.IGNORECASE)
+# After "or", what else not to do that says nothing of the change
+_NOT_TO_DO = re.compile(r"\s+(?:push|tag|publish|release|deploy|stage|touch|modify|delete|remove)\b", re.IGNORECASE)
+_LOCK_FILE = re.compile(r"(?:^|/)(?:[^/]*[.-]lock(?:b|\.\w+)?|npm-shrinkwrap\.json|go\.sum)$")
+# A file said to be untracked, which "don't commit it" can be about: "an untracked uv.lock", "uv.lock is untracked"
+_UNTRACKED_FILE = re.compile(rf"\buntracked\s+(?:file\s+)?(?P<after>{_NAMED_FILE})"
+                             rf"|(?P<before>{_NAMED_FILE})\s+(?:is|was)\s+untracked\b", re.IGNORECASE)
 # A request that asks for an earlier request's unmerged work to be merged
 ASKS_TO_MERGE = re.compile(r"\bmerge\b", re.IGNORECASE)
 # Heads the text of an unfinished request in the one that carries on from it (escalate.py): not the person's words now
@@ -3197,24 +3376,74 @@ EARLIER_REQUEST = "## The unfinished request this follows"
 def _own_files(orig_br: str, base: str | None) -> list[str]:
     """The files the branch's own commits changed: neither the person's snapshot nor what it merged from the origin."""
     def names(since: str) -> set[str]:
-        return set(_run(["git", "diff", "--name-only", "-z", "--no-renames", since], 30)[1].split("\0")) - {""}
+        return set(git_names("diff", "--name-only", "-z", "--no-renames", since) or [])
     changed = names(f"{orig_br}...HEAD")
     return sorted(changed & names(f"{base}..HEAD") if base else changed)
+
+
+def _it_is_untracked(request: str, asked: re.Match[str]) -> str | None:
+    """
+    The untracked file that "it" is in "don't commit it", as in "An untracked uv.lock appeared. Don't commit it". None when
+    it's the change, or may be: once anything else was named or asked for in between ("Fix the parser, don't commit it").
+    """
+    if not re.search(r"\bit\b", asked.group(), re.IGNORECASE) and not re.match(r"\s+it\b", request[asked.end():]):
+        return None
+    line = request[request.rfind("\n", 0, asked.start()) + 1:asked.start()]
+    found = None
+    for found in _UNTRACKED_FILE.finditer(line):
+        pass
+    if found is None or re.search(_NAMED_FILE, line[found.end():]):
+        return None
+    # What follows the file in its own clause is about it, and so is a later one that says "it" too
+    own, *later = re.split(r"[.;:!?]\s+", line[found.end():])
+    for clause in [*re.split(r",|\b(?:and|so|but|then)\b", own, flags=re.IGNORECASE)[1:], *later]:
+        if not re.fullmatch(r"\W*(?:(?:and|so|but|also|please)\W*)*", clause, re.IGNORECASE) \
+                and not re.search(r"\bit\b", clause, re.IGNORECASE):
+            return None
+    return found["after"] or found["before"]
 
 
 def _asks_not_to_commit(request: str, changed: list[str]) -> bool:
     """
     Whether `request` asks for its change to be left uncommitted. "Do not commit uv.lock" names what to keep out of
-    the commit, so it asks that only of a change with that file in it (`changed` is the change's files).
+    the commit, so it asks that only of a change with that file in it (`changed` is the change's files). So does "don't
+    commit it" about an untracked file, and "don't commit the lockfile". Which files are "untracked files" the names
+    don't tell: that asks it of no change, except for the files given as examples. When the list of files goes on with
+    anything but an instruction or a remark ("uv.lock and the change"), it does ask it: work left uncommitted by mistake
+    can still be committed, and the other way round it's against the request.
     """
     def touches(name: str) -> bool:
         name = name.strip("`\"',").removeprefix("./")
         return any(f"/{path}".endswith(f"/{name}") or name.endswith("/") and f"/{name}" in f"/{path}" for path in changed)
 
+    def files_at(at: int) -> tuple[int, bool] | None:
+        """Where the files named at `at` end, and whether the change has one of them. None when none are named there."""
+        if named := _NAMED_FILES.match(request, at):
+            return named.end(), any(touches(name) for name in re.findall(_NAMED_FILE, named.group(1)))
+        if kind := _FILE_KIND.match(request, at):
+            return kind.end(), (any(touches(name) for name in re.findall(_NAMED_FILE, kind["names"] or ""))
+                                or bool(kind["lock"]) and any(_LOCK_FILE.search(path) for path in changed)
+                                or not kind["lock"] and bool(re.match(r"\s+(?:changes|edits|modifications)\b", request[kind.end():])))
+        return None
+
     for asked in ASKS_NOT_TO_COMMIT.finditer(request):
-        named = _NAMED_FILES.match(request, asked.end())
-        if named is None or any(touches(name) for name in re.findall(_NAMED_FILE, named.group(1))):
+        files = files_at(asked.end())
+        if files is None and (untracked := _it_is_untracked(request, asked)):
+            it = re.compile(r"\s+it\b", re.IGNORECASE).match(request, asked.end())
+            files = it.end() if it else asked.end(), touches(untracked)
+        if files is None:
             return True
+        while files is not None:
+            end, touched = files
+            if touched:
+                return True
+            files = None
+            if more := _LIST_GOES_ON.match(request, end):
+                files = files_at(more.end())
+                if files is None and not more["sure"] and _REMARK.match(request, more.end()):
+                    files = more.end(), False
+                elif files is None and not (_NOT_TO_DO if more["sure"] else _INSTRUCTION).match(request, more.end()):
+                    return True
     return False
 
 
@@ -3420,7 +3649,7 @@ def give_up(text: str, ctx) -> str:
     failing = " ".join(str(data.get("summary") or "").split())[:500]
     facts = _not_merged(("the checks still fail" + (f": {failing}" if failing else "")) if data else
                         "the rounds of fixing ran out before it could be checked and merged", branch)
-    _tell_merge(ctx, facts)
+    _tell_merge(ctx, {**facts, **_proof(changed_files_since_baseline() or [])})
     _keep_change(ctx, facts)
     where = f"on branch `{branch}`" if branch else "in the workspace"
     parts = [lead, "---", details, f"The changes were kept {where} (`git diff` shows them), and your next message "

@@ -373,6 +373,98 @@ def test_deleting_an_assert_sends_change_to_review(code_flow, repo):
     assert "test_changes" in review_prompt and "tests/test_calc.py:5" in review_prompt
 
 
+PROSE_TEST = '''"""What add does.
+
+assert that it adds, with pytest.raises for the rest. It used to skip: see xfail.
+"""
+from pkg.calc import add
+
+
+def test_add():
+    """It (as the test (below) says) expect(s) numbers
+    assert is used once."""
+    # the test (this one) expects pytest.raises nowhere
+    assert add(2, 3) == 5  # assert it
+    "é, é: expect(it)"; self.assertTrue(add(0, 0) == 0)
+'''
+
+
+@pytest.mark.parametrize("old, new, found", [
+    # Only what the test says of itself
+    ("assert that it adds, with pytest.raises for the rest. It used to skip: see xfail.", "It adds.", None),
+    ("It (as the test (below) says) expect(s) numbers\n    assert is used once.", "It adds.", None),
+    ("    # the test (this one) expects pytest.raises nowhere\n", "", None),
+    ("# the test (this one) expects pytest.raises nowhere", "# not marked xfail or pytest.mark.skip", None),
+    # The assertion itself: gone, made a comment or a docstring, or beside a string on its line
+    ("    assert add(2, 3) == 5  # assert it\n", "", "removed assertion: assert add(2, 3) == 5"),
+    ("    assert add(2, 3) == 5  # assert it\n", "    # assert add(2, 3) == 5\n", "removed assertion: assert add(2, 3) == 5"),
+    ("    assert add(2, 3) == 5  # assert it\n", '    """\n    assert add(2, 3) == 5\n    """\n',
+     "removed assertion: assert add(2, 3) == 5"),
+    ('    "é, é: expect(it)"; self.assertTrue(add(0, 0) == 0)\n', "", 'removed assertion: "é, é: expect(it)"; self.assert'),
+    ('"é, é: expect(it)"; self.assertTrue(add(0, 0) == 0)', "self.assertTrue(add(0, 0) == 0)",
+     'removed assertion: "é, é: expect(it)"; self.assert'),       # as any changed assertion: the reviewer looks
+    ("def test_add():", "def check_add():", "removed test: def test_add():"),
+    ("def test_add():", "import pytest\n\n\n@pytest.mark.xfail  # for now\ndef test_add():", "added skip/xfail: @pytest.mark.xfail"),
+])
+def test_only_code_counts_as_a_weakened_test(repo, old, new, found):
+    from types import SimpleNamespace
+
+    from code_tools import git_flow
+
+    (repo / "tests/test_calc.py").write_text(PROSE_TEST)
+    subprocess.run(["git", "commit", "-qam", "prose"], cwd=repo, check=True)
+    code("baseline")("change the test", SimpleNamespace(outputs={}, step="baseline"))
+    (repo / "tests/test_calc.py").write_text(PROSE_TEST.replace(old, new))
+    said = git_flow._test_weakening(git_flow.changes_since_baseline()[0], None, None)
+    assert [line.split(": ", 1)[1].startswith(found or "") for line in said] == ([True] if found else []), said
+
+
+@pytest.mark.parametrize("after", ["", "def test_add(:\n"])
+def test_removed_assertions_count_in_a_test_file_that_is_gone_or_broken(repo, after):
+    from types import SimpleNamespace
+
+    from code_tools import git_flow
+
+    code("baseline")("change the test", SimpleNamespace(outputs={}, step="baseline"))
+    file = repo / "tests/test_calc.py"
+    file.write_text(after) if after else file.unlink()
+    said = "\n".join(git_flow._test_weakening(git_flow.changes_since_baseline()[0], None, None))
+    assert "removed assertion" in said and "removed test" in said
+
+
+def test_an_assertion_between_new_quotes_counts_as_removed(repo):
+    """Its own line is the same before and after, and may be far from the lines that changed."""
+    from types import SimpleNamespace
+
+    from code_tools import git_flow
+
+    steps = "".join(f"    x{n} = {n}\n" for n in range(10))
+    body = f"{steps}    assert add(2, 3) == 5\n{steps}"
+    file = repo / "tests/test_calc.py"
+    file.write_text(f"from pkg.calc import add\n\n\ndef test_add():\n{body}")
+    subprocess.run(["git", "commit", "-qam", "long"], cwd=repo, check=True)
+    code("baseline")("change the test", SimpleNamespace(outputs={}, step="baseline"))
+    file.write_text(f'from pkg.calc import add\n\n\ndef test_add():\n    """\n{body}    """\n')
+    said = git_flow._test_weakening(git_flow.changes_since_baseline()[0], None, None)
+    assert said == ["tests/test_calc.py:16: removed assertion: assert add(2, 3) == 5"]
+
+
+@pytest.mark.parametrize("fails", ["diff", "ls-files"])
+def test_a_check_that_cannot_list_the_changed_files_runs_the_whole_suite(repo, monkeypatch, fails):
+    from types import SimpleNamespace
+
+    from code_tools import git_flow
+
+    lead = SimpleNamespace(outputs={"lead": "done"}, step="check")
+    code("baseline")("break add", lead)
+    (repo / "pkg/calc.py").write_text("def add(a, b):\n    return 0\n")
+    real = git_flow.git_names
+    monkeypatch.setattr(git_flow, "git_names", lambda *args: None if args[0] == fails else real(*args))
+    report = json.loads(code("check")("", lead))
+    assert "no files changed" not in report["summary"], report
+    assert git_flow._baseline[git_flow.workspace()]["tests_run"]["scope"] == "full"
+
+
 def test_adding_a_skip_marker_sends_change_to_review(code_flow, repo):
     script, agents = code_flow
     flow = script(
@@ -2381,6 +2473,119 @@ def test_the_import_graph_puts_the_tests_nearest_to_any_changed_module_first(tmp
     assert impact.affected_tests(tmp_path, ["app/a.py", "app/b.py"]) == \
         (["tests/test_a.py", "tests/test_b.py", "tests/test_far.py"], [])
     assert impact.test_counts(tmp_path) == {"tests/test_a.py": 0, "tests/test_b.py": 2, "tests/test_far.py": 0}
+
+
+TOOLS = '''from registry import function
+
+
+@function("Bring your branch up to date, "
+          "and say \\"done\\".")
+def update(action):
+    """Not told to anyone."""
+    return action
+'''
+
+
+@pytest.mark.parametrize("old, new, affected", [
+    ("Bring your branch up to date", "Bring the branch up to date", True),      # its description, in the golden file
+    ("def update(action)", "def update(action, force=False)", True),            # its parameters
+    ("def update(action)", "def renew(action)", True),
+    ("Not told to anyone.", "Told to no one at all.", False),                    # a text no data file has
+    ("return action", "return action or None", False),                          # how it works
+])
+def test_tests_that_read_a_data_file_naming_what_changed_are_related(repo, old, new, affected):
+    """No import leads from the tests to the tools: they are loaded by path, as plugins and an agent's tools are."""
+    from types import SimpleNamespace
+
+    from code_tools import git_flow
+
+    golden = {"tools": [{"name": "update", "description": 'Bring your branch up to date, and say "done".'}]}
+    files = {"plugins/tools.py": TOOLS, "tests/golden/ui/surface.json": json.dumps(golden),
+             "tests/golden/llm/other.json": '{"text": "nothing of it"}',
+             "tests/test_surface.py": "GOLDEN = 'surface.json'\n", "tests/test_llm.py": "GOLDEN = 'other.json'\n"}
+    for name, body in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(body)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "tools"], cwd=repo, check=True)
+    code("baseline")("change the tool", SimpleNamespace(outputs={}, step="baseline"))
+    (repo / "plugins/tools.py").write_text(TOOLS.replace(old, new))
+    found, gap = git_flow.related_selection(["plugins/tools.py"])
+    assert found == (["tests/test_surface.py"] if affected else [])
+    assert gap == "no test imports plugins/tools.py"       # they don't vouch for the rest of the module
+
+
+@pytest.mark.parametrize("data, test", [
+    ("tests/golden/ui/screen_80x24.txt", "DIR = Path('golden') / 'ui'\n"),       # the name is put together
+    ("tests/__snapshots__/test_it.ambr", "def test_it(snapshot): ...\n"),        # syrupy
+    ("tests/test_it/test_menu.yml", "def test_menu(data_regression): ...\n"),    # pytest-regressions
+])
+def test_the_tests_that_read_a_snapshot_are_found_by_its_folder_or_their_own_name(repo, data, test):
+    from code_tools import impact
+
+    for name, body in {"pkg/menu.py": "TITLE = 'Choose a colour now'\n", data: "> Choose a colour now <\n",
+                       "tests/test_it.py": test}.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(body)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "menu"], cwd=repo, check=True)
+    (repo / "pkg/menu.py").write_text("TITLE = 'Choose a color now'\n")
+    assert impact.data_tests(repo, "HEAD", ["pkg/menu.py"]) == ["tests/test_it.py"]
+    # Moved to another module, the text is still there
+    (repo / "pkg/menu.py").write_text("")
+    (repo / "pkg/titles.py").write_text("TITLE = 'Choose a colour now'\n")
+    assert impact.data_tests(repo, "HEAD", ["pkg/menu.py", "pkg/titles.py"]) == []
+
+
+@pytest.mark.parametrize("old, new, related", [
+    # An argument's description: only the file that has the text, not each one with a tool of that name
+    ("Regular expression to look for", "What to look for", ["tests/test_surface.py"]),
+    # Its type: those too, but of the tests that name a folder of the file, only the ones that name the most
+    ("Annotated[str,", "Annotated[bytes,", ["tests/test_llm.py", "tests/test_surface.py"]),
+])
+def test_data_files_with_a_common_name_in_them_do_not_make_every_test_related(repo, old, new, related):
+    from code_tools import impact
+
+    tool = 'def find(pattern: Annotated[str, "Regular expression to look for"]):\n    return pattern\n'
+    files = {"plugins/tools.py": tool,
+             "tests/golden/ui/surface.json": '{"name": "find", "pattern": "Regular expression to look for"}',
+             "tests/golden/llm/openai/call.json": '{"call": "find"}',
+             "tests/test_surface.py": "GOLDEN = 'surface.json'\n",
+             "tests/test_llm.py": "DIR = Path('golden') / 'llm' / 'openai'\n",
+             "tests/test_models.py": "PROVIDER = 'openai'\n"}
+    for name, body in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(body)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "tools"], cwd=repo, check=True)
+    (repo / "plugins/tools.py").write_text(tool.replace(old, new))
+    assert sorted(impact.data_tests(repo, "HEAD", ["plugins/tools.py"])) == related
+
+
+def test_files_with_accents_in_their_names_are_seen(repo):
+    from types import SimpleNamespace
+
+    from code_tools import git_flow, impact
+    from code_tools.state import _tree_state
+
+    (repo / "docs").mkdir()
+    (repo / "docs/léeme.md").write_text("hola\n")
+    (repo / "tests/test_año.py").write_text("from pkg import calc\n\n\ndef test_x():\n    pass\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "accents"], cwd=repo, check=True)
+    lead = SimpleNamespace(outputs={"lead": "done"}, step="check")
+    code("baseline")("write docs", lead)
+    (repo / "docs/léeme.md").write_text("adiós\n")
+    (repo / "docs/qué más.md").write_text("uno\n")
+    assert git_flow.changed_files_since_baseline() == ["docs/léeme.md", "docs/qué más.md"]
+    assert git_flow.code_lines_since_baseline() == 0 and git_flow._code_change_size() == (0, 0)
+    assert "only documentation changed" in json.loads(code("check")("", lead))["summary"]
+    graph = impact.affected_tests(repo, ["pkg/calc.py"])
+    assert graph is not None and "tests/test_año.py" in graph[0]
+    # A new file's content counts, not only that it's there
+    before = _tree_state()
+    (repo / "docs/qué más.md").write_text("dos\n")
+    assert _tree_state() != before
 
 
 def test_a_small_change_no_test_imports_runs_the_whole_suite(repo):

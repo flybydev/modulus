@@ -49,7 +49,9 @@ from tests.test_merge_gate import (
 from tests.test_merge_gate import _template_home as _template_home
 from tests.test_merge_gate import gated as gated
 from tests.test_merge_gate import healthy as healthy
+from tests.test_outcomes import send, worker_chat
 from tests.test_reports_to import live as live
+from tests.test_reports_to import running
 from tests.test_session_bus import short_home as short_home
 
 BOSS, WORKER = "cccc11112222", "wwww33334444"
@@ -196,13 +198,101 @@ def test_a_merge_that_fails_comes_to_the_coordinator_and_not_to_the_lead(gated, 
     assert _on_origin(healthy, "pkg/m1.py") == BIG and _on_origin(healthy, "pkg/m0.py") is None
 
 
+@pytest.mark.parametrize("breaks", [False, True])
+def test_a_queued_merge_tells_its_tests_and_files_as_data(gated, healthy, worker, monkeypatch, breaks):
+    from modulus.core.resources.runtime.terminal import outcomes
+
+    script, _ = gated
+    if breaks:
+        _commit_on_origin(healthy, "tests/test_guard.py", GUARD, "Add a guard test")
+    pushed, real = [], outcomes.push_merge
+
+    def push(coordinator, branch, facts, said, **more):
+        pushed.append(facts)
+        return real(coordinator, branch, facts, said, **more)
+    monkeypatch.setattr(outcomes, "push_merge", push)
+    events = []
+    worker(_change(script, LARGE), "r1", "@task add modules", on_event=events.append)
+    told()
+    files = {"count": 8, "paths": sorted(LARGE)}
+    [queued] = [event for event in events if event["event"] == "merge"]
+    # What the check ran, which is all there was until then
+    assert queued["queued"] and queued["files"] == files
+    assert queued["tests"] == {"scope": "related", "status": "passed", "passed": 4, "failed": 0, "skipped": 0}
+    ended = pushed[-1]
+    assert ended["merged"] is not breaks and ended["files"] == files
+    assert ended["tests"] == {"scope": "full", "status": "failed" if breaks else "passed", "passed": 5,
+                              "failed": int(breaks), "skipped": 0}
+
+
+@pytest.mark.parametrize("queued", [False, True])
+def test_the_outcome_of_a_real_merge_has_its_tests_and_files_and_says_them(gated, healthy, worker, monkeypatch, queued):
+    """From the flow's merge step through the worker's chat to the coordinator's mailbox."""
+    script, _ = gated
+    if not queued:
+        # A queue that can't be written: the merge is part of the request
+        def full(*_args):
+            raise OSError("no space left")
+        monkeypatch.setattr(merge_queue, "QueuedMerge", full)
+    chat = worker_chat(lambda text, _event, on_event: worker(_change(script, LARGE), "r1", text, on_event=on_event).output)
+
+    async def _run():
+        async with running(chat):
+            send("@task add modules")
+            await asyncio.to_thread(told, 1 + queued)
+    asyncio.run(_run())
+    # The merge may end before the request's own report is written
+    found = sorted(reports.pending(BOSS), key=lambda report: not report.data["merge"].get("queued"))
+    files = "8 files changed: pkg/m0.py, pkg/m1.py, pkg/m2.py, 5 more."
+    if queued:
+        first = found.pop(0)
+        assert first.data["merge"]["queued"] and first.data["merge"]["files"] == {"count": 8, "paths": sorted(LARGE)}
+        assert first.data["merge"]["tests"] == {"scope": "related", "status": "passed", "passed": 4, "failed": 0, "skipped": 0}
+        assert f"\nTests (related): passed (4 passed, 0 failed, 0 skipped). {files}\n" in first.text
+    [landed] = found
+    assert landed.data["merge"]["merged"] and landed.data["merge"]["files"] == {"count": 8, "paths": sorted(LARGE)}
+    assert landed.data["merge"]["tests"] == {"scope": "full", "status": "passed", "passed": 5, "failed": 0, "skipped": 0}
+    assert f"\nTests (full): passed (5 passed, 0 failed, 0 skipped). {files}\n" in landed.text
+
+
+def test_what_breaks_after_a_queued_merge_landed_does_not_take_its_tests_and_files(gated, healthy, worker, monkeypatch):
+    from modulus.core import worktree
+    from modulus.core.resources.runtime.terminal import outcomes
+
+    script, _ = gated
+    pushed, real, remove = [], outcomes.push_merge, worktree.remove_worktree
+
+    def push(coordinator, branch, facts, said, **more):
+        pushed.append((facts, said))
+        return real(coordinator, branch, facts, said, **more)
+
+    def broken(tree, *args, **more):
+        if "repo_root" in tree and "modulus-flow-" in tree["path"]:
+            raise RuntimeError("the disk is gone")
+        return remove(tree, *args, **more)
+    monkeypatch.setattr(outcomes, "push_merge", push)
+    monkeypatch.setattr(worktree, "remove_worktree", broken)
+    worker(_change(script, LARGE), "r1", "@task add modules")
+    told()
+    facts, said = pushed[-1]
+    assert facts["merged"] and "the disk is gone" in said
+    assert facts["files"] == {"count": 8, "paths": sorted(LARGE)} and facts["tests"]["scope"] == "full"
+
+
+def without_evidence(text, files):
+    """A report without its line on the tests and files, which ends with `files`: it names changed files whatever happened."""
+    [line] = [line for line in text.splitlines() if line.startswith(("Tests (", "No tests ran"))]
+    assert line.endswith(f" changed: {files}."), line
+    return text.replace(line, "")
+
+
 def test_a_conflict_comes_to_the_coordinator_with_the_file(gated, healthy, worker):
     script, _ = gated
     ahead = Ahead(healthy)
     worker(_change(script, {"pkg/calc.py": "def add(a, b):\n    return b + a\n"}), "r1", "@task swap")
     _commit_on_origin(healthy, "pkg/calc.py", "def add(a, b):\n    return sum((a, b))\n", "Use sum")
     ahead.go.set()
-    [text] = told()
+    text = without_evidence(told()[0], "pkg/calc.py")
     assert "Not merged: Merge conflict" in text and "pkg/calc.py" in text
     assert _git(healthy, "status", "--porcelain") == ""
 
@@ -223,7 +313,7 @@ def test_a_conflict_in_a_large_change_names_the_file_and_is_the_changes_own(gate
     worker(_change(script, LARGE), "r1", "@task add modules")
     move_origin(healthy, "pkg/m0.py", "x = 0\n")
     ahead.go.set()
-    [text] = told()
+    text = without_evidence(told()[0], "pkg/m0.py, pkg/m1.py, pkg/m2.py, 5 more")
     assert "Not merged: Merge conflict merging" in text and "pkg/m0.py" in text and "pkg/m1.py" not in text
     assert "Nothing is wrong with the change" not in text and "To go on with a new request" in text
 

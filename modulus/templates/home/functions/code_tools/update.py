@@ -44,7 +44,8 @@ UNDER_WAY = {"MERGE_HEAD": "merge", "CHERRY_PICK_HEAD": "cherry-pick", "REVERT_H
 # (full_run_due): the next check decides again what the updated files need. The static checks' findings (check_findings)
 # are worked out on the new snapshot when a check needs them
 RESULTS = ("check_findings", "command", "failing", "ok", "summary", "test_count", "failed_before", "undecided",
-           "checked_state", "evidence", "evidence_state", "full_run_due", "full_tree", "merge_run", "merge_flaky")
+           "checked_state", "evidence", "evidence_state", "full_run_due", "full_tree", "merge_run", "merge_flaky",
+           "tests_run", "merge_tests")
 
 # Its files may have changed, but not yet what the rest of the flow compares them with
 CUT_OFF = ("An update of this branch was cut off before it was done. Call update_branch with action=\"put_back\" to have "
@@ -63,7 +64,12 @@ def _out(*args: str) -> str:
 
 
 def _names(*args: str) -> list[str]:
-    return [name for name in git(workspace(), *args).stdout.split("\0") if name]
+    """The files a git command (with -z) lists; raises with git's error, since none listed would read as none there."""
+    done = git(workspace(), *args)
+    # git grep ends with 1 when nothing matches
+    if done.returncode != 0 and not (args[0] == "grep" and done.returncode == 1):
+        raise RuntimeError(done.stderr.strip() or f"git {args[0]} failed")
+    return [name for name in done.stdout.split("\0") if name]
 
 
 def _branch() -> str:
@@ -195,8 +201,11 @@ def unfinished() -> str | None:
         return None
     if not waiting.get("ready"):
         return CUT_OFF
-    marked = _with_markers(waiting)
-    left = f"conflict markers are left in {', '.join(marked[:20])}" if marked else "its conflicts looked settled"
+    try:
+        marked = _with_markers(waiting)
+        left = f"conflict markers are left in {', '.join(marked[:20])}" if marked else "its conflicts looked settled"
+    except RuntimeError as e:
+        left = f"git couldn't look for conflict markers: {e}"
     return (f"An update of this branch isn't finished ({left}). Settle them and call update_branch with "
             f"action=\"finish\", or action=\"put_back\" to undo the update.")
 

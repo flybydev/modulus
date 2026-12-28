@@ -616,6 +616,103 @@ def test_which_requests_ask_for_the_change_not_to_be_committed(repo, request_tex
     assert git_flow._asks_not_to_commit(request_text, changed) is asks
 
 
+@pytest.mark.parametrize("request_text, changed, asks", [
+    # What a real request said, whose whole change was left uncommitted
+    ("Let the flow merge.\nAlso: an untracked uv.lock appeared in /home/me/project. If one of your commands made it (uv run / "
+     "uv sync), say so in your report and don't run that again; don't commit it. Report the commit.", ["a.py"], False),
+    ("uv.lock is untracked, so don't commit it. Fix the bug", ["a.py"], False),
+    ("There's an untracked `uv.lock`. Leave it uncommitted.", ["a.py"], False),
+    ("do not commit the untracked uv.lock", ["a.py"], False), ("don't commit your local uv.lock file", ["a.py"], False),
+    # A kind of file rather than a name
+    ("Fix the bug. Don't commit untracked files", ["a.py"], False),
+    ("Fix the bug, but do not commit any of the untracked files.", ["a.py"], False),
+    ("Fix the bug without committing local files", ["a.py"], False),
+    ("don't commit the stray file", ["a.py"], False), ("don't commit generated files, and run the tests", ["a.py"], False),
+    ("Don't commit the lockfile", ["a.py"], False), ("don't commit lock files", ["block.py", "locks/a.py"], False),
+    ("Don't commit the lockfile", ["a.py", "web/package-lock.json"], True), ("don't commit the lock file", ["uv.lock"], True),
+    ("don't commit untracked files (like uv.lock)", ["a.py"], False),
+    ("don't commit untracked files such as notes.md", ["a.py", "notes.md"], True),
+    ("don't commit untracked files or the change", ["a.py"], True),
+    ("don't commit untracked files. Don't commit the change either", ["a.py"], True),
+    ("don't commit any files", ["a.py"], True), ("don't commit the local changes", ["a.py"], True),
+    ("don't commit this", ["a.py"], True), ("don't commit the change", ["a.py"], True),
+    # Here "it" is the change, or may be: it's left uncommitted
+    ("There's an untracked uv.lock. Fix the parser but don't commit it", ["a.py"], True),
+    ("There's an untracked uv.lock. Fix the parser. Don't commit it.", ["a.py"], True),
+    ("There's an untracked uv.lock, so fix the parser, but don't commit it", ["a.py"], True),
+    ("There's an untracked uv.lock so fix the parser but don't commit it", ["a.py"], True),
+    ("There's an untracked uv.lock, ignore it. Fix b.py and don't commit it", ["a.py"], True),
+    ("There's an untracked uv.lock.\nDon't commit it", ["a.py"], True),
+    ("The error is in log.txt. Don't commit it", ["a.py"], True),
+    ("uv.lock is untracked, don't commit it", ["uv.lock"], True),
+    ("uv.lock is untracked, don't commit it. Don't commit the fix either", ["a.py"], True),
+])
+def test_not_committing_it_can_mean_an_untracked_file_rather_than_the_change(repo, request_text, changed, asks):
+    from code_tools import git_flow
+
+    assert git_flow._asks_not_to_commit(request_text, changed) is asks
+
+
+FILES_NOT_TO_COMMIT = ["uv.lock", "untracked files", "the lockfile", "untracked files (like uv.lock)", "`uv.lock` (it's untracked)",
+                       "the untracked files in the checkout", "uv.lock, .env or build/", "untracked files and the lockfile"]
+
+
+@pytest.mark.parametrize("files", FILES_NOT_TO_COMMIT)
+@pytest.mark.parametrize("more, asks", [
+    # The change is asked to be kept back too, or may be
+    (" and the change", True), (", the change", True), (" & the change", True), (" plus the change", True),
+    (" or the change", True), (", or anything else", True), (" and this", True), (" and it", True), (", and my edits.", True),
+    (" and the rest", True), (" and also your changes", True), (", nor any of your work", True), (" and other changes", True),
+    (" and edits you make", True), (" as well as the fix", True), (" and everything else", True), (" or merge", True),
+    (" and the docs and the change", True), (" and\nthe change", True), (" and parser changes", True), (", parser changes", True),
+    (" and refactorings", True), (", refactorings", True), (" and test code", True), (" and work in progress", True),
+    (" and work on the parser", True), (" and build output", True), (", clean up changes", True), ("; and the change", True),
+    (" (or the change)", True), (" lying around and the change", True), (", it's mine, and the change", True),
+    (", which is mine, or the change", True), (", if any, and the change", True),
+    # Only the files: what follows is another instruction, or about them
+    ("", False), (". The change is urgent", False), (" and run the tests", False), (", and run the tests", False),
+    (", it's mine", False), (", that's mine", False), (" or push", False), (" and fix the parser", False),
+    (" and check the changes", False), (", but do commit the change", False), ("\n\nFix the parser and the docs", False),
+    (" and notes.md", False), (", notes.md and run the tests", False), (", it's mine, and run the tests", False),
+    (", then report what you did", False), (" and don't push", False), (", please.", False), (", so leave it alone", False),
+    (" and make sure the tests pass", False), (" and fix a.py", False), (", because I need it", False), (" and commit the rest", False),
+])
+def test_files_not_to_commit_may_be_followed_by_the_change(repo, files, more, asks):
+    from code_tools import git_flow
+
+    assert git_flow._asks_not_to_commit(f"Fix the bug. Don't commit {files}{more}", ["a.py"]) is asks
+
+
+@pytest.mark.parametrize("request_text, changed, asks", [
+    ("An untracked uv.lock appeared. Don't commit it or the change", ["a.py"], True),
+    ("An untracked uv.lock appeared. Don't commit it, and run the tests", ["a.py"], False),
+    # Each of the files counts, whichever kind it is
+    ("don't commit untracked files and notes.md", ["a.py", "notes.md"], True),
+    ("don't commit notes.md or the lockfile", ["a.py", "uv.lock"], True),
+    ("don't commit local file changes", ["a.py"], True),
+])
+def test_each_thing_not_to_commit_counts(repo, request_text, changed, asks):
+    from code_tools import git_flow
+
+    assert git_flow._asks_not_to_commit(request_text, changed) is asks
+
+
+@pytest.mark.parametrize("needs_it", [False, True])
+def test_an_untracked_file_does_not_hide_that_the_change_breaks_a_main_that_moved(repo, tmp_path, monkeypatch, needs_it):
+    """A failing check says the change needs the person's files only when it passes with them on what main is now."""
+    wt, base = _started(repo, tmp_path, monkeypatch, snapshot=True)
+    # Fails once main's file and the change's are together: always, or only without the person's file
+    monkeypatch.setenv("CODE_TEST_COMMAND", "test ! -e main.txt || test ! -e work.txt" + (" || test -e ideas.txt" if needs_it else ""))
+    _commit(repo, "main moved", main="main\n")
+    before = _checkout(repo)
+    report = _steps(repo, wt, base)("Do the work", lambda: _commit(wt, "Add the work", work="work\n"))
+    if needs_it:
+        assert "Applied the change to your working tree, uncommitted (work.txt)" in report["answer"], report
+        return
+    assert report["verdict"] == "fix" and "moved since flow was checked" in report["reason"], report
+    assert _checkout(repo) == before and _git(repo, "branch", "--list", "flow")
+
+
 @pytest.mark.parametrize("file, merged", [("work.txt", True), ("uv.lock", False)])
 def test_a_file_named_not_to_be_committed_holds_the_change_back_only_when_it_is_in_it(repo, tmp_path, monkeypatch,
                                                                                       file, merged):

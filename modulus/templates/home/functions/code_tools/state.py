@@ -97,7 +97,7 @@ _baseline: dict[Path, dict] = {}
 _results: dict[tuple[Path, str | None], dict] = {}
 _static_results: dict[tuple[Path, str, tuple[str, ...] | None], dict] = {}
 _targeted_results: dict[tuple[Path, str, str], dict] = {}
-_passed_related: dict[tuple[Path, str], tuple[list[str], int | None]] = {}
+_passed_related: dict[tuple[Path, str], tuple[list[str], int | None, dict[str, int] | None]] = {}
 
 
 def workspace() -> Path:
@@ -526,6 +526,18 @@ def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[]
     return process.returncode, "".join(output)
 
 
+def git_names(*args: str) -> list[str] | None:
+    """
+    The files a git command lists, which must have -z: without it git puts names with accents or other special
+    characters in quotes, escaped, and no such file exists. None when git fails, which isn't the same as no files.
+    """
+    try:
+        done = subprocess.run(["git", *args], cwd=workspace(), capture_output=True, text=True, errors="replace", timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return [name for name in done.stdout.split("\0") if name] if done.returncode == 0 else None
+
+
 def _is_git() -> bool:
     return _run(["git", "rev-parse", "--is-inside-work-tree"], 10)[1].strip() == "true"
 
@@ -538,10 +550,10 @@ def _tree_state() -> str:
     for args in (["git", "rev-parse", "HEAD"], ["git", "status", "--porcelain", "--untracked-files=all"],
                  ["git", "diff", "HEAD", "--binary"]):
         digest.update(_run(args, 60)[1].encode())
-    for line in _run(["git", "ls-files", "--others", "--exclude-standard"], 30)[1].splitlines():
-        file = workspace() / line
+    for name in git_names("ls-files", "-z", "--others", "--exclude-standard") or []:
+        file = workspace() / name
         if file.is_file():
-            digest.update(line.encode() + file.read_bytes())
+            digest.update(name.encode() + file.read_bytes())
     return digest.hexdigest()
 
 _rex_panes: set = set()

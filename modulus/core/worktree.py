@@ -21,7 +21,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import IO, Any
 
-from modulus.core.branches import already_on, git, is_ancestor, work_start
+from modulus.core.branches import already_on, commit_tree, git, is_ancestor, merge_trees, work_start
 
 # The message of the commit that carries the person's uncommitted files into a flow's worktree
 SNAPSHOT_MESSAGE = "modulus worktree snapshot"
@@ -224,6 +224,30 @@ def _check_applied_result(origin_workspace: str, base: str, target: str, verify)
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+# How _replay_after starts its reason when the change applied, and then a check of it failed
+_CHECK_FAILED = "a check failed on the change applied without your uncommitted files"
+
+
+def _on_moved_origin(origin_workspace: str, head: str, branch: str, base: str, target: str) -> tuple[str, str] | None:
+    """
+    The person's files and then the change, as two commits on `head`, when the origin branch got commits that `branch`
+    was checked without: `base` and `target` (see _flatten_merges) merged onto it. None when it didn't, or when git can't
+    merge them without a conflict.
+    """
+    if is_ancestor(origin_workspace, head, branch):
+        return None
+    if is_ancestor(origin_workspace, head, base):
+        return base, target     # _flatten_merges put them there
+    persons = merge_trees(origin_workspace, head, base)
+    if persons is None or persons.conflicts:
+        return None
+    start = commit_tree(origin_workspace, persons.tree, [head, base], SNAPSHOT_MESSAGE)
+    whole = merge_trees(origin_workspace, start, target)
+    if whole is None or whole.conflicts:
+        return None
+    return start, commit_tree(origin_workspace, whole.tree, [start, target], "The change to check")
+
+
 def _replay_after(origin_workspace: str, head: str, branch: str, base: str,
                   verify: Callable[[str, list[str]], str | None] | None) -> tuple[str | None, str | None, list[str]]:
     """
@@ -286,7 +310,7 @@ def _replay_after(origin_workspace: str, head: str, branch: str, base: str,
                 problem = f"the check couldn't run: {exc}"
             if problem:
                 # Said as what was seen, not as a cause: the copy also lacks what the checkout's tools rely on
-                return None, f"a check failed on the change applied without your uncommitted files: {problem}", []
+                return None, f"{_CHECK_FAILED}: {problem}", []
         return tip, None, []
     finally:
         git("worktree", "remove", "--force", path)
@@ -523,8 +547,10 @@ def merge_flow_branch(
     With `base` (the branch started from a snapshot of the person's uncommitted files, see _flow_worktree), only
     the work after it lands. Replayed onto the origin branch without the snapshot, and passing `verify` there, it
     is merged like any change; when it needs those files, it's applied to the person's working tree, uncommitted,
-    for them to commit with their own work. When it conflicts with commits made to the origin branch since, that is
-    reported as a merge conflict and the working tree is left alone, whether or not it needs those files too.
+    for them to commit with their own work. A change that fails `verify` there needs them only if it passes with them:
+    when the origin branch moved, `verify` runs on all three together to tell. When the change conflicts with commits
+    made to the origin branch since, that is reported as a merge conflict and the working tree is left alone, whether or
+    not it needs those files too.
 
     A branch the origin branch was merged into lands as one commit holding its net change, see _flatten_merges; any
     other keeps its own commits.
@@ -593,7 +619,18 @@ def merge_flow_branch(
                 files = subprocess.run(["git", "-C", origin_workspace, "diff", "--name-only", base, target],
                                        capture_output=True, text=True).stdout.split()
                 end_if_stopped()
-                if verify_rest is not None:
+                # The check may have failed for what the origin branch got since, not for want of those files
+                moved = (_on_moved_origin(origin_workspace, pre_merge_head, branch, base, target)
+                         if verify is not None and str(why).startswith(_CHECK_FAILED) else None)
+                if moved is not None and verify is not None:
+                    problem = _check_applied_result(origin_workspace, *moved, verify)
+                    if problem:
+                        return (False, f"{origin_branch} moved since {branch} was checked, and the merged result fails, "
+                                       f"with your uncommitted files and without them: {problem}\n{origin_branch} was "
+                                       f"not touched. Kept branch {branch}: merge {origin_branch} into it, fix the "
+                                       f"problem, and report again.")
+                    end_if_stopped()
+                elif verify_rest is not None:
                     problem = _check_applied_result(origin_workspace, base, target, verify_rest)
                     if problem:
                         return (False, f"The change, with your uncommitted files (it needs them: {why}), fails its "

@@ -2011,6 +2011,73 @@ def test_a_merged_change_says_its_commit_on_the_origin_branch(gated, repo):
     assert facts["branch"] == _git(repo, "branch", "--show-current")
 
 
+def _proof_of(flow, request="@task add modules"):
+    """The tests and files the `merge` event of a request's run has, None for one it doesn't have."""
+    events = []
+    flow.run(request, session_id="s", on_event=events.append)
+    [event] = [e for e in events if e["event"] == "merge"]
+    return event.get("tests"), event.get("files")
+
+
+SWAPPED = {"pkg/calc.py": "def add(a, b):\n    return b + a\n"}
+
+
+@pytest.mark.parametrize("files, setting, tests", [
+    (LARGE, "auto", {"scope": "full", "status": "passed", "passed": 5, "failed": 0, "skipped": 0}),     # at the merge
+    (LARGE, "full", {"scope": "full", "status": "passed", "passed": 5, "failed": 0, "skipped": 0}),     # at the check
+    (SWAPPED, "auto", {"scope": "related", "status": "passed", "passed": 1, "failed": 0, "skipped": 0}),
+    ({"NOTES.md": "notes\n"}, "auto", {"scope": "none"}),
+])
+def test_the_merge_event_has_the_run_that_decided_and_the_files(gated, healthy, files, setting, tests):
+    from modulus.core import settings
+
+    settings.set_var("TEST_SCOPE", setting)
+    script, _ = gated
+    assert _proof_of(_change(script, files)) == (tests, {"count": len(files), "paths": sorted(files)})
+
+
+def test_the_merge_event_counts_tests_that_failed_before_the_change_too(gated, repo):
+    script, _ = gated           # tests/test_calc.py fails on the origin branch
+    tests, _files = _proof_of(_change(script, LARGE))
+    assert tests == {"scope": "full", "status": "passed", "passed": 4, "failed": 1, "skipped": 0}
+    assert _on_origin(repo, "pkg/m0.py") == BIG
+
+
+def test_the_merge_event_names_only_some_of_many_files(gated, healthy, monkeypatch):
+    monkeypatch.setenv("CODE_TEST_COMMAND", "true")
+    script, _ = gated
+    many = {f"docs/año {n:02}.md": "x\n" for n in range(60)}
+    tests, files = _proof_of(_change(script, many))
+    assert tests == {"scope": "none"} and files == {"count": 60, "paths": sorted(many)[:50]}
+
+
+def test_a_change_that_never_passed_says_how_its_last_run_went(gated, healthy):
+    script, _ = gated
+    _commit_on_origin(healthy, "tests/test_guard.py", GUARD, "Add a guard test")
+    tests, files = _proof_of(_change(script, LARGE, code=[lambda: _write_in_worktree(LARGE)] + ["I can't fix that"] * 8))
+    assert _on_origin(healthy, "pkg/m0.py") is None
+    assert tests == {"scope": "full", "status": "failed", "passed": 5, "failed": 1, "skipped": 0}
+    assert files == {"count": 8, "paths": sorted(LARGE)}
+
+
+def test_a_change_left_uncommitted_as_asked_has_its_tests_and_files_too(gated, healthy):
+    script, _ = gated
+    tests, files = _proof_of(_change(script, SWAPPED), "@task swap them, don't commit")
+    assert tests["status"] == "passed" and files == {"count": 1, "paths": ["pkg/calc.py"]}
+
+
+@pytest.mark.parametrize("scope", ["auto", "full"])
+def test_related_and_other_tests_run_apart_are_counted_together(repo, scope):
+    from code_tools import git_flow
+
+    (repo / "tests/test_more.py").write_text("import pytest\n\n\ndef test_a():\n    pass\n\n\n@pytest.mark.skip\ndef test_b():\n"
+                                             "    pass\n")
+    related = {"passed": 2, "failed": 0, "skipped": 1}
+    result = git_flow._test_run(skip_files=["tests/test_calc.py"], skipped_count=3,
+                                skipped_counts=related if scope == "auto" else None)
+    assert result["counts"] == ({"passed": 3, "failed": 0, "skipped": 2} if scope == "auto" else {})
+
+
 def test_a_request_that_changed_nothing_says_so(gated, repo):
     script, _ = gated
     facts = _merge_facts(script(code=[tool_call("read_file", path="pkg/__init__.py"), "It's fine"]), "@task look")
