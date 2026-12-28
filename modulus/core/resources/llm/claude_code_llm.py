@@ -19,6 +19,11 @@ billed to an API key, they cost the model's price (see ClaudeCodeLLM.price). A r
 invalid key) is raised as ClaudeCodeSignInError, which the agent loop treats like any provider's refused credentials:
 it asks the person to run `claude /login` and retry, or waits while unattended.
 
+With someone watching, Claude Code is asked for its partial messages too (`--include-partial-messages`), so text shows
+as it's written: `stream_event` lines carry the API's own streaming events, and each finished block still follows whole,
+as an `assistant` event. Only the part of it that wasn't shown yet is passed on (see _Request.unseen), so a Claude Code
+that sends no partial messages shows each block when it's done, and one that doesn't know the flag runs without it.
+
 Claude Code keeps each request's session on disk, and every reply names it (Message.raw). A later request whose
 messages hold such a reply from the same model resumes that session and sends only what came after it, so the model
 still has every tool result it saw. It resumes into a copy (`--fork-session`): the session a reply names never grows
@@ -66,6 +71,9 @@ FREE = {"input": 0.0, "output": 0.0, "cached_input": 0.0, "cache_write": 0.0}
 # and again. Longer results keep their start and end, and say how to get the rest (measured 2026-12-25: 45 KB came
 # inline, 50 KB was saved)
 MAX_RESULT_CHARS = 40_000
+PARTIAL = "--include-partial-messages"
+# How Claude Code refuses an option it doesn't know, before it reads the prompt
+NO_PARTIAL = re.compile(rf"unknown option\W+{PARTIAL}")
 SIGN_IN = re.compile(r"/login|invalid api key|oauth token|authentication_error|not logged in|"
                      r"credentials? (?:have |has )?expired|please log ?in", re.IGNORECASE)
 
@@ -77,6 +85,14 @@ class ClaudeCodeSignInError(RuntimeError):
 
 class _ResumeFailed(RuntimeError):
     """Claude Code stopped before the model wrote anything: it doesn't know the session it was to resume (any more)."""
+
+
+class _PartialRefused(RuntimeError):
+    """This Claude Code is too old for PARTIAL, and stopped at once."""
+
+
+# The `claude` programs that refused PARTIAL, for every agent in this process
+_without_partial: set[str] = set()
 
 
 class _Request:
@@ -92,6 +108,8 @@ class _Request:
         self.usage: dict[str, dict[str, Any]] = {}         # API message id -> its usage, since the last reply
         self.text: list[str] = []
         self.thinking: list[str] = []
+        self.partial_id: str | None = None    # the message whose text is streaming in
+        self.partial: list[str] = []          # its text blocks shown so far that haven't come whole yet
         self.model: str | None = None
         self.session: str | None = None    # Claude Code's session id, as its stream names it
         self.resumed = False               # it carries on from an earlier request's session
@@ -101,6 +119,36 @@ class _Request:
         self.lock = threading.Lock()
         self.closed = False
         self.workdir = tempfile.mkdtemp(prefix="modulus-claude-code-")
+
+    def stream(self, event: dict[str, Any]) -> str:
+        """The new text in one of the API's streaming events, kept to compare with the whole block (unseen)."""
+        kind = event.get("type")
+        message, block, delta = (part if isinstance(part := event.get(key), dict) else {}
+                                 for key in ("message", "content_block", "delta"))
+        if kind == "message_start":
+            self.partial_id, self.partial = message.get("id"), []
+            # The model has begun: from here on the request isn't started over (see _ResumeFailed)
+            self.model = message.get("model") or self.model
+        elif kind == "content_block_start" and block.get("type") == "text":
+            self.partial.append("")
+        elif kind == "content_block_delta" and delta.get("type") == "text_delta":
+            text = str(delta.get("text") or "")
+            if not self.partial:
+                self.partial.append("")
+            self.partial[-1] += text
+            return text
+        return ""
+
+    def unseen(self, message_id: str | None, text: str) -> str:
+        """What of a finished text block hasn't been shown: all of it when none of it came as partial messages."""
+        if self.partial_id and message_id and self.partial_id != message_id:
+            return text
+        # A block may come without its outer whitespace, and one with nothing in it doesn't come at all
+        same = next((s for s in self.partial if s.strip() and s.strip() == text.strip()), None)
+        shown = same or max((s for s in self.partial if text.startswith(s)), key=len, default="")
+        if shown:
+            self.partial.remove(shown)
+        return "" if same else text[len(shown):]
 
     def hold(self, call_id: str) -> tuple[threading.Event, list] | None:
         """Register a tool call waiting for its result; None once the request has ended."""
@@ -315,34 +363,49 @@ class ClaudeCodeLLM(LLM):
             replaced = server.holding([r.tool_call_id for m in since for r in m.tool_results or []])
             if replaced is not None:
                 server.finish(replaced)
-            request = self._start(server, _since(since) if session else _prompt(messages), system, tools or [], session,
-                                  _new_images(since, every=True) if session else _new_images(messages))
-        try:
-            try:
-                return self._next(server, request, on_delta, timeout, cancel)
-            except _ResumeFailed:
+
+            def start(session: str | None) -> _Request:
+                return self._start(server, _since(since) if session else _prompt(messages), system, tools or [], session,
+                                   _new_images(since, every=True) if session else _new_images(messages),
+                                   partial=on_delta is not None)
+            request = start(session)
+            # Each can happen once, and only before the model wrote anything
+            for _ in range(2):
+                try:
+                    return self._next(server, request, on_delta, timeout, cancel)
+                except _PartialRefused:
+                    _without_partial.add(self.provider.program())
+                except _ResumeFailed:
+                    session = None
+                except BaseException:
+                    server.finish(request)
+                    raise
                 server.finish(request)
-                request = self._start(server, _prompt(messages), system, tools or [], images=_new_images(messages))
-                return self._next(server, request, on_delta, timeout, cancel)
+                request = start(session)
+        try:
+            return self._next(server, request, on_delta, timeout, cancel)
         except BaseException:
             # Failed, stopped or timed out: nothing will call back for this request
             server.finish(request)
             raise
 
     def _start(self, server: _Server, prompt: str, system: str | None, tools: list[ToolSpec],
-               session: str | None = None, images: list[Image] | None = None) -> _Request:
-        """Run Claude Code on `prompt` and the person's `images`, carrying on from `session` when there is one."""
+               session: str | None = None, images: list[Image] | None = None, partial: bool = False) -> _Request:
+        """
+        Run Claude Code on `prompt` and the person's `images`, carrying on from `session` when there is one, with
+        its text as it's written when `partial`.
+        """
         request = _Request(secrets.token_hex(12), tools)
         server.add(request)
         try:
-            self._launch(server, request, prompt, system, session, images or [])
+            self._launch(server, request, prompt, system, session, images or [], partial)
         except BaseException:
             server.finish(request)
             raise
         return request
 
     def _launch(self, server: _Server, request: _Request, prompt: str, system: str | None,
-                session: str | None, images: list[Image]) -> None:
+                session: str | None, images: list[Image], partial: bool) -> None:
         # Claude Code gives up on a call after 5 minutes without output, and one waiting for the person or for a lock
         # another session holds can well take longer. Its error message says to set the server's own timeout for that
         # (not confirmed against a real Claude Code yet)
@@ -351,11 +414,14 @@ class ClaudeCodeLLM(LLM):
         config_path = os.path.join(request.workdir, "mcp.json")
         with open(config_path, "w", encoding="utf-8") as f:
             json.dump(config, f)
-        args = [self.provider.program(), "-p", "--output-format", "stream-json", "--verbose",
+        program = self.provider.program()
+        args = [program, "-p", "--output-format", "stream-json", "--verbose",
                 "--model", self.model, "--tools", "", "--mcp-config", config_path, "--strict-mcp-config",
                 "--allowedTools", f"mcp__{MCP_NAME}",
                 "--setting-sources", str(self.params.get("setting_sources", "")),
                 *[str(a) for a in self.params.get("extra_args") or []]]
+        if partial and program not in _without_partial:
+            args.append(PARTIAL)
         if session:
             request.resumed = True
             args += ["--resume", session, "--fork-session"]
@@ -431,6 +497,8 @@ class ClaudeCodeLLM(LLM):
                 problem = "".join(request.stderr).strip()
                 if SIGN_IN.search(problem):
                     raise ClaudeCodeSignInError(f"Claude Code's sign-in was refused: {problem[:300]}")
+                if request.model is None and NO_PARTIAL.search(problem):
+                    raise _PartialRefused(problem[:300])
                 if request.resumed and request.model is None:
                     raise _ResumeFailed(problem[:300])
                 raise RuntimeError(f"Claude Code stopped without an answer (exit code {code}): "
@@ -441,6 +509,10 @@ class ClaudeCodeLLM(LLM):
                 self._key_pays = str(event.get("apiKeySource") or "none") not in NO_KEY
             elif kind == "rate_limit_event":
                 self.provider.note_rate_limit(event.get("rate_limit_info"))
+            elif kind == "stream_event":
+                text = request.stream(event["event"]) if isinstance(event.get("event"), dict) else ""
+                if text and on_delta is not None:
+                    on_delta("text", text)
             elif kind == "assistant":
                 message = event.get("message") or {}
                 request.model = message.get("model") or request.model
@@ -449,8 +521,9 @@ class ClaudeCodeLLM(LLM):
                 for block in message.get("content") or []:
                     if block.get("type") == "text" and block.get("text"):
                         request.text.append(block["text"])
-                        if on_delta is not None:
-                            on_delta("text", block["text"])
+                        text = request.unseen(message.get("id"), block["text"])
+                        if text and on_delta is not None:
+                            on_delta("text", text)
                     elif block.get("type") == "thinking" and block.get("thinking"):
                         request.thinking.append(block["thinking"])
                 if event.get("error") and SIGN_IN.search(json.dumps(message)):

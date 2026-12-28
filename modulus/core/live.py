@@ -122,6 +122,55 @@ def _fingerprint(root: Path, paths: list[str]) -> dict[str, str]:
     return prints
 
 
+# What a project's checks and its build read, besides what its files name elsewhere (see used_files)
+PROJECT_DIRS = ("agents", "flows", "functions", "nodes", "packs", "prompts", "skills")
+
+
+def _stamp(path: str) -> tuple[int, int, int] | None:
+    try:
+        found = os.stat(path)
+    except OSError:
+        return None
+    return found.st_mtime_ns, found.st_size, found.st_ino
+
+
+def _stamps(root: Path) -> dict[str, tuple[int, int, int] | None]:
+    """When each of the project's own files was last written, to tell cheaply whether any changed, came or went."""
+    paths = [entry.path for entry in os.scandir(root) if entry.is_file()]
+    for name in PROJECT_DIRS:
+        for folder, dirs, files in os.walk(root / name):
+            dirs[:] = [d for d in dirs if d != "__pycache__"]
+            paths += [os.path.join(folder, f) for f in files]
+    return {path: _stamp(path) for path in paths}
+
+
+class LoadedProject:
+    """
+    A project read from disk with the session's settings over it, which knows whether either changed since. Once its
+    caller has verified it, LiveDeployment.start can build from it without loading and verifying it all again.
+    """
+
+    def __init__(self, root: Path, profile: str | None = None):
+        from modulus.core import settings
+
+        self.root, self.profile = root, profile
+        # Before reading: a file written meanwhile counts as changed
+        self._settings, self._stamps = settings.snapshot(), _stamps(root)
+        self._used: dict[str, tuple[int, int, int] | None] = {}
+        self.project = load_project(root, profile=profile)
+        settings.apply_to_project(self.project)
+
+    def watch(self, paths: list[str]) -> None:
+        """Look at these files too (used_files: a prompt can be anywhere). Call it before verifying."""
+        self._used = {path: _stamp(str(self.root / path)) for path in paths}
+
+    def unchanged(self) -> bool:
+        from modulus.core import settings
+
+        return (settings.snapshot() == self._settings and _stamps(self.root) == self._stamps
+                and all(_stamp(str(self.root / path)) == stamp for path, stamp in self._used.items()))
+
+
 def runnable(project, name: str | None):
     """
     What `modulus run <name>` serves: a flow with triggers (see Project.flow_service). Raises
@@ -162,24 +211,29 @@ class LiveDeployment:
     def name(self) -> str:
         return self.deployment.name if self.deployment else (self.requested or "")
 
-    def _build(self, pull: bool = True) -> Deployment:
+    def _build(self, pull: bool = True, verified: LoadedProject | None = None) -> Deployment:
         # Imported here: the CLI package imports this module
         from modulus.core import settings, telemetry
-        from modulus.core.verify import verify_project
+        from modulus.core.verify import is_advisory, verify_project
 
-        project = load_project(self.root, profile=self.profile)
-        # What the chat changed for this session (/set, /effort, /compact 2m) goes over the files
-        settings.apply_to_project(project)
+        if verified is not None and verified.unchanged():
+            project = verified.project
+        else:
+            verified, project = None, load_project(self.root, profile=self.profile)
+            # What the chat changed for this session (/set, /effort, /compact 2m) goes over the files
+            settings.apply_to_project(project)
         try:
             config = runnable(project, self.requested)
         except ValueError as e:
             raise ReloadError([str(e)]) from e
         flow_names = project.deployment_flows(config)
         paths = used_files(project, config)
-        problems = [f"{path}: {error}" for path, error in project.errors.items() if path in paths]
-        problems += [p for p in verify_project(project) if p.split(": ", 1)[0] in paths]
-        if problems:
-            raise ReloadError(problems)
+        if verified is None:
+            problems = [f"{path}: {error}" for path, error in project.errors.items() if path in paths]
+            # Advice (a model with no price) doesn't stop a flow: `modulus run` says it as the flow starts
+            problems += [p for p in verify_project(project) if p.split(": ", 1)[0] in paths and not is_advisory(p)]
+            if problems:
+                raise ReloadError(problems)
         if pull and self.pull is not None and not self.pull(project, project.flow_agents(flow_names)):
             raise ReloadError(["Some Ollama models couldn't be pulled (see the modulus run output)"])
 
@@ -193,9 +247,13 @@ class LiveDeployment:
                           vars=project.vars.values, state=open_state(self.root, {"state": project.vars.state}),
                           telemetry=telemetry.settings(project.vars.telemetry, project.vars.values))
 
-    def start(self) -> Deployment:
-        """Build the first version (`modulus run` pulls models before). Raises ReloadError (or ValueError) if it can't."""
-        self.deployment = self._build(pull=False)
+    def start(self, verified: LoadedProject | None = None) -> Deployment:
+        """
+        Build the first version (`modulus run` pulls models before). Raises ReloadError (or ValueError) if it can't.
+        `verified` is this project (same root and profile) as the caller loaded and verified it: it's built from
+        unless something changed since. Every later build loads and verifies the files itself.
+        """
+        self.deployment = self._build(pull=False, verified=verified)
         self.fingerprints = self._next_fingerprints
         self.version, self.updated = 1, time.time()
         return self.deployment

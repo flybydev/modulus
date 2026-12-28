@@ -40,7 +40,8 @@ applications built from the features below, and the best worked example of them.
    and an LLM's or embedding's `model` are resolved here, so everything after sees real values.
 2. **Check.** `core/verify/` holds every config check (with a thin CLI wrapper in
    `cli/commands/verify.py`). `modulus verify`, `modulus run`, the editor's issues badge and Modulus
-   Flow all use it.
+   Flow all use it. `modulus run` checks once as it starts: the first build takes the project it checked,
+   unless a file changed since (`LoadedProject` in `core/live.py`). Every reload loads and checks again.
 3. **Build.** `core/build.py` turns configs into runtime objects. `registry.py` maps a provider
    `type` to its Provider, LLM and EmbeddingModel classes, by name: importing them imports the
    provider's SDK, so that waits until one is built (`core/lazy.py`; `tests/test_startup.py` checks

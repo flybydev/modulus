@@ -5,9 +5,11 @@
 """
 Reloading a running deployment from the files on disk (modulus.core.live).
 """
+import importlib
 import sys
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from modulus.core.live import LiveDeployment, remove_run_file, running_deployments, write_run_file
@@ -163,6 +165,141 @@ def test_apply_starts_deployments_that_werent_running(tmp_path, monkeypatch):
         # Applying again doesn't start it twice
         again = {r["deployment"]: r for r in apply_running(root)}
         assert not again["extra"].get("started") and again["extra"]["ok"]
+    finally:
+        runner.stop()
+
+
+SCHEDULED = """[node.at]
+type = "schedule.cron"
+cron = "0 0 1 1 *"
+message = "Go"
+next = ["f"]
+
+[node.f]
+flow = "f"
+"""
+
+
+def _count_checks(monkeypatch) -> list[int]:
+    """Counts the full checks of the project from now on, whichever module asks for one."""
+    import modulus.core.verify as core_verify
+
+    checks, real = [], core_verify.verify_project
+
+    def counted(project):
+        checks.append(1)
+        return real(project)
+    monkeypatch.setattr(core_verify, "verify_project", counted)
+    # The module, not the verify() function modulus.cli.commands exports under the same name
+    monkeypatch.setattr(importlib.import_module("modulus.cli.commands.verify"), "verify_project", counted)
+    return checks
+
+
+def test_a_start_checks_the_project_once_and_every_reload_checks_it_again(tmp_path, monkeypatch):
+    from modulus.cli.commands.run import Runner
+
+    root = project(tmp_path, monkeypatch)
+    (root / "flows/default.toml").write_text(SCHEDULED)
+    checks = _count_checks(monkeypatch)
+    runner = Runner(pull=False)
+    try:
+        assert runner.start("default")["ok"]
+        assert len(checks) == 1
+        live = runner.lives["default"]
+        (root / "prompts/helper.prompt").write_text("Be brief.")
+        assert live.reload()["ok"] and len(checks) == 2
+        assert live.apply_settings()["ok"] and len(checks) == 3
+        assert live.set_profile(None)["ok"] and len(checks) == 4
+        (root / "flows/f.toml").write_text('[node.helper]\nagent = "ghost"\n')
+        assert not live.reload()["ok"] and len(checks) == 5
+    finally:
+        runner.stop()
+
+
+@pytest.mark.parametrize("path, text, problem", [
+    ("flows/f.toml", '[node.helper]\nagent = "ghost"\n', "ghost"),
+    ("agents/helper.toml", AGENT.replace('llm = "m"', 'llm = "gone"'), "gone"),
+    ("prompts/helper.prompt", None, "helper.prompt"),
+    ("elsewhere/other.prompt", None, "other.prompt"),
+], ids=["flow", "agent", "prompt removed", "prompt outside the project's folders removed"])
+def test_a_file_changed_between_the_check_and_the_build_is_checked_too(tmp_path, monkeypatch, path, text, problem):
+    from modulus.cli.commands.run import Runner
+
+    root = project(tmp_path, monkeypatch)
+    (root / "flows/default.toml").write_text(SCHEDULED)
+    if path.startswith("elsewhere/"):
+        (root / "elsewhere").mkdir()
+        (root / path).write_text("Be helpful.")
+        (root / "agents/helper.toml").write_text(AGENT.replace("prompts/helper.prompt", path))
+    checks = _count_checks(monkeypatch)
+
+    def change(*_):    # pulling models comes between the two, and can take minutes
+        (root / path).unlink() if text is None else (root / path).write_text(text)
+        return True
+    monkeypatch.setattr(importlib.import_module("modulus.cli.commands.apply"), "apply_ollama_models", change)
+    result = Runner().start("default")
+    assert not result["ok"] and any(problem in p for p in result["problems"])
+    assert len(checks) == 2
+
+
+def test_a_valid_change_between_the_check_and_the_build_is_what_runs(tmp_path, monkeypatch):
+    from modulus.cli.commands.run import Runner
+
+    root = project(tmp_path, monkeypatch)
+    (root / "flows/default.toml").write_text(SCHEDULED)
+    changed = AGENT.replace("qwen3:8b", "qwen3:14b")
+    monkeypatch.setattr(importlib.import_module("modulus.cli.commands.apply"), "apply_ollama_models",
+                        lambda *_: (root / "agents/helper.toml").write_text(changed) > 0)
+    checks = _count_checks(monkeypatch)
+    runner = Runner()
+    try:
+        assert runner.start("default")["ok"] and len(checks) == 2
+        live = runner.lives["default"]
+        assert live.deployment is not None
+        assert live.deployment.flows["f"].agents["helper"].llm.get_model() == "qwen3:14b"
+        # Nothing is left to pick up
+        assert live.reload()["changed"] == []
+    finally:
+        runner.stop()
+
+
+def test_a_profile_and_the_sessions_settings_reach_a_start_checked_once(tmp_path, monkeypatch):
+    from modulus.cli.commands.run import Runner
+    from modulus.core import settings
+
+    root = project(tmp_path, monkeypatch)
+    (root / "flows/default.toml").write_text(SCHEDULED)
+    (root / "modulus.toml").write_text('[vars]\nMODEL = "small"\n\n[profile.big]\nMODEL = "large"\n')
+    (root / "agents/helper.toml").write_text(AGENT.replace("qwen3:8b", "@var:MODEL"))
+    settings.set_agent_param("compact_at", 1234)
+    checks = _count_checks(monkeypatch)
+    runner = Runner(pull=False, profile="big")
+    try:
+        assert runner.start("default")["ok"] and len(checks) == 1
+        deployment = runner.lives["default"].deployment
+        assert deployment is not None
+        helper = deployment.flows["f"].agents["helper"]
+        assert helper.llm.get_model() == "large" and helper.compact_at == 1234
+        assert settings.profile() == "big"
+    finally:
+        runner.stop()
+        settings.clear()
+
+
+def test_a_model_without_a_price_is_said_once_and_stops_neither_a_start_nor_a_reload(tmp_path, monkeypatch, capsys):
+    from modulus.cli.commands.run import Runner
+
+    root = project(tmp_path, monkeypatch)
+    (root / "flows/default.toml").write_text(SCHEDULED)
+    (root / "modulus.toml").write_text("[budget]\nmonthly = 50\n")
+    (root / "agents/helper.toml").write_text(
+        AGENT.replace('type = "ollama"', 'type = "claude_code"').replace("qwen3:8b", "claude-imaginary-9"))
+    runner = Runner(pull=False)
+    try:
+        assert runner.start("default")["ok"]
+        assert capsys.readouterr().out.count("has no price") == 1
+        (root / "prompts/helper.prompt").write_text("Be brief.")
+        assert runner.lives["default"].reload()["ok"]
     finally:
         runner.stop()
 

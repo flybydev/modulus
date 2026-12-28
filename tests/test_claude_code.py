@@ -16,6 +16,7 @@ from rich.console import Console
 
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.human import asking
+from modulus.core.resources.llm import claude_code_llm
 from modulus.core.resources.llm.claude_code_llm import MAX_RESULT_CHARS, ClaudeCodeLLM, _fit, _prompt, _the_server
 from modulus.core.resources.llm.messages import Message, ToolCall, ToolResult
 from modulus.core.resources.memory.conversation import LocalConversationMemory
@@ -39,6 +40,11 @@ if "--no-session-persistence" in args:    # asked about the plan's limits: what 
     print(os.environ["FAKE_CLAUDE_USAGE"], flush=True)
     sys.exit(0)
 log = os.environ["FAKE_CLAUDE_LOG"]
+partial = "--include-partial-messages" in args
+if partial and os.environ.get("FAKE_CLAUDE_OLD"):    # one from before the flag
+    open(log + ".refused", "a").write("refused\n")
+    print("error: unknown option '--include-partial-messages'", file=sys.stderr)
+    sys.exit(1)
 runs = [json.loads(l) for l in open(log)] if os.path.exists(log) else []
 steps = json.load(open(os.environ["FAKE_CLAUDE_STEPS"]))[len(runs)]
 raw = sys.stdin.read()
@@ -80,6 +86,27 @@ def emit(event):
         open(log, "a").write(json.dumps(entry) + "\n")
     print(json.dumps(event), flush=True)
 
+def stream(event):
+    emit({"type": "stream_event", "event": event, "session_id": session, "parent_tool_use_id": None})
+
+def say(id, block, usage, chunks=None, last=True):
+    # One content block as Claude Code sends it: its partial messages, then the block whole, then its stop event
+    streamed = partial and block["type"] in ("text", "thinking") and chunks != []
+    if streamed:
+        kind = block["type"]
+        text = block[kind]
+        stream({"type": "content_block_start", "index": 0, "content_block": {"type": kind, kind: ""}})
+        for chunk in chunks or [text[:3], text[3:]]:
+            stream({"type": "content_block_delta", "index": 0, "delta": {"type": kind + "_delta", kind: chunk}})
+    if last:
+        emit({"type": "assistant", "message": {"id": id, "model": model, "content": [block], "usage": usage}})
+        if streamed:
+            stream({"type": "content_block_stop", "index": 0})
+
+def begin(id):
+    if partial:
+        stream({"type": "message_start", "message": {"id": id, "model": model, "content": [], "usage": {}}})
+
 emit({"type": "system", "subtype": "init", "model": model, "session_id": session,
       "apiKeySource": os.environ["FAKE_CLAUDE_KEY_SOURCE"]})
 rpc("initialize", {"protocolVersion": "2025-06-18"})
@@ -91,14 +118,23 @@ for n, step in enumerate(steps):
     if "signin" in step:
         emit({"type": "result", "subtype": "success", "is_error": True, "result": "Invalid API key · Please run /login"})
         sys.exit(1)
+    if "raw" in step:    # events as given
+        for event in step["raw"]:
+            emit(event)
+        if step.get("die"):
+            open(log, "a").write(json.dumps(entry) + "\n")
+            sys.exit(1)
+        continue
     if "limit" in step:
         emit({"type": "rate_limit_event", "rate_limit_info": step["limit"], "session_id": session})
     elif "call" in step:
         uses = [{"type": "tool_use", "id": f"u{n}{i}", "name": "mcp__modulus__" + c["name"], "input": c["arguments"]}
                 for i, c in enumerate(step["call"])]
         # A call's blocks come in separate events with the same usage: counted once
-        for block in [{"type": "text", "text": f"Step {n}."}] + uses:
-            emit({"type": "assistant", "message": {"id": f"m{n}", "model": model, "content": [block], "usage": usage}})
+        begin(f"m{n}")
+        for block in [{"type": "thinking", "thinking": f"Hm {n}"}] * bool(step.get("think")) + [
+                {"type": "text", "text": f"Step {n}."}] + uses:
+            say(f"m{n}", block, usage)
         results = [None] * len(step["call"])
         def call(i, c):
             results[i] = rpc("tools/call", {"name": c["name"], "arguments": c["arguments"]}, id=10 + i)["result"]
@@ -108,8 +144,11 @@ for n, step in enumerate(steps):
         entry["results"].append([r["content"][0]["text"] for r in results])
         entry.setdefault("result_images", []).append(sum(1 for r in results for c in r["content"] if c["type"] == "image"))
     else:
-        emit({"type": "assistant", "message": {"id": f"m{n}", "model": model,
-                                               "content": [{"type": "text", "text": step["answer"]}], "usage": usage}})
+        begin(f"m{n}")
+        if "cut" in step:    # the connection dropped, and the answer comes again as another message
+            say(f"m{n}", {"type": "text", "text": ""}, usage, [step["cut"]], last=False)
+            begin(f"m{n}b")
+        say(f"m{n}b" if "cut" in step else f"m{n}", {"type": "text", "text": step["answer"]}, usage, step.get("chunks"))
         emit({"type": "result", "subtype": "success", "is_error": False, "result": step["answer"], "total_cost_usd": 0.01,
               "session_id": session})
 '''
@@ -143,6 +182,11 @@ def fake_claude(tmp_path, monkeypatch):
     return run
 
 
+@pytest.fixture(autouse=True)
+def no_program_refused_yet(monkeypatch):
+    monkeypatch.setattr(claude_code_llm, "_without_partial", set(), raising=False)
+
+
 def adder():
     ran = []
 
@@ -169,6 +213,120 @@ def test_claude_code_runs_the_model_and_modulus_runs_the_tools(fake_claude):
     first, second = agent.last_turns
     assert first["input_tokens"] == 1110 and first["output_tokens"] == 20 and first["cached_input_tokens"] == 1000
     assert second["input_tokens"] == 1110
+
+
+def _shown(llm, tools=None, **kwargs):
+    """An agent's answer, and the text a watching chat was shown during each of its model calls, in pieces."""
+    turns = []
+    agent = Agent("a", llm, tools=tools or {}, **kwargs)
+
+    def on_event(e):
+        if e["event"] == "turn":
+            turns.append([])
+        elif e["event"] == "delta":
+            assert e["kind"] == "text"
+            turns[-1].append(e["text"])
+    agent.on_event = on_event
+    return agent, agent.message("go"), turns
+
+
+def test_text_shows_as_it_arrives_and_only_once(fake_claude, monkeypatch):
+    run = [{"call": [{"name": "add", "arguments": {"a": 2, "b": 3}}], "think": True},
+           {"answer": "It's 5, surely.", "chunks": ["It's", " 5, ", "surely."]}]
+    llm, runs = fake_claude(run, run)
+    tool, ran = adder()
+    agent, answer, turns = _shown(llm, {"add": tool})
+    assert "--include-partial-messages" in runs()[0]["args"]
+    assert turns == [["Ste", "p 0."], ["It's", " 5, ", "surely."]]
+    assert answer == "It's 5, surely." and ran == [(2, 3)]
+
+    # Without partial messages: the same turns, with their text, thinking, calls, usage and cost, shown block by block
+    def recorded(agent):
+        return [{k: v for k, v in t.items() if k not in ("at", "elapsed")} for t in agent.last_turns]
+    monkeypatch.setenv("FAKE_CLAUDE_OLD", "1")
+    plain, answer, turns = _shown(llm, {"add": tool})
+    assert turns == [["Step 0."], ["It's 5, surely."]] and answer == "It's 5, surely."
+    assert recorded(plain) == recorded(agent) and recorded(agent)[0]["input_tokens"] == 1110
+
+
+def test_text_shows_before_the_message_is_whole(fake_claude):
+    begun = [{"type": "stream_event", "event": e} for e in (
+        {"type": "message_start", "message": {"id": "m", "model": "claude-opus-5-6"}},
+        {"type": "content_block_start", "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Look"}})]
+    # No whole message ever comes: the text can only be from the partial ones
+    llm, runs = fake_claude([{"raw": begun, "die": True}])
+    shown = []
+    gone = {"provider": "claude_code", "session": "s1", "model": "claude-opus-5-6"}
+    with pytest.raises(RuntimeError, match="stopped without an answer"):
+        llm.chat([Message(role="user", content="hi")], on_delta=lambda kind, text: shown.append((kind, text)))
+    assert shown == [("text", "Look")] and len(runs()) == 1
+    # A resumed request that died after it began isn't taken for a session that's gone, and run (and shown) again
+    folder = Path(claude_code_llm._session_folder(llm.model))
+    (folder / "sessions").write_text("s1\n")
+    llm, runs = fake_claude([], [{"raw": begun, "die": True}])
+    with pytest.raises(RuntimeError, match="stopped without an answer"):
+        llm.chat([Message(role="user", content="hi"), Message(role="assistant", content="hello", raw=gone),
+                  Message(role="user", content="hi again")], on_delta=lambda kind, text: shown.append((kind, text)))
+    assert shown == [("text", "Look")] * 2 and len(runs()) == 2
+
+
+@pytest.mark.parametrize("answer, chunks, shown", [
+    ("Hello there", [], ["Hello there"]),
+    ("Hello there", ["Hello"], ["Hello", " there"]),
+    ("Hello there", ["\n\nHello there\n"], ["\n\nHello there\n"]),
+], ids=["no partial messages", "some missing", "whitespace trimmed"])
+def test_what_the_partial_messages_left_out_shows_with_the_whole_one(fake_claude, answer, chunks, shown):
+    llm, _ = fake_claude([{"answer": answer, "chunks": chunks}])
+    _, reply, turns = _shown(llm)
+    assert reply == answer and turns == [shown]
+
+
+def test_a_reply_begun_again_shows_whole_after_what_was_cut(fake_claude):
+    llm, _ = fake_claude([{"answer": "A new start", "cut": "An old", "chunks": []}])
+    _, reply, turns = _shown(llm)
+    assert reply == "A new start" and turns == [["An old", "A new start"]]
+
+
+def test_several_blocks_and_odd_events_show_each_text_once(fake_claude):
+    def block(*chunks):
+        return [{"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "text"}}}] + [
+            {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": c}}}
+            for c in chunks]
+
+    def whole(*texts):
+        return {"type": "assistant", "message": {"id": "m", "model": "x", "content": [
+            {"type": "text", "text": t} for t in texts]}}
+    odd = [{"type": "stream_event"}, {"type": "stream_event", "event": "text"},
+           {"type": "stream_event", "event": {"type": "content_block_delta", "delta": "text"}},
+           {"type": "stream_event", "event": {"type": "message_start", "message": None}}]
+    # An empty block never comes whole; the others come together at the end of their message
+    llm, _ = fake_claude([{"raw": [*odd, *block(), *block("O", "ne"), *block("One more"),
+                                   whole("One", "One more"), whole("Unstreamed")]}, {"answer": "Done"}])
+    _, reply, turns = _shown(llm)
+    assert reply == "Done" and turns == [["O", "ne", "One more", "Unstreamed", "Don", "e"]]
+
+
+def test_a_claude_code_from_before_partial_messages_runs_without_them(fake_claude, monkeypatch, tmp_path):
+    monkeypatch.setenv("FAKE_CLAUDE_OLD", "1")
+    llm, runs = fake_claude([{"answer": "hello"}], [{"answer": "hello again"}])
+    agent, reply, turns = _shown(llm)
+    assert reply == "hello" and turns == [["hello"]]
+    # Asked once, and a session it's to resume is still resumed
+    assert agent.message("again", resume=agent.last_conversation) == "hello again"
+    first, second = runs()
+    assert _resumed(second) == first["session"] and "--include-partial-messages" not in first["args"]
+    assert (tmp_path / "log.jsonl.refused").read_text() == "refused\n" and _the_server().requests == {}
+
+
+def test_refusing_the_flag_does_not_lose_the_session_to_resume(fake_claude, monkeypatch):
+    llm, runs = fake_claude([{"answer": "one"}], [{"answer": "two"}])
+    messages = [Message(role="user", content="first")]
+    messages += [llm.chat(messages).to_message(), Message(role="user", content="second")]
+    assert "--include-partial-messages" not in runs()[0]["args"]    # nobody watched
+    monkeypatch.setenv("FAKE_CLAUDE_OLD", "1")
+    assert llm.chat(messages, on_delta=lambda *_: None).text == "two"
+    assert _resumed(runs()[1]) == runs()[0]["session"] and runs()[1]["prompt"] == "second"
 
 
 def test_claude_code_does_not_give_up_on_a_tool_that_waits_in_silence(fake_claude):

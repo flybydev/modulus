@@ -20,7 +20,15 @@ from colorama import init as colorama_init
 
 from modulus.cli.pick import choose_flow, runnable_flows
 from modulus.core import settings
-from modulus.core.live import LiveDeployment, ReloadError, remove_run_file, runnable, write_run_file
+from modulus.core.live import (
+    LiveDeployment,
+    LoadedProject,
+    ReloadError,
+    remove_run_file,
+    runnable,
+    used_files,
+    write_run_file,
+)
 from modulus.core.project import CHAT_TRIGGERS, PROJECT_FILE, home, load_project, relative_path
 from modulus.core.resources.attachments import ImageError, load_image, with_images
 from modulus.core.resources.deployment import Deployment
@@ -107,12 +115,12 @@ class Runner:
             result["problems"] = ["it's already running"]
             return result
         try:
-            project = load_project(".", profile=self.profile)
+            # With the settings changed before a /restart: checked, and their models pulled, like the files' own
+            loaded = LoadedProject(Path("."), self.profile)
         except ValueError as e:
             result["problems"] = [str(e)]
             return result
-        # Changed before a /restart: checked, and their models pulled, like the files' own
-        settings.apply_to_project(project)
+        project = loaded.project
         if name not in project.flows:
             error = project.errors.get(relative_path("flow", name))
             result["problems"] = [error or f"there's no flow called {name}"]
@@ -122,6 +130,7 @@ class Runner:
         except ValueError as e:
             result["problems"] = [str(e)]
             return result
+        loaded.watch(used_files(project, config))
         problems = _problems(project, config, project.deployment_flows(config))
         if problems:
             result["problems"] = problems
@@ -147,7 +156,7 @@ class Runner:
         # Reloads pull models the changed agents need, unless --no-pull
         live = LiveDeployment(name, Path("."), pull=apply_ollama_models if self.pull else None, profile=self.profile)
         try:
-            live.start()
+            live.start(verified=loaded)
         except ReloadError as e:
             result["problems"] = e.problems
             return result
