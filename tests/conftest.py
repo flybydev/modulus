@@ -68,9 +68,8 @@ CASE_LIMIT = 40
 # The tests that had more when the limit came, with their number then. The list may only get shorter: once a test loops
 # over its cases, its entry goes
 CASES_OVER_LIMIT = {
+    # Stays a table: each case runs its command, which changes a checkout of its own
     "tests/test_git_reach.py::test_what_counts_as_staying_really_leaves_the_rest_of_the_repository_alone": 82,
-    "tests/test_git_reach.py::test_what_reaches_beyond_a_flow_worktree_asks_whatever_is_allowed": 133,
-    "tests/test_git_reach.py::test_what_reads_or_changes_only_the_worktree_is_allowed_as_before": 86,
 }
 
 

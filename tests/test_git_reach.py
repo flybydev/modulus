@@ -357,28 +357,46 @@ def test_the_copied_checkouts_belong_together(origin, tree, _made):
     assert head not in git(_made / "repo", "for-each-ref") + git(_made / "remote.git", "for-each-ref")
 
 
-@pytest.mark.parametrize("command", BEYOND)
-def test_what_reaches_beyond_a_flow_worktree_asks_whatever_is_allowed(origin, tree, ran, monkeypatch, command):
-    command = command.replace("ORIGIN", str(origin))
-    rules('allow = ["*", "git", "git *", "git push *", "git tag *"]\n')
+def test_what_reaches_beyond_a_flow_worktree_asks_whatever_is_allowed(origin, tree, ran, tmp_path, monkeypatch):
     monkeypatch.setenv("CODE_APPROVALS", "allow")
-    state._approved.update({"git", "git push", "git tag", "git branch", "git config", permissions.ONLY_THIS + command})
-    asked = []
-    with asking(lambda question, choices: asked.append((question, choices)) or "no"), pytest.raises(ValueError, match="declined"):
-        shell.run_command(command)
-    assert len(asked) == 1 and asked[0][1] == ["yes", "no"] and ran == []
+    wrong = []
+    for number, row in enumerate(BEYOND):
+        command = row.replace("ORIGIN", str(origin))
+        # Nothing runs, so the checkouts stay as they are; rules and answers are kept in a home of the case's own
+        monkeypatch.setenv("MODULUS_HOME", str(tmp_path / f"home{number}"))
+        rules('allow = ["*", "git", "git *", "git push *", "git tag *"]\n')
+        state._approved.clear()
+        state._approved.update({"git", "git push", "git tag", "git branch", "git config", permissions.ONLY_THIS + command})
+        ran.clear()
+        asked = []
+        try:
+            with asking(lambda question, choices, asked=asked: asked.append((question, choices)) or "no"):
+                with pytest.raises(ValueError, match="declined"):
+                    shell.run_command(command)
+            assert len(asked) == 1 and asked[0][1] == ["yes", "no"] and ran == []
+        except (Exception, pytest.fail.Exception) as e:
+            wrong.append(f"{row!r}: {type(e).__name__}: {e} (asked {len(asked)} times, ran {ran})")
+    assert not wrong, "should ask once, and not run on a no:\n" + "\n".join(wrong)
 
 
-@pytest.mark.parametrize("command", [*READS, *HERE, *MENTIONS])
-def test_what_reads_or_changes_only_the_worktree_is_allowed_as_before(origin, tree, ran, command):
-    command = command.replace("ORIGIN", str(origin))
-    rules('allow = ["*"]\n')
-    assert shell.reaches_beyond(command) is None
-    # A rule doesn't cover everything (a destructive form, a dangerous one), but what it does, it still does
-    if shell.command_is_safe(command):
-        with asking(nobody):
-            shell.run_command(command)
-        assert ran
+def test_what_reads_or_changes_only_the_worktree_is_allowed_as_before(origin, tree, ran, tmp_path, monkeypatch):
+    wrong = []
+    for number, row in enumerate([*READS, *HERE, *MENTIONS]):
+        command = row.replace("ORIGIN", str(origin))
+        monkeypatch.setenv("MODULUS_HOME", str(tmp_path / f"home{number}"))
+        rules('allow = ["*"]\n')
+        state._approved.clear()
+        ran.clear()
+        try:
+            assert shell.reaches_beyond(command) is None
+            # A rule doesn't cover everything (a destructive form, a dangerous one), but what it does, it still does
+            if shell.command_is_safe(command):
+                with asking(nobody):
+                    shell.run_command(command)
+                assert ran
+        except (Exception, pytest.fail.Exception) as e:
+            wrong.append(f"{row!r}: {type(e).__name__}: {e}")
+    assert not wrong, "should be allowed as before:\n" + "\n".join(wrong)
 
 
 @pytest.mark.parametrize("command", [*READS, *HERE])
