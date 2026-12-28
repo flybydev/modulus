@@ -756,10 +756,11 @@ def _server(root: Path, suffix: str, deadline: float, stopped: Callable[[], bool
 
 
 def find_references(root: Path, suffix: str, places: list[tuple[str, int, int]], files: dict[str, tuple[int, int]],
-                    stopped: Callable[[], bool] | None = None, also: Iterable[str] = (),
+                    stopped: Callable[[], bool] | None = None, also: Iterable[str] = (), until: float | None = None,
                     ) -> tuple[str, set[tuple[str, int]], set[str]]:
-    """The server's name and its answer (see LanguageServer.references). Raises ServerError with why it can't."""
-    deadline = time.monotonic() + TIMEOUT
+    """The server's name and its answer (see LanguageServer.references), by `until` when several questions share one
+    limit. Raises ServerError with why it can't."""
+    deadline = time.monotonic() + TIMEOUT if until is None else until
     server = _server(root, suffix, deadline, stopped)
     with _counting_timeouts(server):
         return server.name, *server.references(places, files, deadline, stopped, also)

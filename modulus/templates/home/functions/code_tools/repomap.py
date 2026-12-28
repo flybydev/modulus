@@ -20,6 +20,7 @@ import os
 import re
 import secrets
 import subprocess
+import time
 import tokenize
 from collections.abc import Iterable
 from pathlib import Path
@@ -43,7 +44,7 @@ from code_tools.state import (
 )
 from modulus.core.resources.tool import function
 
-CACHE_VERSION = 3
+CACHE_VERSION = 4
 MAX_FILE_BYTES = 400_000
 MAX_FILES = 20_000
 RECENT_DAYS = 14
@@ -86,7 +87,8 @@ JAVA = [r"^\s*(?:(?:public|protected|private|abstract|static|final|sealed)\s+)*(
 C_KEYWORDS = r"(?:if|for|while|switch|return|else|do|typedef|using|case|goto|sizeof|define|include)"
 C = [r"^(?:class|struct|enum|union|namespace)\s+(?P<name>\w+)",
      r"^#\s*define\s+(?P<name>\w+)",
-     rf"^(?!{C_KEYWORDS}\b)[A-Za-z_][\w:<>,*&~ ]*?[ *&](?P<name>[A-Za-z_~][\w:]*)\s*\([^;]*$"]
+     # Without a semicolon, which a prototype has, unless it's in the body of a function on one line
+     rf"^(?!{C_KEYWORDS}\b)[A-Za-z_][\w:<>,*&~ ]*?[ *&](?P<name>[A-Za-z_~][\w:]*)\s*\((?:[^;]*$|[^;{{]*\)[^;{{]*\{{)"]
 RUBY = [r"^\s*(?:class|module)\s+(?P<name>[A-Z]\w*(?:::\w+)*)", r"^\s*def\s+(?:self\.)?(?P<name>\w+[?!=]?)"]
 SHELL = [r"^(?:function\s+)?(?P<name>[A-Za-z_][\w-]*)\s*\(\)\s*\{?", r"^function\s+(?P<name>[A-Za-z_][\w-]*)"]
 
@@ -813,16 +815,19 @@ def _search_references(root: Path, files: dict[str, dict], member: str, suffixes
     return found
 
 
-def _server_references(root: Path, files: dict[str, dict], member: str,
+def _server_references(root: Path, files: dict[str, dict], query: str, norm_path: str,
                        matches: list[tuple[bool, int, str, int, int | None]],
-                       ) -> tuple[str, set[tuple[str, int]], dict[str, set[tuple[str, int]]]]:
+                       ) -> tuple[str, str, set[tuple[str, int]], dict[str, set[tuple[str, int]]]]:
     """
-    The language server's name, the uses it found, and those only a search finds in files the server may have
-    missed, by which files those are. Raises ServerError when it can't say.
+    The language server's name, which symbol it was asked about when the index doesn't have it, the uses it found, and
+    those only a search finds in files the server may have missed, by which files those are. Raises ServerError when it
+    can't say.
     """
-    suffixes = {Path(match[2]).suffix.lower() for match in matches}
-    if not matches:
+    member = _names(query)[-1]
+    likely = [] if matches else _likely_places(root, files, query, norm_path)
+    if not matches and not likely:
         raise language_server.ServerError("its definition isn't in the index")
+    suffixes = {Path(match[2]).suffix.lower() for match in matches} or {Path(likely[0][0]).suffix.lower()}
     if not suffixes <= language_server.LANGUAGES.keys():
         raise language_server.ServerError(f"no language server is used for {', '.join(sorted(suffixes))} files")
     if len({language_server.LANGUAGES[suffix].key for suffix in suffixes}) > 1:
@@ -840,25 +845,33 @@ def _server_references(root: Path, files: dict[str, dict], member: str,
         column = _utf16_column(line, member)
         if column is not None:
             places.append((file_path, lineno - 1, column))
-    if not places:
+    if matches and not places:
         raise language_server.ServerError("its definition couldn't be read")
     stamps = _stamps(files, language)
     # clangd is given the files that have the word, so what it leaves out are those it didn't get to
     clangd = language is language_server.CPP
     also = {name for name, _ in _search_references(root, files, member, suffixes)} & stamps.keys() if clangd else set()
-    server, found, recent = language_server.find_references(root, suffix, places, stamps, _stop_flag(), also)
+    # Definitions of one name are asked about together. Places a search found may be different symbols, so the first with
+    # an answer is it, and the next is only asked about with enough time left not to blame the server for being slow
+    asked, server, found, recent = places, "", set(), set()
+    until = time.monotonic() + language_server.TIMEOUT
+    for asked in [places] if matches else [[place] for place in likely]:
+        server, found, recent = language_server.find_references(root, suffix, asked, stamps, _stop_flag(), also, until)
+        if found or time.monotonic() > until - language_server.TIMEOUT / 2:
+            break
+    about = "" if matches else f" for the {member} at {asked[0][0]}:{asked[0][1] + 1}"
     # It read the files it found something in, and those it was asked about
-    read = {name for name, _ in found} | {match[2] for match in matches}
+    read = {name for name, _ in found} | {name for name, _, _ in asked}
     found -= {(match[2], match[3]) for match in matches}
     if not found:
-        return server, set(), {}
+        return server, about, set(), {}
     searched = _search_references(root, {name: files[name] for name in recent}, member, suffixes)
     analyzed = language_server.analyzed(server, root)
     outside = {name: files[name] for name in stamps if not clangd
                and name not in recent and name not in read and (analyzed is None or not analyzed(name))}
     unsure = "may not" if analyzed is None else "doesn't"
     # In files that just changed the server's line numbers may be old ones too
-    return server, {use for use in found if use[0] not in recent or use in searched}, {
+    return server, about, {use for use in found if use[0] not in recent or use in searched}, {
         "in files it didn't get to" if clangd else "in files changed moments ago": searched - found,
         f"in files it {unsure} analyze": _search_references(root, outside, member, suffixes)}
 
@@ -879,18 +892,18 @@ def references(
     root = workspace()
     files = analyze(root, candidate_files(root))
     matches = _find_definitions(query, norm_path, files)
-    if norm_path and not matches:
-        return f"No definition found for '{query}' under '{norm_path}': path is where it's defined, not where it's used."
     member = _names(query)[-1]
     missed: dict[str, set[tuple[str, int]]] = {}
     try:
-        server, found, missed = _server_references(root, files, member, matches)
-        how = f"by {server}"
+        server, about, found, missed = _server_references(root, files, query, norm_path, matches)
+        how = f"by {server}{about}"
         why = f"{server} found none"
     except language_server.ServerError as exc:
         found, how, why = set(), "", str(exc)
     extra: set[tuple[str, int]] = set().union(*missed.values())
     if not found and not extra:
+        if norm_path and not matches:
+            return f"No definition found for '{query}' under '{norm_path}': path is where it's defined, not where it's used."
         # An empty answer is checked too: a server that is still indexing, or skips a folder, gives one
         found = _search_references(root, files, member, {Path(match[2]).suffix.lower() for match in matches})
         how = (f"by whole-word search for {member} ({why}); comments and strings are left out, and other symbols "

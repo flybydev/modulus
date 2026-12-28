@@ -263,6 +263,71 @@ def test_every_language_asks_its_server(server, repo, name, definer, code, user)
     assert asked["position"] == {"line": lineno, "character": code.splitlines()[lineno].index("greet")}
 
 
+@pytest.mark.parametrize("line, defined", [
+    ("int greet(void) { return 1; }", True), ("static inline int Shop::greet(int a) const { return a; } // one", True),
+    ("int greet(int a,", True), ("int greet(void) {", True), ("int greet(void);", False), ("int x = greet(1); {", False),
+    ("  greet(1);", False), ("return greet(1);", False)])
+def test_a_c_function_on_one_line_is_a_definition_and_a_prototype_is_not(servers, line, defined):
+    names = [name for _, _, name in importlib.import_module("code_tools.repomap").extract("a.c", line)]
+    assert [name.split("::")[-1] for name in names] == (["greet"] if defined else [])
+
+
+def test_a_c_function_on_one_line_is_asked_about_at_its_definition(server, repo):
+    write(repo, {"a.c": "int greet(void) { return 1; }\n", "b.c": "int x = greet();\n"})
+    server("clangd", push=True, found=[["b.c", 1]])
+    assert references("greet").splitlines()[0] == "1 line(s) in 1 file(s) use greet, by clangd, defined at a.c:1"
+
+
+def asked_at(server, repo):
+    return [(ask["textDocument"]["uri"].removeprefix(repo.resolve().as_uri() + "/"), ask["position"]["line"] + 1,
+             ask["position"]["character"]) for ask in sent(server.log(), "textDocument/references")]
+
+
+@pytest.mark.parametrize("path", ["", "pkg/limits.py"])
+def test_a_symbol_the_index_does_not_have_is_asked_about_where_a_search_finds_it(server, repo, path):
+    write(repo, {"pkg/limits.py": "import os\nLIMIT = 3\n", "pkg/a.py": "from pkg.limits import LIMIT\nprint(LIMIT)\n"})
+    server(found=[["pkg/a.py", 1], ["pkg/a.py", 2]])
+    out = references("LIMIT", path=path)
+    assert out.splitlines()[0] == ("2 line(s) in 1 file(s) use LIMIT, by pyright-langserver for the LIMIT at "
+                                   "pkg/limits.py:2")
+    assert "[by search]" not in out and asked_at(server, repo) == [("pkg/limits.py", 2, 0)]
+
+
+def test_files_the_server_may_have_missed_are_searched_for_such_a_symbol_too(server, repo):
+    write(repo, {"pkg/limits.py": "LIMIT = 3\n", "tools/gen.py": "LIMIT\n", "pyrightconfig.json": '{"include": ["pkg"]}',
+                 "pkg/a.py": "LIMIT\n"})
+    server(found=[["pkg/a.py", 1]])
+    out = references("LIMIT")
+    assert "1 by pyright-langserver for the LIMIT at pkg/limits.py:1, 1 more in files it doesn't analyze, by search" in out
+    assert "tools/gen.py:1: LIMIT  [by search]" in out
+
+
+def test_the_next_place_is_asked_about_when_the_first_has_no_answer(server, servers, repo, monkeypatch):
+    monkeypatch.setattr(servers, "INDEX_WAIT", 0)      # an empty answer isn't asked for again
+    write(repo, {"a.py": "gadget()\n", "b.py": "gadget()\n", "c.py": "gadget()\n"})
+    server(found=[["b.py", 1], ["c.py", 1]], empty=1)
+    assert "by pyright-langserver for the gadget at b.py:1" in references("gadget")
+    assert asked_at(server, repo) == [("a.py", 1, 0), ("b.py", 1, 0)]
+
+
+def test_few_places_are_asked_about_before_it_searches(server, servers, repo, monkeypatch):
+    monkeypatch.setattr(servers, "INDEX_WAIT", 0)
+    write(repo, {f"m{number}.py": "gadget()\n" for number in range(6)})
+    server(found=[])
+    out = references("gadget")
+    assert "by whole-word search for gadget (pyright-langserver found none)" in out and len(uses(out)) == 6
+    assert [name for name, _, _ in asked_at(server, repo)] == ["m0.py", "m1.py", "m2.py"]
+    assert "No definition found for 'gadget' under 'm4.py'" in references("gadget", path="m4.py")
+
+
+def test_a_slow_server_is_not_asked_about_a_second_place(server, servers, repo, monkeypatch):
+    monkeypatch.setattr(servers, "TIMEOUT", 3.0)      # starting it is part of that
+    write(repo, {"a.py": "gadget()\n", "b.py": "gadget()\n"})
+    server(hang=True)
+    out = references("gadget")
+    assert "took too long" in out and uses(out) == ["a.py:1", "b.py:1"] and len(asked_at(server, repo)) == 1
+
+
 def test_clangd_is_shown_the_files_that_have_the_word(server, repo):
     write(repo, {"a.cpp": "int greet() {\n}\n", "b.cpp": "int x = greet();\n", "c.cpp": "int y = o.greet();\n",
                  "d.cpp": "int z;\n"})
@@ -337,10 +402,17 @@ def test_the_agents_that_navigate_get_the_same_rule_and_its_tools_from_the_start
             "`references`, always before you change a signature. A file's shape: `outline`, then `read_file` with offset "
             "and limit for the lines that matter. Only for text, or a name you don't know: `search` "
             "(`output_mode=\"files\"` lists just the files).")
-    for name in ("code", "code_ask", "code_explore", "code_quick", "code_review", "modulus"):
+    names = [file.removesuffix(".toml") for file in os.listdir(os.path.join(HOME_TEMPLATE, "agents"))]
+    navigating = []
+    for name in names:
         with open(os.path.join(HOME_TEMPLATE, "agents", f"{name}.toml"), "rb") as f:
             agent = tomllib.load(f)["agent"]
+        if "definition" not in agent.get("tools", []):
+            continue
+        navigating.append(name)
         with open(os.path.join(HOME_TEMPLATE, "prompts", f"{name}.prompt"), encoding="utf-8") as f:
             assert f.read().count(rule) == 1, name
         assert {"definition", "references", "outline", "read_file", "search"} <= set(agent["tools"]), name
         assert not {"definition", "references", "outline"} & set(agent.get("deferred_tools", [])), name
+    assert {"code", "code_ask", "code_explore", "code_quick", "code_review", "code_worker", "coordinator",
+            "modulus"} <= set(navigating)
