@@ -406,6 +406,54 @@ def test_import_boundaries():
     assert not problems, "\n".join(problems)
 
 
+# The most lines a Python file under modulus/ may have
+LINE_LIMIT = 1000
+# The files that had more when the limit came, with the most each may have. Lower one in any change; raise one only when
+# the request asks for it
+LINES_OVER_LIMIT: dict[str, int] = {
+    "modulus/core/resources/agent/loop.py": 2058,
+    "modulus/core/resources/flow/engine.py": 1019,
+    "modulus/core/resources/runtime/terminal/activity.py": 1111,
+    "modulus/core/resources/runtime/terminal/chat.py": 1954,
+    "modulus/core/resources/runtime/terminal/commands.py": 1157,
+    "modulus/core/resources/runtime/terminal/textual_app.py": 1847,
+    "modulus/core/session_bus.py": 1252,
+    "modulus/core/worktree.py": 1568,
+    "modulus/templates/home/functions/code_tools/git_flow.py": 4354,
+    "modulus/templates/home/functions/code_tools/permissions.py": 1158,
+    "modulus/templates/home/functions/code_tools/repomap.py": 1084,
+    "modulus/templates/home/functions/code_tools/shell.py": 3509,
+}
+
+
+def _check_file_sizes(lines: dict[str, int], over: dict[str, int]) -> list[str]:
+    problems = [
+        f"{rel}: has {count} lines, and its limit is {over.get(rel, LINE_LIMIT)}. Put the new code in a module of its own, "
+        "or split the file. A limit may be lowered in any change, and raised only when the request asks for that"
+        for rel, count in lines.items() if count > over.get(rel, LINE_LIMIT)]
+    for rel in over:
+        if lines.get(rel, 0) <= LINE_LIMIT:
+            now = f"has {lines[rel]} lines now" if rel in lines else "is gone"
+            problems.append(f"{rel}: {now}. Remove its entry from LINES_OVER_LIMIT in tests/test_conventions.py")
+    return problems
+
+
+def test_python_files_stay_within_their_size():
+    files = [rel for rel in _tracked_files()
+             if rel.startswith("modulus/") and rel.endswith(".py") and (ROOT / rel).is_file()]
+    problems = _check_file_sizes({rel: len((ROOT / rel).read_bytes().splitlines()) for rel in files}, LINES_OVER_LIMIT)
+    assert not problems, "\n".join(problems)
+
+
+def test_the_size_check_names_files_over_their_limit_and_entries_to_remove():
+    problems = _check_file_sizes(
+        {"grew.py": 2001, "shrank.py": 1001, "new.py": 1001, "full.py": 1000, "split.py": 1000},
+        {"grew.py": 2000, "shrank.py": 2000, "split.py": 2000, "gone.py": 2000})
+    assert [problem.split(". ")[0] for problem in problems] == [
+        "grew.py: has 2001 lines, and its limit is 2000", "new.py: has 1001 lines, and its limit is 1000",
+        "split.py: has 1000 lines now", "gone.py: is gone"]
+
+
 def test_no_network_blocks_external_sockets():
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:

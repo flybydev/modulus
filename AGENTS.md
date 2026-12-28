@@ -225,6 +225,7 @@ Reach for checks in this order: a type or lint rule first, then a test, then an 
 - **Names and shapes.** Config dataclasses in `core/models/` keep known keys as fields and pass
   everything else through `params`. Runtime classes take `(provider, model, params)` or similar and
   read options from `params`. Look at a sibling class before writing a new one, and mirror it.
+- **File size.** A Python file under `modulus/` has at most 1,000 lines, and the larger ones don't grow (`LINES_OVER_LIMIT` in `tests/test_conventions.py`): put new code in a module of its own.
 - **Secrets.** Enforced by `tests/test_conventions.py::test_no_secrets_logged` (record where a key is with `@env:` or `@file:`, and scrub error messages).
 - **Errors users can act on.** Config problems are reported by `core/verify/` as one sentence naming
   the file, the block and the fix ("LLM 'x' references non-existent provider 'y': add a
