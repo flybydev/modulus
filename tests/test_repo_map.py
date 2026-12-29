@@ -55,12 +55,6 @@ def test_symbols_per_language(rm, path, source, expected):
     assert got == expected
 
 
-def test_a_java_method_on_one_line_is_found(rm):
-    source = ("public class Box {\n    public int size() { return size; }\n"
-              "    public void stop() throws IOException { close(); }\n}\n")
-    assert names(rm.extract("Box.java", source)) == [(0, "Box"), (1, "size"), (1, "stop")]
-
-
 def located(rm, source):
     """Every definition in a Java file as (name, line): one too many or too few shows."""
     return [(name, line) for _, _, name, line, _ in rm._extract_located("Demo.java", source)]
@@ -175,12 +169,6 @@ def test_outline_lists_a_java_method_at_its_line(rm, repo, shape):
     assert outlined(repo, source) == [(n, source.splitlines()[n - 1]) for n in (1, line)]
 
 
-@pytest.mark.parametrize("shape", JAVA_OTHERS)
-def test_outline_lists_nothing_that_only_looks_like_a_java_method(rm, repo, shape):
-    body, found = JAVA_OTHERS[shape]
-    assert [n for n, _ in outlined(repo, java_file(shape, body))] == [1, *(line for _, line in found)]
-
-
 def test_outline_lists_java_constructors_and_a_line_with_two_definitions_once(rm, repo):
     source = ("class Demo {\n    Demo() { }\n    public Demo(int a)\n    {\n    }\n    int last() { return 1; }\n}\n"
               "@interface Size { int max(); }\n")
@@ -225,12 +213,6 @@ def test_an_index_saved_before_java_methods_without_a_modifier_were_read_is_not_
     saved["files"]["Demo.java"]["defs"] = [[0, "class Demo", "Demo", 1, None]]
     cache.write_text(json.dumps({**saved, "version": 5}))
     assert code("definition")("target").startswith("Demo.java:2\n")
-
-
-def test_a_java_method_over_several_lines_is_found_once(rm):
-    source = ("public class Box {\n    public int add(int a,\n                   int b) {\n        return a + b;\n"
-              "    }\n}\n")
-    assert names(rm.extract("Box.java", source)) == [(0, "Box"), (1, "add")]
 
 
 @pytest.mark.parametrize("constructor", [

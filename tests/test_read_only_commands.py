@@ -49,9 +49,9 @@ READS += [
     "sed 's/a b/c/g; s|x|y|' pkg/calc.py", "sed -n '/def/,/return/p' pkg/calc.py", "sed -nE -e '$p' -e 2,5p pkg/calc.py",
     "sed '/^#/d;/^$/d' pkg/calc.py", "n=5; sed -n \"${n}p\" pkg/calc.py", "sort -k2 -u pkg/list.txt | uniq -c", "uniq -c x",
     "rg --pretty -n 'a{1,2}' pkg", "tree -L 2", "find . -type f -newer x", "git ls-files --others", "git diff --ours",
-    "git grep -n add", "git remote -v", "git reflog", "/usr/bin/grep x y", "npx eslint src", "go fmt ./...",
+    "git grep -n add", "git remote -v", "git reflog", "/usr/bin/grep x y", "npx eslint src", "npx tsc --noEmit", "go fmt ./...",
     # What prints no option: names of files, commits and branches
-    "F=$(git diff --name-only | grep py); ruff check $F", "ruff check $(git ls-files -m | grep '\\.py$' | sort -u)",
+    "F=$(git ls-files | grep calc.py); echo $F", "F=$(git diff --name-only | grep py); ruff check $F", "ruff check $(git ls-files -m | grep '\\.py$' | sort -u)",
     "for f in $(git diff --name-only main); do ruff check $f; done", "B=$(git merge-base main HEAD); git diff $B..HEAD",
     "for c in $(git log --format=%h -5); do git show --stat $c; done", "git log $(git branch --show-current)",
     # After -- it's a path
@@ -112,7 +112,7 @@ ASKS = [
     "MAGIC=x file y", "COMMAND_MODE=legacy ps -e", "TOOLCHAINS=x git log", "SSH_AUTH_SOCK=x git log",
     "PATH=x ls", "LD_PRELOAD=x ls", "DYLD_INSERT_LIBRARIES=x ls", "PYTHONSTARTUP=x ls", "GIT_SSH=x git log",
     "GIT_PAGER=x git log", "PAGER=x git log", "HOME=x git log", "RIPGREP_CONFIG_PATH=x rg y", "FOO=a/b git log",
-    "FOO=$X git log", "FOO=bar rm x", "FOO=bar make", "UPDATE_GOLDENS=1 pytest", "PATH+=:/tmp/evil/ls; git status",
+    "FOO=$UNSET git log", "FOO=bar rm x", "FOO=bar make", "UPDATE_GOLDENS=1 pytest", "PATH+=:/tmp/evil/ls; git status",
     # Files written where a cd led
     "cd /etc && echo x > hosts", "cd /etc && echo $(echo x > hosts)", "X=cd; $X /etc && echo x > hosts",
     "cd .git && echo x > config", "cd /etc && echo a2>&1x", "git branch 5 > /dev/null", "git branch 5 >&2", "ls >& out", "ls &>> out",
@@ -120,20 +120,20 @@ ASKS = [
     "ruff check --fix .", "F=--fix; ruff check $F", "for f in --fix; do ruff check $f; done", "ruff format .",
     "ruff format pkg -- --check", "python -m ruff format .", "uv run ruff check --fix", "ruff clean",
     "ruff check --config fix=true .", "ruff check @args.txt", "ruff check --output-file x .", "ruff check --add-noqa .",
-    "modulus answer 3f2a yes", "modulus answer 3f2a q1 yes", "modulus answer $X", "for q in a; do modulus answer 3f2a $q; done",
+    "modulus answer 3f2a yes", "modulus answer 3f2a q1 yes", "modulus answer $UNSET", "for q in a; do modulus answer 3f2a $q; done",
     "modulus events -o x", "modulus events --output=x", "modulus send 3f2a hi", "modulus stop 3f2a",
-    "rex send -b 1 ls", "rex capture -S other -b 1", "rex kill", "rex capture -b $X",
+    "rex send -b 1 ls", "rex capture -S other -b 1", "rex kill", "rex capture -b $UNSET",
     # Not the folder this command made, or not only that
     'd=$(mktemp -d) && rm -rf "$d/.."', "d=$(mktemp -d); rm -rf $d $HOME", "d=$(mktemp -d); rm -rf $d/x",
     'd=$(mktemp -d); rm -rf "$d" src', 'false && d=$(mktemp -d); rm -rf "$d" src', "d=$(mktemp -d); rm -rf ${d}x", "d=$(mktemp -d); rm -rf '$d'", "d=$(mktemp -d); rm -rf \\$d",
     "d=$(mktemp -d); d=pkg; rm -rf $d", "d=$(mktemp -d); d+=/../pkg; rm -rf $d", "d=$(mktemp -d); d[0]=/x/ls; rm -rf $d",
     "d=$(mktemp -d); for d in pkg; do rm -rf $d; done", "d=$(mktemp -d); while read d; do rm -rf $d; done < f",
     'd=$(mktemp -d); rm -rf "$d" ">" pkg', "d=$(mktemp -d)/..; rm -rf $d", "d=$(mktemp -d; echo pkg); rm -rf $d",
-    "d=$(echo pkg); rm -rf $d", "d=pkg; rm -rf $d", "rm -rf $d", "d=$(mktemp -d); make && rm -rf $d", "mktemp x",
+    "d=$(echo pkg); rm -rf $d", "d=pkg; rm -rf $d", "rm -rf $UNSET", "d=$(mktemp -d); make && rm -rf $d", "mktemp x",
     "rm -rf \ue001",    # the mark that stands for such a folder, written out
     # Words the shell reads in another way than they look
     "git log |& rm x", "ls # it's\nrm x\n# '", "echo $'\\'' ; rm x; echo '", "find . -del\\\nete",
-    "ls # <<'E'\nrm x\nE", "ls & rm x", "(rm x)",
+    "ls # <<'E'\nrm x\nE", "ls # list\nrm -rf pkg", "ls & rm x", "(rm x)", "npx create-react-app foo",
     "git ls-files | xargs rm", "find . -exec ls {} +", "echo `rm x`", 'echo "$(rm x)"',
 ]
 

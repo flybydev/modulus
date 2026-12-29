@@ -217,12 +217,9 @@ def test_gits_folder_in_an_added_folder_isnt_written_unasked(repo, out, monkeypa
     assert (out / "notes.txt").exists() and not (out / ".git").exists()
 
 
-def test_the_commit_message_is_still_written_in_gits_folder(repo):
+def test_an_existing_git_setting_isnt_edited_unasked_but_the_commit_message_is_written(repo):
     files.write_file(".git/MODULUS_COMMIT_MSG", "Add x\n")
     assert (repo / ".git/MODULUS_COMMIT_MSG").read_text() == "Add x\n"
-
-
-def test_an_existing_git_setting_isnt_edited_unasked(repo):
     before = (repo / ".git/config").read_text()
     with pytest.raises(ValueError, match="run_command"):
         files.edit_file(".git/config", "[core]", "[core]\n\tfsmonitor = ./x")

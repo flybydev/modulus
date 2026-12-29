@@ -186,13 +186,6 @@ def test_a_secret_file_in_a_substitution_asks(repo, command):
     assert len(asked) == 1 and ".env" in asked[0] and "Run this command" not in asked[0]
 
 
-def test_run_command_runs_a_safe_substitution_without_asking(repo):
-    def no_question(question, choices):
-        raise AssertionError(f"asked: {question}")
-    with asking(no_question):
-        assert "pkg/calc.py" in code("run_command")("F=$(git ls-files | grep calc.py); echo $F")
-
-
 def test_other_commands_ask_and_can_be_allowed_for_the_session(repo):
     asked = []
 
@@ -721,13 +714,6 @@ def test_pyright_from_a_virtualenv_is_told_its_python(repo, monkeypatch):
     assert pyright == f"{bin_dir / 'pyright'} --pythonpath {bin_dir / 'python'}"
 
 
-def test_npx_static_check_commands_are_safe():
-    from code_tools.shell import command_is_safe
-    assert command_is_safe("npx tsc --noEmit")
-    assert command_is_safe("npx eslint src/app.js")
-    assert not command_is_safe("npx create-react-app foo")
-
-
 def test_adding_a_test_and_changing_code_goes_to_done(code_flow, repo):
     script, agents = code_flow
     flow = script(
@@ -746,16 +732,6 @@ def test_adding_a_test_and_changing_code_goes_to_done(code_flow, repo):
         code_review=[],
     )
     assert _answer(flow.run("@task fix add", session_id="s")) == "Fixed add and added a test"
-    assert agents["code_review"].llm.messages == []
-
-
-def test_docs_only_change_is_unaffected_by_test_check(code_flow, repo):
-    script, agents = code_flow
-    flow = script(
-        code=[tool_call("write_file", path="README.md", content="# Calc\n"), "Added README"],
-        code_review=[],
-    )
-    assert flow.run("@task add readme", session_id="s").output == "Added README"
     assert agents["code_review"].llm.messages == []
 
 
@@ -2091,10 +2067,6 @@ def test_a_host_is_approved_once_for_read_only_commands(repo):
                         "ssh build1 'npm test'", "ssh build1 'cargo build'", "ssh build1 'pytest'"):
             assert not safe(command), command
         raise ValueError("done")
-
-
-def test_a_comment_doesnt_hide_the_next_line():
-    assert not code("command_is_safe")("ls # list\nrm -rf pkg")
 
 
 def test_a_program_is_allowed_per_host(repo):

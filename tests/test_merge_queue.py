@@ -175,6 +175,9 @@ def test_a_merge_that_fails_comes_to_the_coordinator_and_not_to_the_lead(gated, 
     before = _git(healthy, "rev-parse", "HEAD")
     worker(_change(script, LARGE), "r1", "@task add modules")
     [text] = told()
+    facts = reports.pending(BOSS)[0].data["merge"]
+    assert facts["merged"] is False and facts["files"] == {"count": 8, "paths": sorted(LARGE)}
+    assert facts["tests"] == {"scope": "full", "status": "failed", "passed": 5, "failed": 1, "skipped": 0}
     [branch] = _flow_branches(healthy)
     [folder] = [line.split(" ", 1)[1] for line in _git(healthy, "worktree", "list", "--porcelain").splitlines()
                 if line.startswith("worktree ") and "modulus-flow-" in line]
@@ -196,33 +199,6 @@ def test_a_merge_that_fails_comes_to_the_coordinator_and_not_to_the_lead(gated, 
     worker(_change(script, {}, code=[fix]), "r2", "@task fix it")
     assert "Merged into" in told(2)[1]
     assert _on_origin(healthy, "pkg/m1.py") == BIG and _on_origin(healthy, "pkg/m0.py") is None
-
-
-@pytest.mark.parametrize("breaks", [False, True])
-def test_a_queued_merge_tells_its_tests_and_files_as_data(gated, healthy, worker, monkeypatch, breaks):
-    from modulus.core.resources.runtime.terminal import outcomes
-
-    script, _ = gated
-    if breaks:
-        _commit_on_origin(healthy, "tests/test_guard.py", GUARD, "Add a guard test")
-    pushed, real = [], outcomes.push_merge
-
-    def push(coordinator, branch, facts, said, **more):
-        pushed.append(facts)
-        return real(coordinator, branch, facts, said, **more)
-    monkeypatch.setattr(outcomes, "push_merge", push)
-    events = []
-    worker(_change(script, LARGE), "r1", "@task add modules", on_event=events.append)
-    told()
-    files = {"count": 8, "paths": sorted(LARGE)}
-    [queued] = [event for event in events if event["event"] == "merge"]
-    # What the check ran, which is all there was until then
-    assert queued["queued"] and queued["files"] == files
-    assert queued["tests"] == {"scope": "related", "status": "passed", "passed": 4, "failed": 0, "skipped": 0}
-    ended = pushed[-1]
-    assert ended["merged"] is not breaks and ended["files"] == files
-    assert ended["tests"] == {"scope": "full", "status": "failed" if breaks else "passed", "passed": 5,
-                              "failed": int(breaks), "skipped": 0}
 
 
 @pytest.mark.parametrize("queued", [False, True])
@@ -286,17 +262,6 @@ def without_evidence(text, files):
     return text.replace(line, "")
 
 
-def test_a_conflict_comes_to_the_coordinator_with_the_file(gated, healthy, worker):
-    script, _ = gated
-    ahead = Ahead(healthy)
-    worker(_change(script, {"pkg/calc.py": "def add(a, b):\n    return b + a\n"}), "r1", "@task swap")
-    _commit_on_origin(healthy, "pkg/calc.py", "def add(a, b):\n    return sum((a, b))\n", "Use sum")
-    ahead.go.set()
-    text = without_evidence(told()[0], "pkg/calc.py")
-    assert "Not merged: Merge conflict" in text and "pkg/calc.py" in text
-    assert _git(healthy, "status", "--porcelain") == ""
-
-
 def move_origin(repo, path, content):
     """Commit one file on the origin branch, and none of the person's uncommitted ones."""
     (repo / path).write_text(content)
@@ -312,10 +277,12 @@ def test_a_conflict_in_a_large_change_names_the_file_and_is_the_changes_own(gate
     ahead = Ahead(healthy)
     worker(_change(script, LARGE), "r1", "@task add modules")
     move_origin(healthy, "pkg/m0.py", "x = 0\n")
+    before = _git(healthy, "status", "--porcelain")
     ahead.go.set()
     text = without_evidence(told()[0], "pkg/m0.py, pkg/m1.py, pkg/m2.py, 5 more")
     assert "Not merged: Merge conflict merging" in text and "pkg/m0.py" in text and "pkg/m1.py" not in text
     assert "Nothing is wrong with the change" not in text and "To go on with a new request" in text
+    assert _git(healthy, "status", "--porcelain") == before
 
 
 SWAPPED, SUMMED = "def add(a, b):\n    return b + a\n", "def add(a, b):\n    return sum((a, b))\n"

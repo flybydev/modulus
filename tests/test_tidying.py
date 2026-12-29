@@ -368,13 +368,6 @@ def test_a_branch_with_an_unfinished_update_is_kept_and_so_is_what_a_kept_one_se
 
 # ---------- worktrees ----------
 
-def test_a_worktree_left_with_landed_work_goes_with_its_branch(origin, flow):
-    path = flow("0000000a")
-    _squash(origin, _commit(path, "work", new="1\n"))
-    _mark(path)
-    assert _tidy(origin) == ["modulus/coding-0000000a"] and not path.exists()
-
-
 def test_a_worktree_no_flow_marked_has_to_be_idle_first(origin, flow):
     """A flow of an older Modulus may be using it."""
     path = flow("0000000a")
@@ -428,7 +421,7 @@ def test_a_worktree_whose_merge_is_queued_stays_though_its_work_landed(origin, f
     assert _tidy(origin) == ["modulus/coding-0000000a"] and not path.exists()
 
 
-def test_a_worktree_a_run_waits_in_stays_though_its_work_landed(origin, flow, tmp_path):
+def test_a_worktree_with_landed_work_goes_with_its_branch_once_no_run_waits_in_it(origin, flow, tmp_path):
     path = flow("0000000a")
     _squash(origin, _commit(path, "work", new="1\n"))
     _mark(path)
@@ -436,6 +429,8 @@ def test_a_worktree_a_run_waits_in_stays_though_its_work_landed(origin, flow, tm
     record = runs.create("r1", "n", "do it", "s")
     record.set(status="waiting", worktree={"path": str(path), "branch": "modulus/coding-0000000a"})
     assert _tidy(origin, runs.store) == [] and path.is_dir()
+    record.set(status="failed")
+    assert _tidy(origin, runs.store) == ["modulus/coding-0000000a"] and not path.exists()
 
 
 def test_a_flow_at_work_keeps_its_worktree_whatever_it_looks_like(origin, monkeypatch):

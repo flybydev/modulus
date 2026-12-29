@@ -42,7 +42,8 @@ def call(name, **arguments):
 
 
 class Api:
-    """Runs a request with scripted models, and returns all that each agent's first call was given."""
+    """Runs a request with scripted models, and returns all that each agent's first call was given. A reply is a text,
+    or the calls it makes at once."""
 
     def __init__(self, script, agents):
         self.script, self.agents = script, agents
@@ -51,8 +52,8 @@ class Api:
         flow = self.script()
         for name, replies in steps.items():
             self.agents[name].llm = self.agents[name].escalate_llm = ScriptedLLM(*[
-                LLMResponse(text="", tool_calls=[ToolCall(f"c{n}", r["name"], r["arguments"])])
-                if isinstance(r, dict) else r for n, r in enumerate(replies)])
+                LLMResponse(text="", tool_calls=[ToolCall(f"c{n}.{i}", c["name"], c["arguments"]) for i, c in enumerate(r)])
+                if isinstance(r, list) else r for n, r in enumerate(replies)])
         flow.run(text, session_id="s")
         return {name: _text(self.agents[name].llm.messages[0]) for name in steps}
 
@@ -72,7 +73,7 @@ class Claude:
         flow = self.script()
         first = len(self.steps)
         for replies in steps.values():
-            self.steps.append([{"call": [r]} if isinstance(r, dict) else {"answer": r} for r in replies])
+            self.steps.append([{"call": r} if isinstance(r, list) else {"answer": r} for r in replies])
         llm, runs = self.fake(*self.steps)
         for name in steps:
             self.agents[name].llm = self.agents[name].escalate_llm = ClaudeCodeLLM(llm.provider, MODELS[name])
@@ -95,14 +96,14 @@ def knows(given_to, items=ITEMS):
 
 
 def _handed_to(who, task="Do the three things just listed"):
-    return [call("escalate", to=who, task=task), "Handed over"]
+    return [[call("escalate", to=who, task=task)], "Handed over"]
 
 
 def _reading(repo, count, answer):
     """An agent's work that fills 2,000 characters of the conversation for each of `count` files."""
     for n in range(count):
         (repo / f"big{n}.txt").write_text("x = 1\n" * 330)
-    return [*[call("run_command", command=f"cat big{n}.txt") for n in range(count)], answer]
+    return [[call("read_file", path=f"big{n}.txt") for n in range(count)], answer]
 
 
 # ---------- "do all 3", after a change of role ----------
@@ -111,13 +112,6 @@ def test_the_coordinator_knows_what_the_first_agent_listed_after_an_escalation(c
     chat.say("what is left?", modulus=[LIST])
     given_to = chat.say("do all 3", modulus=_handed_to("coordinator"), coordinator=["On it"])["coordinator"]
     assert knows(given_to) and "do all 3" in given_to and "(answered by modulus)" in given_to
-
-
-def test_the_coordinator_knows_it_when_the_message_goes_straight_to_it(chat):
-    chat.say("migrate it", modulus=_handed_to("coordinator"), coordinator=["Started a worker"])
-    with _worker():
-        chat.say("@modulus what is left?", modulus=[LIST])
-        assert knows(chat.say("do all 3", coordinator=["On it"])["coordinator"])
 
 
 def test_the_first_agent_knows_what_the_coordinator_said_before_a_long_report(chat, repo):

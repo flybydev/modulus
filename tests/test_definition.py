@@ -142,6 +142,7 @@ def test_without_a_server_a_use_gets_every_definition_and_a_constant_the_advice_
     assert out.count("def render") == 2 and "not only the one used at line 4 (no language server is installed" in out
     out = definition("MAX_SIZE")
     assert "No definition found for 'MAX_SIZE'" in out and "Use search" in out
+    assert definition("render", line=4) == "Pass path too: the file that line is in."
 
 
 @pytest.mark.parametrize("plan, why", [({"dies": True}, "exited"), ({"hang": True}, "took too long"),
@@ -169,10 +170,6 @@ def test_a_use_that_is_not_there_is_said(server, dependency, use, why):
     server()
     out = definition("render", **use)
     assert why in out and out.count("def render") == 2
-
-
-def test_a_line_needs_its_file(server):
-    assert definition("render", line=4) == "Pass path too: the file that line is in."
 
 
 def test_a_method_defined_outside_its_class_in_cpp_is_found_by_either_spelling(servers, repo):
