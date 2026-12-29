@@ -20,6 +20,7 @@ from hypothesis import strategies as st
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
 from modulus.core.resources.llm.claude_code_llm import _fit
+from modulus.core.resources.runtime.terminal.reporting import ON_THE_WAY_CHARS
 
 FILES = {
     "app.py": "import os\n\ndef  after_edit(path):\n    return path  # foo.bar\n\nclass Edit:\n    after = 'the end'\n",
@@ -286,7 +287,9 @@ def test_a_long_result_names_the_file_of_every_line_and_counts_the_rest(tools, r
     assert all(re.fullmatch(r"many\d+\.txt", name) and text == "y" * width for name, _, _, text in rows)
     left = re.search(r"\n\[\.\.\. (\d+) more line\(s\) in (\d+) file\(s\)", out)
     assert left and len(rows) + int(left[1]) == files * lines and int(left[2]) >= files - len({row[0] for row in rows})
-    assert _fit(out) == out, "Claude Code would be shown it without its middle, and so lines without their file"
+    # A worker's questions may come after it (with_results.py)
+    whole = out + "\n\n" + "q" * ON_THE_WAY_CHARS
+    assert _fit(whole) == whole, "Claude Code would be shown it without its middle, and so lines without their file"
 
 
 def test_a_repository_in_the_workspace_is_searched_when_its_named(way, repo):
