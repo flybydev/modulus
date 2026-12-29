@@ -330,7 +330,9 @@ def test_only_the_person_lets_a_worker_type_a_connect_line(live, monkeypatch):
     monkeypatch.setenv("MODULUS_CWD", str(live))
     typed, got = [], []
     monkeypatch.setattr(rex, "_rex_available", lambda: "rex")
-    monkeypatch.setattr(rex, "_run", lambda args, timeout=30: typed.append(args) or (0, ""))
+    # Looking up the pane's label for the question types nothing
+    monkeypatch.setattr(rex, "_run", lambda args, timeout=30: (
+        (1, "") if args[1:3] == ["block", "inspect"] else typed.append(args) or (0, "")))
     monkeypatch.setattr(rex, "_rex_panes", {"block:9"})
     monkeypatch.setattr(rex, "_typed", {})
 

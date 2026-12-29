@@ -297,13 +297,14 @@ def _script_text(path: Path) -> dict[str, Any] | None:
     return {"text": text[:SCRIPT_CHARS], "cut": max(0, len(text) - SCRIPT_CHARS)}
 
 
-def command_action(command: str, contained: bool = False) -> Action:
+def command_action(command: str, contained: bool = False, pane: str = "") -> Action:
     """
     Running a command, for `permit`. The keys to stop asking about name every part of it that needs approval (in
     `git add x && git commit`, after `git add` was allowed, that's `git commit`), so what's saved is what was
     asked about. One that can't be told apart into parts, destroys something or names files that may hold secrets can
     be allowed for the session as it is, and no further. Dangerous commands have none: they always need approval,
-    each time. Nor do git commands that reach beyond a flow's worktree.
+    each time. Nor do git commands that reach beyond a flow's worktree. `pane`: what to call the pane it's typed into,
+    which only changes how it's asked.
     """
     danger = dangerous_reason(command)
     settings = settings_changed(command)
@@ -327,7 +328,8 @@ def command_action(command: str, contained: bool = False) -> Action:
         needs += f"\n\n{beyond}. That's asked about each time."
     secrets = _secrets_in(command) or _secrets_in(command, PYTHON_BETWEEN)
     as_it_is = not danger and not settings and not beyond and (needed is None or bool(destroys or secrets))
-    where = _where_shown()
+    where = f"{pane}, typed as text" if pane else _where_shown()
+    opening = f"Type into {pane}?" if pane else f"Run this command in {where}?"
     details = {"command": command, "where": where, "needs": keys}
     if danger or destroys:
         details["danger"] = danger or destroys
@@ -337,7 +339,7 @@ def command_action(command: str, contained: bool = False) -> Action:
     if scripts:
         details["scripts"] = scripts
     action = Action(
-        "command", f"Run this command in {where}?\n\n  $ {command}{needs}", command=command,
+        "command", f"{opening}\n\n  $ {command}{needs}", command=command, typed=bool(pane),
         keys=(ONLY_THIS + command,) if as_it_is else tuple(keys),
         covers="only this exact command" if as_it_is else _covers_text(needed or []),
         rule_covers="" if as_it_is else _covers_text(needed or [], saved=True),

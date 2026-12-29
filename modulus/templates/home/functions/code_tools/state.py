@@ -175,6 +175,22 @@ def _ignored_in_origin(full: Path) -> bool:
     return origin in full.parents and not SENSITIVE.search(full.as_posix()) and git_ignores(full, origin)
 
 
+def _checkout(folder: Path) -> tuple[Path, Path] | None:
+    """The top folder of the checkout a folder is in, and the git folder it shares with the repository's worktrees."""
+    for top in (folder, *folder.parents):
+        git = top / ".git"
+        try:
+            if git.is_file():
+                own = top / git.read_text(encoding="utf-8").partition("gitdir:")[2].strip()
+                common = own / "commondir"
+                return top, (own / common.read_text(encoding="utf-8").strip() if common.is_file() else own).resolve()
+            if git.is_dir():
+                return top, git.resolve()
+        except (OSError, ValueError):
+            return None
+    return None
+
+
 def git_ignores(full: Path, root: Path) -> bool:
     """Whether git ignores a path in the checkout at `root`, or, for a folder, all that's in it."""
     rel = full.relative_to(root)

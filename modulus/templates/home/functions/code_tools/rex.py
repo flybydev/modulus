@@ -11,15 +11,16 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Annotated
 
-from code_tools.permissions import ONLY_THIS, SETTINGS, Action, _deny_rule, _one_line, permit
+from code_tools.permissions import ONLY_THIS, SETTINGS, Action, _deny_rule, _one_line, permit, secrets_action
 from code_tools.shell import (
-    _approve,
     _refuse_denied,
     _secrets_allowed,
     _secrets_in,
     _unapproved,
+    command_action,
     command_is_safe,
     dangerous_reason,
     denied_by,
@@ -179,17 +180,46 @@ def _other_pane(verb: str, doing: str, needs: str, target: str, question: str, c
         raise ValueError(refused)
 
 
-def send_action(target: str, text: str, beyond: str | None = None) -> Action:
-    """The action of typing `text` into a pane the agent didn't open, or any pane when there's a `beyond`, for `permit`."""
-    return _other_pane_action("send", "send text to this Rex terminal pane", "sending to another Rex terminal pane",
-                              target, f"Send text to Rex terminal pane `{target}`?\n\n  {text.strip() or text}",
-                              command=text.strip(), beyond=beyond)
+def send_action(target: str, text: str, beyond: str | None = None, pane: str = "") -> Action:
+    """The action of typing `text` into a pane the agent didn't open, or any pane when there's a `beyond`, for `permit`.
+    `pane`: what the question calls it."""
+    action = _other_pane_action("send", "send text to this Rex terminal pane", "sending to another Rex terminal pane",
+                                target, _type_into(pane or _pane_name(target), text), command=text.strip(), beyond=beyond)
+    return replace(action, typed=True)
 
 
-def _key_action(target: str, key: str, beyond: str | None = None) -> Action:
-    return _other_pane_action(f"key {key}", f"send the key {key} to this Rex terminal pane",
-                              f"sending `{key}` to another Rex terminal pane", target,
-                              f"Send key `{key}` to Rex terminal pane `{target}`?", beyond=beyond)
+def _key_action(target: str, key: str, beyond: str | None = None, pane: str = "") -> Action:
+    action = _other_pane_action(f"key {key}", f"send the key {key} to this Rex terminal pane",
+                                f"sending `{key}` to another Rex terminal pane", target,
+                                f"Type the key `{key}` into {pane or _pane_name(target)}?", beyond=beyond)
+    return replace(action, typed=True)
+
+
+def _typed_secrets_action(what: str, text: str, pane: str) -> Action:
+    action = secrets_action(what)
+    return replace(action, question=f"{_type_into(pane, text)}\n\n{action.question}")
+
+
+def _type_into(pane: str, text: str) -> str:
+    return f"Type into {pane}?\n\n  $ {text.strip() or text}"
+
+
+def _pane_name(target: str, block: dict | None = None) -> str:
+    """What a question about typing calls a pane, from what `_inspect` gave for it (nothing: only `target` is known)."""
+    def plain(text: object, limit: int) -> str:
+        # A program in the pane may have set the label: it mustn't pass for another part of the question
+        return _one_line("".join(c if c.isprintable() and c != "`" else " " for c in str(text or "")), limit)
+
+    block = block or {}
+    block_id = str(block.get("block_id") or (target if target.startswith("block:") else ""))
+    label = plain(block.get("label") or ("" if block_id else target), 40)
+    # A label can be another pane's by now: the ID decides, when it's known
+    opened = _opened(block_id) if block_id else target in _rex_panes
+    whose = f"{'' if opened else 'not '}opened by this session"
+    block_id = plain(block_id, 80)
+    if not label:
+        return f"pane {block_id} ({whose})"
+    return f"pane `{label}` ({f'{block_id}, ' if block_id else ''}{whose})"
 
 
 def _pane_id(rex: str, target: str) -> str:
@@ -679,21 +709,29 @@ def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
     if text and key:
         raise ValueError("pass either text or key, not both")
 
-    # Nothing runs before the approval, but for finding the pane of a label when there's a line it may go on with
+    # Nothing runs before the approval, but for finding the pane of a label when there's a line it may go on with, and
+    # the pane's label for the question
     typed = _line_after(_pane_id(rex, target) if _typed else target, text, key)
     # A key that edits the line sends nothing by itself: the Enter or the text after it is asked about
     sends = bool(text) or len(key) == 1 or _is_enter(key)
     connects = _connects(*typed) if sends else None
     stripped = text.strip()
+
+    def approve(action: Callable[[str], Action]) -> None:
+        # The label is looked up only for a question that is asked, and without it the question has the ID
+        if refused := permit(replace(action(_pane_name(target)),
+                                     asked=lambda: action(_pane_name(target, _inspect(rex, target)[1])))):
+            raise ValueError(refused)
+
+    def allowed(why: str | None) -> None:
+        approve(lambda pane: send_action(target, text, why, pane) if text else _key_action(target, key, why, pane))
+
     if stripped:
         _refuse_denied(stripped)
         secrets = _secrets_in(stripped)
         if secrets:
-            _secrets_allowed(secrets)
+            approve(lambda pane: _typed_secrets_action(secrets, stripped, pane))
 
-    def allowed(why: str | None) -> None:
-        if refused := permit(send_action(target, text, why) if text else _key_action(target, key, why)):
-            raise ValueError(refused)
     opened = target in _rex_panes
     look = sends and not connects
     # Before the question, so there's one. Not for a pane that may not be used yet, whose screen isn't the agent's to
@@ -705,8 +743,7 @@ def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
         if not opened:
             _allowed_in.add(target)
     elif stripped and not command_is_safe(stripped):
-        if refused := _approve(stripped):
-            raise ValueError(refused)
+        approve(lambda pane: command_action(stripped, pane=pane))
     if look and (shown := _shows_connect(rex, target)):
         allowed(shown)
     pane = _pane_id(rex, target)

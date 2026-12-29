@@ -491,7 +491,8 @@ def test_it_asks_before_a_terminal_pane_runs_it(tree, monkeypatch):
     rules('allow = ["git *", "rex:open"]\n')
     monkeypatch.setenv("CODE_APPROVALS", "allow")
     monkeypatch.setattr(rex, "_rex_available", lambda: "rex")
-    monkeypatch.setattr(rex, "_run", lambda *args, **kwargs: pytest.fail("ran"))
+    # Only the pane's label may be looked up, for the question
+    monkeypatch.setattr(rex, "_run", lambda args, **kwargs: (1, "") if args[1:3] == ["block", "inspect"] else pytest.fail("ran"))
     monkeypatch.setattr(rex, "_rex_panes", {"pane"})
     asked = []
     with asking(lambda question, choices: asked.append(choices) or "no"):

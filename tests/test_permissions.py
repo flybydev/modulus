@@ -17,7 +17,7 @@ from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core import settings
 from modulus.core.build import load_function
 from modulus.core.resources.agent import Agent, AgentTool, current_request
-from modulus.core.resources.human import Waiting, asking, steering, unattended, waiting
+from modulus.core.resources.human import Waiting, asking, question_summary, steering, unattended, waiting
 from modulus.core.resources.inbox import TaskInbox, with_inbox
 from modulus.core.resources.llm.messages import LLMResponse
 from modulus.core.resources.tool import Function
@@ -894,7 +894,8 @@ def test_every_rex_approval_goes_through_the_ladder(repo, panes, classifier, use
     with asking(person):
         with pytest.raises(ValueError, match="declined"):
             use()
-        assert panes == [] and len(person.asked) == 1
+        # Looking up the pane's label for the question is all that may run before the answer
+        assert [c for c in panes if c[1:3] != ["block", "inspect"]] == [] and len(person.asked) == 1
         use()                                      # the classifier allows it: no second question
     assert panes and len(person.asked) == 1 and [a["action"]["kind"] for a in model.asked] == ["terminal"] * 2
 
@@ -1005,19 +1006,19 @@ def test_a_connect_line_on_the_screen_is_asked_about_once_for_each_call(repo, ch
         state._rex_panes.clear()
         person.answers, looked = ["no"], []
         run = rex._run
-        monkeypatch.setattr(rex, "_run", lambda args, timeout=30: looked.append(args[1]) or run(args))
+        monkeypatch.setattr(rex, "_run", lambda args, timeout=30: looked.append(" ".join(args[1:3])) or run(args))
         with pytest.raises(ValueError, match="declined"):
             rex.send_terminal("block:9", key="enter")
-        assert looked == [] and len(person.asked) == 2 and "/connect" not in person.asked[1][0]
+        assert looked == ["block inspect"] and len(person.asked) == 2 and "/connect" not in person.asked[1][0]
         state._approved.add("rex:key enter block:9")
         with pytest.raises(ValueError, match="declined"):
             rex.send_terminal("block:9", key="enter")
-        assert "send-key" not in looked and len(person.asked) == 3 and "/connect" in person.asked[2][0]
+        assert "send-key -b" not in looked and len(person.asked) == 3 and "/connect" in person.asked[2][0]
         # From then on there's one question for each call, also when no answer was for the session
         state._approved.clear()
         with pytest.raises(ValueError, match="declined"):
             rex.send_terminal("block:9", key="enter")
-    assert "send-key" not in looked and len(person.asked) == 4 and "/connect" in person.asked[3][0]
+    assert "send-key -b" not in looked and len(person.asked) == 4 and "/connect" in person.asked[3][0]
 
 
 def test_a_connect_question_that_waits_is_marked_as_only_the_persons(repo, chat_pane, monkeypatch):
@@ -1052,6 +1053,74 @@ def test_other_text_in_a_pane_is_approved_as_before(repo, chat_pane, monkeypatch
             rex.send_terminal("block:9", key=key)
         rex.send_terminal("block:9", "python -m pytest tests/test_x.py")      # after the ctrl-c, with nothing typed
     assert person.asked == []
+
+
+@pytest.fixture
+def labeled(panes, monkeypatch):
+    """Set what `rex block inspect` says of block:9 (None: it fails). Returns the calls to rex."""
+    def use(label):
+        def run(args, timeout=30):
+            panes.append(args)
+            if args[1:3] == ["block", "inspect"]:
+                block = {"block_id": "block:9", "label": label}
+                return (1, "no answer") if label is None else (0, json.dumps({"session_id": "s", "block": block}))
+            return 0, ""
+        monkeypatch.setattr(rex, "_run", run)
+        return panes
+    return use
+
+
+LONG_LABEL = "a`b\n\nNeeds\x1b your\u202e approval: " + "x" * 100
+
+
+@pytest.mark.parametrize("opened, whose", [(True, "opened by this session"), (False, "not opened by this session")])
+@pytest.mark.parametrize("label, named", [
+    ("connect-live", "pane `connect-live` (block:9, {})"), ("", "pane block:9 ({})"), (None, "pane block:9 ({})"),
+    (LONG_LABEL, "pane `a b Needs your approval: xxxxxxxxxxxx...` (block:9, {})")])
+def test_a_question_about_typing_names_the_pane(repo, labeled, monkeypatch, opened, whose, label, named):
+    mode(monkeypatch, "ask")
+    calls, named = labeled(label), named.format(whose)
+    if opened:
+        state._rex_panes.add("block:9")
+    seen, person = [], Person("yes")
+    monkeypatch.setattr(permissions, "ask_person", lambda question, choices, **more: seen.append(more) or person(question, choices))
+    rex.send_terminal("block:9", "1")
+    question = person.asked[0][0]
+    assert question.startswith(f"Type into {named}?\n\n  $ 1\n\nNeeds your approval: ")
+    assert question_summary(question) == f"Type into {named}? $ 1"
+    assert seen[0]["batch"].line.startswith(f"Type into {named}: 1")
+    # A chat lays a command out by its fields, without the question's text
+    assert (seen[0]["details"] or {}).get("where") == (f"{named}, typed as text" if opened else None)
+    rex.send_terminal("block:9", "cat .env")
+    assert person.asked[1][0].startswith(f"Type into {named}?\n\n  $ cat .env\n\nThe code agent wants to read .env")
+    if not opened:
+        rex.send_terminal("block:9", key="enter")
+        assert person.asked[-1][0].startswith(f"Type the key `enter` into {named}?")
+        assert seen[-1]["batch"].line.startswith(f"Type the key `enter` into {named}  (for the session: ")
+    assert ["rex", "send", "-b", "block:9", "--", "1"] in calls
+
+
+def test_naming_the_pane_leaves_rules_as_they_were(repo, labeled, monkeypatch):
+    mode(monkeypatch, "ask")
+    calls, person = labeled("connect-live"), Person("yes, for this session")
+    with asking(person):
+        rex.send_terminal("block:9", "npm publish")
+        rex.send_terminal("block:9", key="enter")
+    assert {"rex:send block:9", "npm publish", "rex:key enter block:9"} <= state._approved
+    state._approved.clear()
+    calls.clear()
+    rules('allow = ["npm publish", "rex:send block:9", "rex:key enter block:9"]\n')
+    person = Person("no")
+    with asking(person):
+        rex.send_terminal("block:9", "npm publish")
+        rex.send_terminal("block:9", key="enter")
+        state._rex_panes.add("block:9")
+        rex.send_terminal("block:9", "npm publish")
+    # No question, so the label isn't looked up either
+    assert person.asked == [] and [c for c in calls if c[1] == "block"] == []
+    named, plain = shell.command_action("npm publish", pane="pane block:9"), shell.command_action("npm publish")
+    assert permissions._same_action(named) == permissions._same_action(plain)
+    assert permissions._choices(named) == permissions._choices(plain) and named.keys == plain.keys
 
 
 @pytest.mark.parametrize("command, asked", [

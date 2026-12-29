@@ -31,6 +31,7 @@ import re
 import sys
 import threading
 import time
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -40,6 +41,7 @@ from code_tools import state
 from code_tools.state import (
     SENSITIVE,
     _approved,
+    _checkout,
     _clip_middle,
     _plans,
     git_ignores,
@@ -134,6 +136,10 @@ class Action:
     otherwise: str = ""
     # Fields for a chat to lay the question out (see ask_user)
     details: dict[str, Any] | None = None
+    # It types into a pane, which the question's first line names
+    typed: bool = False
+    # The same action in better words, when finding them takes a call to another program: only for a question that is asked
+    asked: "Callable[[], Action] | None" = None
 
     @property
     def brief(self) -> str:
@@ -392,6 +398,11 @@ def _hint(action: Action) -> str:
             f"{named}")
 
 
+def _worded(action: Action) -> Action:
+    """The action as a question shows it. What's remembered, and whether it's the same as another, goes by the action itself."""
+    return action.asked() if action.asked else action
+
+
 def _with_hint(action: Action) -> Action:
     hint = _hint(action)
     if not hint:
@@ -581,22 +592,6 @@ def settings_files() -> list[Path]:
         _user_file().with_name("connections.toml")]
 
 
-def _checkout(folder: Path) -> tuple[Path, Path] | None:
-    """The top folder of the checkout a folder is in, and the git folder it shares with the repository's worktrees."""
-    for top in (folder, *folder.parents):
-        git = top / ".git"
-        try:
-            if git.is_file():
-                own = top / git.read_text(encoding="utf-8").partition("gitdir:")[2].strip()
-                common = own / "commondir"
-                return top, (own / common.read_text(encoding="utf-8").strip() if common.is_file() else own).resolve()
-            if git.is_dir():
-                return top, git.resolve()
-        except (OSError, ValueError):
-            return None
-    return None
-
-
 def project_settings(full: Path) -> bool:
     """Whether a file is one of settings_files(), through a link and in any letter case too."""
     named = {str(path).casefold() for file in settings_files() for path in (file, file.resolve())}
@@ -703,11 +698,11 @@ def _ask(action: Action, verdict: Verdict | None = None, hard: bool = False) -> 
     """Ask the person, and remember what they say to. A hard limit is only ever approved this once."""
     if is_unattended():
         return _no_one_to_ask(action, verdict, hard)
-    shown = action if hard else _with_hint(action)
+    shown = _worded(action) if hard else _with_hint(_worded(action))
     try:
         with only_the_person() if hard or action.person_only else nullcontext():
             answer = ask_person(shown.question, _choices(action, hard), danger=action.danger or action.destructive,
-                                details=shown.details, batch=None if hard else _batch_item(action))
+                                details=shown.details, batch=None if hard else _batch_item(shown))
     except QuestionWithdrawn as e:
         return (WITHDRAWN + (f" ({e.reason})" if e.reason else "")
                 + ". If it's needed after all, try it again: the person is asked anew")
@@ -761,7 +756,10 @@ def _batch_item(action: Action) -> BatchItem | None:
         return None
     lines = (action.command or action.brief).strip().splitlines() or [""]
     text = _one_line(lines[0], 160) + (f" (+{len(lines) - 1} more lines)" if len(lines) > 1 else "")
-    if action.kind == "terminal":
+    if action.typed:
+        into = action.question.splitlines()[0].rstrip("?")
+        text = f"{into}: {text}" if action.command else into
+    elif action.kind == "terminal":
         text = _one_line(action.brief, 160)
     elif action.command:
         text = f"$ {text}"
@@ -843,10 +841,10 @@ def _ask_when_back(action: Action, verdict: Verdict | None) -> str | None:
         return (f"The person answered a question you left for them, and allowed this: {what}\n\nIt hasn't been done "
                 f"yet. Do it now, exactly as it is here, if it's still needed")
 
-    shown = _with_hint(action)
+    shown = _with_hint(_worded(action))
     with only_the_person() if action.person_only else nullcontext():
         kept = ask_later(shown.question, _choices(action), on_answer, key=_same_action(action),
-                         danger=action.destructive, details=shown.details, batch=_batch_item(action))
+                         danger=action.destructive, details=shown.details, batch=_batch_item(shown))
     if kept is None:
         return None
     _log(action, verdict, None, "pending", question=kept.id)
