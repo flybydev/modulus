@@ -2535,6 +2535,7 @@ def test_test_scope_decides_between_related_tests_and_the_whole_suite(repo, scop
 def test_the_import_graph_finds_tests_that_reach_a_module_through_others(tmp_path):
     import subprocess as sp
 
+    code("test_command")        # makes code_tools importable
     from code_tools import impact
 
     files = {"src/app/__init__.py": "", "src/app/models.py": "X = 1\n",
@@ -2552,6 +2553,7 @@ def test_the_import_graph_finds_tests_that_reach_a_module_through_others(tmp_pat
 
 
 def test_the_import_graph_puts_the_tests_nearest_to_any_changed_module_first(tmp_path):
+    code("test_command")        # makes code_tools importable
     from code_tools import impact
 
     files = {"app/a.py": "", "app/b.py": "", "app/uses_a.py": "import app.a\n",
@@ -2675,11 +2677,48 @@ def test_the_state_of_the_files_shows_each_kind_of_change_and_never_a_failed_loo
     assert _tree_state() == ""
 
 
-@pytest.mark.parametrize("broken", ["every git command", "git status"])
+def test_a_changed_setting_counts_at_the_next_lookup_and_a_broken_file_is_told(tmp_path, monkeypatch):
+    from tomlkit.exceptions import KeyAlreadyPresent
+
+    from modulus.core import settings
+
+    code("test_command")        # makes code_tools importable
+    from code_tools.state import _var
+
+    monkeypatch.chdir(tmp_path)
+    file = tmp_path / "modulus.toml"
+    file.write_text('[vars]\nMARK = "a"\n[profile.fast]\nMARK = "p"\n')
+    os.utime(file, (1, 1))
+    try:
+        assert _var("MARK") == "a"
+        file.write_text('[vars]\nMARK = "b"\n[profile.fast]\nMARK = "p"\n')
+        os.utime(file, (1, 1))        # the same size and time: only its content tells
+        assert _var("MARK") == "b"
+        settings.use_profile("fast")
+        assert _var("MARK") == "p"
+        settings.set_var("MARK", "s")
+        assert _var("MARK") == "s"
+        settings.clear()
+        file.write_text('[vars]\nMARK = "b"\nMARK = "c"\n')
+        with pytest.raises(KeyAlreadyPresent, match="MARK"):
+            _var("MARK")
+        file.write_text('[vars\nMARK = "b"\n')
+        assert _var("MARK") is None
+    finally:
+        settings.clear()
+
+
+@pytest.mark.parametrize("broken", ["every git command", "git status", "no commit yet"])
 def test_a_change_where_git_fails_is_still_tested(repo, broken):
+    (repo / "tests/test_old.py").write_text("def test_old():\n    assert False\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "old"], cwd=repo, check=True)
     if broken == "every git command":
         shutil.rmtree(repo / ".git")
         (repo / ".git").write_text("gitdir: /nowhere\n")
+    elif broken == "no commit yet":
+        shutil.rmtree(repo / ".git")
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     else:
         (repo / ".git/index").write_bytes(b"broken")
     from types import SimpleNamespace
@@ -2690,6 +2729,7 @@ def test_a_change_where_git_fails_is_still_tested(repo, broken):
     (repo / "tests/test_more.py").write_text("def test_more():\n    assert False\n")
     report = json.loads(code("check")("", ctx))
     assert not report["passed"] and "tests/test_more.py::test_more" in report["new_failures"], report
+    assert "tests/test_old.py::test_old" not in report["new_failures"], report
 
 
 TOOLS = '''from registry import function

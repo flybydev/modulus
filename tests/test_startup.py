@@ -39,6 +39,10 @@ def test_importing_the_cli_loads_no_sdk_or_web_stack():
     assert not loaded, f"importing modulus.cli.main loads {sorted(loaded)}: import them where they're used"
 
 
+def test_the_dashboard_can_be_imported_before_the_terminal_chat():
+    _loaded_after("import modulus.core.resources.runtime.dashboard")
+
+
 def test_starting_puts_the_real_git_in_place_of_apples_stub_and_of_nothing_else(tmp_path, monkeypatch):
     from typer.testing import CliRunner
 

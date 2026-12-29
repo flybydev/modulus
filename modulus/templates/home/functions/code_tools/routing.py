@@ -193,9 +193,9 @@ def baseline(text: str, ctx) -> str:
     Before a change: note the state of the files (a git snapshot, made without touching anything), so
     only failures the change causes count. Neither the tests nor the static checks are run now: after the change they
     run once, and only if something fails are they run on this snapshot too (see _before and _findings_before). Outside
-    a git repository there's no snapshot, so they run now, and so do the static checks where the snapshot isn't enough
-    for them (see _snapshot_has_everything). JSON with the route to take, and for a question the ask agent handed
-    over (hand_over in meta.py), what the person said yes to and what ask found.
+    a git repository, or before its first commit, there's no snapshot, so they run now, and so do the static checks where
+    the snapshot isn't enough for them (see _snapshot_has_everything). JSON with the route to take, and for a question
+    the ask agent handed over (hand_over in meta.py), what the person said yes to and what ask found.
     """
     route = _route_from(ctx)
     handed_over = _handed_over(ctx) if route == "ask" else None
@@ -230,7 +230,7 @@ def baseline(text: str, ctx) -> str:
     if known is not None:
         _baseline[root].update(command=known["command"], failing=known["failing"], ok=known["ok"],
                                summary=known["summary"], test_count=known.get("test_count"))
-    elif not state and not base and not stopped() and (_var("TEST_BASELINE") or "true").lower() != "false":
+    elif not _baseline[root]["snapshot"] and not stopped() and (_var("TEST_BASELINE") or "true").lower() != "false":
         result = _test_run()
         _baseline[root].update(command=result["command"], failing=result["failing"], ok=result["ok"],
                                summary=result["summary"], test_count=result.get("test_count"))

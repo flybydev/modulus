@@ -969,7 +969,7 @@ class CommandsMixin(ChatHost):
         if not s["requests"]:
             out.print(Text("  Nothing spent yet", style="dim"))
             return
-        from modulus.core.resources.runtime.dashboard.inspector import on_subscription
+        from modulus.core.resources.runtime.deployment_agents import on_subscription
         covered = " (subscription)" if not s["cost"] and on_subscription(self.deployment) else ""
         out.print(Text.assemble(("  This chat: ", "dim"), (money(s["cost"]), "bold"),
                                 (f"{covered} over {s['requests']} repl{'y' if s['requests'] == 1 else 'ies'} · "

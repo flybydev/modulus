@@ -17,7 +17,7 @@ from rich.text import Text
 
 from modulus.core.resources.provider import Provider
 from modulus.core.resources.provider.provider import PlanLimit, PlanUsage
-from modulus.core.resources.runtime.dashboard.inspector import _iter_deployment_agents
+from modulus.core.resources.runtime.deployment_agents import _iter_deployment_agents
 from modulus.core.resources.runtime.terminal.formatting import ACCENT, clip, duration
 
 BAR = 20

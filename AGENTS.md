@@ -116,6 +116,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | First-party packs (registry index and installable packs, e.g. `discord`; `code` is built from the home template at install, `source = "modulus:code"`) | `nodes/` (`nodes/index.toml`, `nodes/discord/`), `modulus/core/code_pack.py` |
 | Bundled packs (no install: `terminal`, `web`, `api` triggers and replies) | `modulus/packs/` |
 | Serving a flow's triggers (internal runtime), HTTP server, chat page, terminal chat | `modulus/core/resources/deployment.py`, `modulus/core/resources/runtime/`, `modulus/core/resources/runtime/terminal/` (`chat.py`, `task.py`, `task_runner.py`, `textual_app.py`, `views.py`: whose each transcript line is) |
+| The agents of a running deployment and whether a subscription pays for them, for the terminal chat and the dashboard alike | `modulus/core/resources/runtime/deployment_agents.py` |
 | Fullscreen TUI dashboard (`/dashboard`: machine telemetry, models/costs, tasks) | `modulus/core/resources/runtime/dashboard/` (`telemetry.py`, `inspector.py`, `view.py`, `loop.py`) |
 | Terminal status and restart (OSC 7501, OSC 7577) for terminals like Rex | `modulus/core/resources/runtime/terminal_protocols.py` |
 | Crash log recording, secret scrubbing, and crash handlers | `modulus/core/crash.py` |

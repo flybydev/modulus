@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
 import uuid
 from collections.abc import Callable
 from contextvars import ContextVar
@@ -606,7 +607,13 @@ def _var_raw(name: str):
     for candidate in candidates:
         try:
             with open(candidate, encoding="utf-8") as f:
-                data = tomlkit.parse(f.read()).unwrap()
+                text = f.read()
+            try:
+                # Read at every lookup, so a change counts at once: tomlkit takes some 25 times as long
+                data = tomllib.loads(text)
+            except tomllib.TOMLDecodeError:
+                # tomlkit has the errors people are told (a repeated key)
+                data = tomlkit.parse(text).unwrap()
             for table in (data.get("profile", {}).get(settings.profile(), {}), data.get("vars", {})):
                 if name in table:
                     return table[name]

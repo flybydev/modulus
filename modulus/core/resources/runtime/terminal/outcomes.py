@@ -39,7 +39,7 @@ from modulus.core.resources.agent import CUT_SHORT
 from modulus.core.resources.human import ends_with_question
 from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.llm.prices import money
-from modulus.core.resources.runtime.dashboard.inspector import on_subscription
+from modulus.core.resources.runtime.deployment_agents import on_subscription
 from modulus.core.resources.runtime.terminal.formatting import duration
 from modulus.core.resources.runtime.terminal.host import ChatHost
 from modulus.core.resources.runtime.terminal.jobs import Job, busy

@@ -331,8 +331,9 @@ def _check(text: str, ctx) -> str:
         _baseline.setdefault(root, {})["checked_state"] = state
         return json.dumps({"passed": True, "summary": "no files changed", "changed": [], "verdict": "done"})
     files = changed_files_since_baseline()
-    # Git couldn't say: then the whole suite tells, rather than the tests of the files it did name
-    unknown = files is None and bool(before.get("snapshot"))
+    # Git couldn't say, or there's no commit yet to compare with: then the whole suite tells, rather than the tests of
+    # the files it did name
+    unknown = files is None and bool(before.get("state"))
     if state and before.get("state") and not files and not unknown:
         # HEAD or index changed (e.g. a git commit) without changing any working-tree file contents
         _baseline.setdefault(root, {})["checked_state"] = state
