@@ -61,7 +61,7 @@ from modulus.core.resources.runtime.terminal.listening import Listening
 from modulus.core.resources.runtime.terminal.listening import name as listening_name
 from modulus.core.resources.runtime.terminal.outcomes import OutcomesMixin, quoted
 from modulus.core.resources.runtime.terminal.paste import _PasteStore
-from modulus.core.resources.runtime.terminal.reporting import Reporting, ReportNotice
+from modulus.core.resources.runtime.terminal.reporting import Reporting, ReportNotice, answering_workers
 from modulus.core.resources.runtime.terminal.sent import (
     AttachedText,
     SentMessages,
@@ -1613,7 +1613,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         try:
             with (
                 asking(ask),
-                steering(drain, task.steer_now),
+                steering(drain, task.steer_now), answering_workers(self, task),
                 with_inbox(inbox),
                 with_spawner(spawner),
                 with_notifier(self._get_notifier()),

@@ -34,7 +34,7 @@ import contextvars
 import re
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Container, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -46,6 +46,9 @@ Asker = Callable[[str, list[str] | None], str]
 # (question, choices or None) -> wait_key: sends the question through a sink and returns the key to resume with
 Waiter = Callable[[str, list[str] | None], str]
 Steerer = tuple[Callable[[], list[str]], threading.Event | None]
+# The tool that answers other sessions' questions, and what gives the text of those that wait, with what to call once the
+# model has replied to it (None: none waits)
+Questions = tuple[str, Callable[[], tuple[str, Callable[[], None]] | None]]
 
 class _PauseHook(Protocol):
     def pause(self) -> object: ...
@@ -55,6 +58,7 @@ class _PauseHook(Protocol):
 _asker: contextvars.ContextVar[Asker | None] = contextvars.ContextVar("modulus_asker", default=None)
 _waiter: contextvars.ContextVar[Waiter | None] = contextvars.ContextVar("modulus_waiter", default=None)
 _steerer: contextvars.ContextVar[Steerer | None] = contextvars.ContextVar("modulus_steerer", default=None)
+_questions: contextvars.ContextVar[Questions | None] = contextvars.ContextVar("modulus_questions", default=None)
 # Objects with pause()/resume() (e.g. StallWatchdog, tool-timeout trackers) suspended while waiting on human input
 _pause_hooks: contextvars.ContextVar[tuple[_PauseHook, ...]] = contextvars.ContextVar("modulus_pause_hooks", default=())
 # A flow node step that may be run again after a durable wait: (key prefix, answers so far, asks made)
@@ -474,6 +478,22 @@ def steering(drain: Callable[[], list[str]] | None,
         yield
     finally:
         _steerer.reset(token)
+
+
+@contextmanager
+def answering(tool: str, waiting: Callable[[], tuple[str, Callable[[], None]] | None]) -> Iterator[None]:
+    """Show the running agent, when it has `tool`, the questions of other sessions that come while it works."""
+    token = _questions.set((tool, waiting))
+    try:
+        yield
+    finally:
+        _questions.reset(token)
+
+
+def questions_for(tools: Container[str]) -> tuple[str, Callable[[], None]] | None:
+    """The questions that wait for an agent with these tools, and what to call once its model has replied to them."""
+    found = _questions.get()
+    return found[1]() if found is not None and found[0] in tools else None
 
 
 def question_kind(choices: list[str] | None) -> str:

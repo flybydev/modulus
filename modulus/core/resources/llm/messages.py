@@ -62,6 +62,8 @@ class ToolResult:
     # Images to show the model with the text, and a diff of the change it made for the person (see ToolOutput)
     images: list[Image] = field(default_factory=list)
     diff: str | None = None
+    # What the end of the content is, while the model may not have it whole yet: a checkpoint leaves it out
+    unread: str = ""
 
 
 @dataclass
@@ -100,7 +102,7 @@ def message_to_dict(message: Message, keep_raw: bool = True) -> dict[str, Any]:
         "role": message.role, "content": message.content,
         "tool_calls": [{"id": c.id, "name": c.name, "arguments": c.arguments, "raw_arguments": c.raw_arguments,
                         "signature": _b64(c.signature)} for c in message.tool_calls],
-        "tool_results": [{"tool_call_id": r.tool_call_id, "name": r.name, "content": r.content,
+        "tool_results": [{"tool_call_id": r.tool_call_id, "name": r.name, "content": r.content.removesuffix(r.unread),
                           "is_error": r.is_error, "diff": r.diff,
                           "images": [{"media_type": i.media_type, "data": _b64(i.data)} for i in r.images]}
                          for r in message.tool_results],
@@ -161,6 +163,9 @@ class LLMResponse:
     # When the provider shortened the conversation it keeps itself since the last reply: the tokens it had before
     # (0 when it doesn't say)
     compacted: int | None = None
+    # Whether the model wrote it after it was given the newest tool results. Claude Code can still be making the calls of
+    # one message when the first of them is answered
+    replied: bool = True
 
     def to_message(self) -> Message:
         return Message(role="assistant", content=self.text, tool_calls=list(self.tool_calls), raw=self.raw)

@@ -16,7 +16,7 @@ from rich.console import Console
 
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.agent.subagent import AgentTool
-from modulus.core.resources.human import asking
+from modulus.core.resources.human import answering, asking, steering
 from modulus.core.resources.llm import claude_code_llm
 from modulus.core.resources.llm.claude_code_llm import MAX_RESULT_CHARS, ClaudeCodeLLM, _fit, _prompt, _the_server
 from modulus.core.resources.llm.messages import Message, ToolCall, ToolResult
@@ -134,7 +134,8 @@ for n, step in enumerate(steps):
         for i, (c, output) in enumerate(zip(step["call"], step["outputs"], strict=True)):
             say(f"m{n}", {"type": "tool_use", "id": f"u{n}{i}", "name": "mcp__modulus__" + c["name"], "input": c["arguments"]},
                 {**usage, "output_tokens": output})
-            rpc("tools/call", {"name": c["name"], "arguments": c["arguments"]}, id=10 + i)
+            done = rpc("tools/call", {"name": c["name"], "arguments": c["arguments"]}, id=10 + i)["result"]
+            entry["results"].append([done["content"][0]["text"]])
     elif "call" in step:
         uses = [{"type": "tool_use", "id": f"u{n}{i}", "name": "mcp__modulus__" + c["name"], "input": c["arguments"]}
                 for i, c in enumerate(step["call"])]
@@ -854,18 +855,77 @@ def test_a_shortening_before_an_interrupted_reply_is_said_by_the_next_one(fake_c
 
 
 def test_the_request_given_again_survives_the_person_steering_the_next_reply():
-    from modulus.core.resources.agent.loop import RESTATED, _give_again
+    from modulus.core.resources.agent.with_results import RESTATED, give_again
 
     result = ToolResult("1", "add", "4")
     messages = [Message(role="user", content="add them"), Message(role="assistant", content=""),
                 Message(role="tool", tool_results=[result])]
-    _give_again(messages, 0)
+    give_again(messages, 0)
     assert result.content.startswith("4\n\n" + RESTATED) and result.content.endswith("add them")
     # The new process gets the result cut, so the request goes with the person's words instead
     messages.append(Message(role="user", content="faster"))
-    _give_again(messages, 0)
+    give_again(messages, 0)
     assert result.content == "4"
     assert messages[-1].content.count("add them") == 1 and messages[-1].content.endswith("faster")
+
+
+QUESTION = "[automatic] 1 question\n" + "a line of it\n" * 1200 + "the last line"
+
+
+@pytest.mark.parametrize("starts_over", [None, "steered", "failed", "reaped", "late call, steered", "late call, message",
+                                         "late call, last round", "shortened"])
+def test_a_workers_question_reaches_claude_code_whole_or_not_at_all(fake_claude, starts_over):
+    """A process that takes over gets the results it hasn't seen cut, so a question in them would be cut too."""
+    call, answer = {"call": _adds(1)}, {"answer": "It's all done", "chunks": ["It's", " all", " done"]}
+    calls = 1
+    if starts_over and starts_over.startswith("late call"):
+        # Its second call comes once the first is answered, but the model wrote it before it saw that answer
+        call, calls = {"call": _adds(1, 2), "outputs": [20, 20]}, 2
+    # A process that's ended doesn't log its run, so the next one follows the first steps again
+    first = {"failed": [call, {"raw": [], "die": True}], "shortened": [call, _boundary(pre_tokens=200_000), call, call, answer]}
+    llm, runs = fake_claude(first.get(starts_over, [call, answer]), [call, answer])
+    steer, said, shown, ran, saved = threading.Event(), [], [], [], []
+
+    def add(a: int, b: int) -> str:
+        ran.append(a)
+        if starts_over == "reaped" and len(ran) == 1:
+            for request in list(_the_server().requests.values()):
+                _the_server().finish(request)
+        if starts_over == "late call, message" and len(ran) == 2:
+            said.append("faster")
+        return "x" * 100_000
+
+    def on_event(e):
+        # The person interrupts the reply to the first message's results
+        if (starts_over or "").endswith("steered") and e["event"] == "delta" and len(ran) == calls and not said:
+            said.append("faster")
+            steer.set()
+
+    def drain():
+        steer.clear()
+        return [said.append("") or "faster"] if said == ["faster"] else []
+    agent = Agent("a", llm, tools={"add": Function("add", add), "answer_session": Function("answer_session", lambda: "")},
+                  max_iter=2 if starts_over == "late call, last round" else 10)
+    agent.on_event = on_event
+    checkpoint = SimpleNamespace(
+        load=lambda: None, save=lambda state: saved.append((len(shown), json.dumps(state.get("messages")))))
+    with (asking(lambda question, choices: "Retry"), steering(drain, steer),
+          answering("answer_session", lambda: None if shown else (QUESTION, lambda: shown.append(len(ran))))):
+        answered = agent.message("go", checkpoint=checkpoint)
+    if starts_over == "late call, last round":
+        # A new process gives the last answer, without tools: the question waits for a turn of its own
+        assert len(ran) == 2 and not shown
+        assert agent.last_conversation and "1 question" not in str(agent.last_conversation.messages)
+        return
+    assert answered == "It's all done"
+    # Counted once the model replied: to its one process, or to the one that took over and had it with its first result. One
+    # that shortened the conversation replied to a summary: it has it again after the request, which goes first
+    assert shown == [{None: 1, "shortened": 3}.get(starts_over, 2 * calls)] and (starts_over or len(runs()) == 1)
+    last = runs()[-1]
+    assert last["results"][2 if starts_over == "shortened" else 0][0].endswith("\n\n" + QUESTION)
+    assert "1 question" not in last["prompt"]
+    # A run that's resumed from a checkpoint starts over too
+    assert saved and not any("1 question" in messages for count, messages in saved if not count)
 
 
 def test_earlier_turns_go_in_as_a_transcript():

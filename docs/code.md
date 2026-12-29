@@ -618,6 +618,7 @@ It doesn't poll or read event streams.
    A coordinator can give a worker a brief with its request: the files that are its own, and limits in dollars and working time; work that stops at a limit stays on its branch.
 3. **Answer its questions.**
    Each approval or question wakes the coordinator with all of its text: the full command, where it runs, what's destructive about it, and the choices.
+   A coordinator that's at work sees it with its next tool results.
    The agent answers with `answer_session`, and the answer counts as yours.
    What is yours to decide it passes up (`pass_up=true`): you're notified, and the question stays open in the worker's pane.
    A coordinator that reports to another passes it to that one instead ([below](#coordinators-that-report-to-others)).

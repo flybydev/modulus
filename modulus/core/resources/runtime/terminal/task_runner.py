@@ -21,7 +21,7 @@ from modulus.core.resources.runtime.terminal import addressing
 from modulus.core.resources.runtime.terminal.activity import Activity
 from modulus.core.resources.runtime.terminal.formatting import ACCENT, clip, duration
 from modulus.core.resources.runtime.terminal.host import ChatHost
-from modulus.core.resources.runtime.terminal.reporting import next_queued
+from modulus.core.resources.runtime.terminal.reporting import answering_workers, next_queued
 from modulus.core.resources.runtime.terminal.sent import MAX_TRIES, gave_up, put
 from modulus.core.resources.runtime.terminal.task import Task, _clip_title, _TaskConsole
 from modulus.core.scope import from_dict, persons_words, with_scope
@@ -740,7 +740,7 @@ class TaskRunnerMixin(ChatHost):
                     p_spawner = self._make_task_spawner(p_task) if self._on_inbox_deliver is not None else None
 
                     def _invoke() -> None:
-                        with (asking(p_ask), steering(p_drain, p_task.steer_now), with_inbox(p_inbox),
+                        with (asking(p_ask), steering(p_drain, p_task.steer_now), answering_workers(self, p_task), with_inbox(p_inbox),
                               with_spawner(p_spawner), self._session_context(p_task.id),
                               with_scope(p_task.scope, p_task.said), self._briefed(p_task, p_event, resumed=True)):
                             deployment.resume(rec_id, self._noting_merge(p_task, p_act.on_event), p_event)
@@ -757,6 +757,9 @@ class TaskRunnerMixin(ChatHost):
                     self._count(p_act, task=p_task)
                     self._push_done(p_task, self._publish_task_done(p_task, cost=p_act.cost, by_agent=p_act.cost_by_agent,
                                                                     questions=p_act.questions))
+                    if self.reporting is not None:
+                        self.reporting.turn_ended(p_task, ok=p_task.status not in ("error", "idle", "stopped"),
+                                                  failed=p_task.status == "error")
                 return _run
 
             t = threading.Thread(

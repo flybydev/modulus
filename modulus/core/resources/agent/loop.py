@@ -24,6 +24,7 @@ from modulus.core.invariants import invariant
 from modulus.core.resources.agent import structured
 from modulus.core.resources.agent.budget import Budget
 from modulus.core.resources.agent.watchdog import StallError, StallWatchdog
+from modulus.core.resources.agent.with_results import Questions, give_again
 from modulus.core.resources.attachments import take_images
 from modulus.core.resources.human import (
     NoOneToAsk,
@@ -107,16 +108,6 @@ CONTINUE_NOTE = ("\n\n[modulus: you reached your limit of {used} rounds of tool 
                  "If the work is done, answer now; otherwise carry on with what's left.]")
 LIMIT_NOTE = ("\n\n[modulus: {spent} of the {limit} ({what}) of {owner} is used. At the limit it's asked whether you may go on, "
               "and your tools can be switched off. Finish what matters most, and say in your answer what is still open.]")
-# After a provider shortened the conversation it keeps itself (LLMResponse.compacted): its summary doesn't hold the request
-# word for word
-RESTATED = "[modulus: the conversation was shortened, so "
-RESTATED_NOTE = ("\n\n" + RESTATED + "what you were asked for in this request follows again, "
-                 "word for word. It isn't a new request: carry on where you were.]\n\n{asked}")
-# Before what the person added at the same time
-RESTATED_NEW = "\n\n[modulus: and this is new:]\n\n"
-# The most of it that's given again (characters): with a long tool result before it, Claude Code's adapter keeps only the
-# last 20,000 of both (claude_code_llm._fit)
-RESTATED_CHARS = 16_000
 # Why an agent had to answer before it was finished with its tools (Agent.last_cut_short), in words
 CUT_SHORT = {"rounds": "it reached its limit of rounds of tool calls", "budget": "its budget was used up",
              "repeats": "it kept making the same tool call with the same result"}
@@ -1089,7 +1080,7 @@ class Agent:
         if self._restate and messages[-1].role == "tool":
             # The provider's process may be gone, and a new one gets long tool results cut: as a message of its own
             messages.append(Message(role="user", content=""))
-            _give_again(messages, saved["start"])
+            give_again(messages, saved["start"])
             self._restate = "told"
         reply, self.last_answered = self._answer(saved["input"], saved.get("system"), messages, saved["start"],
                                                  continuing=True)
@@ -1442,6 +1433,8 @@ class Agent:
             emit({"event": "interject", "text": text})
             return True
 
+        questions = Questions()
+
         def chat() -> LLMResponse:
             nonlocal manages_context
             check()
@@ -1494,6 +1487,7 @@ class Agent:
                     turn["text"] = "".join(written).strip()     # the person saw it
                     raise
                 except Exception as e:
+                    questions.take_back()
                     # Stopping closes the connection under the request, which surfaces as a network error
                     if self.cancel is not None and self.cancel.is_set():
                         turn["text"] = "".join(written).strip()
@@ -1694,15 +1688,23 @@ class Agent:
                     near.add((budget.id, budget.limit))
                     tell(LIMIT_NOTE.format(spent=budget.amount(budget.spent), limit=budget.amount(budget.limit),
                                            what=budget.what, owner=budget.owner))
+            # Last, because the end of a long result is never cut. The person's own message goes first, and so does the
+            # request when it's given again
+            questions.add(unsent if messages[-1].role == "tool" else [], self.llm,
+                          self.tools if self.depth == 0 and not self._restate else ())
             used += 1
             unsent = []
             try:
                 response = chat()
+                if response.compacted is not None:      # it replied to a summary of them
+                    questions.take_back()
+                elif response.replied:
+                    questions.read()
             except _SteerNow:
                 if interject():
                     # Told with results that the interrupted call got (after a person's message, it goes on whole)
                     if self._restate == "told" and messages[-2].role == "tool":
-                        _give_again(messages, start)
+                        give_again(messages, start)
                     continue
                 raise
             messages.append(response.to_message())
@@ -1898,7 +1900,7 @@ class Agent:
             unsent = results
             interject()
             if self._restate:
-                _give_again(messages, start)
+                give_again(messages, start)
                 self._restate = "told"
             if stuck:
                 warn(f"stopped calling tools: it made the same {stuck} call {REPEAT_STOP} times with the same result")
@@ -1933,6 +1935,7 @@ class Agent:
             if self._checkpoint is not None:
                 self._save_checkpoint(self._original_input, messages, start, system)
 
+        questions.take_back()
         # Out of tool budget (or going round in circles): tools stay defined (providers require it
         # when history contains tool calls), but we tell the model to stop calling them and ignore
         # any further calls.
@@ -1968,36 +1971,6 @@ class Agent:
                     f"{self.name}'s last answer didn't match its output schema: {problem}")
             return structured.as_text(value), True
         return text, bool(response.text)
-
-
-def _asked(messages: list[Message]) -> str:
-    """What a request was asked: its own message and what was added while it ran, the middle left out when it's too long."""
-    said = (m.content.partition(RESTATED_NEW)[2] if m.content.startswith(RESTATED) else m.content
-            for m in messages if m.role == "user")
-    text = "\n\n".join(s for s in said if s)
-    if len(text) <= RESTATED_CHARS:
-        return text
-    keep = RESTATED_CHARS // 2
-    return f"{text[:keep]}\n\n[... {len(text) - 2 * keep} characters left out here]\n\n{text[-keep:]}"
-
-
-def _give_again(messages: list[Message], start: int) -> None:
-    """
-    Put what the request (from `start` on) was asked with the newest message: after its tool results, or before what the
-    person says in it, which stays last. A copy that went with the tool results before that message moves there: a
-    provider that starts over gets long results cut.
-    """
-    newest = messages[-1]
-    if newest.role == "tool":
-        newest.tool_results[-1].content += RESTATED_NOTE.format(asked=_asked(messages[start:]))
-        return
-    if newest.content.startswith(RESTATED):
-        return
-    for result in messages[-2].tool_results[-1:]:
-        before, found, _ = result.content.rpartition("\n\n" + RESTATED)
-        result.content = before if found else result.content
-    again = RESTATED_NOTE.format(asked=_asked(messages[start:-1])).strip()
-    newest.content = again + (RESTATED_NEW + newest.content if newest.content else "")
 
 
 def _rebuild(messages: list[Message]) -> None:

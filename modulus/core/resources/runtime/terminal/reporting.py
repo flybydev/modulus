@@ -13,6 +13,9 @@ As a coordinator, it wakes the task that opened the worker (else the first one) 
 in the task's queue is only a notice: what it says is read when its turn starts (`take`). So several questions make one
 turn, and one answered meanwhile isn't in it. A notice with nothing left to say is dropped.
 
+A question that comes while the task's own turn runs is also shown to its agent on the way, with its next tool results
+(`on_the_way`): whole or not at all, and it counts as shown once the model has replied. News waits for its own turn.
+
 A question that waits for a session that's gone goes to the next one up, or the person hears of it: the session that
 asked it sees to that (`_look_after`), since it's the one that is there for as long as the question is open.
 
@@ -28,6 +31,8 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any
 
@@ -35,7 +40,7 @@ from rich.text import Text
 
 from modulus.core import messages, protocol, reports
 from modulus.core.reports import Report
-from modulus.core.resources.human import question_summary
+from modulus.core.resources.human import answering, question_summary
 from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.runtime.terminal.formatting import clip
 from modulus.core.resources.runtime.terminal.jobs import Job, Jobs
@@ -57,6 +62,9 @@ NEW_QUESTION_SECONDS = 5 * 60.0
 # before its questions go on. One that restarts, or doesn't say that it does (0.59), gets reports.STARTING_SECONDS
 LOOK_AFTER_SECONDS = 1.0
 GONE_SECONDS = 10.0
+# The most that is shown on the way: Claude Code is given the last 20,000 characters of a long tool result (_fit in
+# claude_code_llm.py), and all of a question has to be in them. A longer one waits for a turn of its own
+ON_THE_WAY_CHARS = 16_000
 
 
 class ReportNotice(str):
@@ -101,6 +109,12 @@ def next_queued(chat: Any, task: Any) -> str | None:
         if message is not None:
             return message
     return None
+
+
+def answering_workers(chat: Any, task: Any) -> AbstractContextManager[None]:
+    """Around a request of a task: its agent is shown the workers' questions that come while it runs."""
+    return answering("answer_session",
+                     lambda: chat.reporting.on_the_way(task) if chat.reporting is not None else None)
 
 
 def _who(info: dict[str, Any]) -> str:
@@ -179,6 +193,14 @@ def _person_only(asked: dict[str, Any], info: dict[str, Any]) -> bool:
     return any(one.get("person_only") for one in (info, *((one.get("from") or {}) for one in asked.get("batch") or [])))
 
 
+def _message(waiting: list[Report], coordinator: str, under_way: bool = False) -> str:
+    """All of these reports as the coordinator's agent reads them; `under_way`: with a tool result of a turn that runs."""
+    head = _header(waiting, coordinator)
+    if under_way:
+        head += "\nThis came while you were working: answer now, then go on with what you were doing."
+    return "\n\n".join([head, *(_report_text(r) for r in waiting)])
+
+
 def _header(waiting: list[Report], coordinator: str = "") -> str:
     questions = sum(r.kind == protocol.QUESTION for r in waiting)
     news = len(waiting) - questions
@@ -216,6 +238,8 @@ class Reporting:
         self._failures: dict[int, _Failures] = {}
         # The ones the turn that's running in each task was given
         self._reading: dict[int, list[Report]] = {}
+        # The questions among them that were shown on the way
+        self._on_the_way: set[str] = set()
         self._wake = threading.Event()
         self._stopped = threading.Event()
         self._warned = False
@@ -424,7 +448,25 @@ class Reporting:
             return None
         self._told.update((r.id, float("inf")) for r in given)
         self._reading[task.id] = given
-        return "\n\n".join([_header(given, self.coordinator), *(_report_text(r) for r in given)])
+        return _message(given, self.coordinator)
+
+    def on_the_way(self, task: Any) -> tuple[str, Callable[[], None]] | None:
+        """The questions for a task whose turn is running, and what to call once its model has replied to them."""
+        waiting: list[Report] = []
+        self._try(lambda: waiting.extend(r for r in self._waiting()
+                                         if r.kind == protocol.QUESTION and self._task_of(r) == task.id))
+        given: list[Report] = []
+        for report in waiting:
+            if len(_message([*given, report], self.coordinator, under_way=True)) <= ON_THE_WAY_CHARS:
+                given.append(report)
+        if not given:
+            return None
+
+        def shown() -> None:
+            self._told.update((r.id, float("inf")) for r in given)
+            self._on_the_way.update(r.id for r in given)
+            self._reading.setdefault(task.id, []).extend(given)
+        return _message(given, self.coordinator, under_way=True), shown
 
     def new_conversation(self, task: Any) -> None:
         """The task turned to a conversation that knows nothing of its workers: their open questions are given again."""
@@ -447,8 +489,9 @@ class Reporting:
 
     def turn_ended(self, task: Any, ok: bool, failed: bool = False, by_person: bool = False) -> None:
         """
-        The task's request is over. News it was given has been read; if it failed or was stopped, all is given again. One
-        that `failed` (it wasn't stopped) makes the next wait longer. One that went well ends the waiting, when it was
+        The task's request is over. News it was given has been read; if it failed or was stopped, all is given again. So is
+        a question that was only shown on the way and is still open, once: it gets a turn of its own. A request that
+        `failed` (it wasn't stopped) makes the next wait longer. One that went well ends the waiting, when it was
         given reports or was the person's own (`by_person`): another automatic one going well says little, and could
         bring a turn that fails each time.
         """
@@ -467,6 +510,9 @@ class Reporting:
                 self._told[report.id] = time.monotonic() + RETRY_SECONDS
             elif not report.standing:
                 self._try(reports.close, self.session, report.id)
+            elif report.id in self._on_the_way:
+                self._told.pop(report.id, None)
+            self._on_the_way.discard(report.id)
 
     def _say_waiting(self, task: Any) -> None:
         at = time.strftime("%H:%M", time.localtime(time.time() + RETRY_SECONDS))

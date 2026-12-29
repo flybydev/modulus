@@ -52,7 +52,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from modulus.core.resources.llm.llm import LLM, ToolSpec, caller_thread
-from modulus.core.resources.llm.messages import Image, LLMResponse, Message, ToolCall, split_system
+from modulus.core.resources.llm.messages import Image, LLMResponse, Message, ToolCall, ToolResult, split_system
 from modulus.core.resources.provider.claude_code_provider import ClaudeCodeProvider
 
 MCP_NAME = "modulus"
@@ -131,6 +131,9 @@ class _Request:
         self.compacted: int | None = None     # the tokens its session had when it was shortened since the last reply
         self.partial_id: str | None = None    # the message whose text is streaming in
         self.partial: list[str] = []          # its text blocks shown so far that haven't come whole yet
+        self.messages: set[str] = set()       # the ids of the model's messages seen so far
+        self.uses = self.returned = 0         # the tool calls seen in them, and those returned to the agent loop
+        self.before: set[str] | None = set()  # the messages there were at the last results, None when that's not sure
         self.model: str | None = None
         self.session: str | None = None    # Claude Code's session id, as its stream names it
         self.resumed: str | None = None    # the earlier request's session it carries on from
@@ -148,6 +151,7 @@ class _Request:
                                  for key in ("message", "content_block", "delta"))
         if kind == "message_start":
             self.partial_id, self.partial = message.get("id"), []
+            self.messages.update(filter(None, [self.partial_id]))
             # The model has begun: from here on the request isn't started over (see _ResumeFailed)
             self.model = message.get("model") or self.model
         elif kind == "content_block_start" and block.get("type") == "text":
@@ -383,6 +387,14 @@ class ClaudeCodeLLM(LLM):
     def accepts_images(self) -> bool:
         return True
 
+    def takes_whole(self, results: list[ToolResult]) -> bool:
+        """Whether the process that made these calls still waits for them. One that takes over gets the results cut."""
+        request = _the_server().holding([r.tool_call_id for r in results])
+        if request is None:
+            return False
+        request.touched = time.monotonic()      # it isn't ended for having been idle before they're sent
+        return True
+
     def compact_limit(self, compact_at: int | None) -> int | None:
         """
         The tokens at which Claude Code is told to shorten its session for an agent's `compact_at`; None when that's
@@ -404,6 +416,8 @@ class ClaudeCodeLLM(LLM):
         if request is not None and last is not None:
             request.touched = time.monotonic()
             request.owner = caller_thread()
+            # The events can be behind the calls: a message that comes to light later may be older than these results
+            request.before = set(request.messages) if request.uses >= request.returned else None
             for result in last.tool_results or []:
                 request.answer(result.tool_call_id, result.content, result.is_error, result.images)
         else:
@@ -576,6 +590,8 @@ class ClaudeCodeLLM(LLM):
             elif kind == "assistant":
                 message = event.get("message") or {}
                 request.model = message.get("model") or request.model
+                request.messages.update(filter(None, [message.get("id")]))
+                request.uses += sum(block.get("type") == "tool_use" for block in message.get("content") or [])
                 if message.get("id") and isinstance(message.get("usage"), dict):
                     request.count(message["id"], message["usage"])
                 for block in message.get("content") or []:
@@ -603,13 +619,16 @@ class ClaudeCodeLLM(LLM):
 
     def _response(self, request: _Request, calls: list[ToolCall], stop: str) -> LLMResponse:
         usage = request.usage
+        request.returned += len(calls)
+        # A call can be from a message whose earlier calls were answered already: the model wrote it before those results
+        replied = stop != "tool_use" or (request.before is not None and bool(request.messages - request.before))
         read, written = (usage["cache_read_input_tokens"], usage["cache_creation_input_tokens"]) if usage else (None, None)
         response = LLMResponse(text="\n\n".join(request.text) if stop == "tool_use" else (request.text or [""])[-1],
                                tool_calls=calls, stop_reason=stop, thinking="\n\n".join(request.thinking),
                                input_tokens=sum(usage[key] for key in USAGE[:3]) if usage else None,
                                output_tokens=usage["output_tokens"] if usage else None,
                                cached_input_tokens=read, cache_write_tokens=written,
-                               model=request.model, compacted=request.compacted,
+                               model=request.model, compacted=request.compacted, replied=replied,
                                raw={"provider": PROVIDER, "session": request.session, "model": self.model}
                                if request.session else None)
         request.usage, request.text, request.thinking, request.compacted = None, [], [], None

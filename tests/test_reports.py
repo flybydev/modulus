@@ -20,9 +20,14 @@ import pytest
 
 from modulus.core import reports
 from modulus.core.reports import Report
-from modulus.core.resources.human import BatchItem, NoOneToAsk, ask_user, asking_as, is_unattended
+from modulus.core.resources.agent import Agent, current_request
+from modulus.core.resources.agent.subagent import AgentTool
+from modulus.core.resources.human import BatchItem, NoOneToAsk, answering, ask_user, asking_as, is_unattended
+from modulus.core.resources.llm.messages import LLMResponse
 from modulus.core.resources.runtime.terminal import outcomes, reporting
+from modulus.core.resources.tool import Function
 from modulus.core.session_bus import with_session_context
+from tests.fakes import tool_call
 from tests.test_reports_to import BOSS, WORKER, chat_as, running
 from tests.test_reports_to import live as live
 from tests.test_reports_to import short_home as short_home
@@ -413,6 +418,159 @@ def test_a_question_passed_up_is_left_to_the_person(live, monkeypatch):
             assert await _wait_for(lambda: answers == ["MIT"] and ids() == [])
 
     asyncio.run(_run())
+
+
+# ---------- while the coordinator's own turn runs ----------
+
+class Model:
+    """A model whose replies are made from the newest message's text, which it keeps."""
+
+    def __init__(self, *steps):
+        self.steps, self.saw = list(steps), []
+
+    def get_model(self):
+        return "scripted"
+
+    def chat(self, messages, system=None, tools=None, on_delta=None):
+        newest = messages[-1]
+        self.saw.append("".join(r.content for r in newest.tool_results) if newest.role == "tool" else newest.content)
+        step = self.steps.pop(0)
+        return step(self.saw[-1]) if callable(step) else step if isinstance(step, LLMResponse) else LLMResponse(text=step)
+
+
+def at_work(turns, model, work, then=None):
+    """A coordinator whose first turn is an agent's, with a tool `work`; it only notes the ones after it."""
+    from code_tools.sessions import answer_session
+
+    def respond(text):
+        turns.append((text, is_unattended()))
+        if len(turns) == 1:
+            Agent("boss", model, tools={"work": Function("work", work),
+                                        "answer_session": Function("answer_session", answer_session)}).message(text)
+            if then is not None:
+                then()
+        return "ok"
+    return chat_as(BOSS, None, respond)
+
+
+def soon(done):
+    """For a tool, on its own thread: wait until it's so."""
+    end = time.monotonic() + 10
+    while not done():
+        assert time.monotonic() < end
+        time.sleep(0.02)
+
+
+def test_a_question_comes_with_the_next_tool_results_and_is_answered_in_that_turn(live):
+    turns, answers, requests, began = [], [], [], threading.Event()
+    question = "Which plan?\n" + "a line of the plan\n" * 300 + "the last line"
+    worker = chat_as(WORKER, BOSS, asker(answers, question))
+
+    def work() -> str:
+        requests.append(current_request().text)
+        if len(requests) == 1:
+            began.set()
+            soon(ids)
+            # Both are there at the next step: the person's own message goes first, and news waits for its own turn
+            boss.tasks.current.queued.append("and be quick")
+            reports.post(Report("news", "outcome", BOSS, WORKER, "the other part is done"))
+        return "worked"
+    model = Model(tool_call("work"), tool_call("work"),
+                  lambda saw: tool_call("answer_session", session=WORKER, question_id=ids()[0], answer="plan B"), "done")
+    boss = at_work(turns, model, work)
+
+    async def _run():
+        async with running(boss), running(worker):
+            ask(boss, "work")
+            assert await _wait_for(began.is_set)
+            ask(worker)
+            assert await _wait_for(lambda: answers == ["plan B"])
+            assert await _wait_for(lambda: len(turns) == 2)
+            await quiet(turns, 2)
+        assert model.saw[1] == "and be quick" and model.saw[2].startswith("worked\n\n[automatic] 1 question")
+        assert question in model.saw[2] and "go on with what you were doing" in model.saw[2]
+        assert "the other part is done" not in "".join(model.saw)
+        assert "the other part is done" in turns[1][0] and "Which plan?" not in turns[1][0]
+        # What the approvals and a hand-over take for the request is still the person's
+        assert requests == ["work", "and be quick"]
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("ending", ["forgets it", "fails"])
+def test_a_question_shown_on_the_way_and_left_open_gets_one_turn_of_its_own(live, monkeypatch, ending):
+    monkeypatch.setattr(reporting, "RETRY_SECONDS", 0.2)
+    turns, answers, began = [], [], threading.Event()
+    # Too long to be sure that every model gets it whole on the way
+    long = "Which of these?\n" + "x" * reporting.ON_THE_WAY_CHARS + "\nthe last line"
+    worker, other = chat_as(WORKER, BOSS, asker(answers, "Go on?")), chat_as(OTHER, BOSS, asker(answers, long))
+
+    def work() -> str:
+        began.set()
+        soon(lambda: len(ids()) == 2)
+        return "worked"
+
+    def then():
+        if ending == "fails":
+            boss.tasks.current.event.error = {"message": "the model can't be reached"}
+    model = Model(tool_call("work"), "done")
+    boss = at_work(turns, model, work, then)
+
+    async def _run():
+        async with running(boss), running(worker), running(other):
+            ask(boss, "work")
+            assert await _wait_for(began.is_set)
+            ask(other)
+            ask(worker)
+            assert await _wait_for(lambda: len(turns) == 2)
+            await quiet(turns, 2)
+            assert "Go on?" in model.saw[1] and "Which of these?" not in model.saw[1]
+            assert "Go on?" in turns[1][0] and long in turns[1][0]
+            answer_here(worker, "yes")
+            answer_here(other, "that")
+            assert await _wait_for(lambda: len(answers) == 2)
+
+    asyncio.run(_run())
+
+
+def test_a_question_answered_before_the_next_step_isnt_shown(live):
+    turns, answers, began = [], [], threading.Event()
+    worker = chat_as(WORKER, BOSS, asker(answers, "Go on?"))
+
+    def work() -> str:
+        began.set()
+        soon(lambda: answers and not ids())
+        return "worked"
+    model = Model(tool_call("work"), "done")
+    boss = at_work(turns, model, work)
+
+    async def _run():
+        async with running(boss), running(worker):
+            ask(boss, "work")
+            assert await _wait_for(began.is_set)
+            ask(worker)
+            assert await _wait_for(ids)
+            answer_here(worker, "yes")
+            await quiet(turns, 1)
+        assert model.saw == ["work", "worked"]
+
+    asyncio.run(_run())
+
+
+def test_only_the_turns_own_agent_that_can_answer_is_shown_a_question():
+    shown = []
+    tools = {"look": Function("look", lambda: "looked"), "answer_session": Function("answer_session", lambda: "")}
+    helper = Model(tool_call("look"), "found")
+    boss = Model(tool_call("helper", task="look"), "done")
+    ask_helper = AgentTool("helper", "helper")
+    ask_helper.agent = Agent("helper", helper, tools=tools)
+    with answering("answer_session", lambda: ("the question", lambda: shown.append(True))):
+        # The helper has the tool, but not the turn; its caller has the turn, but not the tool
+        Agent("boss", boss, tools={"helper": ask_helper}).message("go")
+        assert "the question" not in "".join(boss.saw + helper.saw) and len(helper.saw) == 2 and not shown
+        own = Model(tool_call("look"), "done")
+        Agent("boss", own, tools=tools).message("go")
+    assert own.saw[1] == "looked\n\nthe question" and shown == [True]
 
 
 # ---------- delivered until it's settled ----------
