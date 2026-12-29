@@ -46,9 +46,10 @@ Asker = Callable[[str, list[str] | None], str]
 # (question, choices or None) -> wait_key: sends the question through a sink and returns the key to resume with
 Waiter = Callable[[str, list[str] | None], str]
 Steerer = tuple[Callable[[], list[str]], threading.Event | None]
-# The tool that answers other sessions' questions, and what gives the text of those that wait, with what to call once the
-# model has replied to it (None: none waits)
-Questions = tuple[str, Callable[[], tuple[str, Callable[[], None]] | None]]
+# What to show, and what to call once the model has replied to it, which gives the notes in it, if any
+Shown = tuple[str, Callable[[], str | None]]
+# The tool that answers other sessions' questions, and what gives those that wait and the notes (None: none waits)
+Questions = tuple[str, Callable[[], Shown | None], Callable[[int], Shown | None]]
 
 class _PauseHook(Protocol):
     def pause(self) -> object: ...
@@ -481,19 +482,30 @@ def steering(drain: Callable[[], list[str]] | None,
 
 
 @contextmanager
-def answering(tool: str, waiting: Callable[[], tuple[str, Callable[[], None]] | None]) -> Iterator[None]:
-    """Show the running agent, when it has `tool`, the questions of other sessions that come while it works."""
-    token = _questions.set((tool, waiting))
+def answering(tool: str, waiting: Callable[[], Shown | None],
+              notes: Callable[[int], Shown | None] = lambda questions: None) -> Iterator[None]:
+    """
+    Show the running agent the questions of other sessions that come while it works, when it has `tool`, and after them the
+    `notes`, which are told how many characters the questions take.
+    """
+    token = _questions.set((tool, waiting, notes))
     try:
         yield
     finally:
         _questions.reset(token)
 
 
-def questions_for(tools: Container[str]) -> tuple[str, Callable[[], None]] | None:
-    """The questions that wait for an agent with these tools, and what to call once its model has replied to them."""
+def questions_for(tools: Container[str]) -> tuple[str, Callable[[], str]] | None:
+    """The questions and notes for an agent with these tools (none: it gets nothing), and what to call once they're read."""
     found = _questions.get()
-    return found[1]() if found is not None and found[0] in tools else None
+    if found is None or not tools:
+        return None
+    tool, waiting, notes = found
+    asked = waiting() if tool in tools else None
+    given = [one for one in (asked, notes(len(asked[0]) if asked else 0)) if one is not None]
+    if not given:
+        return None
+    return "\n\n".join(text for text, _ in given), lambda: "\n\n".join(filter(None, [read() for _, read in given]))
 
 
 def question_kind(choices: list[str] | None) -> str:

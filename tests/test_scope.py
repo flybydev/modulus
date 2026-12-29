@@ -486,6 +486,9 @@ def test_a_scope_typed_while_a_request_runs_waits_for_a_request_of_its_own(job):
     assert job.chat._drain_task_interjections(task) == ["also check the docs"]
     # What was typed after it is about that job, so it doesn't get ahead of it
     assert list(task.queued) == [f"{job.scope} then this", "and this with it"]
+    # Nor does Ctrl+O interrupt the reply for it
+    job.chat._feed_key("\x0f")
+    assert not task.steer_now.is_set()
 
 
 @pytest.mark.parametrize("which, reads", [("latest", True), ("earlier", False)])

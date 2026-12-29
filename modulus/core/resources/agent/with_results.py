@@ -4,7 +4,7 @@
 
 """
 What an agent is told along with its newest tool results, rather than in a message of its own: the request once more after
-the conversation was shortened, and the questions of other sessions that came while it worked. A provider that starts over
+the conversation was shortened, and other sessions' questions and notes that came while it worked. A provider that starts over
 (Claude Code, claude_code_llm.py) gets results it hasn't seen cut, so both know how to leave them again.
 """
 
@@ -29,11 +29,11 @@ RESTATED_CHARS = 16_000
 
 
 class Questions:
-    """Other sessions' questions, whole or not at all: they count as shown only once the model has replied to them."""
+    """Other sessions' questions and notes, whole or not at all: they're shown only once the model has replied to them."""
 
     def __init__(self) -> None:
         # The result they went with, as it was without them, and what to call once they're read
-        self._added: tuple[ToolResult, str, Callable[[], None]] | None = None
+        self._added: tuple[ToolResult, str, Callable[[], str]] | None = None
 
     def add(self, results: list[ToolResult], llm: Any, tools: Container[str]) -> None:
         """
@@ -54,11 +54,13 @@ class Questions:
             result, result.content, _ = self._added
             result.unread, self._added = "", None
 
-    def read(self) -> None:
-        """The model has replied to them."""
-        if self._added is not None:
-            self._added[2]()
-            self._added[0].unread, self._added = "", None
+    def read(self) -> str:
+        """The model has replied to them. Gives the notes among them, for who watches."""
+        if self._added is None:
+            return ""
+        (result, _, shown), self._added = self._added, None
+        result.unread = ""
+        return shown()
 
 
 def _asked(messages: list[Message]) -> str:

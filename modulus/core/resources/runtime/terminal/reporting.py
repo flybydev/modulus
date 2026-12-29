@@ -31,20 +31,20 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any
 
 from rich.text import Text
 
-from modulus.core import messages, protocol, reports
+from modulus.core import messages, protocol, reports, scope
 from modulus.core.reports import Report
 from modulus.core.resources.human import answering, question_summary
 from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.runtime.terminal.formatting import clip
 from modulus.core.resources.runtime.terminal.jobs import Job, Jobs
-from modulus.core.resources.runtime.terminal.sent import next_index, take_off
+from modulus.core.resources.runtime.terminal.sent import SentText, next_index, take_off
 from modulus.core.resources.runtime.terminal.task import _TaskConsole
 from modulus.core.session_bus import _registry_entry, session_alive
 
@@ -70,6 +70,21 @@ ON_THE_WAY_CHARS = 9_000
 
 class ReportNotice(str):
     """A queued wake-up whose message is read from the mailbox when its turn starts (see Reporting.take)."""
+
+
+def taken_in(queued: Iterable[str], expand: Callable[[str], str]) -> list[int]:
+    """
+    Which queued messages the running request takes in, also at once with Ctrl+O: those the person typed here, up to one that
+    starts a job of its own (@scope), which what was typed after it is about. No commands, and nothing from outside.
+    """
+    at = []
+    for i, item in enumerate(queued):
+        text = expand(item).strip()
+        if scope.split(text)[0]:
+            break
+        if text and not text.startswith(("/", "!")) and not isinstance(item, (SentText, ReportNotice)):
+            at.append(i)
+    return at
 
 
 NOTICE = "[automatic] your workers have something for you"
@@ -113,9 +128,10 @@ def next_queued(chat: Any, task: Any) -> str | None:
 
 
 def answering_workers(chat: Any, task: Any) -> AbstractContextManager[None]:
-    """Around a request of a task: its agent is shown the workers' questions that come while it runs."""
+    """Around a request of a task: its agent is shown the workers' questions, and other sessions' notes, that come meanwhile."""
     return answering("answer_session",
-                     lambda: chat.reporting.on_the_way(task) if chat.reporting is not None else None)
+                     lambda: chat.reporting.on_the_way(task) if chat.reporting is not None else None,
+                     lambda questions: chat.sent.notes(task, ON_THE_WAY_CHARS - questions))
 
 
 def _who(info: dict[str, Any]) -> str:

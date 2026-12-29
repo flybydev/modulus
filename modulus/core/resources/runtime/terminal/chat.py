@@ -61,12 +61,11 @@ from modulus.core.resources.runtime.terminal.listening import Listening
 from modulus.core.resources.runtime.terminal.listening import name as listening_name
 from modulus.core.resources.runtime.terminal.outcomes import OutcomesMixin, quoted
 from modulus.core.resources.runtime.terminal.paste import _PasteStore
-from modulus.core.resources.runtime.terminal.reporting import Reporting, ReportNotice, answering_workers
+from modulus.core.resources.runtime.terminal.reporting import Reporting, ReportNotice, answering_workers, taken_in
 from modulus.core.resources.runtime.terminal.sent import (
     AttachedText,
     SentMessages,
     SentText,
-    priority_of,
     put,
     take_off,
     with_id,
@@ -436,27 +435,16 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         Pop the queued messages the person typed here (not commands) for the running request to take in. Input from
         `modulus send` or an attached viewer stays queued for a request of its own, as deliver_attached_input
         promises: taken in mid-request, it could land in an agent that can't act on it (the one writing the commit
-        message) and be gone with that request, as a coordinating session's task once was. So do workers' reports.
+        message) and be gone with that request, as a coordinating session's task once was. So do workers' reports, and
+        the notes of other sessions, which come with the tool results (SentMessages.notes).
         """
         with self._input_lock:
             task.steer_now.clear()
             if task.selected_queued is not None and task.id == self.tasks.focused:
                 return []
-            take: list[str] = []
-            keep: deque[str] = deque()
-            while task.queued:
-                item = task.queued.popleft()
-                expanded = self._pastes.expand(item).strip()
-                if scope.split(expanded)[0]:
-                    # It starts a job of its own, which what was typed after it is about
-                    keep.extend([item, *task.queued])
-                    break
-                if not expanded or expanded.startswith(("/", "!")) or isinstance(item, (AttachedText, ReportNotice)) \
-                        or priority_of(item) in (messages.NEXT, messages.IDLE):
-                    keep.append(item)
-                elif self.sent.joins(task, item):
-                    take.append(expanded)
-            task.queued = keep
+            at = taken_in(task.queued, self._pastes.expand)
+            take = [self._pastes.expand(task.queued[i]).strip() for i in at]
+            task.queued = deque(item for i, item in enumerate(task.queued) if i not in at)
             self._person_said(task, *take)
             return take
 

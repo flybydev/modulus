@@ -20,6 +20,7 @@ from modulus.core.resources.runtime.terminal.formatting import (
     clip,
 )
 from modulus.core.resources.runtime.terminal.host import ChatHost
+from modulus.core.resources.runtime.terminal.reporting import taken_in
 
 if TYPE_CHECKING:
     from prompt_toolkit import PromptSession
@@ -721,8 +722,10 @@ class InputMixin(ChatHost):
                     if msg:
                         self._record_history(msg)
                         self._queued.append(msg)
-                    if any(not m.startswith(("/", "!")) for m in self._queued):
-                        self._steer_now.set()
+                    with self._input_lock:
+                        # Only for what the request then takes in: interrupted for nothing, it would fail
+                        if taken_in(self._queued, self._pastes.expand):
+                            self._steer_now.set()
                     i += 1
                 elif ch == "\x18":
                     # Ctrl-X: stop the shell or monitor that's shown, and nothing when none is

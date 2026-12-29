@@ -17,8 +17,8 @@ import contextlib
 import os
 import sys
 import threading
-from collections.abc import Iterator, Sequence
-from typing import Any
+from collections.abc import Callable, Iterator, Sequence
+from typing import Any, TypeGuard
 
 from rich.text import Text
 
@@ -61,6 +61,11 @@ def with_id(text: SentText, message_id: str, priority: str = "", by_person: bool
 
 def priority_of(text: str) -> str:
     return text.priority if isinstance(text, SentText) else ""
+
+
+def is_note(text: str) -> TypeGuard[SentText]:
+    """Whether it's from another session's agent and for the running request, which gets it with its tool results."""
+    return isinstance(text, SentText) and not isinstance(text, AttachedText) and text.priority in (NOW, "")
 
 
 def _the_persons(text: str) -> bool:
@@ -124,6 +129,8 @@ class SentMessages:
         self._got: set[str] = set()
         # Of a restored session: the messages that wait for the run which has them to be resumed
         self._with_run: dict[str, list[str]] = {}
+        # By task, the notes its model was sent and hasn't replied to: they still wait, but it's too late to withdraw them
+        self._shown: dict[int, set[str]] = {}
 
     def _try(self, do: Any, *args: Any) -> Any:
         """A message is handled also when the disk is full: only its file is behind then."""
@@ -181,9 +188,10 @@ class SentMessages:
             held = any(isinstance(text, SentText) and text.message_id == message_id
                        for task in self.chat.tasks.tasks.values() for text in task.held.messages())
             found = messages.find(session, message_id)
-            if (waits is None and not held and message_id in self._got and found is not None and found.state == QUEUED
-                    and str(found.sender.get("session") or "") == sender):
-                # Off the queue: its turn begins right now
+            shown = any(message_id in ids for ids in self._shown.values())
+            if ((shown or waits is None and not held) and message_id in self._got and found is not None
+                    and found.state == QUEUED and str(found.sender.get("session") or "") == sender):
+                # Off the queue: its turn begins right now. Or a running one's model may have read it
                 return {**messages.told(found), "state": STARTED}
             try:
                 stands = messages.withdraw(session, message_id, sender)
@@ -258,9 +266,40 @@ class SentMessages:
             task.handling.append((session, text.message_id))
         return True
 
+    def notes(self, task: Task, room: int) -> tuple[str, Callable[[], str]] | None:
+        """
+        The notes for a task's running request, whole and in their order, as far as they fit in `room` characters, and what
+        to call once its model has replied to them. Until then they stay in the queue: a turn that ends first leaves them
+        for one of their own.
+        """
+        given: list[SentText] = []
+        with self.chat._input_lock:
+            for text in task.queued if task.selected_queued is None or task.id != self.chat.tasks.focused else ():
+                if is_note(text) and (not text.message_id or self.waits(text)):
+                    room -= len(text) + 2
+                    if room < 0:
+                        break
+                    given.append(text)
+            self._shown[task.id] = {text.message_id for text in given}
+        if not given:
+            return None
+
+        def read() -> str:
+            with self.chat._input_lock:
+                self._shown.pop(task.id, None)
+                for text in given:
+                    at = next((i for i, one in enumerate(task.queued) if one is text), None)
+                    if at is not None:
+                        take_off(self.chat, task, at)
+                    self.joins(task, text)
+            self.chat._notify_session_bus_tasks()
+            return "\n\n".join(given)
+        return "\n\n".join(given), read
+
     def ended(self, task: Task, state: str = DONE, why: str = "") -> None:
         """The task's request is over, however it went. One that's cut off because the chat quits isn't."""
         with self.chat._input_lock:
+            self._shown.pop(task.id, None)
             handled, task.handling = task.handling, []
             if self.quitting():
                 return

@@ -564,13 +564,14 @@ def test_only_the_turns_own_agent_that_can_answer_is_shown_a_question():
     boss = Model(tool_call("helper", task="look"), "done")
     ask_helper = AgentTool("helper", "helper")
     ask_helper.agent = Agent("helper", helper, tools=tools)
-    with answering("answer_session", lambda: ("the question", lambda: shown.append(True))):
-        # The helper has the tool, but not the turn; its caller has the turn, but not the tool
+    with answering("answer_session", lambda: ("the question", lambda: shown.append(True)), lambda room: ("a note", str)):
+        # The helper has the tool, but not the turn; its caller has the turn, but not the tool, which a note doesn't need
         Agent("boss", boss, tools={"helper": ask_helper}).message("go")
         assert "the question" not in "".join(boss.saw + helper.saw) and len(helper.saw) == 2 and not shown
+        assert "a note" not in "".join(helper.saw) and boss.saw[1].endswith("\n\na note")
         own = Model(tool_call("look"), "done")
         Agent("boss", own, tools=tools).message("go")
-    assert own.saw[1] == "looked\n\nthe question" and shown == [True]
+    assert own.saw[1] == "looked\n\nthe question\n\na note" and shown == [True]
 
 
 # ---------- delivered until it's settled ----------

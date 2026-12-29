@@ -1698,8 +1698,8 @@ class Agent:
                 response = chat()
                 if response.compacted is not None:      # it replied to a summary of them
                     questions.take_back()
-                elif response.replied:
-                    questions.read()
+                elif response.replied and (notes := questions.read()):
+                    emit({"event": "interject", "text": notes})
             except _SteerNow:
                 if interject():
                     # Told with results that the interrupted call got (after a person's message, it goes on whole)

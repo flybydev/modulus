@@ -24,11 +24,19 @@ from typer.testing import CliRunner
 from modulus.cli.main import app as cli
 from modulus.core import messages, protocol, session_bus
 from modulus.core.messages import Message
+from modulus.core.resources.agent import Agent, current_request
+from modulus.core.resources.agent.loop import Stopped
+from modulus.core.resources.llm.claude_code_llm import ClaudeCodeLLM
+from modulus.core.resources.llm.messages import LLMResponse
 from modulus.core.resources.runtime.terminal import reporting
 from modulus.core.resources.runtime.terminal.sent import MAX_TRIES, STARTED_BEFORE
+from modulus.core.resources.tool import Function, Tool
 from modulus.core.runs import RunStore
 from modulus.core.session_bus import AttachConnection, SessionBusServer, send_session_message, with_session_context
+from tests.fakes import tool_call
+from tests.test_claude_code import fake_claude as fake_claude
 from tests.test_outcomes import Gate, soon, worker_chat
+from tests.test_reports import Model
 from tests.test_reports_to import BOSS, WORKER, running
 from tests.test_reports_to import live as live
 from tests.test_reports_to import short_home as short_home
@@ -61,6 +69,15 @@ def send(text, id="", session=WORKER, priority=""):
 
 def sent_id(text):
     return getattr(text, "message_id", "")
+
+
+def take_notes(chat):
+    """The running agent is given the notes that wait, and its model replies to them."""
+    task = chat.tasks.tasks[1]
+    assert chat._drain_task_interjections(task) == []       # not as messages of the person's
+    text, read = chat.sent.notes(task, reporting.ON_THE_WAY_CHARS)
+    assert read() == text
+    return text
 
 
 def state(message_id, session=WORKER):
@@ -458,7 +475,7 @@ def test_a_message_the_running_request_takes_in_is_kept_until_that_ends(live):
             chat._textual_app._dispatch_text("slow one")
             assert await soon(gate.started.is_set)
             await asyncio.to_thread(lambda: send_session_message(WORKER, "by the way", id="m1"))
-            assert chat._drain_task_interjections(chat.tasks.tasks[1]) == ["[from session unknown] by the way"]
+            assert take_notes(chat) == "[from session unknown] by the way"
             [kept] = messages.unsettled(WORKER)
             assert (kept.state, kept.joined) == ("started", True)
             gate.go.set()
@@ -770,7 +787,7 @@ def test_a_note_to_a_busy_worker_is_read_at_its_next_step_only_with_now_and_the_
             assert chat._drain_task_interjections(task) == []
             said = await tool(tools.send_to_session, WORKER, "use tabs", priority="now")
             assert "reads it at its next step" in said
-            [read] = chat._drain_task_interjections(task)
+            read = take_notes(chat)
             assert read.startswith(f"[from session {BOSS[:8]}") and read.endswith("use tabs")
             gate.go.set()
             assert await soon(lambda: len(turns) == 3)
@@ -789,11 +806,184 @@ def test_a_running_request_doesnt_take_in_a_message_that_is_for_later(live):
             for priority in ("next", "idle", "now", ""):
                 sent = await asyncio.to_thread(lambda p=priority: send_session_message(WORKER, p or "none", priority=p))
                 assert sent.get("priority", "") == priority
-            read = chat._drain_task_interjections(chat.tasks.tasks[1])
-            assert [text.split()[-1] for text in read] == ["now", "none"]
+            # Nothing is taken off the queue while the person has one selected there
+            chat.tasks.tasks[1].selected_queued = 0
+            assert chat.sent.notes(chat.tasks.tasks[1], reporting.ON_THE_WAY_CHARS) is None
+            chat.tasks.tasks[1].selected_queued = None
+            assert [text.split()[-1] for text in take_notes(chat).split("\n\n")] == ["now", "none"]
             assert [str(text).split()[-1] for text in chat.tasks.tasks[1].queued] == ["next", "idle"]
             gate.go.set()
     asyncio.run(_run())
+
+
+# ---------- notes come with the tool results ----------
+
+def note(text, id):
+    with with_session_context(OTHER, 1, "/w"):
+        assert send_session_message(WORKER, text, id=id, priority="now", from_info={"session": OTHER, "task": 1})["ok"]
+
+
+def noted(text):
+    return f"[from session {OTHER[:8]} task #1] {text}"
+
+
+def at_work(turns, llm, work, stopped=None, heard=None):
+    """A worker whose first turn is an agent's, with a tool `work`; it only notes the ones after it."""
+    stopped = [] if stopped is None else stopped
+    tools: dict[str, Tool] = {"work": Function("work", work), "answer_session": Function("answer_session", lambda: "")}
+
+    def answer(text, event, on_event):
+        turns.append(text)
+        if len(turns) > 1:
+            return "ok"
+        try:
+            agent = Agent("worker", llm, tools=tools, max_iter=20)
+            agent.on_event = heard.append if heard is not None else None
+            said = agent.message(text)
+            if heard is not None:
+                heard.append({"event": "answered", "text": said})
+            return said
+        except Stopped:
+            stopped.append(state("n1"))
+            event.error = {"message": "Stopped", "stopped": True}
+    return worker_chat(answer)
+
+
+def test_a_note_doesnt_end_claude_codes_process_which_has_the_whole_result(live, fake_claude, monkeypatch):
+    llm, runs = fake_claude([{"call": [{"name": "work", "arguments": {}}]}, {"answer": "done"}], [{"answer": "done"}])
+    turns, started, launch = [], [], ClaudeCodeLLM._launch
+    monkeypatch.setattr(ClaudeCodeLLM, "_launch", lambda *args, **more: started.append(1) or launch(*args, **more))
+    result = "START " + "x" * 30_000 + " END"
+    chat = at_work(turns, llm, lambda: note("use tabs", "n1") or result)
+
+    async def _run():
+        async with running(chat):
+            chat._textual_app._dispatch_text("go")
+            assert await soon(lambda: state("n1") == "done")
+    asyncio.run(_run())
+    assert len(started) == 1 and runs()[-1]["results"] == [[f"{result}\n\n{noted('use tabs')}"]] and turns == ["go"]
+
+
+def test_a_note_follows_the_persons_message_and_the_questions_and_waits_until_the_model_has_replied(live, monkeypatch):
+    from code_tools import sessions as tools
+
+    turns, requests, states, heard = [], [], [], []
+    question, long = "a question " * 500, "y" * 5000
+    asked = [question]
+
+    def work():
+        requests.append(getattr(current_request(), "text", None))
+        states.append(state("n1"))
+        if len(requests) == 1:
+            chat.tasks.current.queued.append("and be quick")
+            note("use tabs", "n1")
+            note(long, "n2")
+        return f"step {len(requests)}"
+
+    def reply(saw):
+        states.append(state("n1"))
+        with with_session_context(OTHER, 1, "/w"):
+            states.append("has started on it" in tools.withdraw_message(WORKER, "n1"))
+        return tool_call("work")
+    model = Model(tool_call("work"), tool_call("work"), reply, "done")
+    chat = at_work(turns, model, work, heard=heard)
+
+    async def _run():
+        async with running(chat):
+            monkeypatch.setattr(chat.reporting, "on_the_way", lambda task: (question, asked.clear) if asked else None)
+            chat._textual_app._dispatch_text("go")
+            assert await soon(lambda: state("n2") == "done")
+    asyncio.run(_run())
+    # Both fit in a step, but not in one with the question
+    assert model.saw == ["go", "and be quick", f"step 2\n\n{question}\n\n{noted('use tabs')}", f"step 3\n\n{noted(long)}"]
+    # Before it was sent, at the step of the person's message, while the model has it, withdrawn then, and once it replied
+    assert states == ["unknown", "queued", "queued", True, "started"] and state("n1") == "done"
+    # Who watches sees them, as they do the person's message
+    assert [e["text"] for e in heard if e["event"] == "interject"] == ["and be quick", noted("use tabs"), noted(long)]
+    # A note isn't the person's word on what the request is
+    assert requests == ["go", "and be quick", "and be quick"] and turns == ["go"]
+
+
+@pytest.mark.parametrize("why", ["too long", "stopped", "during the last answer", "Ctrl+O", "Ctrl+O with a message"])
+def test_a_note_the_model_didnt_reply_to_gets_one_turn_of_its_own(live, why):
+    turns, stopped, heard, streams = [], [], [], []
+    steers, typed = why.startswith("Ctrl+O"), why.endswith("a message")
+    text = "y" * reporting.ON_THE_WAY_CHARS if why == "too long" else "use tabs"
+
+    def work():
+        if why in ("too long", "stopped"):
+            note(text, "n1")
+        return "worked"
+
+    def reply(saw):
+        if why == "stopped":
+            time.sleep(0.5)     # the note's arrival is over: that would start a turn in a task that's stopped already
+            raise Stopped()
+        if why == "during the last answer" or steers:
+            note(text, "n1")
+        if steers:
+            chat._feed_key(("be quick" if typed else "") + "\x0f")
+            streams[-1]("text", "do")
+            heard.append({"event": "streamed on"})
+        return LLMResponse(text="done")
+
+    class Streaming(Model):
+        def chat(self, messages, system=None, tools=None, on_delta=None):
+            streams.append(on_delta)
+            return super().chat(messages, system, tools)
+    model = Streaming(tool_call("work"), reply, "done quickly")
+    chat = at_work(turns, model, work, stopped, heard)
+
+    async def _run():
+        async with running(chat):
+            chat._textual_app._dispatch_text("go")
+            if why == "stopped":
+                # The queue waits for the task's next request
+                assert await soon(lambda: chat.tasks.tasks[1].status == "stopped")
+                await asyncio.sleep(0.3)
+                assert turns == ["go"] and state("n1") == "queued"
+                chat._textual_app._dispatch_text("go on")
+            assert await soon(lambda: state("n1") == "done")
+            await asyncio.sleep(0.3)
+    asyncio.run(_run())
+    assert model.saw[1] == (f"worked\n\n{noted(text)}" if why == "stopped" else "worked")
+    # Ctrl+O interrupts the reply for what the person typed, and leaves it alone when only a note waits
+    assert model.saw[2:] == (["be quick"] if typed else [])
+    assert ({"event": "streamed on"} in heard) == (steers and not typed)
+    assert [e["text"] for e in heard if e["event"] == "answered"] == (
+        [] if why == "stopped" else ["done quickly" if typed else "done"])
+    assert turns == ["go", *(["go on"] if why == "stopped" else []), noted(text)] and stopped == (["queued"] if why == "stopped" else [])
+
+
+@pytest.mark.parametrize("replied", [False, True])
+def test_after_a_restart_a_note_is_new_only_when_the_model_hadnt_replied_to_it(live, replied):
+    turns, again, gate = [], [], threading.Event()
+    reached = threading.Event()
+
+    def hold():
+        reached.set()
+        gate.wait(10)
+        raise Stopped()
+
+    def work():
+        if reached.is_set() or state("n1") != "unknown":
+            hold()
+        note("use tabs", "n1")
+        return "worked"
+    model = Model(tool_call("work"), tool_call("work") if replied else lambda saw: hold(), lambda saw: hold())
+    chat = at_work(turns, model, work)
+
+    async def _run():
+        async with running(chat):
+            chat._textual_app._dispatch_text("go")
+            assert await soon(reached.is_set)
+        gate.set()
+        await asyncio.to_thread(lambda: chat.tasks.tasks[1].thread.join(5))
+        assert state("n1") == ("started" if replied else "queued")
+        async with running(chat_of(again)):
+            assert await soon(lambda: state("n1") == "done")
+    asyncio.run(_run())
+    assert turns == ["go"] and again == [noted("use tabs") + (STARTED_BEFORE if replied else "")]
 
 
 def test_a_priority_or_a_withdrawal_that_an_older_session_doesnt_know_is_reported(live, monkeypatch):
