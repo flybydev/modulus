@@ -11,6 +11,7 @@ import io
 import json
 import os
 import shutil
+import time
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
@@ -239,6 +240,9 @@ def flow_home(tmp_path, monkeypatch):
     for rel in FLOWS_FILES:
         (home / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(HOME_TEMPLATE / rel, home / rel)
+        # An hour old: on a fast machine, files just copied would count as written during the request
+        old = time.time() - 3600
+        os.utime(home / rel, (old, old))
     monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "test")
     monkeypatch.chdir(home)
     return home
