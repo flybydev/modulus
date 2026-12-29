@@ -284,15 +284,22 @@ def test_old_snapshots_across_sessions_stay_capped(repo, monkeypatch):
     legacy = repo / ".modulus/rewind/00000000000000001.000000"
     legacy.mkdir(parents=True)
     (legacy / "manifest.json").write_text("{}")
+    newest = []
     for n in range(6):
-        with with_session_context(f"s{n}", 1, str(repo)):
+        with with_session_context(f"s{n % 2}", 1, str(repo)):
             module.begin_request(time.time() + n)
             code("write_file")("pkg/a.py", "y" * 60)
+            newest = [*newest[-1:], module._current[module._store()]]
+    with with_session_context("s0", 1, str(repo)):
+        module.checkpoint("tried")
+        tried = module._current[module._store()]
+    # Another process prunes: each session's newest request may still be running, and stays from its first folder on,
+    # also while the manifest of its checkpoint is being written
     module._current.clear()
-    module.prune()
-    left = [p for p in (repo / ".modulus/rewind").glob("*/*/*") if p.is_dir()]
-    assert len(left) < 6
-    assert sum(module._size(p) for p in left) <= 1 + module._size(left[0])
+    for manifest in (tried / "manifest.json").read_text(), "":
+        (tried / "manifest.json").write_text(manifest)
+        module.prune()
+        assert {p for p in (repo / ".modulus/rewind").glob("*/*/*") if p.is_dir()} == {*newest, tried}
     assert not legacy.exists()
 
 

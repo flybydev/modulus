@@ -497,20 +497,20 @@ def _put_back(origin_workspace: str, head: str, new_files: list[Path], stashed: 
     merge had written (`new_files`), and the person's uncommitted work back out of the stash, staged files staged.
     Returns what the person has to know when that work couldn't be put back, or None.
     """
-    def git(*args):
-        return subprocess.run(["git", "-C", origin_workspace, *args], capture_output=True, text=True)
-
-    reset = git("reset", "-q", "--hard", head)
-    root = Path(origin_workspace)
+    reset = git(origin_workspace, "reset", "-q", "--hard", head)
     for path in new_files:
         # A merge ended before it wrote the index leaves its new files behind as untracked ones
         if path.is_symlink() or path.is_file():
             path.unlink(missing_ok=True)
         for folder in path.parents:
-            if folder == root or not folder.is_dir() or any(folder.iterdir()):
+            if folder == Path(origin_workspace) or not folder.is_dir() or any(folder.iterdir()):
                 break
-            folder.rmdir()
-    if stashed and git("stash", "pop", "--index").returncode != 0 and git("stash", "pop").returncode != 0:
+            try:
+                folder.rmdir()
+            except OSError:
+                if not any(folder.iterdir()):    # else something was just written there, and it stays
+                    raise
+    if stashed and all(git(origin_workspace, "stash", "pop", *index).returncode != 0 for index in (["--index"], [])):
         return (f"Your uncommitted edits in {origin_workspace} couldn't be put back: they're in `git stash list`, as "
                 f"stash@{{0}}.")
     if reset.returncode != 0:

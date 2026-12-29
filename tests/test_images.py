@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import time
 from pathlib import Path
 
@@ -86,7 +87,7 @@ def test_take_images_hands_them_over_once():
     assert take_images() == []
 
 
-def test_conversation_saves_reloads_and_prunes_images(tmp_path):
+def test_conversation_saves_reloads_and_prunes_images(tmp_path, monkeypatch):
     now = time.time()
     memory = LocalConversationMemory("m", path=str(tmp_path))
     memory.append("s", "a", Turn("hi", "ok", at=now - 10, images=[Image("image/png", PNG, "a.png")]))
@@ -98,7 +99,27 @@ def test_conversation_saves_reloads_and_prunes_images(tmp_path):
     assert [(i.media_type, i.data, i.name) for t in turns for i in t.images] == \
         [("image/png", PNG, "a.png"), ("image/jpeg", b"\xff\xd8jpg", "b.jpg")]
 
+    def age():
+        for file in (tmp_path / "images").iterdir():
+            os.utime(file, (now - 7200, now - 7200))
+
+    # Another session sends the forgotten image again, and this one prunes before that turn is saved
     assert reloaded.forget_since("s", now - 5) == 1
+    age()
+    other = LocalConversationMemory("m", path=str(tmp_path))
+    write = other._write_turn
+
+    def pruned_meanwhile(turn):
+        entry = write(turn)
+        reloaded._prune_images()
+        return entry
+    monkeypatch.setattr(other, "_write_turn", pruned_meanwhile)
+    other.append("t", "a", Turn("mine", "ok", at=now, images=[Image("image/jpeg", b"\xff\xd8jpg", "b.jpg")]))
+    [turn] = LocalConversationMemory("m", path=str(tmp_path)).history("t", "a")
+    assert [i.data for i in turn.images] == [b"\xff\xd8jpg"]
+
+    age()
+    assert other.forget_since("t", 0) == 1
     assert [p.suffix for p in (tmp_path / "images").iterdir()] == [".png"]
 
 

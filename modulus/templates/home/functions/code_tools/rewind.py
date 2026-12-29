@@ -233,13 +233,24 @@ def prune() -> None:
     _prune_tree()
 
 
+def _newest_request(folders: list[Path]) -> list[Path]:
+    """The folders of a task's newest request, its checkpoints' included. One whose manifest can't be read (another
+    session may be writing it) may be a checkpoint's, so the request's first folder is looked for before it."""
+    for i in range(len(folders) - 1, -1, -1):
+        manifest = _manifest(folders[i])
+        if "at" in manifest and "checkpoint" not in manifest:
+            return folders[i:]
+    return folders
+
+
 def _prune_tree() -> None:
-    """Hold the whole store to the caps, oldest request first across every session and task, and drop
-    folders of the older layouts (a request folder directly under the store or under a session)."""
+    """Hold the whole store to the size cap, oldest request first across every session and task, and drop
+    folders of the older layouts (a request folder directly under the store or under a session). The newest
+    request of each task stays, also over the cap: it may still be running, in another session."""
     base = _origin() / ".modulus" / "rewind"
     if not base.is_dir():
         return
-    live = set(_current.values())
+    spared = set(_current.values())
     requests: list[Path] = []
     for first in _folders_in(base):
         if (first / "manifest.json").exists():
@@ -249,12 +260,14 @@ def _prune_tree() -> None:
             if (second / "manifest.json").exists():
                 shutil.rmtree(second, ignore_errors=True)
                 continue
-            requests.extend(_folders_in(second))
+            folders = sorted(_folders_in(second))
+            spared.update(_newest_request(folders))
+            requests.extend(folders)
     requests.sort(key=lambda p: p.name)
     total = sum(_size(f) for f in requests)
     while len(requests) > 1 and total > MAX_TOTAL_BYTES:
         oldest = requests.pop(0)
-        if oldest in live:
+        if oldest in spared:
             continue
         total -= _size(oldest)
         shutil.rmtree(oldest, ignore_errors=True)

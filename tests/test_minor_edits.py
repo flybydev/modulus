@@ -264,7 +264,7 @@ def test_an_edit_waits_for_a_merge_or_rebase_to_be_finished(project):
     assert "Adds." in (project / "README.md").read_text()
 
 
-def test_a_failing_commit_hook_puts_the_file_back(project):
+def test_a_failing_commit_hook_puts_the_file_back(project, monkeypatch):
     _hook(project, "pre-commit", "echo no commits today\nexit 1")
     head = git(project, "rev-parse", "HEAD")
     with pytest.raises(ValueError, match="(?s)put back as it was.*no commits today"):
@@ -273,6 +273,17 @@ def test_a_failing_commit_hook_puts_the_file_back(project):
         write("docs/new/page.md", "Page\n")
     assert git(project, "rev-parse", "HEAD") == head and git(project, "status", "--porcelain") == ""
     assert (project / "README.md").read_text() == "# Calc\n\nAdds.\n" and not (project / "docs/new").exists()
+
+    # Someone writes in the new folder just before it's removed: it stays
+    rmdir = Path.rmdir
+
+    def filled(self):
+        (self / "theirs.md").write_text("Theirs\n")
+        rmdir(self)
+    monkeypatch.setattr(Path, "rmdir", filled)
+    with pytest.raises(ValueError, match="put back"):
+        write("docs/new/page.md", "Page\n")
+    assert [p.name for p in (project / "docs/new").iterdir()] == ["theirs.md"]
 
 
 def _hook(repo, name, script):

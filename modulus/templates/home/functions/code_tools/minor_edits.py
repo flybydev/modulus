@@ -297,8 +297,8 @@ def _put_back(file: Path, original: bytes | None, wrote: bytes | None, folders: 
     if code != 0:
         said += f" It's still staged, because git couldn't take it out of the index: {out.strip()[-500:]}"
     for folder in folders:
-        if folder.is_dir() and not any(folder.iterdir()):
-            folder.rmdir()
+        if folder.is_dir():
+            rewind._remove_empty(folder)
     # So that /undo doesn't take it for a change someone else made since
     rewind.wrote(file)
     return said

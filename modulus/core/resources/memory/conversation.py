@@ -23,8 +23,10 @@ exact, so once it's what ends the history, each request starts a turn later.)
 With `persist = true`, each session's history is also kept in a file (a folder per memory, a file per
 session), and read back when the session is next used, so a conversation survives a restart.
 """
+import contextlib
 import hashlib
 import json
+import os
 import re
 import threading
 import time
@@ -38,6 +40,9 @@ from modulus.core.resources.llm.messages import Image
 from modulus.core.resources.memory.memory import ConversationMemory, Turn
 
 _EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
+
+# An image file no saved turn refers to stays this many seconds: another session may be about to save its turn
+UNUSED_IMAGE_AGE = 3600
 
 # The history's key in a shared memory, in place of an agent's name
 SHARED = "*"
@@ -264,7 +269,10 @@ class LocalConversationMemory(ConversationMemory):
             refs = []
             for image in turn.images:
                 file = f"{hashlib.sha256(image.data).hexdigest()[:16]}{_EXTENSIONS.get(image.media_type, '.png')}"
-                if not (folder / file).is_file():
+                try:
+                    # One that's there already may be old: from now on _prune_images passes over it, as over a new one
+                    os.utime(folder / file)
+                except FileNotFoundError:
                     (folder / file).write_bytes(image.data)
                 refs.append({"file": file, "media_type": image.media_type, "name": image.name})
             entry["images"] = refs
@@ -371,7 +379,7 @@ class LocalConversationMemory(ConversationMemory):
             return forgotten
 
     def _prune_images(self) -> None:
-        """Delete image files no saved turn refers to any more (files are shared by content hash)."""
+        """Delete image files no saved turn refers to any more (files are shared by content hash), but no recent ones."""
         if self.path is None or not (self.path / "images").is_dir():
             return
         used = set()
@@ -382,8 +390,9 @@ class LocalConversationMemory(ConversationMemory):
             except (OSError, ValueError, AttributeError):
                 return
         for image in (self.path / "images").iterdir():
-            if image.name not in used:
-                image.unlink(missing_ok=True)
+            with contextlib.suppress(FileNotFoundError):    # another session's pruning was first
+                if image.name not in used and image.stat().st_mtime < time.time() - UNUSED_IMAGE_AGE:
+                    image.unlink()
 
     def compact(self, session_id: str, keep: int = 2) -> int:
         """
