@@ -229,6 +229,12 @@ class _Request:
         shutil.rmtree(self.workdir, ignore_errors=True)
 
 
+class _HTTPServer(ThreadingHTTPServer):
+    # Claude Code can make many tool calls at once, a connection each: past the default of 5 waiting, some are late or lost
+    request_queue_size = 128
+    daemon_threads = True
+
+
 class _Server:
     """The MCP server Claude Code calls the agent's tools through: JSON-RPC over HTTP, one path per request."""
 
@@ -272,8 +278,7 @@ class _Server:
                 self.end_headers()
                 self.wfile.write(body)
 
-        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.http.daemon_threads = True
+        self.http = _HTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
         self.port = self.http.server_address[1]
         threading.Thread(target=self._reap, daemon=True).start()
@@ -573,7 +578,7 @@ class ClaudeCodeLLM(LLM):
                 if request.resumed and request.model is None:
                     raise _ResumeFailed(problem[:300])
                 raise RuntimeError(f"Claude Code stopped without an answer (exit code {code}): "
-                                   f"{problem[:300] or 'no output'}")
+                                   f"{_ends(problem) or 'no output'}")
             kind = event.get("type")
             if kind == "system" and event.get("subtype") == "init":
                 request.session = event.get("session_id") or request.session
@@ -654,6 +659,11 @@ def _read_events(request: _Request) -> None:
     # All of stderr first: an early exit's reason (a refused sign-in) is read from it
     reader.join(timeout=10)
     request.events.put(None)
+
+
+def _ends(problem: str) -> str:
+    """What a long error output starts and ends with: a traceback names its exception last."""
+    return problem if len(problem) <= 900 else f"{problem[:300]}\n[...]\n{problem[-600:]}"
 
 
 def _fit(text: str) -> str:

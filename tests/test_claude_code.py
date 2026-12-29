@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """Claude Code as a provider (`type = "claude_code"`): a stand-in `claude` that speaks its stream and calls the MCP tools."""
+import http.client
 import io
 import json
 import queue
@@ -407,6 +408,37 @@ def test_claude_code_gets_a_valid_schema_whatever_the_tools_own(fake_claude, kin
     calls = [e for e in events if e["event"] == "tool"]
     assert [c.get("purpose") for c in calls] == ["Find the parser", None]
     assert json.loads(calls[0]["arguments"]) == arguments
+
+
+def test_many_tool_calls_at_once_all_connect_while_the_server_is_busy(monkeypatch):
+    # Nothing is accepted until all are connected, so they have to fit in the queue however fast the machine is
+    server, go = _the_server(), threading.Event()
+    accept = server.http.get_request
+    monkeypatch.setattr(server.http, "get_request", lambda: (go.wait(60), accept())[1])
+    request = claude_code_llm._Request("many", [])
+    server.add(request)
+    calls = [http.client.HTTPConnection("127.0.0.1", server.port, timeout=10) for _ in range(30)]
+    try:
+        for call in calls:
+            call.connect()
+        go.set()
+        for i, call in enumerate(calls):
+            call.request("POST", "/mcp/many", json.dumps({"jsonrpc": "2.0", "id": i, "method": "ping"}))
+        assert [json.load(call.getresponse())["id"] for call in calls] == list(range(30))
+    finally:
+        go.set()
+        for call in calls:
+            call.close()
+        server.finish(request)
+
+
+def test_a_long_error_output_keeps_the_exception_at_its_end(fake_claude, tmp_path):
+    llm, _ = fake_claude([])
+    (tmp_path / "claude").write_text(f"#!{sys.executable}\nimport sys\n"
+                                     "sys.exit('It began here\\n' + 'at a line\\n' * 500 + 'ConnectionResetError: gone')")
+    with pytest.raises(RuntimeError, match=r"(?s)exit code 1\): It began here.*ConnectionResetError: gone$") as raised:
+        llm.chat([Message(role="user", content="hi")])
+    assert len(str(raised.value)) < 1100
 
 
 class _Arriving(queue.Queue):
