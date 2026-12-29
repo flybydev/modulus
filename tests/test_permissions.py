@@ -247,8 +247,9 @@ def test_the_home_templates_commented_out_defaults_are_the_ones_the_code_uses(tm
         monkeypatch.delenv(name, raising=False)
     lines = re.findall(r"^# ([A-Z_]+ = .*)$", (HOME_TEMPLATE / "modulus.toml").read_text(), re.MULTILINE)
     said = tomllib.loads("\n".join(lines))
-    # An empty list or text means "not set" to these two
+    # An empty list or text means "not set" to these three
     assert said.pop("TEST_COMMAND") == "" and git_flow._parse_configured_checks(said.pop("CHECK_COMMANDS")) is None
+    assert said.pop("RULE_TESTS") == [] and git_flow._rule_tests() == ([], "")
     used = {"CODE_APPROVALS": permissions.approval_mode(),
             "UNATTENDED_APPROVAL_POLICY": permissions._unattended_approval_policy(),
             "SANDBOX": "on" if state.sandbox_on() else "off",

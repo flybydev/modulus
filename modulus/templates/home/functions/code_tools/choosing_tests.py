@@ -8,7 +8,8 @@ from pathlib import Path
 
 from code_tools import impact
 from code_tools.change_since import is_doc_file, is_test_file
-from code_tools.state import _baseline, git_names, workspace
+from code_tools.state import _baseline, _var_raw, git_names, workspace
+from code_tools.static_checks import _parse_configured_checks
 
 
 def _named_tests(changed: list[str]) -> list[str]:
@@ -111,6 +112,23 @@ def _first_look(files: list[str], changed: list[str], counts: dict[str, int],
         picked.append(name)
     ahead = [test for name, tests in first.items() if name not in picked for test in tests]
     return [*ahead, *(name for name in picked if name in split), *(name for name in picked if name not in split)]
+
+
+def _rule_tests() -> tuple[list[str], str]:
+    """
+    The test files RULE_TESTS in [vars] names, which run whatever changed, and a note of the ones that aren't there. When
+    none is, there's no note: the setting is for every repository the agent works on, and is about another one.
+    """
+    named = dict.fromkeys(Path(name).as_posix() for name in _parse_configured_checks(_var_raw("RULE_TESTS")) or [])
+    there = [name for name in named if (workspace() / name).is_file()]
+    missing = [name for name in named if name not in there]
+    return there, f"; named in RULE_TESTS but not there: {', '.join(missing)}" if there and missing else ""
+
+
+def _with_rules(tests: list[str], rules: list[str]) -> list[str]:
+    """Some tests, then the files of `rules` that aren't among them: each of those runs whole, and once."""
+    others = [name for name in tests if name in rules or name.split("::")[0] not in rules]
+    return [*others, *(name for name in rules if name not in others)]
 
 
 def _files_of(tests: list[str]) -> list[str]:

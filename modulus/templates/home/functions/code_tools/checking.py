@@ -23,7 +23,15 @@ from code_tools.change_since import (
     code_lines_since_baseline,
     is_doc_file,
 )
-from code_tools.choosing_tests import _changed_first, _files_of, _first_look, _selection, _tests_changed_since
+from code_tools.choosing_tests import (
+    _changed_first,
+    _files_of,
+    _first_look,
+    _rule_tests,
+    _selection,
+    _tests_changed_since,
+    _with_rules,
+)
 from code_tools.commit_step import _unfold_leftovers
 from code_tools.routing import _findings_before
 from code_tools.running_tests import (
@@ -63,7 +71,8 @@ def _quick_check(changed: list[str], trusted: bool = False, at_merge: bool = Fal
     don't settle is left to it ("due" in the result) rather than run here as well: they stop at RELATED_TIMEOUT, a run
     cut short settles nothing, and when they couldn't settle the change only the nearest run (see _first_look). Once
     such a first look has passed, the check of a revision runs only the test files changed since ("first_look" in the
-    baseline: the files it was on and its result), until one of these runs or the merge's doesn't pass.
+    baseline: the files it was on and its result), until one of these runs or the merge's doesn't pass. The files in
+    RULE_TESTS run with all of these, unless the whole suite follows here.
     """
     command = test_command()
     state = _tree_state()
@@ -80,10 +89,11 @@ def _quick_check(changed: list[str], trusted: bool = False, at_merge: bool = Fal
     # What the agent committed on the branch isn't in git's status
     paths += [name for name in changed_files_since_baseline() or [] if name not in paths]
     files, gap, recorded = _selection(paths)
-    if not files:
+    rules, not_there = _rule_tests()
+    if not files and not (at_merge and rules):
         return left_to_merge("no tests found for the changed files") if at_merge else None
     # Passing tests settle only a change they fully cover; else they're a first look and the whole suite decides
-    trusted = trusted and (gap is None or (_var("TEST_SCOPE") or "").strip().lower() == "related")
+    trusted = trusted and bool(files) and (gap is None or (_var("TEST_SCOPE") or "").strip().lower() == "related")
     if not trusted and not at_merge and len(files) >= impact.RELATED_MAX:
         # A module most of the suite imports: its tests take nearly as long as the whole suite, which runs anyway
         return None
@@ -97,21 +107,29 @@ def _quick_check(changed: list[str], trusted: bool = False, at_merge: bool = Fal
             return look["result"]
         if look and revised is not None:
             earlier = f"before the revision, the first look passed: {look['said']}"
-            if not revised:
+            if not revised and not rules:
                 base["first_look"] = look
                 return left_to_merge(f"no tests run on the revised files: no test file was added or changed since the "
                                      f"first look; {earlier}")
             files = revised
-    left_out, counts = "", {}
+    which = "only the test files changed since the first look" if earlier else "the changed modules' tests"
+    if rules and (at_merge or trusted):
+        which = f"{which} and those in RULE_TESTS" if files else "those in RULE_TESTS, as no others were found to run"
+    else:
+        rules, not_there = [], ""
+    left_out, counts = not_there, {}
     if at_merge:
         counts = impact.test_counts(workspace())
     if at_merge and not earlier:
         picked = _changed_first(files, paths) if trusted else _first_look(files, paths, counts, recorded)
+        picked = _with_rules(picked, rules)
         if others := len(set(files) - set(_files_of(picked))):
             # related_selection stops at RELATED_MAX files, so there may be more than it lists
             more = "at least " if len(files) >= impact.RELATED_MAX else ""
-            left_out = f"; {more}{others} more test file(s) the change can affect weren't run"
+            left_out += f"; {more}{others} more test file(s) the change can affect weren't run"
         files = picked
+    else:
+        files = _with_rules(files, rules)
 
     def run(files: list[str]) -> dict:
         quick_cmd = f"{command} {' '.join(shlex.quote(f) for f in files)}"
@@ -131,9 +149,7 @@ def _quick_check(changed: list[str], trusted: bool = False, at_merge: bool = Fal
         quick = run(files)
     if part := len(set(_files_of(files)) - set(files)):
         left_out += f"; {part} test file(s) ran only in part"
-    which = f"the changed modules' tests: {', '.join(files)}{left_out}"
-    if earlier:
-        which = f"only the test files changed since the first look: {', '.join(files)}; {earlier}"
+    which = f"{which}: {', '.join(files)}{f'{not_there}; {earlier}' if earlier else left_out}"
     if quick["ok"]:
         if not trusted and at_merge:
             result = left_to_merge(f"{quick['summary']} ({which})", quick, _tests_fact("related", quick))

@@ -83,6 +83,10 @@ EFFORT_QUICK = "@var:EFFORT_CHEAP"
 # branch moved meanwhile; "full": the whole suite at the check too. A change to documentation only, or none at all,
 # runs no tests at the check. /tests changes it for a chat
 # TEST_SCOPE = "auto"
+# Test files (pytest) the check always runs with the ones it picks for a change: tests of rules for the whole repository
+# (file sizes, golden files, conventions), which picking by import misses. Paths from the repository's top folder. A file
+# that isn't there is named in the check's result, but nothing is said when none of them is
+# RULE_TESTS = []
 # Seconds a pytest run that has to finish (the whole suite, a rerun of failing tests) may go without a test finishing
 # before it's ended. Raise it where one test takes longer
 # TEST_NO_PROGRESS = "720"

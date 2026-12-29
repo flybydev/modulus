@@ -87,8 +87,10 @@ LOG_METHODS = frozenset({"debug", "info", "warning", "warn", "error", "exception
 
 @cache
 def _tracked_files() -> list[str]:
-    """The files in git that are there."""
+    """The files in git that are there, and the new ones in the source folders, which a change hasn't staged yet."""
     out = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True)
+    out += subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "--",
+                                    "modulus", "tests", "nodes", "docs"], cwd=ROOT, text=True)
     return [line for line in out.splitlines() if line and (ROOT / line).is_file()]
 
 

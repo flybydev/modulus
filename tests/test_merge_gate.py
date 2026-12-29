@@ -1305,6 +1305,61 @@ def test_a_first_look_runs_the_changed_tests_and_the_nearest_others_up_to_its_sh
     assert _full_runs(runs) == ["merge"] and _on_origin(healthy, "pkg/m0.py") == BIG, runs
 
 
+RULE = "from pathlib import Path\n\n\ndef test_rule():\n    assert not Path('pkg/banned.py').exists()\n\n\ndef test_other():\n    pass\n"
+
+
+def _rules(*names: str) -> None:
+    """RULE_TESTS in the home project's settings, which the `gated` fixture works from."""
+    file = Path("modulus.toml")
+    file.write_text(file.read_text().replace("# RULE_TESTS = []", f"RULE_TESTS = {json.dumps(names)}"))
+
+
+def test_a_change_that_breaks_a_rule_no_picked_test_checks_goes_back_before_the_merge(gated, healthy, monkeypatch):
+    _commit_on_origin(healthy, "tests/test_rules.py", RULE, "Add a rule")
+    _rules("tests/test_rules.py")
+    script, agents = gated
+    runs = _test_runs(monkeypatch)
+    _change(script, {**LARGE, "pkg/banned.py": "x = 1\n"}, rounds=2).run("@task add modules", session_id="s")
+    assert "tests/test_rules.py::test_rule" in str(agents["code"].llm.messages[1][-1].content)
+    assert _full_runs(runs) == [] and _on_origin(healthy, "pkg/m0.py") is None, runs
+
+
+def test_rule_tests_run_once_in_each_check_and_a_missing_one_is_named(gated, healthy, monkeypatch):
+    """Also in the check of a revision without a test file, and when the change has one of them itself."""
+    _commit_on_origin(healthy, "tests/test_rules.py", RULE, "Add a rule")
+    _rules("tests/test_rules.py", "tests/test_m0.py", "tests/test_gone.py")
+    script, _ = gated
+    runs = _test_runs(monkeypatch)
+    checks, _said, result = _revised(script, _writes(SMALL_REVISION))
+    assert _looked_at(runs) == [[*ALL_FOUR, "test_rules"], ["test_rules", "test_m0"]], runs
+    assert all("named in RULE_TESTS but not there: tests/test_gone.py" in check["summary"] for check in checks), checks
+    assert _full_runs(runs) == ["merge"] and _on_origin(healthy, "pkg/m0.py") == SMALL_REVISION["pkg/m0.py"], result.output
+
+
+@pytest.mark.parametrize("files, rule, ran", [
+    ({"pkg/alone.py": "x = 1\n"}, "tests/test_rules.py", [["test_rules"]]),    # no test of its own: the rules settle nothing
+    ({"NOTES.md": "notes\n"}, "tests/test_rules.py", []),
+    ({"pkg/alone.py": "x = 1\n"}, "tests/test_elsewhere.py", []),              # another repository's setting
+])
+def test_rule_tests_alone_do_not_settle_a_change(gated, healthy, monkeypatch, files, rule, ran):
+    _commit_on_origin(healthy, "tests/test_rules.py", RULE, "Add a rule")
+    _rules(rule)
+    script, _ = gated
+    runs = _test_runs(monkeypatch)
+    result = _change(script, files).run("@task add it", session_id="s")
+    [name] = files
+    assert _looked_at(runs) == ran and _on_origin(healthy, name) == files[name], result.output
+    assert _full_runs(runs) == ([] if name == "NOTES.md" else ["merge"]) and "not there" not in result.output
+
+
+def test_a_rule_test_picked_only_in_part_runs_whole_and_once():
+    from tests.tool_parts import git_flow
+
+    picked = ["tests/test_a.py::test_x", "tests/test_b.py::test_y", "tests/test_c.py"]
+    assert git_flow._with_rules(picked, ["tests/test_a.py", "tests/test_c.py"]) == [
+        "tests/test_b.py::test_y", "tests/test_c.py", "tests/test_a.py"]
+
+
 def _recorded(healthy, reader: str) -> None:
     """A tool's description in a settings file, recorded in a golden file that `reader` compares with."""
     _commit_on_origin(healthy, "agents/lead.toml", 'description = "Hand a change to a cheaper agent"\n', "Add an agent")
