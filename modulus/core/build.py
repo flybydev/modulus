@@ -340,12 +340,14 @@ _function_modules: dict[str, tuple[int, Any]] = {}
 def load_function(function_path: str):
     """
     Load a function given a path like 'functions/foo.foofn' relative to the project directory,
-    without requiring the directory to be in sys.path or a package.
+    without requiring the directory to be in sys.path or a package. The path may be absolute, and its folders
+    may have dots in their names; 'functions.foo.foofn', with dots between the folders, works too.
     """
     module_path_str, fn_name = function_path.rsplit('.', 1)
-    module_file_path = os.path.join(*module_path_str.replace('.', '/').split('/')) + ".py"
-    if module_path_str.startswith("/"):
-        module_file_path = "/" + module_file_path
+    module_file_path = module_path_str + ".py"
+    dotted = module_path_str.replace('.', '/') + ".py"
+    if not os.path.isfile(module_file_path) and ("/" not in module_path_str or os.path.isfile(dotted)):
+        module_file_path = dotted
 
     if not os.path.isfile(module_file_path):
         raise FileNotFoundError(f"Module file not found at: {module_file_path}")

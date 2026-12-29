@@ -5,9 +5,12 @@
 
 import contextlib
 import io
+import shutil
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from rich.console import Console
 
 from modulus.core.parser import TomlParser
@@ -291,6 +294,68 @@ def test_old_snapshots_across_sessions_stay_capped(repo, monkeypatch):
     assert len(left) < 6
     assert sum(module._size(p) for p in left) <= 1 + module._size(left[0])
     assert not legacy.exists()
+
+
+def _gone_once_listed(monkeypatch, gone):
+    """Remove the file or folder `gone` as soon as the folder it's in has been listed, as another session's cleanup may."""
+    listed = Path.iterdir
+
+    def iterdir(self):
+        yield from sorted(listed(self))
+        if self == gone.parent and gone.exists():
+            shutil.rmtree(gone) if gone.is_dir() else gone.unlink()
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+
+
+def test_what_another_sessions_cleanup_removes_meanwhile_is_passed_over(repo, monkeypatch):
+    import sys
+    code("baseline")
+    module = sys.modules["code_tools.rewind"]
+    base = repo / ".modulus/rewind"
+    # A request, a task's folder and a session's folder, each gone between being listed and being read
+    for n, depth in enumerate(("1/0000000000001.000000", "1", "")):
+        for read in (lambda: module.begin_request(5.0, "mine"), lambda: module.others_since(2.0)):
+            for session, at in ((f"gone{n}", 1.0), ("left", 3.0)):
+                folder = base / session / "1" / f"{at:020.6f}"
+                folder.mkdir(parents=True, exist_ok=True)
+                module._save(folder, {"at": at, "files": {}})
+            with monkeypatch.context() as patch:
+                _gone_once_listed(patch, base / f"gone{n}" / depth)
+                assert read() in (None, True)
+            assert not (base / f"gone{n}" / depth).exists()
+            assert (base / "left/1/0000000000003.000000/manifest.json").exists()
+
+    # The running request's own folder isn't passed over
+    module.begin_request(6.0, "mine")
+    _gone_once_listed(monkeypatch, module._current[module._store()])
+    with pytest.raises(FileNotFoundError):
+        module._prune_tree()
+
+
+def test_a_request_begins_while_another_session_removes_or_fills_empty_folders(repo, monkeypatch):
+    import sys
+    code("baseline")
+    module = sys.modules["code_tools.rewind"]
+    mine, theirs = (repo / ".modulus/rewind" / name / "0" for name in ("mine", "theirs"))
+    theirs.mkdir(parents=True)
+    mkdir, rmdir = Path.mkdir, Path.rmdir
+    removed = []
+
+    def made(self, *args, **kwargs):
+        mkdir(self, *args, **kwargs)
+        if self == mine and not removed:
+            removed.append(self)
+            rmdir(self)
+
+    def filled(self):
+        if self == theirs:
+            mkdir(self / "0000000000009.000000")
+        rmdir(self)
+    monkeypatch.setattr(Path, "mkdir", made)
+    monkeypatch.setattr(Path, "rmdir", filled)
+    module.begin_request(5.0, "mine")
+    assert removed and [f.name for f in module._folders("mine")] == ["0000000000005.000000"]
+    assert (theirs / "0000000000009.000000").is_dir()
 
 
 def test_sessions_do_not_rewind_each_other(repo):

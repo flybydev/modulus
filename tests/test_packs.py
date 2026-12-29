@@ -183,3 +183,7 @@ def test_pack_functions_work_as_agent_tools(registry, project):
     _cli("install", "greet")
     wave = load_function(f"{project}/packs/greet/functions/tools.wave")
     assert wave("sam") == "*waves at* sam"
+    assert load_function("packs.greet.functions.tools.wave") is wave    # dots between the folders work too
+    # A dot in a folder's name is part of the name
+    moved = project.rename(project.with_name("project-0.64.0"))
+    assert load_function(f"{moved}/packs/greet/functions/tools.wave")("sam") == "*waves at* sam"

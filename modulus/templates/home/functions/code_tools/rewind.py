@@ -17,6 +17,8 @@ request's list of such files (outside_changes) goes into the answer and the revi
 """
 
 import base64
+import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -24,6 +26,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 from code_tools.state import SENSITIVE, NoOneToAsk, _is_git, _run, ask_person, workspace
@@ -107,13 +110,22 @@ def _hide_from_git(root: Path) -> None:
         pass
 
 
+def _make_folder(folder: Path) -> None:
+    """Create a request's folder, also when another session's pruning removes its still empty parent meanwhile."""
+    for _ in range(10):
+        with contextlib.suppress(FileNotFoundError, FileExistsError):
+            folder.mkdir(parents=True, exist_ok=True)
+            return
+    folder.mkdir(parents=True, exist_ok=True)
+
+
 def begin_request(at: float, session: str | None = None) -> None:
     """A new request of `session` starts: later changes are recorded under it, and its old requests are pruned."""
     root = workspace()
     _hide_from_git(root)
     _sessions[root] = _origin_sessions[_origin()] = _safe(session)
     folder = _store() / f"{at:020.6f}"
-    folder.mkdir(parents=True, exist_ok=True)
+    _make_folder(folder)
     _save(folder, {"at": at, "files": {}})
     _current[_store()] = folder
     _checkpoints[_store()] = {}
@@ -125,7 +137,7 @@ def begin_request(at: float, session: str | None = None) -> None:
 def _open(at: float, label: str = "") -> None:
     """Record later changes in a new folder starting at `at` (a checkpoint inside the running request)."""
     folder = _store() / f"{at:020.6f}"
-    folder.mkdir(parents=True, exist_ok=True)
+    _make_folder(folder)
     _save(folder, {"at": at, "files": {}, **({"checkpoint": label} if label else {})})
     _current[_store()] = folder
 
@@ -172,8 +184,42 @@ def _folders(session: str | None = None) -> list[Path]:
     return sorted(p for p in store.iterdir() if p.is_dir()) if store.is_dir() else []
 
 
+@contextlib.contextmanager
+def _unless_gone(path: Path) -> Iterator[None]:
+    """Pass over `path` when another session removed it since it was listed. The running request's must be there."""
+    try:
+        yield
+    except FileNotFoundError:
+        running = _current.get(_store())
+        if running is not None and (path == running or running in path.parents or path in running.parents):
+            raise
+
+
+def _folders_in(folder: Path) -> list[Path]:
+    with _unless_gone(folder):
+        return [p for p in folder.iterdir() if p.is_dir()]
+    return []
+
+
 def _size(folder: Path) -> int:
-    return sum(f.stat().st_size for f in folder.iterdir() if f.is_file())
+    size = 0
+    with _unless_gone(folder):
+        for file in folder.iterdir():
+            with _unless_gone(file):
+                size += file.stat().st_size if file.is_file() else 0
+    return size
+
+
+def _remove_empty(folder: Path) -> None:
+    with _unless_gone(folder):
+        if any(folder.iterdir()):
+            return
+        try:
+            folder.rmdir()
+        except OSError as e:
+            # Another session has just created its request in it
+            if e.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                raise
 
 
 def prune() -> None:
@@ -195,15 +241,15 @@ def _prune_tree() -> None:
         return
     live = set(_current.values())
     requests: list[Path] = []
-    for first in (p for p in base.iterdir() if p.is_dir()):
+    for first in _folders_in(base):
         if (first / "manifest.json").exists():
             shutil.rmtree(first, ignore_errors=True)
             continue
-        for second in (p for p in first.iterdir() if p.is_dir()):
+        for second in _folders_in(first):
             if (second / "manifest.json").exists():
                 shutil.rmtree(second, ignore_errors=True)
                 continue
-            requests.extend(p for p in second.iterdir() if p.is_dir())
+            requests.extend(_folders_in(second))
     requests.sort(key=lambda p: p.name)
     total = sum(_size(f) for f in requests)
     while len(requests) > 1 and total > MAX_TOTAL_BYTES:
@@ -212,12 +258,10 @@ def _prune_tree() -> None:
             continue
         total -= _size(oldest)
         shutil.rmtree(oldest, ignore_errors=True)
-    for first in base.iterdir():
-        for second in (first.iterdir() if first.is_dir() else []):
-            if second.is_dir() and not any(second.iterdir()):
-                second.rmdir()
-        if first.is_dir() and not any(first.iterdir()):
-            first.rmdir()
+    for first in _folders_in(base):
+        for second in _folders_in(first):
+            _remove_empty(second)
+        _remove_empty(first)
 
 
 def _name(file: Path) -> str:
@@ -536,10 +580,10 @@ def others_since(at: float) -> bool:
     """Whether another session or task has a request recorded at or after `at`."""
     mine = _store()
     base = _origin() / ".modulus" / "rewind"
-    for store in base.glob("*/*"):
-        if store != mine and any(_manifest(f).get("at", 0) >= at for f in store.iterdir() if f.is_dir()):
-            return True
-    return False
+    if not base.is_dir():
+        return False
+    return any(_manifest(f).get("at", 0) >= at for session in _folders_in(base) for store in _folders_in(session)
+               if store != mine for f in _folders_in(store))
 
 
 def covered(since: float, session: str | None = None) -> set[str]:
