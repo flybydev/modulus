@@ -230,7 +230,7 @@ class Deployment:
         return nt.resolve_config(params, self.vars)
 
     def _sink_context(self, node: NodeConfig) -> SinkContext:
-        return SinkContext(root=self.root, vars=self.vars,
+        return SinkContext(root=self.root, vars=self.vars, node=f"{self.name}/{node.name}",
                            _log=lambda text: print(f"[{node.name}] {text}", flush=True))
 
     def _source_context(self, node: NodeConfig) -> SourceContext:

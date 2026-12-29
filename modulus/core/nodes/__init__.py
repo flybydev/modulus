@@ -197,6 +197,7 @@ class SourceContext:
     _stop: Callable[[str], Any] = field(default=lambda run_id: None)
     _log: Callable[[str], None] = field(default=lambda text: None)
     _next_poll: Callable[[float], None] = field(default=lambda seconds: None)
+    _claims: Callable[[], dict[str, dict[str, Any]]] = field(default=dict)
 
     def start_run(self, text: str, reply_to: Any = None, session_id: str | None = None,
                   max_cost: float | None = None, run_id: str | None = None) -> str:
@@ -209,6 +210,13 @@ class SourceContext:
     def next_poll(self, seconds: float) -> None:
         """In poll(): don't ask again for this long (a rate limit), when that's later than `every`; a day at most."""
         self._next_poll(seconds)
+
+    def claims(self) -> dict[str, dict[str, Any]]:
+        """
+        In poll(): a copy of what's saved for each event key this trigger returned before. One that started a run has
+        `run` (its id) and `claimed` (when), one that was skipped has `skipped` (why).
+        """
+        return self._claims()
 
     def resume_waiting(self, wait_key: str, answer: str) -> str:
         """Deliver `answer` to the run waiting on `wait_key`, resume it in the background, and return its run_id."""
@@ -235,6 +243,7 @@ class SinkContext:
     """What a node's send(), ask(), progress(), failed() and notify() can see and do."""
     root: Path
     vars: dict[str, Any] = field(default_factory=dict)
+    node: str = ""                                 # which node this is, as "flow/node"
     _log: Callable[[str], None] = field(default=lambda text: None)
     _answer: Callable[[str], None] = field(default=lambda text: None)
 
@@ -366,7 +375,7 @@ class NodeType:
             send = getattr(self.module(), "send", None)
             if not callable(send):
                 raise NodeError(f"{self.folder / 'node.py'} has no send() function")
-            sink_ctx = SinkContext(root=ctx.root, vars=ctx.vars, _answer=answer,
+            sink_ctx = SinkContext(root=ctx.root, vars=ctx.vars, _answer=answer, node=f"{ctx.flow}/{ctx.step}",
                                    _log=lambda text: print(f"[{ctx.step}] {text}", flush=True))
             send(ctx.reply_to, input_text, settings, sink_ctx)
             return input_text

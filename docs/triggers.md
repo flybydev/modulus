@@ -171,7 +171,7 @@ The trigger also holds the conversation with whoever started a run. These are op
 | `failed(reply_to, error, config, ctx)` | The run fails. |
 | `notify(reply_to, text, config, ctx)` | Modulus has a notice for the person, such as a monthly budget warning or a run paused on the budget. Without `notify`, the notice is printed as `[modulus] warning: ...`. |
 
-**A reply** defines `send(reply_to, message, config, ctx)`. `reply_to` is what the run's trigger set (`None` for runs of the bundled chats). `ctx.answer(text)` answers the person waiting on the run's connection (the terminal chat, the chat page, an API request), and does nothing for a run nobody waits on. Both kinds may define `check(config)`, returning a list of problems for `modulus verify`.
+**A reply** defines `send(reply_to, message, config, ctx)`. `reply_to` is what the run's trigger set (`None` for runs of the bundled chats). `ctx.answer(text)` answers the person waiting on the run's connection (the terminal chat, the chat page, an API request), and does nothing for a run nobody waits on. `ctx.node` is the node's name, as `flow/node`. Both kinds may define `check(config)`, returning a list of problems for `modulus verify`, and like any node type `check_flow(config, flow, project)`, which also sees [the flow around the node](packs.md#writing-a-pack).
 
 ```toml
 # nodes/inbox/node.toml
@@ -248,6 +248,8 @@ def poll(config, ctx):
 
 Return everything that is there now, not only what's new, and make each key from the thing itself (an id, a version), not from when you looked. Give network calls a timeout: a trigger is asked again only once its last `poll()` has returned.
 
+`ctx.claims()` in `poll()` returns a copy of what is saved for each key returned before, to tell what is new or to count runs for a cap: `run` and `claimed` (a run's id, and the timestamp its key was claimed) for a key that started one, `skipped` (why) for one that was skipped. A run counts from its claim, also when a crash held it up. Outside `poll()` it's empty.
+
 Every polled trigger takes these settings, whether or not its `node.toml` lists them. List one there to give it a default of its own.
 
 | Setting | |
@@ -270,7 +272,7 @@ A tool can call `ask_user(question, choices)` (from `modulus.core.resources.huma
 - When the person answers, even after a restart, the trigger calls `ctx.resume_waiting(wait_key, answer)` from one of its routes. That claims the waiting run, clears the wait, and resumes the run in the background with `answer` as the result of the pending `ask_user` call. Unknown or already answered keys raise `KeyError`.
 - Waiting runs appear in `ctx.runs()` with status `"waiting"`, and `ctx.stop(run_id)` cancels one. Without a trigger that defines `ask()`, `ask_user` raises `NoOneToAsk`, which the agent sees as a tool error.
 
-The [Discord pack](../nodes/discord/README.md) is a complete example: a trigger that serves Discord's interactions endpoint and holds the conversation in a thread per run, and a reply that posts the answer there.
+The [Discord pack](../nodes/discord/README.md) is a complete example: a trigger that serves Discord's interactions endpoint and holds the conversation in a thread per run, and a reply that posts the answer there. The [GitHub pack](../nodes/github/README.md) is one for polling: a trigger that asks GitHub about pull requests, with caps and rules that `modulus verify` checks, and a reply that comments once for each event.
 
 ## Documents
 

@@ -134,6 +134,9 @@ class Poller:
         try:
             ctx = self.deployment._source_context(node)
             ctx._next_poll = next_poll
+            # Read anew each time, so it's a copy; the event of a run that's about to start stays out of it
+            ctx._claims = lambda: {key: {k: v for k, v in claim.items() if k != "event"}
+                                   for key, claim in self._read(node)[0].get("events", {}).items()}
             events: dict[str, dict[str, Any]] | None = None
             try:
                 events = _by_key(nt.module().poll(config, ctx))

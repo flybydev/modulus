@@ -103,6 +103,13 @@ Each node type in `nodes/<type>/` has a `node.toml` with a `kind`:
   conversation with whoever started one (optional `ask`, `progress`, `failed`, `notify`).
 - `"reply"`: where an answer goes out, with `send(reply_to, message, config, ctx)`.
 
+Any of them may define `check(config)` in `node.py`, which returns the problems with a node's
+settings for `modulus verify`, and `check_flow(config, flow, project)`, which returns problems with
+the flow the node is in: an agent it reaches that has more than it should, for example. `config` has
+its defaults and references filled in, `project.flow_agents([flow.name])` names the agents, also
+those of flows run as nodes and those used as tools, and `project.agents[name]` holds an agent's
+blocks. When `check_flow` raises an exception, that's a problem of the flow too.
+
 [Triggers and replies](triggers.md#writing-a-trigger-or-reply-node-type) describes how to write the
 last two. A pack that offers a way to reach a flow usually ships both: a trigger that sets a
 `reply_to` (a Discord thread, an email address) on each run it starts, and a reply that answers

@@ -6,6 +6,7 @@ import os
 import re
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 from modulus.core.build import ollama_servers
 from modulus.core.models.flow import EXIT
@@ -125,6 +126,21 @@ def _verify_polled(step, project: Project, node_types) -> Iterator[str]:
     yield from polling_problems({key: project.resolve(value) for key, value in {**nt.defaults(), **step.params}.items()})
 
 
+def _check_flow(flow, step, project: Project, node_type) -> list[str]:
+    """What a node type's own check_flow() says about the flow a node of it is in. One that raises is a problem too."""
+    try:
+        check = getattr(node_type.module(), "check_flow", None)
+    except Exception:
+        return []   # reported with the node type's own problems
+    if not callable(check):
+        return []
+    try:
+        problems: Any = check(node_type.resolve_config(step.params, project.vars.values), flow, project)
+        return [str(p) for p in problems or []]
+    except Exception as e:
+        return [f"couldn't be checked: check_flow() raised {type(e).__name__}: {' '.join(str(e).split())}"]
+
+
 def verify_flow_step(flow, step, project: Project, node_types=None) -> Iterator[str]:
     if step.flow not in project.flows:
         yield (f"runs flow '{step.flow}', which doesn't exist yet (flows/{step.flow}.toml): create it"
@@ -216,6 +232,7 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
                    f"(available: agent, flow, {', '.join(sorted(node_types.types))})")
         else:
             yield from (f"{where} ({step.type}) {p}" for p in node_type.check(step.params))
+            yield from (f"{where} ({step.type}) {p}" for p in _check_flow(flow, step, project, node_type))
         if step.next and step.routes:
             yield f"{where} has both 'next' and 'routes': use routes alone to choose between paths"
         if kind == "trigger" and not step.next and not step.routes:

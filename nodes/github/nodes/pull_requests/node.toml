@@ -1,0 +1,73 @@
+[node]
+name = "pull_requests"
+kind = "trigger"
+version = "0.1.0"
+description = "Start a run when a pull request is opened, updated or has failed checks. Asks GitHub at intervals, through gh."
+label = "GitHub Pull Requests"
+entry = "node.py:poll"
+
+[[field]]
+key = "repos"
+kind = "list"
+required = true
+hint = "The repositories to watch, like [\"me/app\"]. No wildcards."
+
+[[field]]
+key = "authors"
+kind = "list"
+required = true
+hint = "Whose pull requests may start runs, like [\"@me\"]. @me is the account gh is signed in as."
+
+[[field]]
+key = "on"
+kind = "list"
+default = ["opened", "updated", "checks_failed"]
+hint = "What starts a run: opened, updated, checks_failed."
+
+[[field]]
+key = "label"
+kind = "string"
+default = ""
+hint = "Only pull requests with this label. It never lets in an author who isn't in authors."
+
+[[field]]
+key = "forks"
+kind = "bool"
+default = false
+hint = "Also pull requests from forks. They are only read."
+
+[[field]]
+key = "max_runs_per_day"
+kind = "number"
+default = 10
+hint = "The most runs in any 24 hours. An event over it is skipped, not kept for later."
+
+[[field]]
+key = "max_runs_per_pr"
+kind = "number"
+default = 3
+hint = "The most runs for one pull request in any 24 hours."
+
+[[field]]
+key = "max_cost"
+kind = "number"
+default = 0.5
+hint = "The most dollars one run may cost, where the model has a price."
+
+[[field]]
+key = "every"
+kind = "string"
+default = "2m"
+hint = "How often GitHub is asked, one minute at least."
+
+[[field]]
+key = "at_start"
+kind = "bool"
+default = false
+hint = "true starts runs for what the very first look finds, up to the caps."
+
+[[field]]
+key = "max_minutes"
+kind = "number"
+default = 10
+hint = "Stops a run that has been working longer than this."

@@ -1,0 +1,13 @@
+[node]
+name = "comment"
+kind = "reply"
+version = "0.1.0"
+description = "Comment on the pull request the run is about: once for each event, cleaned, and only with post = true."
+label = "GitHub Comment"
+entry = "node.py:send"
+
+[[field]]
+key = "post"
+kind = "bool"
+required = true
+hint = "true allows it to comment without asking; false only shows the comment in the run."

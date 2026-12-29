@@ -1,0 +1,15 @@
+[pack]
+name = "github"
+version = "0.1.0"
+description = "Runs on pull requests that were opened, updated or whose checks failed, and one comment for each, through gh."
+modulus = ">=0.66"
+
+[dependencies]
+python = []
+
+[env]
+GH_TOKEN = "Optional: a token for gh to use in place of its own login (secret)"
+
+[permissions]
+network = ["api.github.com"]
+commands = ["gh"]
