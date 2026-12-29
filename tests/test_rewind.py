@@ -5,6 +5,7 @@
 
 import contextlib
 import io
+import os
 import shutil
 import time
 from pathlib import Path
@@ -290,17 +291,32 @@ def test_old_snapshots_across_sessions_stay_capped(repo, monkeypatch):
             module.begin_request(time.time() + n)
             code("write_file")("pkg/a.py", "y" * 60)
             newest = [*newest[-1:], module._current[module._store()]]
-    with with_session_context("s0", 1, str(repo)):
+    with with_session_context("s1", 1, str(repo)):
         module.checkpoint("tried")
         tried = module._current[module._store()]
-    # Another process prunes: each session's newest request may still be running, and stays from its first folder on,
-    # also while the manifest of its checkpoint is being written
+
+    def left():
+        module.prune()
+        return {p for p in (repo / ".modulus/rewind").glob("*/*/*") if p.is_dir()}
+
+    def age(*folders):
+        at = time.time() - 25 * 3600
+        for path in (p for folder in folders for p in (*folder.iterdir(), folder)):
+            os.utime(path, (at, at))
+    # Another process prunes: s0's newest request is a day old and goes. s1's was changed since, in its checkpoint, so it
+    # may still be running and stays from its first folder on, also while that checkpoint's manifest is being written
     module._current.clear()
+    age(*newest, tried)
     for manifest in (tried / "manifest.json").read_text(), "":
         (tried / "manifest.json").write_text(manifest)
-        module.prune()
-        assert {p for p in (repo / ".modulus/rewind").glob("*/*/*") if p.is_dir()} == {*newest, tried}
+        assert left() == {newest[1], tried}
     assert not legacy.exists()
+    # This process's own running request stays whole whatever its age, and another's of that age doesn't
+    age(newest[1], tried)
+    module._current[tried.parent] = tried
+    assert left() == {newest[1], tried}
+    module._current.clear()
+    assert left() == {tried}, "only the newest folder of the whole store always stays"
 
 
 def _gone_once_listed(monkeypatch, gone):

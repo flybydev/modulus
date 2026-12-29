@@ -34,6 +34,8 @@ from code_tools.state import SENSITIVE, NoOneToAsk, _is_git, _run, ask_person, w
 KEEP_REQUESTS = 50
 MAX_FILE_BYTES = 5_000_000
 MAX_TOTAL_BYTES = 200_000_000
+# A task's newest request may still be running in another session while it was changed within this many seconds
+MAY_RUN_SECONDS = 24 * 3600
 # Beyond this many files a shell command isn't scanned for changes (too slow to compare)
 MAX_SCANNED = 5000
 NOTHING_CHANGED = "The request didn't change any files."
@@ -210,6 +212,17 @@ def _size(folder: Path) -> int:
     return size
 
 
+def _changed_at(folder: Path) -> float:
+    """When something in a request's folder was last written: its manifest is at each write, its copies as they're made."""
+    latest = 0.0
+    with _unless_gone(folder):
+        latest = folder.stat().st_mtime
+        for file in folder.iterdir():
+            with _unless_gone(file):
+                latest = max(latest, file.stat().st_mtime)
+    return latest
+
+
 def _remove_empty(folder: Path) -> None:
     with _unless_gone(folder):
         if any(folder.iterdir()):
@@ -245,8 +258,9 @@ def _newest_request(folders: list[Path]) -> list[Path]:
 
 def _prune_tree() -> None:
     """Hold the whole store to the size cap, oldest request first across every session and task, and drop
-    folders of the older layouts (a request folder directly under the store or under a session). The newest
-    request of each task stays, also over the cap: it may still be running, in another session."""
+    folders of the older layouts (a request folder directly under the store or under a session). A task's newest
+    request stays, also over the cap, while it may still be running: in this process whatever its age, in another
+    session when something in it was changed within MAY_RUN_SECONDS."""
     base = _origin() / ".modulus" / "rewind"
     if not base.is_dir():
         return
@@ -261,7 +275,9 @@ def _prune_tree() -> None:
                 shutil.rmtree(second, ignore_errors=True)
                 continue
             folders = sorted(_folders_in(second))
-            spared.update(_newest_request(folders))
+            newest = _newest_request(folders)
+            if second in _current or any(time.time() - _changed_at(f) < MAY_RUN_SECONDS for f in newest):
+                spared.update(newest)
             requests.extend(folders)
     requests.sort(key=lambda p: p.name)
     total = sum(_size(f) for f in requests)
