@@ -36,6 +36,9 @@ from code_tools import files as code_files  # noqa: E402
 from code_tools import meta as code_meta  # noqa: E402
 from code_tools import permissions  # noqa: E402
 
+# The real one: tests find none (no_cheap_model in conftest.py)
+get_classifier_llm = permissions._get_classifier_llm
+
 
 def test_auto_turn_run_command_waits_for_the_person_without_blocking(tmp_path, monkeypatch):
     """An automatic turn's run_command approval is left for the person without blocking, and shown in /watchers."""
@@ -230,10 +233,10 @@ def test_classifier_policy_from_modulus_toml_vars_and_real_llm_builder(tmp_path,
     # In ask mode only the file's own setting can say so
     monkeypatch.setenv("CODE_APPROVALS", "ask")
     assert permissions._unattended_approval_policy() == "classifier"
-    llm = permissions._get_classifier_llm()
+    llm = get_classifier_llm()
     assert isinstance(llm, LLM)
     # Second call returns the cached instance without re-loading the project
-    assert permissions._get_classifier_llm() is llm
+    assert get_classifier_llm() is llm
 
     # Builder errors are never an allow
     monkeypatch.setattr(permissions, "_get_classifier_llm", lambda: (_ for _ in ()).throw(RuntimeError("boom")))

@@ -381,7 +381,21 @@ def test_a_coordinator_that_asks_before_it_has_workers_gets_the_answer(working_f
 @pytest.fixture
 def in_worktrees(working_flow, repo, tmp_path, monkeypatch):
     """The working flow with each coder request in a git worktree of its own, run as the chat runs it: recorded, and
-    given the work its conversation's last request left."""
+    given the work its conversation's last request left. The model that reads whether to merge merges each request's own
+    change, and earlier work only when what it's shown of the request says so."""
+    from code_tools import permissions
+
+    class Reader:
+        price = None
+
+        def get_model(self):
+            return "reader"
+
+        def chat(self, messages, **_):
+            asked = json.loads(messages[0].content)
+            merges = not asked["earlier_work"] or "merge" in asked["request"]
+            return LLMResponse(text=json.dumps({"change": "merge" if merges else "hold", "leave_out": []}))
+    monkeypatch.setattr(permissions, "_get_classifier_llm", Reader)
     monkeypatch.setenv("MODULUS_CWD", str(repo))
     script, agents = working_flow
     store = RunStore(tmp_path / "home", "modulus")

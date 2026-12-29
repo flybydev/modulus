@@ -198,10 +198,14 @@ request ─▶ rules ─▶ triage ─▶ route ─┬─▶ ask ─────
    New files left out of the commit (see below) wait on the branch too, in a commit of their own, and the next try leaves them out again.
    A request that says not to commit ("don't commit", "leave it uncommitted") gets its change put in your working tree, uncommitted, and nothing is merged.
    One that names files ("do not commit uv.lock") asks that only of a change with one of those files in it.
-   When a request mentions committing at all, the cheap model reads it, with the names of the changed files, and says which of these it is; that takes one short call per request, of at most 20 seconds, and another when a revision changes files it wasn't told of.
-   When there's no answer, or it doesn't fit a plain "don't commit" in the request, nothing is merged, and the answer says why and what to do next: the change is in your working tree, with the command to commit it, or on its branch, where "merge it" merges it.
-   Until you say that, what later requests add on that branch waits there with it.
+   An unclear "don't commit it" beside a named file ("There's an untracked uv.lock. Fix the parser but don't commit it") can be read as meaning that file, and then the change is merged.
+   One that says not to merge, in any words ("leave it on its branch", "I want to look before it goes into main"), gets its change committed on its branch, where "merge it" merges it.
+   The cheap model reads every request that changed files, with the names of those files, and says which of these it is; that takes one short call per request, of at most 20 seconds, and another when a revision changes files it wasn't told of.
+   When its answer doesn't fit a plain "don't commit" in the request, or there's no answer and the request mentions committing or merging, nothing is merged, and the answer says why and what to do next: the change is in your working tree, with the command to commit it, or on its branch.
+   Until you say "merge it", what later requests add on that branch waits there with it.
+   Without an answer, a request that mentions neither is merged.
    When a request changes nothing itself and an earlier request's work is still unmerged on the branch, that work waits: the answer says where it is, and "merge it" merges it.
+   The cheap model reads that request too: other words that ask for the merge do as well, a question about merging or a "don't merge that yet" doesn't, and without an answer the work waits.
    The answer ends with what can be shown rather than said: `Checked:` with the tests the check ran and their result, `Checked at the merge` with the full run's, and `Changed:` with each file and its added and removed lines, from git.
    When you started with uncommitted files, the agents worked on them as they were; a change that needs them is left in your working tree, uncommitted, instead of being committed without them (the whole suite then runs on the change together with those files first, if the check left it to the merge).
    When your branch moved meanwhile and the merged result fails with those files as well as without them, it doesn't need them: it goes back to the lead.

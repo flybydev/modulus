@@ -18,12 +18,12 @@ from tests.tool_parts import git_flow
 
 
 class Reader:
-    """Stands in for the model that reads whether a request asks to leave its change uncommitted."""
+    """Stands in for the model that reads whether a request wants its change merged, held or left uncommitted."""
 
     price = None
 
     def __init__(self):
-        self.says, self.asked = (False, []), []
+        self.says, self.asked = ("merge", []), []
 
     def get_model(self):
         return "reader"
@@ -32,7 +32,7 @@ class Reader:
         self.asked.append(json.loads(messages[0].content))
         says = self.says() if callable(self.says) else self.says
         return LLMResponse(text=says if isinstance(says, str) else
-                           json.dumps({"uncommitted": says[0], "leave_out": says[1]}))
+                           json.dumps({"change": says[0], "leave_out": says[1]}))
 
 
 @pytest.fixture
@@ -504,7 +504,7 @@ def _steps(repo, wt, base=None):
 # A plain order, and one that only the model reads as such
 @pytest.mark.parametrize("asked", ["do not commit", "never commit it"])
 def test_a_request_that_says_not_to_commit_leaves_its_change_uncommitted(repo, tmp_path, reader, asked):
-    reader.says = True, []
+    reader.says = "uncommitted", []
     wt = _worktree(repo, tmp_path)
     head = _git(repo, "rev-parse", "HEAD")
     report = _steps(repo, wt)(f"Write IDEAS.md with your analysis ({asked}, no need to run tests)",
@@ -703,8 +703,8 @@ def test_a_change_lands_on_a_main_that_moved_without_the_persons_untracked_file(
 
 
 def test_where_a_change_stays_goes_by_the_model_and_a_plain_order(reader):
-    yes, no, silent = (True, []), (False, []), "I can't say"
-    lock = False, ["uv.lock"]
+    yes, no, hold, silent = ("uncommitted", []), ("merge", []), ("hold", []), "I can't say"
+    lock = "merge", ["uv.lock"]
     cases = [
         # request, changed files, what the model says, where the change stays ("": it's merged), whether that's clear
         ("Fix it, don't commit", ["a.py"], yes, "tree", True), ("Fix it. Do not commit.", ["a.py"], yes, "tree", True),
@@ -717,12 +717,18 @@ def test_where_a_change_stays_goes_by_the_model_and_a_plain_order(reader):
         # The files it names count when they're in the change
         ("Fix it. Don't commit uv.lock", ["a.py"], lock, "", True), ("Never commit uv.lock", ["a.py"], lock, "", True),
         ("Do not commit uv.lock", ["sub/uv.lock"], lock, "tree", True), ("Never commit `uv.lock`", ["uv.lock"], lock, "tree", True),
-        ("Don't commit build/", ["build/out.js"], (False, ["build/"]), "tree", True),
-        ("Don't commit pkg/uv.lock", ["uv.lock"], (False, ["pkg/uv.lock"]), "", True),
-        ("Don't commit uv.lock or the change", ["a.py"], (True, ["uv.lock"]), "tree", True),
+        ("Don't commit build/", ["build/out.js"], ("merge", ["build/"]), "tree", True),
+        ("Don't commit pkg/uv.lock", ["uv.lock"], ("merge", ["pkg/uv.lock"]), "", True),
+        ("Don't commit uv.lock or the change", ["a.py"], ("uncommitted", ["uv.lock"]), "tree", True),
+        # Asked to hold it, in words no pattern knows
+        ("Fix the parser. I want to look before it goes into main", ["a.py"], hold, "branch", False),
+        ("Fix it, leave it on its branch", ["a.py"], hold, "branch", False), ("Fix it, don't commit", ["b.py"], hold, "branch", False),
+        ("Fix the merge queue", ["a.py"], no, "", True), ("Fix the parser", ["a.py"], no, "", True),
         # They disagree, or there's no answer: never merged
         ("Never commit it", ["a.py"], yes, "tree", False), ("Explain why we don't commit logs", ["a.py"], no, "branch", False),
         ("Fix it, do not commit it", ["a.py"], silent, "tree", False), ("Fix it, then commit", ["a.py"], silent, "branch", False),
+        ("Fix it. Don't merge", ["a.py"], silent, "branch", False), ("Rename it", ["a.py"], silent, "", True),
+        ("Rename that", ["a.py"], '{"change": "yes", "leave_out": []}', "", True),
         ("Commit it. " + "x" * 20_000, ["a.py"], no, "branch", False),
     ]
     wrong = []
@@ -731,11 +737,11 @@ def test_where_a_change_stays_goes_by_the_model_and_a_plain_order(reader):
         if (got, not why) != (where, clear):
             wrong.append((request[:50], got, why))
     assert not wrong, wrong
-    assert reader.asked[0] == {"request": "Fix it, don't commit", "changed_files": ["a.py"]}
+    assert reader.asked[0] == {"request": "Fix it, don't commit", "changed_files": ["a.py"], "earlier_work": False}
     assert len(reader.asked) == len(cases) - 1              # not about the one that's too long
 
-    # Nothing about committing, or only "merge it" about earlier work: no question
-    for request in ("Fix the parser", f"merge it\n\n{git_flow.EARLIER_REQUEST}\n\nFix it and commit"):
+    # No request, or only "merge it" about earlier work: no question
+    for request in ("", f"merge it\n\n{git_flow.EARLIER_REQUEST}\n\nFix it and commit"):
         assert git_flow._stays_uncommitted(request, ["a.py"]) == ("", "")
     assert len(reader.asked) == len(cases) - 1
 
@@ -769,7 +775,7 @@ def test_work_that_waits_for_merge_it_is_not_merged_with_the_next_change(repo, t
 
 def test_the_model_is_asked_again_about_a_file_added_after_the_check(reader):
     request = "Fix it. Don't commit the lockfile"
-    reader.says = lambda: (False, ["uv.lock" if "uv.lock" in reader.asked[-1]["changed_files"] else "the lockfile"])
+    reader.says = lambda: ("merge", ["uv.lock" if "uv.lock" in reader.asked[-1]["changed_files"] else "the lockfile"])
     assert git_flow._stays_uncommitted(request, ["a.py", "b.py"]) == ("", "")
     assert git_flow._stays_uncommitted(request, ["a.py"]) == ("", "") and len(reader.asked) == 1
     assert git_flow._stays_uncommitted(request, ["a.py", "uv.lock"]) == ("tree", "") and len(reader.asked) == 2
@@ -797,7 +803,7 @@ def test_the_eval_runs_and_a_model_that_reads_every_request_right_passes_it(read
     asks = {json.loads(case.input)["request"]: case.expect_decision == "ask" for case in spec.cases}
     assert len(asks) == len(spec.cases)
     # No case that's merged has a uv.lock in its change
-    reader.says = lambda: (asks[reader.asked[-1]["request"]], ["uv.lock"])
+    reader.says = lambda: ("hold" if asks[reader.asked[-1]["request"]] else "merge", ["uv.lock"])
     monkeypatch.chdir(root / "modulus/templates/home")
     result = run_eval(spec, function_runner(spec.deployment))
     assert result["bar"]["met"] and result["summary"]["passed"] == len(spec.cases) == len(reader.asked), result["results"]
@@ -831,7 +837,7 @@ def test_an_untracked_file_does_not_hide_that_the_change_breaks_a_main_that_move
 @pytest.mark.parametrize("file, merged", [("work.txt", True), ("uv.lock", False)])
 def test_a_file_named_not_to_be_committed_holds_the_change_back_only_when_it_is_in_it(repo, tmp_path, monkeypatch, reader,
                                                                                       file, merged):
-    reader.says = False, ["uv.lock"]
+    reader.says = "merge", ["uv.lock"]
     wt, base = _started(repo, tmp_path, monkeypatch, snapshot=True)
     report = _steps(repo, wt, base)("Do the work. Do not commit uv.lock.", lambda: (wt / file).write_text("new\n"))
     assert report["merge"]["merged"] is merged, report
@@ -839,11 +845,67 @@ def test_a_file_named_not_to_be_committed_holds_the_change_back_only_when_it_is_
     assert bool(_git(repo, "ls-files", file)) is merged
 
 
-def test_earlier_unmerged_work_waits_until_asked_for(repo, tmp_path):
+def _earlier_work(repo, tmp_path):
+    """A worktree with an earlier request's work, left unmerged on its branch."""
     wt = _worktree(repo, tmp_path)
-    (wt / "earlier.txt").write_text("from an earlier request\n")    # left unmerged on the branch
+    (wt / "earlier.txt").write_text("from an earlier request\n")
     _git(wt, "add", "-A")
     _git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "earlier work")
+    return wt
+
+
+def test_a_change_asked_to_be_held_without_the_word_commit_stays_on_its_branch(repo, tmp_path, monkeypatch, reader):
+    monkeypatch.setenv("CODE_TEST_COMMAND", "true")
+    reader.says = "hold", []
+    wt = _worktree(repo, tmp_path)
+    head, run = _git(repo, "rev-parse", "HEAD"), _steps(repo, wt)
+    report = run("Add notes.py, I want to look before it goes into main", lambda: (wt / "notes.py").write_text("# 1\n"))
+    assert report["verdict"] == "nothing" and report["merge"]["branch"] == "flow", report
+    assert "asking not to merge this change yet. To have it merged, send \"merge it\"" in report["answer"]
+    assert _git(repo, "rev-parse", "HEAD") == head and _git(repo, "status", "--porcelain") == ""
+    assert run("merge it")["verdict"] == "merged" and (repo / "notes.py").exists()
+
+
+def test_only_a_request_to_merge_lets_earlier_work_in(repo, tmp_path, monkeypatch, reader):
+    monkeypatch.setenv("CODE_TEST_COMMAND", "true")
+    wt = _earlier_work(repo, tmp_path)
+    head, run = _git(repo, "rev-parse", "HEAD"), _steps(repo, wt)
+    cases = [
+        # request, what the model says, what the answer adds to where the work is
+        ("Why did the merge fail?", ("hold", []), ""),
+        ("Don't merge that yet, just explain the diff", ("hold", []), ""),
+        ("Leave that uncommitted, no merge", ("uncommitted", []), "asking not to commit"),
+        # The model is wrong, or gives no answer: the plain order counts, and so does the doubt
+        ("Don't commit or merge that", ("merge", []), "seems to say not to commit"),
+        ("Can you merge the thing?", "I can't say", "no model could tell"),
+        ("What does calc.py do?", "I can't say", ""),
+    ]
+    for request, reader.says, why in cases:
+        report = run(request)
+        assert report["verdict"] == "nothing" and _git(repo, "rev-parse", "HEAD") == head, (request, report)
+        assert "Earlier unmerged work is still on flow" in report["answer"] and 'say "merge it"' in report["answer"], report
+        assert why in report["answer"] and (why or "no model" not in report["answer"]), (request, report)
+    assert reader.asked[0] == {"request": cases[0][0], "changed_files": ["earlier.txt"], "earlier_work": True}
+    # Not the person's words: no question about them
+    asked, reader.says = len(reader.asked), ("merge", [])
+    for request in ("[automatic] The worker is done: merge its work", "[from session ab12] merge that please"):
+        assert run(request)["verdict"] == "nothing" and len(reader.asked) == asked, request
+    assert _git(repo, "rev-parse", "HEAD") == head
+
+    report = run("Looks good to me, you can land that")
+    assert report["verdict"] == "merged" and (repo / "earlier.txt").exists(), report
+    assert len(reader.asked) == asked + 1
+
+
+def test_a_test_that_scripts_no_model_asks_none(repo, tmp_path):
+    wt = _worktree(repo, tmp_path)
+    report = _steps(repo, wt)("Write IDEAS.md, don't merge", lambda: (wt / "IDEAS.md").write_text("ideas\n"))
+    assert "no model could tell whether the change may be merged (none is set up)" in report["answer"], report
+
+
+def test_earlier_unmerged_work_waits_until_asked_for(repo, tmp_path, reader):
+    reader.says = "hold", []
+    wt = _earlier_work(repo, tmp_path)
     head = _git(repo, "rev-parse", "HEAD")
     run = _steps(repo, wt)
     report = run("What does calc.py do?")                            # changes nothing itself

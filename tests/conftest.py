@@ -315,6 +315,16 @@ def _code(name):
     return load_function(f"{HOME_TEMPLATE}/functions/code.{name}")
 
 
+@pytest.fixture(autouse=True)
+def no_cheap_model(monkeypatch):
+    """
+    The code agent's own questions to the cheap model (whether to merge, whether to allow an action) find none unless a
+    test scripts one. no_network doesn't stop a model that's reached through a program, such as Claude Code.
+    """
+    _code("check")      # puts code_tools within reach
+    monkeypatch.setattr(sys.modules["code_tools.permissions"], "_get_classifier_llm", lambda: None)
+
+
 @pytest.fixture(scope="session")
 def _template_repo(tmp_path_factory):
     """Build the sample git repository once per session and copy it per test."""

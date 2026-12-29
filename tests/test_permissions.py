@@ -33,6 +33,9 @@ code("permit")    # puts the code agent's functions folder on sys.path
 
 from code_tools import permissions, rex, state  # noqa: E402
 
+# The real one: tests find none (no_cheap_model in conftest.py)
+get_classifier_llm = permissions._get_classifier_llm
+
 ORDINARY = "touch made.txt"
 SHORT = ["yes", "yes, for this session", "yes, always in this workspace", "no", "yes, always in every project"]
 
@@ -361,10 +364,10 @@ def test_the_classifier_uses_the_profile_in_use(tmp_path, monkeypatch):
     monkeypatch.setattr(build, "build_llms", lambda config, providers: {"cheap": object()})
     monkeypatch.setattr(permissions, "_CLASSIFIER_CACHE", None)
     try:
-        first = permissions._get_classifier_llm()
-        assert permissions._get_classifier_llm() is first
+        first = get_classifier_llm()
+        assert get_classifier_llm() is first
         settings.use_profile("local")
-        assert permissions._get_classifier_llm() is not first     # switched in the chat: not the cached one
+        assert get_classifier_llm() is not first     # switched in the chat: not the cached one
     finally:
         settings.use_profile(None)
     assert loaded == [None, "local"]

@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from code_tools import last_change, rewind
-from code_tools.asks import ASKS_TO_MERGE, _full_run_at_merge, _hold_branch, _stays_uncommitted
+from code_tools.asks import _full_run_at_merge, _hold_branch, _stays_uncommitted
 from code_tools.change_since import changed_files_since_baseline
 from code_tools.checking import _evidence, _with_checks
 from code_tools.commit_step import _choose_message, _coauthor_trailer_args, _unfold_leftovers
@@ -128,11 +128,16 @@ def _merge(text: str, ctx, rejected: dict | None = None, files: list[str] | None
     asked = request.partition(EARLIER_REQUEST)[0]
     on_branch = _run(["git", "branch", "--show-current"], 10)[1].strip()
     stays = held_back(asked, on_branch, orig_br, untouched)
-    if has_commits and not status and start and _tree_state() == start and (stays or not ASKS_TO_MERGE.search(asked)):
-        # This request changed nothing: what's on the branch is an earlier request's unmerged work, which waits to
-        # be asked for rather than going in with an answer to something else
+    # This request changed nothing: what's on the branch is an earlier request's unmerged work, which waits to be asked
+    # for rather than going in with an answer to something else
+    earlier = bool(has_commits and not status and start and _tree_state() == start)
+    waits, why = "", ""
+    if earlier and not stays:
+        own = _own_files(orig_br, work_start(root, orig_br, base) if base else None)
+        waits, why = _stays_uncommitted(request, own, earlier)
+    if earlier and (stays or waits):
         note = f"Earlier unmerged work is still on {on_branch} (`git diff {orig_br}...{on_branch}` shows it): " + (
-            f"{stays}." if stays else f"say \"merge it\" to merge it into {orig_br}.")
+            f"{stays}." if stays else f"{why and why + '. To have it merged, '}say \"merge it\" to merge it into {orig_br}.")
         return json.dumps({"verdict": "nothing", "answer": f"{answer}\n\n{note}" if answer else note,
                            "merge": _not_merged(stays or f"{NOTHING_CHANGED}, and an earlier request's work still isn't "
                                                 "merged", on_branch)})
@@ -210,7 +215,7 @@ def _merge(text: str, ctx, rejected: dict | None = None, files: list[str] | None
 
     since = work_start(root, orig_br, base)
     files += _own_files(orig_br, since if base else None)
-    where, why = ("", "") if stays else _stays_uncommitted(request, files)
+    where, why = ("", "") if stays else _stays_uncommitted(request, files, earlier)
     if not stays:
         _hold_branch(branch, (why or "the request asked not to commit it") if where else "")
     if where == "branch":

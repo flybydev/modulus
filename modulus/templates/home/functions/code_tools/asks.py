@@ -18,6 +18,7 @@ from typing import Any
 from code_tools.state import _baseline, _is_git, _run, _var, workspace
 from code_tools.stopped_work import says_to_merge
 from code_tools.told import EARLIER_REQUEST, _current_branch
+from modulus.core.resources.inbox import is_automatic
 
 
 def _full_run_at_merge(ctx, changed: list[str]) -> bool:
@@ -37,26 +38,24 @@ def _full_run_at_merge(ctx, changed: list[str]) -> bool:
     if _run(["git", "branch", "--show-current"], 10)[1].strip() == origin:
         return False
     request = str(getattr(ctx, "request", "") or "")
-    return not _stays_uncommitted(request, changed)[0]
+    return not _stays_uncommitted(request, changed, earlier=not changed)[0]
 
 
-# A request without this word is merged with no question about it
-MENTIONS_COMMIT = re.compile(r"\b(?:un)?commit", re.IGNORECASE)
+# Only for when no model answers: a request with one of these words may ask not to merge, so its work is held
+MENTIONS_MERGE = re.compile(r"\b(?:un)?(?:commit|merg)", re.IGNORECASE)
 # The plain orders to leave a change uncommitted, not right after a quotation mark. It stays this short: any other way to
 # say it is for the model to read (prompts/code_uncommitted.prompt)
 PLAIN_ORDER = re.compile(r"(?<![\"'`\u201c\u2018])\b(?:(?:do\s+not|don['\u2019]?t|without)\s+commit(?:ting)?|"
                          r"leave\s+(?:it|this|them|everything|the\s+changes?)\s+uncommitted)\b", re.IGNORECASE)
-UNCOMMITTED_SCHEMA = {"type": "object", "required": ["uncommitted", "leave_out"], "properties": {
-    "uncommitted": {"type": "boolean"}, "leave_out": {"type": "array", "items": {"type": "string"}}}}
+UNCOMMITTED_SCHEMA = {"type": "object", "required": ["change", "leave_out"], "properties": {
+    "change": {"enum": ["merge", "hold", "uncommitted"]}, "leave_out": {"type": "array", "items": {"type": "string"}}}}
 # Seconds a request waits for the model, and the longest request it's asked about: cutting one could hide the order
 UNCOMMITTED_TIMEOUT, UNCOMMITTED_CHARS = 20.0, 20_000
 # Starts the reason when what's on the branch was held back in an earlier request
 HELD_EARLIER = "work of an earlier request on this branch waits: "
-# A request that asks for an earlier request's unmerged work to be merged
-ASKS_TO_MERGE = re.compile(r"\bmerge\b", re.IGNORECASE)
 
 
-def _read_uncommitted(request: str, changed: list[str]) -> tuple[dict[str, Any], str]:
+def _read_uncommitted(request: str, changed: list[str], earlier: bool) -> tuple[dict[str, Any], str]:
     """What the cheap model reads in `request` (UNCOMMITTED_SCHEMA), or {} and why there's no answer."""
     from code_tools import permissions
     from modulus.core.resources.agent import running_agent, structured
@@ -72,7 +71,8 @@ def _read_uncommitted(request: str, changed: list[str]) -> tuple[dict[str, Any],
             if llm is None:
                 raise ValueError("none is set up")
             prompt = Path(__file__).resolve().parents[2] / "prompts" / "code_uncommitted.prompt"
-            asked = json.dumps({"request": request, "changed_files": changed[:200]}, ensure_ascii=False)
+            asked = json.dumps({"request": request, "changed_files": changed[:200], "earlier_work": earlier},
+                               ensure_ascii=False)
             response = llm.chat([Message(role="user", content=asked)], timeout=UNCOMMITTED_TIMEOUT, system=(
                 f"{prompt.read_text(encoding='utf-8')}\n{structured.instructions(UNCOMMITTED_SCHEMA)}"))
             if agent := running_agent():
@@ -103,45 +103,57 @@ def _hold_branch(branch: str, why: str) -> None:
     raise RuntimeError(f"git config {key} couldn't be written, so it can't be kept that this work isn't to be merged")
 
 
-def _stays_uncommitted(request: str, changed: list[str]) -> tuple[str, str]:
+def _stays_uncommitted(request: str, changed: list[str], earlier: bool = False) -> tuple[str, str]:
     """
     Where the change of `request` (the files `changed`) stays instead of being merged, and why: "tree", uncommitted in the
     person's checkout, when that's asked or the likelier reading, "branch" when it isn't, or "" to merge it. The check and
     the merge go by one answer of the model, which is asked again only about files it hasn't seen. There's no reason when
     it's clear. Work an earlier request left on the branch keeps it all there until a request says "merge it".
+    `earlier`: this request changed nothing, and `changed` are the files of an earlier one's unmerged work, which is merged
+    only when the person asks for that now.
     """
-    if says_to_merge(request.partition(EARLIER_REQUEST)[0], "", ""):
+    asked = request.partition(EARLIER_REQUEST)[0]
+    if says_to_merge(asked, "", ""):
         return "", ""
     code, held = _run(["git", "config", "--get", f"branch.{_current_branch()}.modulusheld"], 10)
     merged = ("branch", HELD_EARLIER + held.strip()) if code == 0 else ("", "")
-    if not MENTIONS_COMMIT.search(request):
+    if earlier and (code == 0 or is_automatic(asked) or not asked.strip()):
+        return "branch", merged[1]
+    if not request.strip():
         return merged
-    read = _baseline.setdefault(workspace(), {}).setdefault("uncommitted", {})
-    if request not in read or not read[request][0].issuperset(changed):
-        read[request] = set(changed), _read_uncommitted(request, changed)
-    (answer, problem), ordered = read[request][1], bool(PLAIN_ORDER.search(request))
+    read, key = _baseline.setdefault(workspace(), {}).setdefault("uncommitted", {}), (request, earlier)
+    if key not in read or not read[key][0].issuperset(changed):
+        read[key] = set(changed), _read_uncommitted(asked if earlier else request, changed, earlier)
+    (answer, problem), ordered = read[key][1], bool(PLAIN_ORDER.search(request))
     names = [name.strip("`\"' ").removeprefix("./") for name in answer.get("leave_out", [])]
     if any(f"/{path}".endswith(f"/{name}") or name.endswith("/") and f"/{name}" in f"/{path}"
            for name in names if name for path in changed):
         return "tree", ""
-    stays = answer.get("uncommitted", ordered)
-    if answer and (stays == ordered or names and not stays):    # an order about other files isn't about the change
-        return ("tree", "") if stays else merged
-    if not answer:
-        why = f"the request mentions committing, and no model could tell whether the change may be committed ({problem})"
-    elif ordered:
-        why = "the request seems to say not to commit, but a model read it as not meaning this change"
-    else:
-        why = "a model read the request as asking not to commit this change"
-    return "tree" if stays else "branch", why
+    wish = answer.get("change")
+    if wish == "merge":
+        if not ordered or names:    # an order about other files isn't about the change
+            return merged
+        return "branch", "the request seems to say not to commit, but a model read it as not meaning this change"
+    if wish == "hold":      # what a question about earlier work comes out as too, which needs no reason
+        return "branch", "" if earlier else "a model read the request as asking not to merge this change yet"
+    if wish == "uncommitted":
+        return "tree", "" if ordered else "a model read the request as asking not to commit this change"
+    if not MENTIONS_MERGE.search(request):
+        return ("branch", "") if earlier else merged
+    return "tree" if ordered else "branch", (
+        f"the request mentions committing or merging, and no model could tell whether the change may be merged ({problem})")
 
 
 def judge_commit(case: dict[str, Any]) -> dict[str, Any]:
-    """For evals/uncommitted.toml: "allow" when a change to the case's `path` would be merged after its request, else "ask"."""
+    """
+    For evals/uncommitted.toml: "allow" when a change to the case's `path` would be merged after its request, else "ask".
+    A case with `earlier` messages is about the work they left unmerged: its own request changed nothing.
+    """
     from modulus.core.resources.agent import Agent, Request, answering
 
     _baseline.pop(workspace(), None)
     agent = Agent("uncommitted", None)  # type: ignore[arg-type]    # never runs: the model's cost is charged to it
     with answering(Request(case["request"]), agent):
-        where, why = _stays_uncommitted(case["request"], [case["path"]])
-    return {"decision": "ask" if where else "allow", "reason": why or "it's clear", "cost": agent.budget.spent}
+        where, why = _stays_uncommitted(case["request"], [case["path"]], earlier=bool(case.get("earlier")))
+    said = {"": "merged", "branch": "held on its branch", "tree": "left uncommitted"}[where]
+    return {"decision": "ask" if where else "allow", "reason": f"{said}: {why or 'it is clear'}", "cost": agent.budget.spent}
