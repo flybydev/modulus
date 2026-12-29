@@ -66,6 +66,8 @@ def main(ctx: typer.Context,
         return
     if ctx.invoked_subcommand in ("code", "attach", "events", "answer", "send", "guide", "start", "stop", "mcp"):
         return
+    from modulus.core.process import skip_apples_git_stub
+    skip_apples_git_stub()
     if ctx.invoked_subcommand is None:
         # `modulus` with no subcommand is an alias for `modulus run modulus` in the home project
         root = Path(project).resolve() if project else home()

@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 from collections.abc import Callable
 from contextvars import ContextVar
 from pathlib import Path
@@ -529,17 +530,55 @@ def _is_git() -> bool:
 
 
 def _tree_state() -> str:
-    """A fingerprint of the workspace's files: changes when any tracked or new file changes."""
-    if not _is_git():
-        return ""
+    """
+    A fingerprint of the workspace's files: changes when any tracked or new file changes. "" where git can't be used
+    (see _is_git), and one like no other when only this fails: that never shows that nothing changed.
+    """
+    root = workspace()
+    # Which files differ from the commit, and what's staged of them; their contents are read here
+    command = ["git", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--untracked-files=all",
+               "--no-renames", "--ignore-submodules=none"]
+    try:
+        done = subprocess.run(command, cwd=root, capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        done = None
+    if done is None or done.returncode != 0:
+        # Where git can't be used at all, there's no repository as far as the flow goes: it runs the tests before and after
+        return f"unknown-{uuid.uuid4().hex}" if _is_git() else ""
+    top = root
+    if not os.path.lexists(root / ".git"):
+        # The names are from the repository's top, also when the workspace is a folder in it
+        top = Path(_run(["git", "rev-parse", "--show-toplevel"], 10)[1].strip())
     digest = hashlib.sha256()
-    for args in (["git", "rev-parse", "HEAD"], ["git", "status", "--porcelain", "--untracked-files=all"],
-                 ["git", "diff", "HEAD", "--binary"]):
-        digest.update(_run(args, 60)[1].encode())
-    for name in git_names("ls-files", "-z", "--others", "--exclude-standard") or []:
-        file = workspace() / name
-        if file.is_file():
-            digest.update(name.encode() + file.read_bytes())
+    submodules = False
+    for entry in done.stdout.split(b"\0"):
+        if entry.startswith(b"# ") and not entry.startswith(b"# branch.oid "):
+            continue        # the branch's name, and what it follows
+        digest.update(b"%d:%s" % (len(entry), entry))
+        # How many fields come before the name, and which is the file's mode now, by the kind of entry: changed, in
+        # conflict, new
+        fields, mode = {b"1 ": (8, 5), b"u ": (10, 6), b"? ": (1, 0)}.get(entry[:2], (0, 0))
+        if not fields:
+            continue
+        parts = entry.split(b" ", fields)
+        if fields > 1 and parts[2].startswith(b"S"):
+            submodules = True
+            continue
+        if parts[mode] == b"000000" or parts[-1].endswith(b"/"):
+            continue        # deleted, or a repository of its own that isn't a submodule
+        file = top / os.fsdecode(parts[-1])
+        try:
+            content = os.fsencode(os.readlink(file)) if file.is_symlink() else file.read_bytes()
+        except OSError:
+            return f"unknown-{uuid.uuid4().hex}"
+        digest.update(b"%d:" % len(content))
+        digest.update(content)
+    if submodules:
+        # The status doesn't say which commit one is at
+        code, out = _run(["git", "diff", "HEAD", "--binary"], 60)
+        if code != 0:
+            return f"unknown-{uuid.uuid4().hex}"
+        digest.update(out.encode())
     return digest.hexdigest()
 
 _rex_panes: set = set()

@@ -143,6 +143,7 @@ request ─▶ rules ─▶ triage ─▶ route ─┬─▶ ask ─────
    Only findings the change caused count: when there are some, the same checks run once on the files from before the change, in a temporary git worktree, to tell which are new.
    Nothing is checked before the agent starts, except where the flow works in your folder itself instead of a worktree.
    Then the tests the change can affect run first (for pytest): `tests/test_<module>.py` (and `tests/test_<parent>.py` for nested packages) for each changed module, and every test file that imports a changed module, directly or through other modules, read from the repository's import graph.
+   What each file imports is kept by its content in `~/.modulus/.modulus/python-imports/` (under `$MODULUS_HOME` when that's set), so a request reads only the files that are new since the last one; you can delete that folder at any time.
    Tests that read a data file (golden files, snapshots) count too, when the file has a text the change removed or rewrote, in code or in a settings or prompt file (`.toml`, `.json`, `.yaml`, `.prompt`), or the quoted name of a function or class whose parameters changed.
    A change that breaks them goes back in seconds.
    When a merge follows, that is all the check runs, whatever the change's size: the whole suite runs once, at the merge, on what lands.

@@ -2568,6 +2568,130 @@ def test_the_import_graph_puts_the_tests_nearest_to_any_changed_module_first(tmp
     assert impact.test_counts(tmp_path) == {"tests/test_a.py": 0, "tests/test_b.py": 2, "tests/test_far.py": 0}
 
 
+def test_a_new_worktree_parses_only_files_no_worktree_before_it_had(tmp_path, monkeypatch):
+    code("test_command")        # makes code_tools importable
+    from code_tools import impact
+
+    from modulus.core.project import home
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE
+
+    files = {"app/a.py": "X = 1\n", "app/uses.py": "from .a import X\n", "tests/test_a.py": "from app import a\n",
+             "tests/test_uses.py": "import app.uses\n\n\ndef test_x():\n    pass\n"}
+    parsed: list[str] = []
+    parse = impact._parse
+    monkeypatch.setattr(impact, "_parse", lambda path, data: parsed.append(path) or parse(path, data))
+
+    def tree(name, **changes):
+        """What a worktree with these files parses, and the tests a change to app/a.py reaches there."""
+        for path, body in {**files, **{k.replace("__", "/") + ".py": v for k, v in changes.items()}}.items():
+            (tmp_path / name / path).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / name / path).write_text(body)
+        subprocess.run(["git", "init", "-q"], cwd=tmp_path / name, check=True)
+        parsed.clear()
+        impact._parsed.clear()      # as in another session
+        found = impact.affected_tests(tmp_path / name, ["app/a.py"])
+        return sorted(parsed), sorted(found[0])
+
+    both, everything = ["tests/test_a.py", "tests/test_uses.py"], sorted(files)
+    token = ORIGIN_WORKSPACE.set(str(tmp_path / "checkout"))
+    try:
+        assert tree("one") == (everything, both)
+        assert tree("two") == ([], both)
+        # Another content is another answer; the same content under another path is one too (its relative imports)
+        assert tree("three", app__uses="Y = 1\n") == (["app/uses.py"], ["tests/test_a.py"])
+        assert tree("four", other__uses="from .a import X\n")[0] == ["app/uses.py", "other/uses.py"]
+        [kept] = (home() / ".modulus" / "python-imports").iterdir()
+        # Damaged in a way that's still JSON, or cut off: none of it is believed
+        for damage in (lambda data: data.replace(b"app.a", b"app.b"), lambda data: data[:-20], lambda data: b""):
+            tree("one")
+            kept.write_bytes(damage(kept.read_bytes()))
+            assert tree("two") == (everything, both)
+        # So is nothing that another version of the parsing code kept
+        monkeypatch.setattr(impact, "_READER", b"newer")
+        assert tree("two") == (everything, both)
+        # What can't be parsed isn't kept, and other checkouts' files don't pile up
+        assert tree("five", app__uses="def (\n")[0] == tree("five", app__uses="def (\n")[0] == ["app/uses.py"]
+        monkeypatch.setattr(impact, "KEEP_SAVED", 1)
+        ORIGIN_WORKSPACE.set(str(tmp_path / "another"))
+        tree("one")
+        assert [f.name for f in kept.parent.iterdir()] != [kept.name] and len(list(kept.parent.iterdir())) == 1
+    finally:
+        ORIGIN_WORKSPACE.reset(token)
+
+
+def test_the_state_of_the_files_shows_each_kind_of_change_and_never_a_failed_look_as_none(repo, monkeypatch):
+    from code_tools.state import _tree_state
+
+    from modulus.core.resources.agent import WORKSPACE_OVERRIDE
+
+    def git(*args, cwd=repo):
+        subprocess.run(["git", "-c", "protocol.file.allow=always", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                       cwd=cwd, check=True, capture_output=True)
+
+    (repo / "dirty.py").write_text("x = 0\n")
+    (repo / "link").symlink_to("dirty.py")
+    git("submodule", "add", "-q", str(repo), "sub")
+    git("add", "-A")
+    git("commit", "-qm", "more")
+    (repo / "dirty.py").write_text("x = 1\n")
+    (repo / "new.py").write_text("y = 1\n")
+    changes = {
+        "a second edit of the same length": lambda: (repo / "dirty.py").write_text("x = 2\n"),
+        "an edit of a new file": lambda: (repo / "new.py").write_text("y = 2\n"),
+        "a new file with an odd name": lambda: (repo / "a\nb \"é\".py").write_text("z\n"),
+        "a mode": lambda: (repo / "pkg/calc.py").chmod(0o755),
+        "a link": lambda: ((repo / "link").unlink(), (repo / "link").symlink_to("new.py")),
+        "staged": lambda: git("add", "dirty.py"),
+        "a rename": lambda: git("mv", "pkg/calc.py", "pkg/sums.py"),
+        "deleted": lambda: (repo / "new.py").unlink(),
+        "a commit": lambda: git("commit", "-qm", "even more"),
+        "a submodule's commit": lambda: git("commit", "-qm", "b", "--allow-empty", cwd=repo / "sub"),
+        "a submodule's next commit": lambda: git("commit", "-qm", "c", "--allow-empty", cwd=repo / "sub"),
+    }
+    for what, change in changes.items():
+        before = _tree_state()
+        change()
+        assert _tree_state() != before, what
+    before = _tree_state()
+    git("switch", "-qc", "another-name-for-the-same-commit")
+    os.utime(repo / "dirty.py")
+    assert _tree_state() == before
+    # In a folder of the repository too, where git still names files from its top
+    token = WORKSPACE_OVERRIDE.set(str(repo / "pkg"))
+    try:
+        (repo / "pkg/sums.py").write_text("a = 1\n")
+        before = _tree_state()
+        assert before == _tree_state() and not before.startswith("unknown")
+        (repo / "pkg/sums.py").write_text("a = 2\n")
+        assert _tree_state() != before
+    finally:
+        WORKSPACE_OVERRIDE.reset(token)
+    # When git can't tell, two looks in a row don't say that nothing changed; outside a repository there's no state
+    index = (repo / ".git/index").read_bytes()
+    (repo / ".git/index").write_bytes(b"broken")
+    assert _tree_state() and _tree_state() != _tree_state()
+    (repo / ".git/index").write_bytes(index)
+    monkeypatch.setenv("CODE_WORKSPACE", str(repo.parent))
+    assert _tree_state() == ""
+
+
+@pytest.mark.parametrize("broken", ["every git command", "git status"])
+def test_a_change_where_git_fails_is_still_tested(repo, broken):
+    if broken == "every git command":
+        shutil.rmtree(repo / ".git")
+        (repo / ".git").write_text("gitdir: /nowhere\n")
+    else:
+        (repo / ".git/index").write_bytes(b"broken")
+    from types import SimpleNamespace
+
+    ctx = SimpleNamespace(outputs={"route": '{"route": "task"}', "lead": "done"}, step="check")
+    code("baseline")("fix add", ctx)
+    (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a * b * 7\n")
+    (repo / "tests/test_more.py").write_text("def test_more():\n    assert False\n")
+    report = json.loads(code("check")("", ctx))
+    assert not report["passed"] and "tests/test_more.py::test_more" in report["new_failures"], report
+
+
 TOOLS = '''from registry import function
 
 

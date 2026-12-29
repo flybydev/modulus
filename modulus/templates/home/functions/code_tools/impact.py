@@ -18,14 +18,19 @@ too (recorded_tests).
 The graph can't see everything, so it says what it couldn't cover: a changed module no test reaches (loaded by
 path, or untested), a conftest.py (it changes how every test beside it runs), or more test files than a quick
 run should hold. Any of those sends the change to the whole suite, at the merge when one follows. Imports and tests
-are read with `ast` (nothing runs), and parsed files are remembered by modification time, so a check costs a directory
-listing after the first.
+are read with `ast` (nothing runs). What a file has is remembered by its modification time while Modulus runs, and by its
+content on disk, so that a new worktree reads its files but parses only the ones no worktree before it had (_scan).
 """
 
 import ast
+import contextlib
+import hashlib
 import json
+import os
 import re
+import secrets
 import subprocess
+import sys
 import tomllib
 from collections import Counter, deque
 from pathlib import Path
@@ -35,8 +40,16 @@ RELATED_MAX = 40
 # Don't parse more files than this (a vendored tree or a monorepo): the graph is skipped and names decide
 MAX_FILES = 5000
 
-# path -> (mtime, imported module names, number of test functions)
-_parsed: dict[Path, tuple[float, list[str], int]] = {}
+# The modules a file imports, and how many test functions it has
+Parsed = tuple[list[str], int]
+# By repository, its files: (modification time and size, key on disk ("" when it isn't kept), what the file has). The last
+# few repositories and worktrees only
+_parsed: dict[Path, dict[str, tuple[tuple[int, int], str, Parsed]]] = {}
+KEEP_ROOTS = 4
+# Files kept on disk, one for each checkout with the files it and its worktrees had last: the latest written stay
+KEEP_SAVED = 20
+# Part of each entry's key: another version of this file, or of Python and so of its grammar, may read a file differently
+_READER = hashlib.blake2b(Path(__file__).read_bytes() + sys.version.encode(), digest_size=16).digest()
 
 
 def is_test(path: str) -> bool:
@@ -56,29 +69,101 @@ def module_name(path: str) -> str | None:
     return ".".join(parts) if parts and all(p.isidentifier() for p in parts) else None
 
 
-def _read(root: Path, path: str) -> tuple[list[str], int]:
+def _saved_file(root: Path) -> Path:
+    """Where what the files of `root` have is kept: outside the repository, with the checkout a worktree was made from."""
+    from modulus.core.project import home
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE
+
+    checkout = os.path.realpath(ORIGIN_WORKSPACE.get() or root)
+    return home().resolve() / ".modulus" / "python-imports" / f"{hashlib.sha256(checkout.encode()).hexdigest()[:16]}.json"
+
+
+def _load_saved(file: Path) -> dict[str, list]:
+    """What was kept, by key (see _key). Nothing when the file isn't exactly as _save wrote it: then it's all parsed again."""
+    try:
+        digest, _, body = file.read_bytes().partition(b"\n")
+        return json.loads(body) if digest.decode() == hashlib.sha256(body).hexdigest() else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save(file: Path, entries: dict[str, Parsed]) -> None:
+    """
+    Keep `entries` in place of what was there. The file is replaced whole, so that of two sessions writing at once one
+    wins, and what the other had to say is parsed again. Not being able to write only costs time.
+    """
+    scratch = file.with_name(f"{file.name}.{secrets.token_hex(4)}.tmp")
+    body = json.dumps(entries).encode()
+    try:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        scratch.write_bytes(hashlib.sha256(body).hexdigest().encode() + b"\n" + body)
+        os.replace(scratch, file)
+        # Those of other checkouts, and what a crash left half written
+        for old in sorted(file.parent.iterdir(), key=lambda f: f.stat().st_mtime, reverse=True)[KEEP_SAVED:]:
+            old.unlink()
+    except OSError:
+        with contextlib.suppress(OSError):
+            scratch.unlink(missing_ok=True)
+
+
+def _key(path: str, data: bytes) -> str:
+    """What a file has depends on nothing else: its content, its path (for relative imports), and who reads it."""
+    return hashlib.blake2b(b"\0".join((_READER, os.fsencode(path), data)), digest_size=16).hexdigest()
+
+
+def _scan(root: Path, paths: list[str]) -> dict[str, Parsed]:
+    """What each of the Python files `paths` has (see _parse), parsing only the ones that weren't seen with that content."""
+    before = _parsed.get(root, {})
+    now: dict[str, tuple[tuple[int, int], str, Parsed]] = {}
+    saved: dict[str, list] | None = None
+    parsed = False
+    for path in paths:
+        try:
+            # Before it's read: a change after this shows the next time
+            stat = (root / path).stat()
+            stamp = (stat.st_mtime_ns, stat.st_size)
+            if path in before and before[path][0] == stamp:
+                now[path] = before[path]
+                continue
+            data = (root / path).read_bytes()
+        except OSError:
+            continue
+        if saved is None:
+            saved = _load_saved(_saved_file(root))
+        key = _key(path, data)
+        if key in saved:
+            names, tests = saved[key]
+            now[path] = stamp, key, (names, tests)
+        elif found := _parse(path, data):
+            now[path] = stamp, key, found
+            parsed = True
+        else:
+            now[path] = stamp, "", ([], 0)
+    _parsed.pop(root, None)
+    _parsed[root] = now
+    for old in list(_parsed)[:-KEEP_ROOTS]:
+        _parsed.pop(old, None)
+    if parsed:
+        # Only what these files have, so it doesn't grow
+        _save(_saved_file(root), {key: found for _, key, found in now.values() if key})
+    return {path: found for path, (_, _, found) in now.items()}
+
+
+def _parse(path: str, data: bytes) -> Parsed | None:
     """
     The modules a file imports (`import a.b` gives a.b, `from a.b import c` gives a.b and a.b.c), and how many test
-    functions it has.
+    functions it has. None when it can't be parsed.
     """
-    full = root / path
     try:
-        mtime = full.stat().st_mtime
-    except OSError:
-        return [], 0
-    cached = _parsed.get(full)
-    if cached and cached[0] == mtime:
-        return cached[1], cached[2]
-    try:
-        tree = ast.parse(full.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, SyntaxError, ValueError):
-        tree = None
+        tree = ast.parse(data.decode("utf-8"))
+    except (UnicodeDecodeError, SyntaxError, ValueError):
+        return None
     names: list[str] = []
     tests = 0
     package = (module_name(path) or "").split(".")
     if not path.endswith("__init__.py"):
         package = package[:-1]
-    for node in ast.walk(tree) if tree else ():
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names += [alias.name for alias in node.names]
         elif isinstance(node, ast.ImportFrom):
@@ -93,7 +178,6 @@ def _read(root: Path, path: str) -> tuple[list[str], int]:
             names += [f"{stem}.{alias.name}" if stem else alias.name for alias in node.names]
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
             tests += 1
-    _parsed[full] = (mtime, names, tests)
     return names, tests
 
 
@@ -115,7 +199,7 @@ def _listed(root: Path, *patterns: str) -> list[str] | None:
 
 def test_counts(root: Path) -> dict[str, int]:
     """How many test functions each test file has (a parametrized one is one). Empty when there are too many files."""
-    return {path: _read(root, path)[1] for path in _python_files(root) or [] if is_test(path)}
+    return {path: tests for path, (_, tests) in _scan(root, _python_files(root) or []).items() if is_test(path)}
 
 
 # Folders tests keep their data in, wherever they are
@@ -332,8 +416,8 @@ def affected_tests(root: Path, changed: list[str]) -> tuple[list[str], list[str]
     # Who imports what: module -> files importing it (one edge per imported name and each package above it)
     # Importing a.b.c runs a/__init__ and a/b/__init__ too, so it reaches the packages above it
     importers: dict[str, set[str]] = {}
-    for path in files:
-        for name in _read(root, path)[0]:
+    for path, (names, _) in _scan(root, files).items():
+        for name in names:
             parts = name.split(".")
             for i in range(1, len(parts) + 1):
                 importers.setdefault(".".join(parts[:i]), set()).add(path)

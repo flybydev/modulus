@@ -39,6 +39,52 @@ def test_importing_the_cli_loads_no_sdk_or_web_stack():
     assert not loaded, f"importing modulus.cli.main loads {sorted(loaded)}: import them where they're used"
 
 
+def test_starting_puts_the_real_git_in_place_of_apples_stub_and_of_nothing_else(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from modulus.cli.main import app
+    from modulus.core import process
+
+    def program(folder, name):
+        (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+        (tmp_path / folder / name).write_text("#!/bin/sh\n")
+        (tmp_path / folder / name).chmod(0o755)
+        return str(tmp_path / folder)
+
+    stub, tools = program("usr/bin", "git"), program("tools/usr/libexec/git-core", "git")
+    xcode = program("Xcode.app/Contents/Developer/usr/libexec/git-core", "git")
+    program("tools/usr/libexec/git-core", "git-credential-x")
+    own, before, after = program("own", "git"), program("before", "git-credential-x"), program("after", "clang")
+    same_name = program("same", "git-credential-x")
+    monkeypatch.setattr(process, "_STUB_FOLDER", stub)
+    monkeypatch.delenv("DEVELOPER_DIR", raising=False)
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+
+    def no_process(*args, **options):
+        raise AssertionError("the stub would offer to install the developer tools")
+    monkeypatch.setattr(subprocess, "Popen", no_process)
+
+    def path_after(*folders, platform="darwin", chosen="tools"):
+        monkeypatch.setattr(process.sys, "platform", platform)
+        monkeypatch.setattr(process, "_DEVELOPER_TOOLS", str(tmp_path / chosen))
+        monkeypatch.setenv("PATH", ":".join(folders))
+        process.skip_apples_git_stub()
+        return process.os.environ["PATH"].split(":")
+
+    assert path_after(before, stub, after) == [before, tools, stub, after]
+    assert path_after(stub, chosen="Xcode.app") == [xcode, stub]
+    for folders, how in (((own, stub), {}), ((stub, after, same_name), {}), ((after,), {}),
+                         ((stub, after), {"chosen": "no developer tools"}), ((stub, after), {"platform": "linux"})):
+        assert path_after(*folders, **how) == list(folders), (folders, how)
+    # As the command line starts
+    monkeypatch.setattr(process, "_DEVELOPER_TOOLS", str(tmp_path / "tools"))
+    monkeypatch.setattr(process.sys, "platform", "darwin")
+    monkeypatch.setenv("PATH", stub)
+    monkeypatch.chdir(tmp_path)
+    CliRunner().invoke(app, ["budget"])
+    assert process.os.environ["PATH"].split(":") == [tools, stub]
+
+
 def test_building_a_provider_loads_only_its_own_sdk():
     loaded = _loaded_after(
         "from modulus.core.build import build_llms, build_providers\n"

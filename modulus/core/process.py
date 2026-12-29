@@ -7,6 +7,7 @@
 import fcntl
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import IO
@@ -69,6 +70,47 @@ def is_held(path: Path | str) -> bool:
     except OSError:
         return True
     return False
+
+
+# Apple's git command, and the link to the developer tools the person chose, which isn't there without them
+_STUB_FOLDER = "/usr/bin"
+_DEVELOPER_TOOLS = "/var/db/xcode_select_link"
+
+
+def skip_apples_git_stub() -> None:
+    """
+    On a Mac /usr/bin/git is a stub that looks up the developer tools' git each time it's called, which takes longer than
+    most git commands do. Where PATH leads to that stub, git's own folder of programs, which has the real one, goes right
+    before /usr/bin, also for the commands this process starts.
+
+    Everything else on PATH stays what it was: nothing changes when another git comes first, or when a folder further on
+    has a program of the same name as one of git's. It only looks at files, so it's done in no time as Modulus starts,
+    and never makes the stub offer to install the developer tools.
+    """
+    if sys.platform != "darwin":
+        return
+    folders = os.environ.get("PATH", "").split(os.pathsep)
+    first = next((at for at, folder in enumerate(folders) if os.access(os.path.join(folder, "git"), os.X_OK)), None)
+    if first is None or folders[first].rstrip("/") != _STUB_FOLDER:
+        return
+    chosen = os.environ.get("DEVELOPER_DIR") or _DEVELOPER_TOOLS
+    for usr in ("usr", "Contents/Developer/usr"):
+        programs = os.path.realpath(os.path.join(chosen, usr, "libexec", "git-core"))
+        if os.access(os.path.join(programs, "git"), os.X_OK):
+            break
+    else:
+        return
+    try:
+        names = set(os.listdir(programs))
+    except OSError:
+        return
+    for folder in folders[first + 1:]:
+        try:
+            if folder.rstrip("/") != _STUB_FOLDER and names.intersection(os.listdir(folder or ".")):
+                return
+        except OSError:
+            continue
+    os.environ["PATH"] = os.pathsep.join([*folders[:first], programs, *folders[first:]])
 
 
 def _parents() -> dict[int, int]:
