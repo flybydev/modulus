@@ -448,9 +448,6 @@ from code_tools.shell import (
 from code_tools.shell_approve import (
     _approve as _approve,
 )
-from code_tools.shell_approve import (
-    _unapproved_keys as _unapproved_keys,
-)
 from code_tools.shell_danger import (
     _FORK_BOMB as _FORK_BOMB,
 )

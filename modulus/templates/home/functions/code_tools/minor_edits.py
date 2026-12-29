@@ -21,7 +21,10 @@ from contextlib import ExitStack
 from difflib import SequenceMatcher
 from pathlib import Path
 
-from code_tools import files, git_flow, rewind
+from code_tools import files, rewind
+from code_tools.change_since import is_test_file
+from code_tools.commit_step import _coauthor_trailer_args, _commit_rules, _recent_subjects, _usable_commit_message
+from code_tools.held_back import _secret_line
 from code_tools.state import _NOT_NOTES, SENSITIVE, _is_git, _read, _run, _stop_flag, _var, git_ignores, workspace
 from modulus.core.resources.agent import Stopped
 from modulus.core.resources.llm.messages import ToolOutput
@@ -81,7 +84,7 @@ def _named(file: Path) -> tuple[str | None, str]:
     if (file.name in _AGENT_FILES or folders & _AGENT_FOLDERS or "docs" not in folders and (
             folders & _MORE_AGENT_FOLDERS or file.name.casefold() in {name.casefold() for name in _AGENT_FILES})):
         return None, "it tells agents how to work"
-    if folders & _TEST_FOLDERS or git_flow.is_test_file(rel.as_posix()):
+    if folders & _TEST_FOLDERS or is_test_file(rel.as_posix()):
         return None, "it's part of the tests"
     if file.name in VERSIONS:
         return "version", ""
@@ -177,7 +180,7 @@ def _check_change(path: str, file: Path, kind: str, before: str | None, after: s
     if count > MAX_LINES:
         raise ValueError(f"this changes {count} lines of {path}, more than the {MAX_LINES} you may change in one edit. "
                          f"Nothing was changed. Give the change to a worker")
-    if git_flow._secret_line(put) is not None:
+    if _secret_line(put) is not None:
         raise ValueError("the new text looks like it holds a secret, which would be committed. Nothing was changed")
 
 
@@ -226,8 +229,7 @@ def _message(subject: str, diff: str) -> tuple[str, str]:
                          "Nothing was changed")
     if "\n" in subject:
         raise ValueError("commit_subject is one line. Nothing was changed")
-    message, wrong = git_flow._usable_commit_message(subject, git_flow._commit_rules(workspace()),
-                                                     git_flow._recent_subjects(), diff=diff)
+    message, wrong = _usable_commit_message(subject, _commit_rules(workspace()), _recent_subjects(), diff=diff)
     if message is None:
         raise ValueError(f"commit_subject can't be used: {wrong}. Nothing was changed")
     return message, wrong
@@ -247,7 +249,7 @@ def _commit(file: Path, message: str, new: bool) -> tuple[int, str]:
     try:
         # --only: what the person has staged stays staged, and out of this commit
         done = _git_until_stopped(
-            str(workspace()), *identity, "commit", "-q", *git_flow._coauthor_trailer_args(message), "-m", message, "--only",
+            str(workspace()), *identity, "commit", "-q", *_coauthor_trailer_args(message), "-m", message, "--only",
             "--", _pathspec(file), stopped=lambda: time.monotonic() > deadline or stop is not None and stop())
     except Stopped:
         if stop is not None and stop():

@@ -22,8 +22,8 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from code_tools import job, rewind
-from code_tools.git_flow import EARLIER_REQUEST, NOTHING_CHANGED
 from code_tools.last_change import _clip
+from code_tools.told import EARLIER_REQUEST, NOTHING_CHANGED
 from modulus.core.resources.human import ends_with_question
 from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.tool import function

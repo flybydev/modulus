@@ -387,6 +387,15 @@ def find_label(message: str, diff: str = "") -> str | None:
     return None
 
 
+def find_fields(message: str, fields: Iterable[str], diff: str) -> str:
+    """
+    Which of the names in the commit agent's input a message has although the diff doesn't, or "": it's then the agent's
+    thinking about its task, as in d7b422c ("since type_prefixes is false").
+    """
+    named = [name for name in fields if name not in diff and re.search(rf"\b{re.escape(name)}\b", message)]
+    return _listed(named) if named else ""
+
+
 _BRACKETED = re.compile(rf"(?i)\s*\((?:{_NUMBERED}|worker [a-z])\)")
 
 

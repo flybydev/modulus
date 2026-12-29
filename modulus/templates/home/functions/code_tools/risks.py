@@ -8,8 +8,9 @@ an agent's words aren't searched for it.
 
 from typing import Any
 
-from code_tools.git_flow import _coding_steps, _json
 from code_tools.review import not_read
+from code_tools.state import _json
+from code_tools.told import _coding_steps
 
 
 def risks(trace: list[dict]) -> list[str]:

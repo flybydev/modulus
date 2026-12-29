@@ -75,7 +75,7 @@ def test_is_automatic():
 
 
 def test_route_rules_sends_automatic_to_lead():
-    from code_tools.git_flow import route_rules
+    from code_tools.routing import route_rules
 
     res = json.loads(route_rules("[automatic] wake-up: check CI"))
     assert res["route"] == "task"
@@ -233,7 +233,7 @@ def test_inbox_deliver_waits_when_question_open():
 
 
 def test_start_task_requires_spawner_and_routes_to_lead():
-    from code_tools.git_flow import route_rules
+    from code_tools.routing import route_rules
     from code_tools.shell import start_task
 
     from modulus.core.resources.inbox import NoTaskSpawner, with_spawner

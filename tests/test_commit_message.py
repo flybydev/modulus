@@ -7,7 +7,9 @@ What the code flow's commit messages are made from and checked against: the comm
 the repairs of a message that's nearly right, and the message written from the diff when there's no usable one. All on
 text; tests/test_merge_gate.py runs the flow.
 """
+import contextvars
 import json
+import subprocess
 import time
 from types import SimpleNamespace
 
@@ -17,6 +19,7 @@ from hypothesis import strategies as st
 
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
+from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE
 
 _FLOW = load_function(f"{HOME_TEMPLATE}/functions/code.prepare_commit").__globals__
 cm, usable = _FLOW["commit_message"], _FLOW["_usable_commit_message"]
@@ -85,6 +88,8 @@ def test_a_first_line_that_says_none_gives_way_to_the_subject_below():
     ("Add " + "many " * 30 + "functions", "characters, more than 72"),
     ("Next task, as 0.47.3: under the claude_code provider, the agent loop'...", "cut off"),
     ("Next task, as 0.47.3: under the claude_code provider, the agent", "cut off"),
+    ('Treat "never" as minus infinity, not 0 (?)', "question mark"),
+    ("Treat a pause of never as minus infinity?\n\nIt was 0.", "question mark"),
 ])
 def test_an_unusable_message_is_refused_with_the_reason(message, why, last):
     request = ("@task Next task, as 0.47.3: under the claude_code provider, the agent loop's compaction runs on every "
@@ -211,6 +216,58 @@ def test_a_message_about_such_things_passes(message):
 def test_no_code_changes_is_true_of_a_change_without_any(diff):
     message = "Describe the cache\n\nNo code changes."
     assert usable(message, "", RECENT, diff=diff, files=_files(diff)) == (message, "")
+
+
+# ----------------------------
+# A message in which the agent thinks aloud
+# ----------------------------
+
+# What the commit agent wrote for d7b422c, its body cut short
+THINKING = ('Treat "never" as minus infinity, not 0 (?)\n\nWait — the subject must not start with a type prefix, since '
+            'type_prefixes is false, and must be imperative, under 72 characters, matching recent_subjects style (plain '
+            'sentence, capitalised).\n\nAdd a fix for "never" in the monotonic-clock pause checks\n\nA recorded "never" was '
+            'stored as 0.0, so on a freshly started machine it looked like a moment ago.')
+
+
+def _through_the_steps(repo, written, *messages):
+    """What check_message says of the first message, and the one the commit gets, for a change that adds `written`."""
+    (repo / "pkg/pauses.py").write_text(written)
+
+    def steps():
+        ORIGIN_WORKSPACE.set(str(repo))
+        ORIGIN_BRANCH.set("HEAD")
+        ctx = SimpleNamespace(outputs={}, trace=[], step="prepare_commit", request="Fix the pauses")
+        ctx.outputs["prepare_commit"] = _FLOW["prepare_commit"]("", ctx)
+        for step, message in zip(("commit", "commit_again"), messages, strict=False):
+            ctx.outputs[step] = message
+        ctx.step = "check_message"
+        ctx.outputs["check_message"] = _FLOW["check_message"](messages[0], ctx)
+        subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+        chosen = _FLOW["_choose_message"](messages[-1], ctx, False, ctx.request, rejected := {})
+        return json.loads(ctx.outputs["check_message"]), chosen, rejected
+    return contextvars.copy_context().run(steps)
+
+
+def test_a_message_that_names_the_agents_input_goes_back_and_never_reaches_the_history(repo):
+    code = "def paused(at):\n    return at > 0\n"
+    good = 'Treat "never" as minus infinity in pauses'
+    checked, (message, _), rejected = _through_the_steps(repo, code, THINKING, good)
+    assert checked["verdict"] == "again" and "recent_subjects and type_prefixes" in checked["problem"]
+    assert message == good and rejected["rejected"][0]["message"] == THINKING
+    # rejected_message is in the second try's input only
+    again = f"{good}\n\nThe rejected_message ended in a question mark."
+    _, (message, said), rejected = _through_the_steps(repo, code, THINKING, again)
+    assert message.startswith("Add paused to pauses.py") and "rejected_message" in said
+    assert len(rejected["rejected"]) == 2 and rejected["written_by"] == "the diff"
+
+
+@pytest.mark.parametrize("written, message", [
+    ("def material(recent):\n    return {'recent_subjects': recent}\n", "Give the agent recent_subjects\n\nIt had none."),
+    ("def paused(at):\n    return at > 0\n", "Add a request summary\n\nThe diff and its stat are needed for decisions."),
+])
+def test_a_message_may_name_what_its_change_is_about_and_use_ordinary_words(repo, written, message):
+    checked, (used, _), rejected = _through_the_steps(repo, written, message)
+    assert (checked["verdict"], used, rejected) == ("ok", message, {})
 
 
 # ----------------------------

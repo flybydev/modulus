@@ -11,7 +11,7 @@ from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
 
 load_function(f"{HOME_TEMPLATE}/functions/code.permit")    # makes code_tools importable
-from code_tools import git_flow  # noqa: E402
+from code_tools import change_since, routing, weakened  # noqa: E402
 
 BEFORE = '''import pytest
 
@@ -68,11 +68,11 @@ def test_a_table_that_became_a_loop_is_one_finding_and_a_real_loss_is_told_as_be
     (repo / "tests/test_it.py").write_text(BEFORE)
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-qm", "tests"], cwd=repo, check=True)
-    git_flow.baseline("change the tests", SimpleNamespace(outputs={}, step="baseline"))
+    routing.baseline("change the tests", SimpleNamespace(outputs={}, step="baseline"))
 
     def said(after: str) -> list[str]:
         (repo / "tests/test_it.py").write_text(after)
-        return git_flow._test_weakening(git_flow.changes_since_baseline()[0], 8, 3)    # 4 + 3 + 1 cases became 3 tests
+        return weakened._test_weakening(change_since.changes_since_baseline()[0], 8, 3)    # 4 + 3 + 1 cases became 3 tests
 
     assert said(AFTER) == LOOPS
     assert said(AFTER.replace('    assert f("y")', "    pass")) == [

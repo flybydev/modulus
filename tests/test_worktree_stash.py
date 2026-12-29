@@ -128,7 +128,7 @@ def test_in_the_persons_own_checkout_it_asks_as_before(stashed, command):
 def test_in_the_persons_own_checkout_a_rule_for_git_allows_it_as_before(stashed):
     rules('allow = ["git"]\n')
     command = "git stash pop -q; git revert --no-commit HEAD; touch x"
-    assert shell._unapproved_keys(command) == ["touch x"]
+    assert shell.command_action(command).keys == ("touch x",)
     with asking(nobody):
         assert shell.run_command("git stash pop -q").startswith("exit code 0")
     assert (stashed / "pkg/calc.py").read_text() == "the person's\n"

@@ -16,38 +16,12 @@ from typing import Any
 
 from code_tools import last_change, rewind
 from code_tools.asks import ASKS_TO_MERGE, _full_run_at_merge, _hold_branch, _stays_uncommitted
-from code_tools.change_since import (  # noqa: F401  (others import some of these from here)
-    changed_files_since_baseline,
-    changes_since_baseline,
-    is_test_file,
-)
+from code_tools.change_since import changed_files_since_baseline
 from code_tools.checking import _evidence, _with_checks
-from code_tools.commit_step import (  # noqa: F401  (others import some of these from here)
-    _choose_message,
-    _coauthor_trailer_args,
-    _commit_rules,
-    _recent_subjects,
-    _unfold_leftovers,
-    _usable_commit_message,
-)
-from code_tools.held_back import (  # noqa: F401  (others import some of these from here)
-    _gate_new_files,
-    _secret_line,
-)
+from code_tools.commit_step import _choose_message, _coauthor_trailer_args, _unfold_leftovers
+from code_tools.held_back import _gate_new_files
 from code_tools.ownership import note_outside
-from code_tools.routing import (  # noqa: F401  (others import some of these from here)
-    APPROVALS,
-    PREFIXES,
-    baseline,
-    route_rules,
-)
-from code_tools.running_tests import (  # noqa: F401  (others import some of these from here)
-    _full_suite,
-    _known,
-    _processes_of,
-    _share,
-    test_command,
-)
+from code_tools.running_tests import _known
 from code_tools.state import (  # noqa: F401  (others import some of these from here)
     _after_request,
     _baseline,
@@ -60,23 +34,10 @@ from code_tools.state import (  # noqa: F401  (others import some of these from 
     git_names,
     workspace,
 )
-from code_tools.static_checks import (  # noqa: F401  (others import some of these from here)
-    _check_tool_kind,
-    check_commands,
-)
 from code_tools.stopped_work import held_back, no_work_left, on_hold
 from code_tools.stopping import _merge_in_time, _stopping, _watch_step
-from code_tools.told import (  # noqa: F401  (others import some of these from here)
-    EARLIER_REQUEST,
-    NOTHING_CHANGED,
-    _coding_steps,
-    _keep_change,
-    _not_merged,
-    _proof,
-    _tell_merge,
-)
+from code_tools.told import EARLIER_REQUEST, NOTHING_CHANGED, _keep_change, _not_merged, _proof, _tell_merge
 from code_tools.verify_merged import _flaky_note, _verify_merged, _verify_rest
-from code_tools.weakened import _test_weakening  # noqa: F401  (tests/test_weakened_tests.py takes it from here)
 from modulus.core.branches import already_on, git, is_ancestor, landed_by_hand, merge_trees, work_start
 from modulus.core.resources.human import ask_user
 

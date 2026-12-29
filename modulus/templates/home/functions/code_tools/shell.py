@@ -16,12 +16,8 @@ from typing import Annotated, Any
 
 from code_tools import rewind
 from code_tools.diagnostics import tells_errors
-from code_tools.git_flow import _full_suite, _processes_of, _share, test_command
-from code_tools.permissions import (  # noqa: F401  (others import some of these from here)
-    _matches,
-    _permission_workspace,
-    _rules,
-)
+from code_tools.permissions import _matches  # noqa: F401  (code.py imports it from here)
+from code_tools.running_tests import _full_suite, _processes_of, _share, test_command
 from code_tools.shell_approve import (  # noqa: F401  (others import some of these from here)
     SCRIPT_CHARS,
     _approve,
@@ -31,7 +27,6 @@ from code_tools.shell_approve import (  # noqa: F401  (others import some of the
     _secrets_allowed,
     _secrets_in,
     _unapproved,
-    _unapproved_keys,
     command_action,
 )
 from code_tools.shell_calls import (  # noqa: F401  (others import some of these from here)
@@ -39,40 +34,22 @@ from code_tools.shell_calls import (  # noqa: F401  (others import some of these
 )
 from code_tools.shell_danger import (  # noqa: F401  (others import some of these from here)
     _EDIT_TOOLS,
-    _FORK_BOMB,
-    _PIPE_TO_SHELL,
     _PYTHON_WRITES,
-    _RAW_DEVICE_WRITE,
-    SYSTEM_DIRS,
-    _dangerous_delete_target,
-    _segment_dangerous_reason,
     dangerous_reason,
     destructive_reason,
     trap_reason,
     workaround_reason,
 )
-from code_tools.shell_read import (  # noqa: F401  (others import some of these from here)
-    _REDIRECT_OPS,
-    _SUBSHELL_CMD,
-    ASSIGNMENT,
-    SAFE_ENV,
+from code_tools.shell_read import (
     SEPARATORS,
     SHELLS,
     _folders,
-    _has_short_flag,
     _inner_commands,
-    _segments,
-    _split_for_danger,
 )
 from code_tools.shell_rules import (  # noqa: F401  (others import some of these from here)
     REMOTE_READS,
-    SAFE_COMMANDS,
-    _approval_key,
-    _git_safe,
     _program,
-    _python_safe,
     _remote_segments,
-    _segment_safe,
     _stood_in_for,
     command_is_safe,
     denied_by,

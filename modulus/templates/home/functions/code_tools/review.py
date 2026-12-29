@@ -16,7 +16,7 @@ MAX_ROUNDS = 30
 
 def review_rounds() -> int:
     """The reviewer's `max_tool_iterations_function`: a larger change takes more reading."""
-    from code_tools.git_flow import changes_since_baseline
+    from code_tools.change_since import changes_since_baseline
 
     return min(MAX_ROUNDS, ROUNDS + changes_since_baseline()[2] // LINES_PER_ROUND)
 

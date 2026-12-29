@@ -344,7 +344,7 @@ def test_the_answer_of_a_lead_cut_short_is_kept_once_though_it_still_calls_a_too
 def test_a_larger_change_gets_a_longer_review(code_flow, monkeypatch, lines, rounds):
     _, agents = code_flow
     function = agents["code_review"].rounds_function
-    monkeypatch.setattr("code_tools.git_flow.changes_since_baseline", lambda: (None, [], lines))
+    monkeypatch.setattr("code_tools.change_since.changes_since_baseline", lambda: (None, [], lines))
     assert function() == rounds
 
 

@@ -99,7 +99,7 @@ def test_a_worktree_may_use_the_environment_of_the_checkout_it_came_from(repo, v
 
 def test_a_yes_for_a_script_covers_it_with_the_projects_own_environment(repo, venv):
     with_path = f"PATH={venv}:$PATH scripts/check.sh"
-    assert not shell.command_is_safe(with_path) and shell._unapproved_keys(with_path) == ["check.sh"]
+    assert not shell.command_is_safe(with_path) and shell.command_action(with_path).keys == ("check.sh",)
     file = permissions._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('allow = ["check.sh"]\ndeny = ["git push"]\n')

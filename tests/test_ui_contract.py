@@ -615,7 +615,7 @@ def test_ui_contract_dashboard_screen(size):
 
 
 def _load_route_prefixes() -> dict[str, str]:
-    mod = _load_home_code_tool_module("git_flow")
+    mod = _load_home_code_tool_module("routing")
     return dict(mod.PREFIXES)
 
 

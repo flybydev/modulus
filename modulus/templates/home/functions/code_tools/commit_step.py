@@ -128,18 +128,23 @@ def _cut_off_request(subject: str, request: str) -> bool:
 
 def _usable_commit_message(raw: str, rules: str = "", recent: list[str] | None = None, request: str = "",
                            diff: str = "", last: bool = False,
-                           files: Iterable[commit_message.Changed] = ()) -> tuple[str | None, str]:
+                           files: Iterable[commit_message.Changed] = (),
+                           fields: Iterable[str] = ()) -> tuple[str | None, str]:
     """
     The commit agent's message ready to use, or None when it can't be, and what was wrong with it ("" for nothing).
     What surrounds the message and a prefix the repository doesn't use are taken off rather than losing the message.
     When the agent won't be asked again (`last`), a subject that's too long is cut where a clause ends, and sentences
     with internal labels are left out. `diff` tells such a label from what the change is about, and `files`, the change's,
-    a message that says nothing was built when something was.
+    a message that says nothing was built when something was. `fields` are the names in the agent's input (_fields).
     """
     recent = recent or []
     cleaned = commit_message.unwrap(raw or "")
     if not cleaned:
         return None, "it was empty"
+    # Not repaired: which of its lines are the message and which are thinking can't be told
+    if named := commit_message.find_fields(cleaned, fields, diff):
+        return None, (f"it names {named} from the commit agent's own input, which this change isn't about: only the "
+                      f"finished message belongs in it, without the thinking that led to it")
     first, _, rest = cleaned.partition("\n")
     first, problem = first.strip(), ""
     prefix = _SUBJECT_PREFIX.match(first)
@@ -166,6 +171,8 @@ def _usable_commit_message(raw: str, rules: str = "", recent: list[str] | None =
         return None, f"its first line starts with \"{first[0]}\", so it isn't a subject"
     if _COUNTS_FILES.match(first):
         return None, "its subject counts files instead of saying what changed"
+    if first.endswith(("?", "(?)")):
+        return None, "its subject ends in a question mark, where it should say what changed"
     message = f"{first}\n{rest}" if rest else first
     if label := commit_message.find_label(message, diff):
         # One in brackets or in front of the subject comes off. In the body it takes its sentence along, so the agent
@@ -252,6 +259,15 @@ def _commit_attempts(text: str, ctx, quick: bool) -> tuple[list[str], str]:
     return [a for a in attempts if isinstance(a, str)], " ".join(text.split())[:200] if failed else ""
 
 
+def _fields(ctx, quick: str) -> list[str]:
+    """
+    The names in the JSON the commit agent was given, on its first try and its second. Only those with an underscore:
+    the others (`summary`, `request`) are words that any message may have.
+    """
+    given = [_json(ctx.outputs.get(f"{step}{quick}")) for step in ("prepare_commit", "check_message")]
+    return list(dict.fromkeys(name for one in given for name in one if "_" in name))
+
+
 def check_message(text: str, ctx) -> str:
     """
     Flow step: whether the commit agent's message can be used. JSON with "verdict" "ok", or "again" with what was wrong
@@ -259,10 +275,11 @@ def check_message(text: str, ctx) -> str:
     """
     rules, recent = _commit_rules(workspace()), _recent_subjects()
     files, diff = _commit_files()
-    message, wrong = _usable_commit_message(text, rules, recent, str(ctx.request or ""), diff, files=files)
+    quick = "_quick" if ctx.step.endswith("_quick") else ""
+    message, wrong = _usable_commit_message(text, rules, recent, str(ctx.request or ""), diff, files=files,
+                                            fields=_fields(ctx, quick))
     if message is not None:
         return json.dumps({"verdict": "ok", "note": wrong})
-    quick = "_quick" if ctx.step.endswith("_quick") else ""
     try:
         given = json.loads(ctx.outputs.get(f"prepare_commit{quick}") or "{}")
     except ValueError:
@@ -278,15 +295,17 @@ def _choose_message(text: str, ctx, quick: bool, request: str, rejected: dict) -
     rules, recent = _commit_rules(workspace()), _recent_subjects()
     files, diff = _commit_files(staged=True)
     attempts, failed = _commit_attempts(text, ctx, quick) if ctx is not None else ([], "")
+    fields = _fields(ctx, "_quick" if quick else "") if attempts else []
     message, note, reasons = None, "", []
     for attempt in reversed(attempts):
-        message, note = _usable_commit_message(attempt, rules, recent, request, diff, last=True, files=files)
+        message, note = _usable_commit_message(attempt, rules, recent, request, diff, last=True, files=files, fields=fields)
         if message is not None:
             break
         reasons.insert(0, note)
     # As first written, before any repair: the history says what was wrong even when the message could be used after all
     refused = [{"message": attempt[:2000], "why": why} for attempt in attempts for usable, why in
-               [_usable_commit_message(attempt, rules, recent, request, diff, files=files)] if usable is None]
+               [_usable_commit_message(attempt, rules, recent, request, diff, files=files, fields=fields)]
+               if usable is None]
     if failed:
         refused.append({"message": "", "why": failed})
         reasons.append(failed)

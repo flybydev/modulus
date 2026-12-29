@@ -188,7 +188,7 @@ def test_an_allowed_program_that_sets_a_variable_or_folder_isnt_followed_blindly
 
 
 def test_what_a_loop_needs_approval_for_is_the_command_in_it(repo):
-    assert shell._unapproved_keys("for f in a b; do make $f; ls $f; done") == ["make a", "make b"]
+    assert shell.command_action("for f in a b; do make $f; ls $f; done").keys == ("make a", "make b")
     shell._approved.update(["make a", "make b"])
     assert shell.command_is_safe("for f in a b; do make $f; done")
     assert not shell.command_is_safe("for f in a c; do make $f; done")

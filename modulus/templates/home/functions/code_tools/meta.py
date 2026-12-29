@@ -9,9 +9,10 @@ from typing import Annotated
 
 from code_tools import rewind
 from code_tools.diagnostics import tells_errors
-from code_tools.git_flow import APPROVALS, test_command
 from code_tools.repomap import repo_map_brief
 from code_tools.rex import _rex_available
+from code_tools.routing import APPROVALS
+from code_tools.running_tests import test_command
 from code_tools.state import (
     GUIDE_CHARS,
     GUIDES,

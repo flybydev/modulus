@@ -298,7 +298,7 @@ def test_session_message_prefix_is_automatic_and_routes_to_lead():
     functions_dir = str(Path(__file__).resolve().parents[1] / "modulus" / "templates" / "home" / "functions")
     if functions_dir not in sys.path:
         sys.path.insert(0, functions_dir)
-    from code_tools.git_flow import route_rules
+    from code_tools.routing import route_rules
 
     routed = json.loads(route_rules(msg))
     assert routed["route"] == "task"

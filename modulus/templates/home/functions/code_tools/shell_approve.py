@@ -77,12 +77,6 @@ def _unapproved(command: str) -> list[Grant] | None:
     return needed
 
 
-def _unapproved_keys(command: str) -> list[str] | None:
-    """The keys of what a command still needs approval for (see _unapproved)."""
-    needed = _unapproved(command)
-    return None if needed is None else [grant.key for grant in needed]
-
-
 def _covers_text(needed: list[Grant], saved: bool = False) -> str:
     """
     What allowing these covers, as the longer choices say it: `git add`, `git commit` with any arguments. A `saved`

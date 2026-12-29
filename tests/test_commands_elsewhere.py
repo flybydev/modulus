@@ -186,7 +186,7 @@ def test_what_the_person_allowed_still_covers_these_commands(repo, out):
     file.write_text('allow = ["git", "python"]\n')
     assert shell.command_is_safe(f"cd {out} && git status && python -m pytest")
     assert not shell.command_is_safe(f"cd {out} && npm test")
-    assert shell._unapproved_keys(f"cd {out} && git status && npm test") == ["npm test"]
+    assert shell.command_action(f"cd {out} && git status && npm test").keys == ("npm test",)
     shell._approved.add("npm test")
     assert shell.command_is_safe(f"cd {out} && npm test")
 

@@ -81,7 +81,7 @@ def _syntax(path: str, text: str) -> list[str]:
 
 def _ruff_command() -> str | None:
     """The ruff executable when the repository's static checks use ruff."""
-    from code_tools.git_flow import _check_tool_kind, check_commands
+    from code_tools.static_checks import _check_tool_kind, check_commands
 
     for command in check_commands()[0]:
         if _check_tool_kind(command) == "ruff":
@@ -211,7 +211,7 @@ def _text(file: Path) -> str | None:
 
 def _type_checker() -> list[str] | None:
     """The type checker the repository's static checks run (pyright or mypy) as a command line, with its options."""
-    from code_tools.git_flow import _check_tool_kind, check_commands
+    from code_tools.static_checks import _check_tool_kind, check_commands
 
     for command in check_commands()[0]:
         kind = _check_tool_kind(command)
