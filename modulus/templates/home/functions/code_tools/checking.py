@@ -351,14 +351,18 @@ def _check(text: str, ctx) -> str:
     static = _run_static_checks(changed_files=files)
     check_notes = static["notes"]
     found = set(static["findings"]) - _known()
-    old = _findings_before(before) if found else []
-    new_check = sorted(found - set(old or []))
-    if new_check:
+    old, why_not_all = _findings_before(before) if found else ([], "")
+    new_check = sorted(found - set(old))
+    unfinished = sorted(set(static["unfinished"]) - _known())
+    if new_check or unfinished:
         _baseline.setdefault(root, {}).pop("checked_state", None)
         summary = f"{len(new_check)} new static check finding(s)"
-        if old is None:
+        if why_not_all:
             summary = (f"{len(new_check)} static check finding(s); it can't be told which were there before the change "
-                       f"(git couldn't check out the files from before it)")
+                       f"({why_not_all})")
+        if unfinished:
+            untold = f"it can't be told whether the static checks pass: {'; '.join(unfinished)}"
+            summary = f"{summary}; {untold}" if new_check else untold
         if check_notes:
             summary += f" ({'; '.join(check_notes)})"
         report = {
@@ -371,7 +375,9 @@ def _check(text: str, ctx) -> str:
             "branch": branch,
             "verdict": "fix",
         }
-        if ctx is not None and ctx.step == "check_quick":
+        if unfinished:
+            report["not_compared"] = unfinished
+        if new_check and ctx is not None and ctx.step == "check_quick":
             report["note"] = ("The quick agent's change (still in the working tree) introduced static check findings. "
                               "Take over: check its change with git diff, then fix or redo it. What it said: "
                               + (ctx.outputs.get("quick") or "")[:1500])

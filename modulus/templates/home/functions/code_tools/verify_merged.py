@@ -23,9 +23,10 @@ from code_tools.running_tests import (
     _why_not_compared,
     test_command,
 )
-from code_tools.state import _baseline, _clip_middle, _var, run_process, workspace
-from code_tools.static_checks import _parse_check_findings, check_commands
+from code_tools.state import _baseline, _clip_middle, _var, workspace
+from code_tools.static_checks import _parse_check_findings, _run_check, check_commands
 from code_tools.stopping import _stopping
+from modulus.core.branches import CheckUnfinished
 
 
 @contextmanager
@@ -69,7 +70,8 @@ def _verify_merged(folder: str, changed: list[str]) -> str | None:
     """
     Why the merged tree in `folder` is broken, or None. Parses the changed TOML and JSON files first (a
     duplicate key is a parse error), then runs the static checks and the tests (see _test_merged), counting only
-    failures that the origin branch's tip (HEAD^1 in `folder`) doesn't already have.
+    failures that the origin branch's tip (HEAD^1 in `folder`) doesn't already have. Raises CheckUnfinished when that
+    can't be told, because a check or the tests couldn't finish.
     """
     import tomllib
 
@@ -90,9 +92,9 @@ def _verify_merged(folder: str, changed: list[str]) -> str | None:
         commands, _ = check_commands()
         for command in commands:
             try:
-                code, out = run_process(command, root, 120, _stopping())
-            except TimeoutError:
-                return f"{command} didn't finish in 120s on the merged tree"
+                code, out = _run_check(command, root, _stopping())
+            except TimeoutError as exc:
+                raise CheckUnfinished(f"on the merged tree, {command} {exc}") from None
             if code != 0:
                 findings = _parse_check_findings(out)
                 if findings:
@@ -101,9 +103,11 @@ def _verify_merged(folder: str, changed: list[str]) -> str | None:
                     origin_dir = _origin_tree()
                     if origin_dir is not None:
                         try:
-                            _, orig_out = run_process(command, origin_dir, 120, _stopping())
-                        except TimeoutError:
-                            orig_out = ""
+                            _, orig_out = _run_check(command, origin_dir, _stopping())
+                        except TimeoutError as exc:
+                            raise CheckUnfinished(
+                                f"{command} finds problems on the merged tree, and it can't be told whether the origin "
+                                f"branch has them too: there it {exc}\n{_clip_middle(out.strip(), 3000)}") from None
                         new_findings = sorted(set(findings) - set(_parse_check_findings(orig_out)) - _known())
                         if not new_findings:
                             continue
@@ -135,7 +139,12 @@ def _test_merged(root: Path, origin_tree: Callable[[], Path | None]) -> str | No
         # What it is until it has ended: a merge out of time leaves here
         info["merge_tests"] = {"scope": "full", "status": "stopped"}
         result = _run_tests_in(root, whole, " (on the merged result)")
-    problem = None if result["ok"] else _merge_failures(root, tests, whole, result, origin_tree)
+    try:
+        problem = None if result["ok"] else _merge_failures(root, tests, whole, result, origin_tree)
+    except CheckUnfinished:
+        info["merge_tests"] = _tests_fact("full", result, passed=False)
+        info.pop("merge_run", None)
+        raise
     info["merge_tests"] = _tests_fact("full", result, passed=problem is None)
     info.pop("merge_run", None)
     if problem is None:
@@ -146,10 +155,13 @@ def _test_merged(root: Path, origin_tree: Callable[[], Path | None]) -> str | No
 
 def _merge_failures(root: Path, tests: str, whole: str, result: dict,
                     origin_tree: Callable[[], Path | None]) -> str | None:
-    """What a failed full run on the merged tree says against the change, or None (see _test_merged)."""
+    """
+    What a failed full run on the merged tree says against the change, or None (see _test_merged). Raises CheckUnfinished
+    when no failure can be laid at the change's door, and none can be ruled out.
+    """
     if result.get("unfinished"):
         # Nothing to compare: not even that the origin branch's tests can't finish either makes this a pass
-        return f"it can't be told whether the tests pass on the merged tree. {result['output'][-2000:]}"
+        raise CheckUnfinished(f"it can't be told whether the tests pass on the merged tree. {result['output'][-2000:]}")
     new_failing = sorted(set(result["failing"]) - _known())
     if result["failing"] and not new_failing:
         return None
@@ -190,7 +202,10 @@ def _merge_failures(root: Path, tests: str, whole: str, result: dict,
             if no_word:
                 said.append(f"it can't be told whether these tests, which failed on the merged tree, pass there when run "
                             f"again: {', '.join(sorted(no_word)[:20])} ({'; '.join(dict.fromkeys(no_word.values()))})")
-            return "; ".join(said) + f"\n{output[-2000:]}"
+            told = "; ".join(said) + f"\n{output[-2000:]}"
+            if not seen:
+                raise CheckUnfinished(told)
+            return told
         if origin_dir is not None:
             with _full_suite():
                 origin_result = _run_tests_in(origin_dir, whole, " (on the origin branch)")
@@ -209,8 +224,11 @@ def _merge_failures(root: Path, tests: str, whole: str, result: dict,
                 not_told = _why_not_compared({"": there_too["summary"]}, "on the origin branch")
             elif not there_too["ok"]:
                 return None
-    return (f"the tests fail on the merged tree ({result['summary']}{'; ' + not_told if not_told else ''}): "
+    told = (f"the tests fail on the merged tree ({result['summary']}{'; ' + not_told if not_told else ''}): "
             + ", ".join(new_failing[:20]) + "\n" + result["output"][-2000:])
+    if not_told:
+        raise CheckUnfinished(told)
+    return told
 
 
 def _flaky_note() -> str:

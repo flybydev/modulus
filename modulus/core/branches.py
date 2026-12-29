@@ -8,10 +8,20 @@ is touched. With an older git these say they can't tell, and callers go on witho
 """
 
 import os
+import re
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+
+_TRAILER = re.compile(r"(Co-authored|Signed-off)-by: .+", re.IGNORECASE)
+
+
+class CheckUnfinished(Exception):
+    """
+    For the `verify` of merge_flow_branch to raise, with why, when it couldn't tell whether the change is good (a check
+    ran out of time on a busy machine): neither a pass nor a failure.
+    """
 
 
 def git(folder: str | Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -84,6 +94,24 @@ def commit_tree(folder: str | Path, tree: str, parents: list[str], message: str)
     if made.returncode != 0:
         raise RuntimeError(made.stderr.strip() or "git commit-tree failed")
     return made.stdout.strip()
+
+
+def joined_message(messages: list[str]) -> str:
+    """One commit message for several commits: the first one's, the other subjects listed, and everyone's trailers."""
+    if len(messages) == 1:
+        return messages[0]
+    trailers = dict.fromkeys(line for message in messages for line in message.splitlines() if _TRAILER.fullmatch(line))
+    first = "\n".join(line for line in messages[0].splitlines() if line not in trailers).strip()
+    also = "Also:\n" + "\n".join(f"- {message.splitlines()[0]}" for message in messages[1:])
+    return "\n\n".join(part for part in (first, also, "\n".join(trailers)) if part)
+
+
+def files_added(folder: str, head: str, target: str) -> list[Path]:
+    """The files merging `target` onto `head` creates in the checkout (not ones already there, which git ignores)."""
+    added = subprocess.run(["git", "-C", folder, "diff", "--name-only", "--no-renames", "--diff-filter=A",
+                            "-z", f"{head}...{target}"], capture_output=True)
+    paths = [Path(folder) / os.fsdecode(name) for name in added.stdout.split(b"\0") if name]
+    return [path for path in paths if not os.path.lexists(path)]
 
 
 def is_ancestor(folder: str | Path, older: str, newer: str) -> bool:

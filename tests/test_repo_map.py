@@ -7,7 +7,10 @@ import importlib
 import json
 import os
 import subprocess
+import sys
 import time
+from collections import Counter
+from pathlib import Path
 
 import pytest
 
@@ -417,19 +420,32 @@ def test_a_worktree_leaves_a_modulus_folder_alone_where_the_cache_would_show_in_
     assert _git(repo, "status", "--porcelain") == "" and not (repo / ".modulus/repo_map.json").exists()
 
 
-def test_large_repo_maps_fast_when_warm(rm, repo):
-    for d in range(40):
-        folder = repo / f"pkg{d}"
-        folder.mkdir()
-        for i in range(50):
-            (folder / f"mod{i}.py").write_text(
-                f"from pkg{(d + 1) % 40}.mod{i} import thing_{(d + 1) % 40}_{i}\n\n\nclass Cls{d}_{i}:\n    def method(self):\n        return thing_{(d + 1) % 40}_{i}()\n\n\n"
-                f"def thing_{d}_{i}():\n    return 1\n")
-    code("repo_map")()    # cold
-    start = time.perf_counter()
-    out = code("repo_map")()
-    assert time.perf_counter() - start < 3
-    assert "pkg" in out
+def test_a_warm_map_reads_no_file_again_and_its_work_grows_no_faster_than_the_repository(rm, repo, monkeypatch):
+    # The calls it makes, not the time it takes, which other work on the machine is in too
+    read, real = [], Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda path: read.append(path.name) or real(path))
+
+    def warm(folders):
+        for d in folders:
+            folder = repo / f"pkg{d}"
+            folder.mkdir()
+            for i in range(50):
+                (folder / f"mod{i}.py").write_text(
+                    f"from pkg{d ^ 1}.mod{i} import thing_{d ^ 1}_{i}\n\n\nclass Cls{d}_{i}:\n    def method(self):\n"
+                    f"        return thing_{d ^ 1}_{i}()\n\n\ndef thing_{d}_{i}():\n    return 1\n")
+        code("repo_map")()    # cold
+        assert len(read) >= 50 * len(folders)
+        read.clear()
+        calls = Counter()
+        sys.setprofile(lambda frame, event, arg: calls.update((event,)))
+        try:
+            out = code("repo_map")()
+        finally:
+            sys.setprofile(None)
+        assert "pkg" in out and read == []
+        return calls["call"] + calls["c_call"]
+    small, twice_as_large = warm(range(10)), warm(range(10, 20))
+    assert twice_as_large < 2.5 * small
 
 
 def test_environment_grows_by_no_more_than_the_cap(rm, repo):

@@ -129,6 +129,75 @@ def test_moved_main_with_failing_tests_is_not_merged(repo, tmp_path, monkeypatch
     assert _git(repo, "rev-parse", "HEAD") == before
 
 
+@pytest.mark.parametrize("snapshot", [False, True])
+@pytest.mark.parametrize("slow_on", ["merged tree", "origin branch"])
+def test_a_static_check_that_runs_out_of_time_refuses_the_merge_and_applies_nothing(repo, tmp_path, monkeypatch, snapshot,
+                                                                                    slow_on):
+    """It isn't a failure, which would mean that the change needs the person's uncommitted files."""
+    from modulus.core.worktree import SNAPSHOT_MESSAGE
+
+    if snapshot:
+        (repo / "ideas.txt").write_text("my notes\n")
+        wt = _worktree(repo, tmp_path)
+        _commit(wt, SNAPSHOT_MESSAGE, ideas="my notes\n")
+        _commit(wt, "the work", b="b\n")
+    else:
+        wt = _diverge(repo, tmp_path)
+    slow = "sleep 60" if slow_on == "merged tree" else "test -e b.txt && echo 'b.py:1:1: F401 unused' && exit 1; sleep 60"
+    monkeypatch.setenv("CODE_CHECK_COMMANDS", json.dumps([slow]))
+    real, limits = git_flow.run_process, []
+
+    def run(command, folder, seconds, *args, **kwargs):
+        if command != slow:
+            return real(command, folder, seconds, *args, **kwargs)
+        limits.append(seconds)
+        # Only the one that sleeps gets a short time: the other must finish, however busy the machine is
+        finds = slow_on == "origin branch" and (Path(folder) / "b.txt").exists()
+        return real(command, folder, 60 if finds else 0.05, *args, **kwargs)
+    monkeypatch.setattr(git_flow, "run_process", run)
+    before = _git(repo, "rev-parse", "HEAD"), _git(repo, "status", "--porcelain")
+    result = _merge(repo, wt)
+    assert "didn't finish in 120s, nor in 300s when tried again" in result and "Kept branch flow" in result, result
+    assert "says nothing against the change" in result and "uncommitted" not in result, result
+    assert limits == ([120, 300] if slow_on == "merged tree" else [120, 120, 300])
+    assert (_git(repo, "rev-parse", "HEAD"), _git(repo, "status", "--porcelain")) == before
+    assert not (repo / "b.txt").exists() and _git(repo, "show", "flow:b.txt") == "b"
+
+
+def test_a_test_run_that_could_not_finish_does_not_apply_the_change_uncommitted(repo, tmp_path, monkeypatch):
+    from modulus.core.worktree import SNAPSHOT_MESSAGE
+
+    (repo / "ideas.txt").write_text("my notes\n")
+    wt = _worktree(repo, tmp_path)
+    _commit(wt, SNAPSHOT_MESSAGE, ideas="my notes\n")
+    _commit(wt, "the work", b="b\n")
+    monkeypatch.setenv("CODE_CHECK_COMMANDS", "[]")
+    why = "the tests couldn't finish: no test finished for 12 minutes"
+    monkeypatch.setattr(git_flow, "_run_tests_in", lambda folder, command, label=None: {
+        "command": command, "ok": False, "code": 124, "unfinished": True, "failing": [], "test_count": None,
+        "summary": why, "output": why, "stopped_early": True})
+    result = _merge(repo, wt)
+    assert why in result and "says nothing against the change" in result and "Kept branch flow" in result, result
+    assert not (repo / "b.txt").exists() and _git(repo, "show", "flow:b.txt") == "b"
+
+
+def test_a_static_check_that_finishes_the_second_time_lets_the_merge_go_on(repo, tmp_path, monkeypatch):
+    wt = _diverge(repo, tmp_path)
+    monkeypatch.setenv("CODE_CHECK_COMMANDS", "true")
+    monkeypatch.setenv("CODE_TEST_COMMAND", "true")
+    real, tried = git_flow.run_process, []
+
+    def run(command, folder, seconds, *args, **kwargs):
+        tried.append(seconds)
+        if len(tried) == 1:
+            raise TimeoutError("")
+        return real(command, folder, seconds, *args, **kwargs)
+    monkeypatch.setattr(git_flow, "run_process", run)
+    result = _merge(repo, wt)
+    assert result.startswith("Merged flow") and tried[:2] == [120, 300], result
+    assert (repo / "b.txt").exists()
+
+
 def test_fast_forward_skips_the_check(repo, tmp_path):
     from modulus.core.worktree import merge_flow_branch
     wt = _worktree(repo, tmp_path)

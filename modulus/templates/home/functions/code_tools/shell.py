@@ -19,6 +19,7 @@ from code_tools.diagnostics import tells_errors
 from code_tools.permissions import _matches  # noqa: F401  (code.py imports it from here)
 from code_tools.running_tests import _full_suite, _processes_of, _share, test_command
 from code_tools.shell_approve import (  # noqa: F401  (others import some of these from here)
+    PYTHON_BETWEEN,
     SCRIPT_CHARS,
     _approve,
     _refuse_denied,
@@ -27,6 +28,7 @@ from code_tools.shell_approve import (  # noqa: F401  (others import some of the
     _secrets_allowed,
     _secrets_in,
     _unapproved,
+    _without_attributes,
     command_action,
 )
 from code_tools.shell_calls import (  # noqa: F401  (others import some of these from here)
@@ -58,7 +60,6 @@ from code_tools.shell_rules import (  # noqa: F401  (others import some of these
 from code_tools.state import (
     COMMAND_TIMEOUT,
     MAX_OUTPUT,
-    SENSITIVE,
     TEST_TIMEOUT,
     StillRunning,
     _clip_middle,
@@ -325,9 +326,9 @@ def run_python(
     python_bin = _project_python(folder)
     cmd = f"{shlex.quote(python_bin)} -c {shlex.quote(code)}"
     _refuse_denied(cmd)
-    touched = [t for t in re.split(r"[\s'\"(),=]+", code) if t and SENSITIVE.search(os.path.expanduser(t))]
+    touched = _secrets_in(_without_attributes(code), PYTHON_BETWEEN)
     if touched:
-        _secrets_allowed(", ".join(touched[:3]))
+        _secrets_allowed(touched)
     if _PYTHON_WRITES.search(code):
         raise ValueError(f"not run: Write files in the workspace with {_EDIT_TOOLS}")
     refused = _sandbox_or_approve(cmd)

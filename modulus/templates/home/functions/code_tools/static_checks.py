@@ -24,6 +24,9 @@ ESLINT_CONFIGS = (
     ".eslintrc", ".eslintrc.js", ".eslintrc.cjs", ".eslintrc.json", ".eslintrc.yml", ".eslintrc.yaml",
 )
 
+# How long a static check may take (seconds), and how long when it's tried again: a busy machine can be the reason
+CHECK_SECONDS = (120, 300)
+
 # Static-check finding patterns: normalized as "path | rule code | message" (no line numbers)
 _CHECK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     # ruff: path/to/file.py:12:5: F401 [*] `os` imported but unused
@@ -256,18 +259,32 @@ def _command_for_files(command: str, changed_files: list[str] | None) -> str | N
     return f"{command} {' '.join(shlex.quote(f) for f in targets)}"
 
 
-def _run_one_static_check(base_cmd: str, cmd: str, root: Path, stop, report) -> tuple[str, list[str], str]:
+def _run_check(command: str, folder: Path, stop) -> tuple[int, str]:
+    """
+    Run a static check: its exit code and output. Raises TimeoutError, with what to say after the check's name, when it
+    doesn't finish the second time either: that tells nothing about the files.
+    """
+    for seconds in CHECK_SECONDS:
+        try:
+            return run_process(command, folder, seconds, stop)
+        except TimeoutError:
+            continue
+    raise TimeoutError(f"didn't finish in {CHECK_SECONDS[0]}s, nor in {CHECK_SECONDS[-1]}s when tried again")
+
+
+def _run_one_static_check(base_cmd: str, cmd: str, root: Path, stop, report) -> tuple[str, list[str], str, str]:
+    """The command, its findings, its output, and why it came to no result ("" when it did)."""
     if report is not None:
         report(f"running static check: {cmd}")
     try:
-        code, out = run_process(cmd, root, 120, stop)
-    except TimeoutError:
-        code, out = 124, f"{base_cmd} didn't finish in 120s"
+        code, out = _run_check(cmd, root, stop)
+    except TimeoutError as exc:
+        return cmd, [], f"$ {cmd}\n{exc}", f"{base_cmd} {exc}"
     parsed = _parse_check_findings(out)
     if code != 0 and not parsed:
         parsed = [f"{base_cmd} | exit-{code} | failed (exit code {code})"]
     formatted = f"$ {cmd}\n{out.strip()}" if out.strip() else ""
-    return cmd, parsed, formatted
+    return cmd, parsed, formatted, ""
 
 
 def _static_check_mutates(cmd: str) -> bool:
@@ -276,10 +293,14 @@ def _static_check_mutates(cmd: str) -> bool:
 
 
 def _run_static_checks(changed_files: list[str] | None = None) -> dict:
-    """Run configured or detected static checks in parallel (when read-only) and cache per tree state."""
+    """
+    Run configured or detected static checks in parallel (when read-only) and cache per tree state. A check that ran out
+    of time is in `unfinished`, not among the findings: those are compared with the ones from before the change, where a
+    second one that ran out of time would make it pass.
+    """
     commands, notes = check_commands()
     if not commands:
-        return {"commands": [], "findings": [], "output": "", "notes": notes}
+        return {"commands": [], "findings": [], "unfinished": [], "output": "", "notes": notes}
     root = workspace()
     state = _tree_state()
     files_key = tuple(sorted(changed_files)) if changed_files is not None else None
@@ -302,15 +323,17 @@ def _run_static_checks(changed_files: list[str] | None = None) -> dict:
             outcomes = [f.result() for f in futures]
     else:
         outcomes = [_run_one_static_check(base, cmd, root, stop, report) for base, cmd in jobs]
-    ran = [cmd for cmd, _, _ in outcomes]
-    findings = [f for _, parsed, _ in outcomes for f in parsed]
-    outputs = [out for _, _, out in outcomes if out]
+    ran = [cmd for cmd, _, _, _ in outcomes]
+    findings = [f for _, parsed, _, _ in outcomes for f in parsed]
+    outputs = [out for _, _, out, _ in outcomes if out]
+    unfinished = [why for _, _, _, why in outcomes if why]
     result = {
         "commands": ran,
         "findings": findings,
+        "unfinished": unfinished,
         "output": _clip_middle("\n\n".join(outputs), 6000) if outputs else "",
         "notes": notes,
     }
-    if state and _tree_state() == state:
+    if state and not unfinished and _tree_state() == state:
         _static_results[cache_key] = result
     return result

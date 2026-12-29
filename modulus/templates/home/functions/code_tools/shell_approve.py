@@ -7,8 +7,13 @@ The question before a command runs: what it still needs approval for, what the q
 outright.
 """
 
+import ast
+import io
 import os
 import re
+import shlex
+import token
+import tokenize
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -137,8 +142,54 @@ def _sandbox_contains(command: str) -> bool:
     return True
 
 
+# What separates the words of a Python snippet that can name files: quotes and commas too
+PYTHON_BETWEEN = r"[\s'\"(),=]+"
+
+
+def _without_attributes(code: str) -> str:
+    """
+    Python code with its attributes blanked out: outside a string, the `.key` of `grant.key` can't be a file's ending.
+    Strings (f-strings whole, whatever is in them) and comments stay as they are, and so does code that doesn't parse.
+    """
+    if "\r" in code or "\f" in code:
+        return code     # lines and columns that aren't counted alike everywhere
+    try:
+        ast.parse(code)
+        tokens = list(tokenize.generate_tokens(io.StringIO(code).readline))
+    except (SyntaxError, ValueError, RecursionError, MemoryError, tokenize.TokenError):
+        return code
+    lines = code.split("\n")
+    strings = 0     # how many f-strings the token is in, from Python 3.12: before, one is a single token
+    for dot, name in zip(tokens, tokens[1:]):
+        kind = token.tok_name[dot.type]
+        strings += kind.endswith("STRING_START") - kind.endswith("STRING_END")
+        if strings or dot.type != token.OP or dot.string != "." or name.type != token.NAME:
+            continue
+        for part in (dot, name):
+            (row, start), (_, end) = part.start, part.end
+            line = lines[row - 1]
+            lines[row - 1] = line[:start] + " " * (end - start) + line[end:]
+    return "\n".join(lines)
+
+
+def _python_snippet(command: str) -> tuple[str, str] | None:
+    """The program and the code of a command that is `python -c '<code>'` and nothing else, as run_python writes it."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    if len(words) != 3 or words[1] != "-c" or not re.fullmatch(r"python[\d.]*", os.path.basename(words[0])):
+        return None
+    # Only when nothing in it is the shell's to read, which shlex wouldn't show ($(cat x) in double quotes)
+    program, _, code = words
+    return (program, code) if command == f"{shlex.quote(program)} -c {shlex.quote(code)}" else None
+
+
 def _secrets_in(text: str, between: str = r"[\s=()`<;|&]+") -> str:
     """The files a command names that may hold secrets (the first three), or "". `between` separates its words."""
+    snippet = _python_snippet(text)
+    if snippet:
+        text = f"{snippet[0]} -c {_without_attributes(snippet[1])}"
     return ", ".join([t for t in re.split(between, text) if SENSITIVE.search(os.path.expanduser(t.strip("'\"")))][:3])
 
 
@@ -274,8 +325,7 @@ def command_action(command: str, contained: bool = False) -> Action:
                   f"asked about each time.")
     if beyond:
         needs += f"\n\n{beyond}. That's asked about each time."
-    # Split at quotes and commas too, as a Python snippet names files
-    secrets = _secrets_in(command) or _secrets_in(command, r"[\s'\"(),=]+")
+    secrets = _secrets_in(command) or _secrets_in(command, PYTHON_BETWEEN)
     as_it_is = not danger and not settings and not beyond and (needed is None or bool(destroys or secrets))
     where = _where_shown()
     details = {"command": command, "where": where, "needs": keys}

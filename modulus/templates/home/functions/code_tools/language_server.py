@@ -214,6 +214,12 @@ class LanguageServer:
                 self.process.stdin.write(data)
                 self.process.stdin.flush()
             except (OSError, ValueError):
+                # What it didn't take is still in the buffer: left open, the pipe would be written to once more, by
+                # whichever thread happens to drop the last reference to it
+                try:
+                    self.process.stdin.close()
+                except (OSError, ValueError):
+                    pass
                 return
 
     def _receive(self) -> dict[str, Any] | None:

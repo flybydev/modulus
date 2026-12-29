@@ -3122,6 +3122,56 @@ def test_static_checks_run_in_parallel_and_cache_per_tree_state(repo, monkeypatc
     assert len(calls) == 4
 
 
+def test_a_static_check_that_runs_out_of_time_before_and_after_the_change_is_no_pass_and_no_finding(repo, monkeypatch):
+    from types import SimpleNamespace
+
+    from tests.tool_parts import git_flow
+
+    monkeypatch.setattr(git_flow, "check_commands", lambda: (["slow_check"], []))
+    ran, real = [], git_flow.run_process
+
+    def run(command, *args, **kwargs):
+        if not command.startswith("slow_check"):
+            return real(command, *args, **kwargs)
+        ran.append(command)
+        raise TimeoutError("")
+    monkeypatch.setattr(git_flow, "run_process", run)
+    lead = SimpleNamespace(outputs={"lead": "done"}, step="check")
+    code("baseline")("fix add", lead)
+    (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
+    ran.clear()
+    for _ in range(2):      # and it isn't kept as the result for these files
+        report = json.loads(code("check")("", lead))
+        assert not report["passed"] and report["new_failures"] == [], report
+        assert "can't be told whether the static checks pass: slow_check didn't finish" in report["summary"]
+    assert ran == ["slow_check pkg/calc.py"] * 4
+
+
+def test_a_finding_is_not_called_new_when_the_check_did_not_finish_before_the_change(repo, monkeypatch):
+    """In the person's folder, where the old files are checked before the change and can't be later."""
+    from types import SimpleNamespace
+
+    from tests.tool_parts import git_flow
+
+    monkeypatch.setattr(git_flow, "check_commands", lambda: (["slow_check"], []))
+    real = git_flow.run_process
+
+    def run(command, *args, **kwargs):
+        if command == "slow_check":
+            raise TimeoutError("")
+        if command.startswith("slow_check"):
+            return 1, "pkg/calc.py:1:1: F401 unused"
+        return real(command, *args, **kwargs)
+    monkeypatch.setattr(git_flow, "run_process", run)
+    lead = SimpleNamespace(outputs={"lead": "done"}, step="check")
+    code("baseline")("fix add", lead)
+    (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
+    report = json.loads(code("check")("", lead))
+    assert not report["passed"] and report["summary"].startswith(
+        "1 static check finding(s); it can't be told which were there before the change (on the files from before it, "
+        "slow_check didn't finish"), report
+
+
 def test_targeted_tests_cache_and_full_suite_skips_already_passed_related_files(repo, monkeypatch):
     from tests.tool_parts import git_flow
 
@@ -3267,6 +3317,34 @@ def test_run_python_uses_workspace_pythonpath_and_project_venv(repo, tmp_path, m
         ORIGIN_WORKSPACE.reset(tok)
 
 
+@pytest.mark.parametrize("snippet, asks", [
+    ("print(grant.key, f().key, a.b.pem)", False),
+    ("x = (grant\n     .key)", False),
+    ("é = 'ü'; print(é, grant.key)", False),
+    ("open('grant.key')", True),
+    ('open("./grant.key")', True),
+    ("from pathlib import Path\nprint((Path('x') / 'grant.key').read_text(), grant.key)", True),
+    ("import os; os.system('cat server.key')", True),
+    ("open('''\nserver.key'''.strip())", True),
+    ("open(f'{grant}.key')", True),
+    ("open('server' + '.key')", True),
+    ("print(grant.key)  # from server.key", True),
+    ("print(grant.key", True),              # doesn't parse
+    ("x = 1 #\ropen('a'); grant.key", True),
+])
+def test_an_attribute_in_python_code_is_told_from_a_file_that_may_hold_secrets(snippet, asks):
+    import shlex
+
+    from tests.tool_parts import shell
+
+    assert bool(shell.command_action(f"/usr/bin/python3 -c {shlex.quote(snippet)}").secrets) is asks
+    # In a command that is more than the snippet, or that the shell reads first, every such name counts
+    for command in (f"python3 -c {shlex.quote(snippet)}; cat grant.key", "cat grant.key", "cat ./grant.key",
+                    'python3 -c "print(grant.key)"', "python3 - <<'E'\nprint(grant.key)\nE",
+                    "node -c 'grant.key'", "python3 grant.key"):
+        assert shell.command_action(command).secrets, command
+
+
 def test_run_python_guards_secrets_file_writes_and_still_running(repo, monkeypatch):
     from code_tools.state import StillRunning
 
@@ -3281,6 +3359,11 @@ def test_run_python_guards_secrets_file_writes_and_still_running(repo, monkeypat
     monkeypatch.setattr(shell, "run_process", lambda *a, **kw: (0, "ok"))
     code("run_python")("print(open('.env').read())")
     assert seen == [".env"]
+
+    # An attribute isn't a file
+    seen.clear()
+    code("run_python")("import re\nprint([grant.key for grant in []], re.escape('a').key if 0 else 1)")
+    assert seen == []
 
     # Workspace file writes are refused
     with pytest.raises(ValueError, match="Write files in the workspace"):

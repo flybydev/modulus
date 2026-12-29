@@ -385,6 +385,19 @@ def test_a_removed_worktrees_server_is_stopped_when_another_starts(server, serve
     assert first.process.poll() is not None and list(servers._servers) == [(second.resolve(), ".py")]
 
 
+def test_the_pipe_to_a_server_that_went_away_is_closed_with_what_it_did_not_take(server, servers):
+    # Left open, Python writes the rest when it drops the pipe, and warns of a BrokenPipeError (from 3.13)
+    server(found=[["pkg/use%20my.py", 5]])
+    references("helper")
+    [running] = servers._servers.values()
+    running.stop()
+    running.notify("initialized", {})
+    deadline = time.monotonic() + 30
+    while not running.process.stdin.closed and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert running.process.stdin.closed
+
+
 def test_the_agents_with_definition_have_references():
     folder = os.path.join(HOME_TEMPLATE, "agents")
     import tomllib

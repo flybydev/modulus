@@ -149,7 +149,7 @@ def _static_checks_at(commit: str) -> dict | None:
 
     from modulus.core.resources.agent import WORKSPACE_OVERRIDE
 
-    nothing = {"commands": [], "findings": [], "output": "", "notes": []}
+    nothing = {"commands": [], "findings": [], "unfinished": [], "output": "", "notes": []}
     if not check_commands()[0]:
         return nothing
     folder = Path(tempfile.mkdtemp(prefix="modulus-baseline-"))
@@ -178,14 +178,20 @@ def _snapshot_has_everything(before: dict) -> bool:
     return bool(origin and Path(origin).resolve() != workspace() and before["snapshot"] and not before["untracked"])
 
 
-def _findings_before(before: dict) -> list[str] | None:
-    """The static checks' findings before the change, worked out when first needed. None when they can't be."""
+def _findings_before(before: dict) -> tuple[list[str], str]:
+    """
+    The static checks' findings before the change, worked out when first needed, and why they aren't all of them ("" when
+    they are). Then they aren't kept, so the next check looks again.
+    """
     if "check_findings" not in before and before.get("snapshot"):
         static = _static_checks_at(before["snapshot"])
         if static is None:
-            return None
+            return [], "git couldn't check out the files from before it"
+        if static["unfinished"]:
+            return static["findings"], f"on the files from before it, {'; '.join(static['unfinished'])}"
         before["check_findings"] = static["findings"]
-    return before.get("check_findings", [])
+    unfinished = before.get("check_unfinished")
+    return before.get("check_findings", []), f"on the files from before it, {'; '.join(unfinished)}" if unfinished else ""
 
 
 def baseline(text: str, ctx) -> str:
@@ -225,7 +231,8 @@ def baseline(text: str, ctx) -> str:
         _baseline[root].update(state=f"commit:{base}", snapshot=base, untracked=[])
         state = None
     if not base and not stopped() and not _snapshot_has_everything(_baseline[root]):
-        _baseline[root]["check_findings"] = _run_static_checks()["findings"]
+        static = _run_static_checks()
+        _baseline[root].update(check_findings=static["findings"], check_unfinished=static["unfinished"])
     known = _results.get((root, state)) if state else None
     if known is not None:
         _baseline[root].update(command=known["command"], failing=known["failing"], ok=known["ok"],

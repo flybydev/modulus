@@ -21,7 +21,17 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import IO, Any
 
-from modulus.core.branches import already_on, commit_tree, git, is_ancestor, merge_trees, work_start
+from modulus.core.branches import (
+    CheckUnfinished,
+    already_on,
+    commit_tree,
+    files_added,
+    git,
+    is_ancestor,
+    joined_message,
+    merge_trees,
+    work_start,
+)
 
 # The message of the commit that carries the person's uncommitted files into a flow's worktree
 SNAPSHOT_MESSAGE = "modulus worktree snapshot"
@@ -185,7 +195,7 @@ def _check_merged_result(origin_workspace: str, head: str, branch: str, verify, 
         changed = git("diff", "--name-only", head, "HEAD", cwd=path).stdout.split("\n")
         try:
             return verify(path, [c for c in changed if c])
-        except Stopped:
+        except (Stopped, CheckUnfinished):
             raise
         except Exception as exc:
             return f"the check of the merged result couldn't run: {exc}"
@@ -215,7 +225,7 @@ def _check_applied_result(origin_workspace: str, base: str, target: str, verify)
         changed = git("diff", "--name-only", base, target).stdout.split("\n")
         try:
             return verify(path, [c for c in changed if c])
-        except Stopped:
+        except (Stopped, CheckUnfinished):
             raise
         except Exception as exc:
             return f"the check couldn't run: {exc}"
@@ -304,7 +314,7 @@ def _replay_after(origin_workspace: str, head: str, branch: str, base: str,
                 git("checkout", "-q", "--detach", made.stdout.strip() or tip, cwd=path)
             try:
                 problem = verify(path, changed)
-            except Stopped:
+            except (Stopped, CheckUnfinished):
                 raise       # a check that didn't finish says nothing about whether the change needs those files
             except Exception as exc:
                 problem = f"the check couldn't run: {exc}"
@@ -319,17 +329,6 @@ def _replay_after(origin_workspace: str, head: str, branch: str, base: str,
 
 # The subject git gives a merge commit (or a person merging by hand): not a description of the branch's work
 _MERGE_SUBJECT = re.compile(r"Merge\b(.*\binto\b|( remote-tracking)? (branch|branches|commit|commits|tag|tags)\b)")
-_TRAILER = re.compile(r"(Co-authored|Signed-off)-by: .+", re.IGNORECASE)
-
-
-def _joined_message(messages: list[str]) -> str:
-    """One commit message for several commits: the first one's, the other subjects listed, and everyone's trailers."""
-    if len(messages) == 1:
-        return messages[0]
-    trailers = dict.fromkeys(line for message in messages for line in message.splitlines() if _TRAILER.fullmatch(line))
-    first = "\n".join(line for line in messages[0].splitlines() if line not in trailers).strip()
-    also = "Also:\n" + "\n".join(f"- {message.splitlines()[0]}" for message in messages[1:])
-    return "\n\n".join(part for part in (first, also, "\n".join(trailers)) if part)
 
 
 def _flatten_merges(origin_workspace: str, origin_branch: str, head: str, branch: str,
@@ -358,7 +357,7 @@ def _flatten_merges(origin_workspace: str, origin_branch: str, head: str, branch
     commits = [entry.strip("\n").split("\x1f") for entry in log.split("\x1e") if entry.strip()]
     # A merge commit with a message of its own holds work: the flow commits a merge left uncommitted that way
     work = [c for c in commits if len(c[0].split()) < 2 or not _MERGE_SUBJECT.match(c[6])]
-    message = _joined_message([c[6].strip() or "(no message)" for c in work]) if work else f"Changes from {branch}"
+    message = joined_message([c[6].strip() or "(no message)" for c in work]) if work else f"Changes from {branch}"
     _, author, author_email, date, committer, committer_email, _ = (work or commits)[0]
 
     scratch = tempfile.mkdtemp(prefix="modulus-flatten-")
@@ -483,14 +482,6 @@ def _git_until_stopped(folder: str, *args: str, stopped: Callable[[], bool] | No
     raise Stopped()
 
 
-def _new_files(origin_workspace: str, head: str, target: str) -> list[Path]:
-    """The files merging `target` onto `head` creates in the checkout (not ones already there, which git ignores)."""
-    added = subprocess.run(["git", "-C", origin_workspace, "diff", "--name-only", "--no-renames", "--diff-filter=A",
-                            "-z", f"{head}...{target}"], capture_output=True)
-    paths = [Path(origin_workspace) / os.fsdecode(name) for name in added.stdout.split(b"\0") if name]
-    return [path for path in paths if not os.path.lexists(path)]
-
-
 def _put_back(origin_workspace: str, head: str, new_files: list[Path], stashed: bool) -> str | None:
     """
     Undo a merge stopped partway: the checkout's branch and files as they were at `head`, without the files the
@@ -560,6 +551,9 @@ def merge_flow_branch(
     merge had begun there. The exception's message then says what couldn't be put back, if anything. A `verify` that
     raises Stopped ends it the same way.
 
+    A `verify` or `verify_rest` that raises CheckUnfinished refuses the merge, with `branch` kept and nothing touched: it
+    doesn't count as failing, so the change isn't taken to need the person's uncommitted files either.
+
     `on_landed` is given the commit at the origin branch's tip once the change is merged there; it isn't called for a
     change applied to the working tree uncommitted.
     """
@@ -608,71 +602,76 @@ def merge_flow_branch(
             base, target, problem = _flatten_merges(origin_workspace, origin_branch, pre_merge_head, branch, base)
             if problem:
                 return (False, problem)
-        if base and pre_merge_head:
-            tip, why, conflicts = _replay_after(origin_workspace, pre_merge_head, target, base, verify)
-            if conflicts:
-                return (False, f"Merge conflict merging {branch} into {origin_branch}: commits made to {origin_branch} "
-                               f"since conflict with the change in {', '.join(conflicts)}. {origin_branch} was not "
-                               f"touched. Kept branch {branch}: merge {origin_branch} into it, settle the conflict, "
-                               f"and report again.")
-            if tip is None:
-                files = subprocess.run(["git", "-C", origin_workspace, "diff", "--name-only", base, target],
-                                       capture_output=True, text=True).stdout.split()
-                end_if_stopped()
-                # The check may have failed for what the origin branch got since, not for want of those files
-                moved = (_on_moved_origin(origin_workspace, pre_merge_head, branch, base, target)
-                         if verify is not None and str(why).startswith(_CHECK_FAILED) else None)
-                if moved is not None and verify is not None:
-                    problem = _check_applied_result(origin_workspace, *moved, verify)
-                    if problem:
-                        return (False, f"{origin_branch} moved since {branch} was checked, and the merged result fails, "
-                                       f"with your uncommitted files and without them: {problem}\n{origin_branch} was "
-                                       f"not touched. Kept branch {branch}: merge {origin_branch} into it, fix the "
-                                       f"problem, and report again.")
+        try:
+            if base and pre_merge_head:
+                tip, why, conflicts = _replay_after(origin_workspace, pre_merge_head, target, base, verify)
+                if conflicts:
+                    return (False, f"Merge conflict merging {branch} into {origin_branch}: commits made to "
+                                   f"{origin_branch} since conflict with the change in {', '.join(conflicts)}. "
+                                   f"{origin_branch} was not touched. Kept branch {branch}: merge {origin_branch} into "
+                                   f"it, settle the conflict, and report again.")
+                if tip is None:
+                    files = subprocess.run(["git", "-C", origin_workspace, "diff", "--name-only", base, target],
+                                           capture_output=True, text=True).stdout.split()
                     end_if_stopped()
-                elif verify_rest is not None:
-                    problem = _check_applied_result(origin_workspace, base, target, verify_rest)
-                    if problem:
-                        return (False, f"The change, with your uncommitted files (it needs them: {why}), fails its "
-                                       f"check: {problem}\nNothing was applied. Kept branch {branch}: fix the "
-                                       f"problem, and report again.")
-                    end_if_stopped()
-                # Git applies all of it or nothing: past this point it lands, whatever the time
-                with clocks_paused():
-                    error = _apply_to_working_tree(origin_workspace, target, base)
-                if error:
-                    return (False, f"The change needs your uncommitted files ({why}), and applying it to your "
-                                   f"working tree failed: {error}. Kept branch {branch}.")
-                if delete_branch:
-                    if worktree:
-                        subprocess.run(["git", "-C", worktree, "checkout", "--detach"], capture_output=True)
-                    subprocess.run(["git", "-C", origin_workspace, "branch", "-D", branch], capture_output=True)
-                names = ", ".join(files[:8]) + (f" and {len(files) - 8} more" if len(files) > 8 else "")
-                return (True, f"Applied the change to your working tree, uncommitted ({names}): {why}. Commit it "
-                              f"with your own uncommitted work when you're ready.")
-            target = tip
-        elif (verify is not None or verify_rest is not None) and pre_merge_head:
-            problem = _check_merged_result(origin_workspace, pre_merge_head, branch, verify, verify_rest)
-            moved = subprocess.run(
-                ["git", "-C", origin_workspace, "merge-base", "--is-ancestor", pre_merge_head, branch],
-                capture_output=True,
-            ).returncode != 0
-            if problem and not moved:
-                return (
-                    False,
-                    f"{branch} merged into {origin_branch} fails: {problem}\n{origin_branch} was not touched. "
-                    f"Kept branch {branch}: fix the problem, and report again.",
-                )
-            if problem:
-                return (
-                    False,
-                    f"{origin_branch} moved since {branch} was checked, and the merged result fails: "
-                    f"{problem}\n{origin_branch} was not touched. Kept branch {branch}: merge "
-                    f"{origin_branch} into it, fix the problem, and report again.",
-                )
+                    # The check may have failed for what the origin branch got since, not for want of those files
+                    moved = (_on_moved_origin(origin_workspace, pre_merge_head, branch, base, target)
+                             if verify is not None and str(why).startswith(_CHECK_FAILED) else None)
+                    if moved is not None and verify is not None:
+                        problem = _check_applied_result(origin_workspace, *moved, verify)
+                        if problem:
+                            return (False, f"{origin_branch} moved since {branch} was checked, and the merged result "
+                                           f"fails, with your uncommitted files and without them: {problem}\n"
+                                           f"{origin_branch} was not touched. Kept branch {branch}: merge "
+                                           f"{origin_branch} into it, fix the problem, and report again.")
+                        end_if_stopped()
+                    elif verify_rest is not None:
+                        problem = _check_applied_result(origin_workspace, base, target, verify_rest)
+                        if problem:
+                            return (False, f"The change, with your uncommitted files (it needs them: {why}), fails its "
+                                           f"check: {problem}\nNothing was applied. Kept branch {branch}: fix the "
+                                           f"problem, and report again.")
+                        end_if_stopped()
+                    # Git applies all of it or nothing: past this point it lands, whatever the time
+                    with clocks_paused():
+                        error = _apply_to_working_tree(origin_workspace, target, base)
+                    if error:
+                        return (False, f"The change needs your uncommitted files ({why}), and applying it to your "
+                                       f"working tree failed: {error}. Kept branch {branch}.")
+                    if delete_branch:
+                        if worktree:
+                            subprocess.run(["git", "-C", worktree, "checkout", "--detach"], capture_output=True)
+                        subprocess.run(["git", "-C", origin_workspace, "branch", "-D", branch], capture_output=True)
+                    names = ", ".join(files[:8]) + (f" and {len(files) - 8} more" if len(files) > 8 else "")
+                    return (True, f"Applied the change to your working tree, uncommitted ({names}): {why}. Commit it "
+                                  f"with your own uncommitted work when you're ready.")
+                target = tip
+            elif (verify is not None or verify_rest is not None) and pre_merge_head:
+                problem = _check_merged_result(origin_workspace, pre_merge_head, branch, verify, verify_rest)
+                moved = subprocess.run(
+                    ["git", "-C", origin_workspace, "merge-base", "--is-ancestor", pre_merge_head, branch],
+                    capture_output=True,
+                ).returncode != 0
+                if problem and not moved:
+                    return (
+                        False,
+                        f"{branch} merged into {origin_branch} fails: {problem}\n{origin_branch} was not touched. "
+                        f"Kept branch {branch}: fix the problem, and report again.",
+                    )
+                if problem:
+                    return (
+                        False,
+                        f"{origin_branch} moved since {branch} was checked, and the merged result fails: "
+                        f"{problem}\n{origin_branch} was not touched. Kept branch {branch}: merge "
+                        f"{origin_branch} into it, fix the problem, and report again.",
+                    )
+        except CheckUnfinished as exc:
+            return (False, f"The check of {branch} merged into {origin_branch} came to no result, which says nothing "
+                           f"against the change: {exc}\n{origin_branch} was not touched. Kept branch {branch}: report "
+                           f"again to have it checked and merged once more.")
 
         end_if_stopped()
-        new_files = _new_files(origin_workspace, pre_merge_head, target) if stopped is not None else []
+        new_files = files_added(origin_workspace, pre_merge_head, target) if stopped is not None else []
         status = subprocess.run(
             ["git", "-C", origin_workspace, "status", "--porcelain"],
             capture_output=True, text=True,

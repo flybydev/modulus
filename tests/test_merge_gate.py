@@ -489,6 +489,31 @@ def test_findings_that_cannot_be_compared_send_the_change_back_and_say_so(gated,
     assert len(tried) == 2 and _on_origin(repo, "pkg/lib.py") == "x = 1\n# OLD\n"
 
 
+def test_an_old_finding_is_not_called_new_when_the_check_ran_out_of_time_on_the_old_files(gated, repo, lint_runs,
+                                                                                         monkeypatch):
+    from tests.tool_parts import git_flow
+
+    script, agents = gated
+    _commit_on_origin(repo, "pkg/lib.py", "# OLD\n", "lib")
+    lint, real, before = os.environ["CODE_CHECK_COMMANDS"], git_flow.run_process, []
+
+    def run(command, *args, **kwargs):
+        if command == lint:     # without file names: on the whole of the files from before the change
+            before.append(command)
+            if len(before) <= 2:
+                raise TimeoutError("")
+        return real(command, *args, **kwargs)
+    monkeypatch.setattr(git_flow, "run_process", run)
+    flow = script(code=[tool_call("read_file", path="pkg/lib.py"),
+                        tool_call("write_file", path="pkg/lib.py", content="x = 1\n# OLD\n"), "Changed lib", "It was there"])
+    flow.run("@task change lib", session_id="s")
+    sent_back = agents["code"].llm.messages[3][-1].content
+    assert "1 static check finding(s); it can't be told which were there before the change" in sent_back
+    assert "didn't finish in 120s" in sent_back and "new static check finding" not in sent_back
+    # Not remembered: the next check looks again, and finds that it's an old one
+    assert len(before) == 3 and _on_origin(repo, "pkg/lib.py") == "x = 1\n# OLD\n"
+
+
 def test_in_the_persons_folder_old_findings_are_read_before_the_change(repo, tmp_path, monkeypatch):
     """A checkout of the snapshot lacks files git ignores, which the check may need to find anything."""
     lint = tmp_path / "lint.py"

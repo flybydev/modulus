@@ -384,8 +384,43 @@ def test_home_code_agents_have_stall_timeout():
 # --- Review follow-up tests ---
 
 
-def test_any_tool_calling_ask_user_pauses_watchdog_and_tool_timeout():
+class _HandClock:
+    """The time module, with a monotonic clock that only moves by hand, and who read it."""
+
+    def __init__(self):
+        self.now = 1000.0
+        self.readers: list[threading.Thread] = []
+
+    def monotonic(self) -> float:
+        self.readers.append(threading.current_thread())
+        return self.now
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+class _CountedWaits:
+    """A watchdog's stop event, counting how often it was waited on: once before each look."""
+
+    def __init__(self, event: threading.Event):
+        self._event = event
+        self.waits = 0
+
+    def wait(self, timeout=None) -> bool:
+        self.waits += 1
+        return self._event.wait(timeout)
+
+    def __getattr__(self, name):
+        return getattr(self._event, name)
+
+
+def test_any_tool_calling_ask_user_pauses_watchdog_and_tool_timeout(monkeypatch):
+    from modulus.core.resources.agent import loop, watchdog
     from modulus.core.resources.human import ask_user, asking
+
+    clock, caller, seen = _HandClock(), threading.current_thread(), []
+    monkeypatch.setattr(loop, "time", clock)
+    monkeypatch.setattr(watchdog, "time", clock)
 
     def approve_cmd(cmd: str) -> str:
         """Runs a command after asking the user for approval."""
@@ -405,13 +440,24 @@ def test_any_tool_calling_ask_user_pauses_watchdog_and_tool_timeout():
     )
 
     def slow_asker(question, choices):
-        time.sleep(0.15)
+        looks = agent._watchdog._stop = _CountedWaits(agent._watchdog._stop)
+
+        def both_look():
+            """Each limit looks at the clock as it is now, from start to end: the second look began after the first."""
+            waits, reads, deadline = looks.waits, clock.readers.count(caller), time.monotonic() + 30
+            while looks.waits < waits + 2 or clock.readers.count(caller) < reads + 2:
+                assert time.monotonic() < deadline, "a limit stopped looking"
+                time.sleep(0.005)
+        both_look()     # the tool's limit counts from its first look
+        clock.now += 3600
+        both_look()
+        seen.append(question)
         return "yes"
 
     with asking(slow_asker):
         reply = agent.message("go")
     assert reply == "done"
-    assert agent.last_tool_calls[0].result == "approved:yes"
+    assert agent.last_tool_calls[0].result == "approved:yes" and seen
 
 
 def test_compact_llm_hang_aborts_with_stall_error():
