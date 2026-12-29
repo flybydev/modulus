@@ -212,7 +212,13 @@ def _add(chat: Any, task: Any, words: list[str]) -> None:
     env, headers = connections.values_of(known, _config(chat))
     env |= {k: v for k, v in typed.items() if k in connection.env}
     headers |= {k: connections.with_scheme(k, v) for k, v in typed.items() if k in connection.headers}
-    tools = _listed(connections.ConnectionServer(connection, env, headers))
+    server = connections.ConnectionServer(connection, env, headers)
+    tools = _listed(server)
+    left_out = _left_out(server, len(tools))
+    if left_out and not tools:
+        raise ValueError(f"{left_out}\nNo tool is left, so {connection.name} wasn't added")
+    if left_out:
+        _say(chat, task, left_out, "yellow")
     if not tools:
         raise ValueError(f"{connection.name} works, but it has no tools, so it wasn't added")
 
@@ -249,6 +255,21 @@ def _listed(server: Any) -> list[dict[str, Any]]:
         return server.list_tools()
     finally:
         server.close()      # a first call starts it again
+
+
+def _left_out(server: Any, usable: int) -> str:
+    """What to say about the tools with a given value in their names, or "". Not their names: those would show it."""
+    if not server.unusable:
+        return ""
+    count, names = len(server.unusable), " or ".join(sorted(set().union(*server.unusable)))
+    # In this order: a chat takes the value for a key once it has used it, and at each start while the connection is there
+    steps = "put it in the server's own settings, and add the server again without that --header" if server.url else \
+        "start this chat again (until then it refuses a line with the value in it), and add the server without that " \
+        "--env, with the value as an argument of its command or in its own settings file"
+    return (f"{count} of its {count + usable} tools can't be used, and {'is' if count == 1 else 'are'} left out: the value "
+            f"of {names} is part of the tool's name. Modulus takes that value out of all the server says, as it would a "
+            f"key, so it can't call the tool by its name.\nIf the value isn't a key, the server can get it another way: "
+            f"/connect remove {server.label} if it's added, then {steps}")
 
 
 def _show_tools(chat: Any, task: Any, connection: Any, tools: list[dict[str, Any]]) -> None:
@@ -304,12 +325,15 @@ def _test(chat: Any, task: Any, connection: Any) -> None:
     _say(chat, task, f"Trying {connection.target} ...", "dim")
     server = connections.ConnectionServer(connection, *connections.values_of(connection, _config(chat)))
     tools = _listed(server)
+    if left_out := _left_out(server, len(tools)):
+        _say(chat, task, left_out, "yellow")
     kept = connections.used_tools(connection, tools)
     before = connections.seen_tools(connection)
     old, new = ({tool["name"]: {k: v for k, v in tool.items() if k in connections._KEPT} for tool in some}
                 for some in (before or [], kept))
     if before is not None and old == new:
-        _say(chat, task, f"{connection.name} works: {len(kept)} tools, as you saw them")
+        _say(chat, task, f"{connection.name} works: {len(kept)} tools, as you saw them" if kept else
+             f"{connection.name} answers, but it has no tool the agents can use")
         return
     for name in [*new, *(name for name in old if name not in new)]:
         if name in new and new[name] != old.get(name):

@@ -248,7 +248,7 @@ class MCPServer:
     def clean(self, text: str, shortest: int = 1) -> str:
         """A text of the server's without the configured headers and env values of at least `shortest` characters."""
         pattern, names = self._configured
-        return pattern.sub(lambda found: f"<redacted:{names[found[0]]}>" if len(found[0]) >= shortest else found[0],
+        return pattern.sub(lambda found: redacted(names[found[0]]) if len(found[0]) >= shortest else found[0],
                            text) if names else text
 
     def _connect(self) -> "_Http | _Stdio":
@@ -320,6 +320,11 @@ class MCPServer:
             if self.transport is not None:
                 self.transport.close()
                 self.transport = None
+
+
+def redacted(name: str) -> str:
+    """What stands in a server's text for the value of a header or variable."""
+    return f"<redacted:{name}>"
 
 
 def _values_pattern(values: dict[str, str]) -> tuple[re.Pattern[str], dict[str, str]]:

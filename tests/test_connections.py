@@ -334,6 +334,58 @@ def test_a_short_setting_is_left_alone_in_results_and_a_key_isnt(home, log, monk
     assert tools[0]["description"] == "Lists 1 page on port 5432 with <redacted:TOKEN>"
 
 
+def test_a_tool_with_a_given_value_in_its_name_is_left_out_and_the_person_told(home, log, monkeypatch):
+    monkeypatch.setenv("DESK_STAGE", "production")
+    server = home / "server.py"
+    server.write_text(server.read_text().replace(
+        'sys.argv[2].split(",")', 'sys.argv[2].replace("STAGE", os.environ.get("STAGE", "")).split(",")'))
+    # As an earlier version kept them, under the name the server doesn't know
+    old = added(home, log, "say,deploy_STAGE", name="old", env={"STAGE": "@env:DESK_STAGE"})
+    connections.save(old, [{"name": "say", "description": "Does say", "annotations": {"readOnlyHint": True}},
+                           {"name": "deploy_<redacted:STAGE>"}])
+
+    async def script(t):
+        assert "mcp_old_say" in t.tools and not any("deploy" in name for name in t.tools)
+        await t.enter("/connect test old")
+        await t.idle()
+        assert "1 of its 2 tools can't be used" in t.screen and "old works: 1 tools, as you saw them" in t.screen
+
+        add = "/connect add {} --env STAGE=@env:DESK_STAGE {}"
+        await t.enter(add.format("none", command(home, log, "deploy_STAGE")))
+        await t.idle()
+        assert "No tool is left, so none wasn't added" in t.screen
+        await t.enter(add.format("some", command(home, log, "say,deploy_STAGE,undo_STAGE")))
+        await t.answer("yes, for every repository")
+        await t.idle()
+        assert "2 of its 3 tools can't be used, and are left out: the value of STAGE is part" in t.screen
+        assert "mcp_some_say" in t.tools and not any("deploy" in name or "undo" in name for name in t.tools)
+        assert "production" not in t.screen and "<redacted" not in t.screen
+    talk(home, script)
+    assert set(connections.load()[0]) == {"old", "some"}
+    kept = json.loads((home / ".modulus/connections/some.json").read_text())
+    assert [tool["name"] for tool in kept["tools"]] == ["say"]
+
+    # The way around it, in the order the message gives: remove, start again, add with the value in the command
+    plain = f"/connect add some {command(home, log, 'say,deploy_production')}"
+
+    async def too_early(t):
+        for name in ("old", "some"):
+            await t.enter(f"/connect remove {name}")
+            await t.idle()
+        await t.enter(plain)
+        await t.idle()
+        assert "that line has a key in it" in t.screen
+
+    async def started_again(t):
+        await t.enter(plain)
+        await t.answer("yes, for every repository")
+        await t.idle()
+        assert {"mcp_some_say", "mcp_some_deploy_production"} <= set(t.tools) and "can't be used" not in t.screen
+    for part in (too_early, started_again):
+        crash._registered.clear()       # as in a new process
+        talk(home, part)
+
+
 def test_a_key_file_that_isnt_text_fails_only_the_calls_that_need_it(home, log):
     (home / "bad.key").write_bytes(b"\xff\xfe" + KEY.encode())
     added(home, log, env={"TOKEN": f"@file:{home}/bad.key"})

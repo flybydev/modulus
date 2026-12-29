@@ -42,6 +42,7 @@ from modulus.core.resources.mcp import (
     _NoRedirects,
     _Stdio,
     check_settings,
+    redacted,
     tool_name,
     tool_problem,
 )
@@ -275,7 +276,10 @@ def remove(name: str) -> None:
 
 
 def seen_tools(connection: Connection) -> list[dict[str, Any]] | None:
-    """The tools the person saw, those the connection uses, or None when they saw none of this server."""
+    """
+    The tools the person saw, those the connection uses, or None when they saw none of this server. Without those an
+    earlier version kept under a name with a value taken out of it, which the server doesn't know.
+    """
     try:
         kept = json.loads((home() / TOOLS_DIR / f"{connection.name}.json").read_text(encoding="utf-8"))
         tools = kept["tools"] if kept["definition"] == connection.definition else None
@@ -283,7 +287,8 @@ def seen_tools(connection: Connection) -> list[dict[str, Any]] | None:
         return None
     if not isinstance(tools, list) or any(tool_problem(tool) for tool in tools):
         return None
-    return used_tools(connection, tools)
+    marks = [redacted(name) for name in (*connection.env, *connection.headers)]
+    return used_tools(connection, [tool for tool in tools if not any(mark in tool["name"] for mark in marks)])
 
 
 def used_tools(connection: Connection, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -334,6 +339,8 @@ class ConnectionServer(MCPServer):
     def __init__(self, connection: Connection, env: dict[str, str], headers: dict[str, str]):
         super().__init__(connection.name, connection.command, connection.args, env, connection.url, headers,
                          connection.timeout)
+        # For each tool list_tools left out, the variables and headers whose values are in its name
+        self.unusable: list[set[str]] = []
 
     def _connect(self) -> _Http | _Stdio:
         if not self.url:
@@ -361,7 +368,13 @@ class ConnectionServer(MCPServer):
         return text
 
     def list_tools(self) -> list[dict[str, Any]]:
-        return self._cleaned(super().list_tools())
+        """Its tools, without those whose names have a value in them: cleaned, such a name is no tool of the server's."""
+        listed = super().list_tools()
+        cleaned = self._cleaned(listed)
+        pattern, names = self._configured
+        self.unusable = [{names[found[0]] for found in pattern.finditer(raw["name"]) if len(found[0]) >= SHORTEST_SECRET}
+                         for raw, tool in zip(listed, cleaned, strict=True) if raw["name"] != tool["name"]]
+        return [tool for raw, tool in zip(listed, cleaned, strict=True) if raw["name"] == tool["name"]]
 
     def call(self, name: str, arguments: dict[str, Any]) -> str:
         return self.clean(super().call(name, arguments), SHORTEST_SECRET)
