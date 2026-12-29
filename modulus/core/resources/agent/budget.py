@@ -49,6 +49,8 @@ class Budget:
         # For one apart: what was spent when the request began, and what a resumed run says it had spent by then (`carry`)
         self.began = spent
         self._carried = 0.0
+        # What a resumed run's record said it had spent (`resume`) that its checkpoints haven't brought back yet
+        self._known = 0.0
         # The part of the limit from which the agents under it are told that it's near (`nearly_used`)
         self.warn_at = warn_at
         # The agents that had to stop at this limit and haven't finished since, raising it doesn't do that; those of them
@@ -81,17 +83,30 @@ class Budget:
         """
         self.charge(dollars, carried=True)
 
+    def resume(self, dollars: float) -> None:
+        """
+        Charge what a resumed run's record says it had spent. What its checkpoints `carry` after this is part of that, so
+        only what they have beyond it is charged too.
+        """
+        self.carry(dollars)
+        self._known = dollars
+
     def charge(self, dollars: float, carried: bool = False) -> None:
         invariant(dollars >= 0, "budget charge must not be negative", lambda: f"dollars={dollars}")
-        chain: list[Budget] = []
+        chain: list[tuple[Budget, float]] = []
         budget: Budget | None = self
         while budget is not None:
+            if carried and budget._known:
+                with budget._lock:
+                    covered = min(dollars, budget._known)
+                    budget._known -= covered
+                dollars -= covered
             if budget.dollars:
-                chain.append(budget)
+                chain.append((budget, dollars))
             budget = budget.parent
         # Charge from root down to self so every ancestor's spent is updated before its child's,
         # guaranteeing parent.spent >= child.spent under concurrent charges.
-        for b in reversed(chain):
+        for b, dollars in reversed(chain):
             with b._lock:
                 before = b.spent
                 if carried and b.apart:
@@ -100,7 +115,7 @@ class Budget:
                 else:
                     b._spent += dollars
                 invariant(b.spent >= before, "budget spending decreased", lambda b=b, before=before: f"{before} -> {b.spent}")
-        parent = chain[1] if len(chain) > 1 else None
+        parent = chain[1][0] if len(chain) > 1 else None
         if parent is not None:
             invariant(
                 parent.spent + 1e-12 >= self.spent,

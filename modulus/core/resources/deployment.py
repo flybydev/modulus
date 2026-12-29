@@ -30,6 +30,7 @@ from modulus.core.nodes import NodeType, NodeTypes, SinkContext, SourceContext, 
 from modulus.core.polling import Poller
 from modulus.core.reply import with_answer, with_reply_to
 from modulus.core.resources.agent import Budget
+from modulus.core.resources.agent.budget import NO_LIMIT
 from modulus.core.resources.flow import Flow, FlowError, plain_text
 from modulus.core.resources.human import Waiting, unattended_reporter, waiting, worker_info
 from modulus.core.resources.memory import Memory
@@ -101,6 +102,13 @@ class Event:
     began: float | None = None      # when it got its turn (`started` counts waiting for the runs ahead)
     stop_reason: str | None = None  # why it's being stopped, when that wasn't a person
     output: str | None = None       # what the last flow it ran answered (printed by -p when no reply was reached)
+
+    def own_limit(self) -> float | None:
+        """Its max_cost, or None when that's only what is left above the chat's budget (for automatic work): it ends with the turn."""
+        above = self.budget.parent if self.budget is not None else None
+        while above is not None and (above.apart or above.limit != self.max_cost):
+            above = above.parent
+        return self.max_cost if above is None else None
 
     def describe(self) -> dict[str, Any]:
         return {"id": self.id, "node": self.origin, "query": (self.query or "")[:200], "started": self.started,
@@ -232,7 +240,7 @@ class Deployment:
             event.id = run_id or event.id
             try:
                 event.record = self.run_store.create(event.id, node.name, text, session_id, reply_to=reply_to,
-                                                     once=run_id is not None)
+                                                     once=run_id is not None, max_cost=max_cost)
             except Conflict:
                 return event.id   # started before, by this process or another
             except OSError as e:
@@ -415,18 +423,28 @@ class Deployment:
         record = self.run_store.find(run_id)
         if record is None:
             raise ValueError(f"There's no paused run {run_id!r} in deployment {self.name}")
-        reply_to = record.data.get("reply_to")
-        event = event or Event(record.data["node"], reply_to=reply_to)
-        event.id, event.origin, event.record, event.reply_to = record.id, record.data["node"], record, reply_to
+        event = self._resumed(record, event)
         record.set(status="running", pid=os.getpid(), error=None)
         # What the run spent before, for the chat to show the whole run's totals (a run saved before 0.41.1 has only
-        # its cost, or nothing when it never stopped cleanly: then the count starts again). The cost itself needn't
-        # be carried: the flow's checkpoints bring back what its finished steps spent.
+        # its cost, or nothing when it never stopped cleanly: then the count starts again). The flow charges the cost
+        # to its own budget (Checkpoint.carry).
         usage = carried_usage(record.data)
         if on_event is not None and any(usage.values()):
             on_event({"event": "usage_carried", **usage})
         return self.push(record.data["node"], record.data["text"], record.data.get("session_id"), on_event, event,
-                         reply_to=reply_to)
+                         reply_to=event.reply_to)
+
+    @staticmethod
+    def _resumed(record: Any, event: Event | None = None) -> Event:
+        """The event that carries on with a run, under the limit it had unless `event` sets another, which is kept instead."""
+        event = event or Event(record.data["node"])
+        event.id, event.origin, event.record = record.id, record.data["node"], record
+        event.reply_to = record.data.get("reply_to")
+        if event.max_cost is None:
+            event.max_cost = record.data.get("max_cost")
+        else:
+            record.data["max_cost"] = None if event.max_cost == NO_LIMIT else event.max_cost
+        return event
 
     def push(self, origin: str, text: str, session_id: str | None = None, on_event=None,
              event: Event | None = None, reply_to: Any = None,
@@ -442,7 +460,8 @@ class Deployment:
         event.session_id, event.query = session_id, text
         if event.record is None:
             try:
-                event.record = self.run_store.create(event.id, origin, text, session_id, reply_to=event.reply_to)
+                event.record = self.run_store.create(event.id, origin, text, session_id, reply_to=event.reply_to,
+                                                     max_cost=event.own_limit())
                 self.run_store.carry_worktree(event.record)
             except OSError as e:   # a read-only project still runs, without pausing
                 print(f"[modulus] {self.name}: runs can't be saved, so they can't be resumed: {e}", file=sys.stderr)
@@ -619,9 +638,7 @@ class Deployment:
         text = record.data.get("text", "")
         session_id = record.data.get("session_id")
         reply_to = record.data.get("reply_to")
-        event = Event(node, reply_to=reply_to)
-        event.id = record.id
-        event.record = record
+        event = self._resumed(record)
         threading.Thread(
             target=self.push,
             args=(node, text, session_id),
@@ -714,9 +731,7 @@ class Deployment:
                 text = claimed.data.get("text", "")
                 session_id = claimed.data.get("session_id")
                 reply_to = claimed.data.get("reply_to")
-                event = Event(node, reply_to=reply_to)
-                event.id = claimed.id
-                event.record = claimed
+                event = self._resumed(claimed)
                 threading.Thread(
                     target=self.push,
                     args=(node, text, session_id),
@@ -746,9 +761,7 @@ class Deployment:
                 text = claimed.data.get("text", "")
                 session_id = claimed.data.get("session_id")
                 reply_to = claimed.data.get("reply_to")
-                event = Event(node, reply_to=reply_to)
-                event.id = claimed.id
-                event.record = claimed
+                event = self._resumed(claimed)
                 threading.Thread(
                     target=self.push,
                     args=(node, text, session_id),

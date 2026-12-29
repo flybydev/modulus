@@ -2,6 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import os
 import re
 from collections.abc import Iterator
 from pathlib import Path
@@ -392,6 +393,10 @@ def verify_project(project: Project) -> list[str]:
     node_types = load_node_types(project.root)
     problems += [f"{path}: {error}" for path, error in node_types.errors.items()]
     for nt in node_types.types.values():
+        if not nt.builtin and (cause := nt.load_error()):
+            file = os.path.relpath(nt.folder / nt.entry.split(":", 1)[0], project.root)
+            problems.append(f"{file}: node type '{nt.name}' {cause}")
+            continue
         try:
             if nt.kind == "trigger" and not any(nt.has_callable(n) for n in ("routes", "run", "due", "poll")):
                 problems.append(f"nodes/{nt.name}/node.py: trigger node type '{nt.name}' has none of routes(), run(), "

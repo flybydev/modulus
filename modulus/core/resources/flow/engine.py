@@ -284,19 +284,15 @@ class Flow:
         gave_up = []
         # Steps that called ctx.more_rounds(): each allows every loop max_rounds more
         extra: list[str] = []
+        over = ""
         if checkpoint is not None:
             saved = checkpoint.load()
+            over = checkpoint.carry(saved, budget, outermost=depth == 0) if saved else ""
             if saved and saved.get("done"):
                 # It finished before the run stopped: its answer, without running it again
-                prior_cost = sum(float(entry.get("cost") or 0.0) for entry in saved.get("trace", []))
-                if prior_cost:
-                    budget.carry(prior_cost)
                 return FlowResult(saved.get("output", ""), saved.get("trace", []))
             if saved:
                 pending, last_output, runs, loop_counts, results, trace, final, gave_up, extra = self._restore(saved)
-                prior_cost = sum(float(entry.get("cost") or 0.0) for entry in trace)
-                if prior_cost:
-                    budget.carry(prior_cost)
                 emit({"event": "resumed", "flow": self.name, "done": len(trace), "pending": list(pending)})
 
         def deliver(name: str, targets: list[str], text: str, entry: dict[str, Any], error: bool = False) -> list[str]:
@@ -567,6 +563,8 @@ class Flow:
                                 self.name, None, trace, stopped=True)
             batch = self._ready(pending) if parallel else [self._next_ready(pending)]
             batch = batch[:MAX_STEP_RUNS - steps_run]
+            if over and any(self.config.steps[name].is_agent or self.config.steps[name].is_flow for name in batch):
+                raise FlowError(over, self.name, None, trace)
             if isolate is not None and any(self.config.steps[name].isolation != "none" for name in batch):
                 isolate()
                 isolate = None

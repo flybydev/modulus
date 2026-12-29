@@ -316,6 +316,8 @@ Every request is saved as it runs: after each step, its progress goes to `.modul
 
 Resuming carries on from the step that was running, which runs again from its start; steps that had finished aren't run again, inner flows that had finished give their saved answer, and loops keep their round counts.
 
+A resumed run keeps the `max_cost` it was started with, and what it spent before counts towards it. A run that has used it up already stops before it calls a model and says so (in a chat you're asked whether to raise it): `modulus resume <flow> <id> --max-cost 5` gives the whole run a new limit.
+
 | Where | List | Resume |
 | --- | --- | --- |
 | Terminal chat | `/runs` | `/resume` (the latest), `/resume 2`, `/resume <id>` |

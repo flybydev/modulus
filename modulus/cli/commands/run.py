@@ -379,12 +379,14 @@ def _headless_without_triggers(project, name: str, prompt: str, session: str, ou
                                max_cost: float | None, images: list[str] | None) -> bool:
     """One request straight into a flow that has no triggers (headless_flow)."""
     from modulus.core.build import build_flows
+    from modulus.core.live import flow_files
     from modulus.core.resources.flow import FlowError
     from modulus.core.verify import verify_project
 
     with contextlib.redirect_stdout(sys.stderr):
         used = {relative_path("flow", n) for n in project.with_subflows([name])}
         used |= {relative_path("agent", a) for a in project.flow_agents([name])}
+        used |= {file for file in flow_files(project, name) if file.endswith(".py")}     # its node types' code
         problems = [p for p in verify_project(project) if p.split(": ", 1)[0] in used]
         if problems:
             print(f"Flow {name} can't run:\n" + "\n".join(f"  {p}" for p in problems), file=sys.stderr)

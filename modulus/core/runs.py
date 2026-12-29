@@ -193,6 +193,25 @@ class Checkpoint:
         """Where the agent a step runs saves its progress inside the request (kept apart from the flows')."""
         return Checkpoint(self.record, f"{self.key}/{step}", "agent_steps")
 
+    def carry(self, saved: dict[str, Any], budget: Any, outermost: bool) -> str:
+        """
+        Charge a resumed flow's `budget` with what it had spent: what its `saved` steps cost and, for the run's outermost
+        flow, all that the record counted, which the steps are part of. Returns why the run can't go on when that
+        used up its limit and nobody is there to raise it, else "".
+        """
+        from modulus.core.resources.deployment import carried_usage
+        from modulus.core.resources.human import can_ask_now
+        if outermost:
+            budget.resume(carried_usage(self.record.data)["cost"])
+        budget.carry(sum(float(entry.get("cost") or 0.0) for entry in saved.get("trace", [])))
+        if not outermost or can_ask_now() or budget.exceeded() is not budget:
+            return ""
+        flow = self.record.name.rpartition("/")[0].rpartition("/")[2]
+        own = "" if self.record.data.get("max_cost") is not None else f", or raise max_cost in flows/{flow}.toml"
+        return (f"The run had spent {budget.amount(budget.spent)} before it was resumed, and its max_cost is "
+                f"{budget.amount(budget.limit)}, so no model was called. To go on, give it a higher limit for the whole run: "
+                f"modulus resume {flow} {self.record.id} --max-cost <dollars>{own}")
+
 
 class RunStore:
     """A deployment's runs."""
@@ -204,7 +223,7 @@ class RunStore:
         self.keep_finished = KEEP_FINISHED if keep_finished is None else keep_finished
 
     def create(self, run_id: str, node: str, text: str, session_id: str | None,
-               reply_to: Any = None, once: bool = False) -> RunRecord:
+               reply_to: Any = None, once: bool = False, max_cost: float | None = None) -> RunRecord:
         """A new run's record, saved. With `once`, raises Conflict when there's a run with this id already."""
         now = time.time()
         self.prune(now)
@@ -213,6 +232,8 @@ class RunStore:
             "pid": os.getpid(), "started": now, "updated": now, "flows": {}, "format": FORMAT,
             "reply_to": reply_to,
         }
+        if max_cost is not None and max_cost != float("inf"):   # a lifted limit (budget.NO_LIMIT) isn't kept
+            data["max_cost"] = max_cost
         from modulus.core.session_bus import current_session_context
         # The chat's address: its conversation can go on in another chat (addresses.py)
         if address := (current_session_context() or {}).get("session_id"):

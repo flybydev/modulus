@@ -7,6 +7,7 @@ Conditional edges, error handling (retries, on_error, timeouts) and node types (
 """
 import json
 import time
+from pathlib import Path
 
 import pytest
 
@@ -222,6 +223,37 @@ def test_verify_new_flow_problems(tmp_path, monkeypatch, flow, message):
     monkeypatch.chdir(tmp_path)
     problems = project_problems(tmp_path, {"agents/x.toml": AGENT, "flows/f.toml": flow})
     assert any(message in p for p in problems), problems
+
+
+@pytest.mark.parametrize("kind, code, cause", [
+    ("step", "import nowhere_to_be_found\n", "ModuleNotFoundError: No module named 'nowhere_to_be_found'"),
+    ("trigger", "raise ValueError('two\\nlines')\n", "ValueError: two lines"),
+])
+def test_a_node_type_that_cant_be_loaded_is_a_problem_of_one_line(tmp_path, monkeypatch, capsys, kind, code, cause):
+    from modulus.cli.commands.run import headless_flow
+    from modulus.core.live import LiveFlow, ReloadError
+    from modulus.core.project import load_project
+    from modulus.core.verify import verify_project
+
+    monkeypatch.chdir(tmp_path)
+    where = {"step": "nodes/broken", "trigger": "packs/pk/nodes/broken"}[kind]
+    name = {"step": "broken", "trigger": "pk.broken"}[kind]
+    files = {f"{where}/node.toml": f'[node]\nname = "broken"\nkind = "{kind}"\n', f"{where}/node.py": code}
+    listed = f"{where}/node.py: node type '{name}' can't be loaded: {cause}"
+    assert [p for p in project_problems(tmp_path, files) if "broken" in p] == [listed]
+
+    # The same when a flow uses it, which doesn't start then
+    flow = (f'[node.go]\ntype = "terminal.chat"\nnext = ["x"]\n[node.x]\ntype = "{name}"\nnext = ["out"]\n' if kind == "step"
+            else f'[node.x]\ntype = "{name}"\nnext = ["out"]\n') + '[node.out]\ntype = "terminal.reply"'
+    (tmp_path / "flows").mkdir()
+    (tmp_path / "flows/f.toml").write_text(flow)
+    assert [p for p in verify_project(load_project(".")) if "broken" in p] == [listed]
+    with pytest.raises(ReloadError) as refused:
+        LiveFlow("f", Path(".")).start()
+    assert refused.value.problems == [listed]
+    (tmp_path / "flows/f.toml").write_text(f'[node.x]\ntype = "{name}"')
+    assert not headless_flow("f", "go", "s", "text", None)
+    assert f"Flow f can't run:\n  {listed}" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("tool, known", [

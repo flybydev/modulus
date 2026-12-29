@@ -60,7 +60,7 @@ See [Agents: skills](agents.md#skills).
 | `modulus runs <flow> <id> --export-test <dir>` | Export a scrubbed run record and an offline replay assertion stub into `<dir>` for `tests/replays/`. |
 | `modulus runs <id> --delete` | Delete one run. `modulus runs <flow> --delete` deletes the runs that flow's list shows (add `--all` or `--failed` to change which). |
 | `modulus budget` | Show the current UTC month's spend, the `[budget]` cap in dollars, and any runs waiting on the budget. |
-| `modulus resume [flow] [number or id]` | Carry on a paused, failed or cut-off run from the step it was on (the latest, by default). |
+| `modulus resume [flow] [number or id]` | Carry on a paused, failed or cut-off run from the step it was on (the latest, by default). `--max-cost` sets a new limit in dollars for the whole run, with what it spent before. |
 | `modulus replay <id>` | Run a kept run's request again with the files as they are now, and show the old and new answers, times and costs (`--flow <flow>` names the flow when the id is ambiguous). |
 
 ## Evals

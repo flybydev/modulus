@@ -216,6 +216,9 @@ def _by_key(found: Any) -> dict[str, dict[str, Any]]:
     for event in found or []:
         if not isinstance(event, PollEvent) or not isinstance(event.key, str) or not event.key:
             raise TypeError(f"poll() returns PollEvents with a key, not {type(event).__name__} {str(event)[:80]!r}")
+        if event.skip:
+            events[event.key] = {"skipped": str(event.skip)}
+            continue
         # With a reply_to a run has a turn of its own, rather than waiting for the trigger's other runs
         reply_to = event.reply_to if event.reply_to is not None else {"key": event.key}
         events[event.key] = {"message": str(event.message), "reply_to": reply_to, "max_cost": event.max_cost}
@@ -234,7 +237,9 @@ def _settle(data: dict[str, Any], events: dict[str, dict[str, Any]] | None, at_s
         starts = at_start or "first" in data
         data.setdefault("first", now)
         for key, event in events.items():
-            if key not in claims:
+            if key not in claims and "skipped" in event:
+                claims[key] = dict(event)
+            elif key not in claims:
                 claims[key] = {"run": secrets.token_hex(6), "claimed": now, "event": event} if starts else {}
                 if starts:
                     to_start[key] = claims[key]

@@ -184,6 +184,15 @@ def test_an_event_starts_one_run_and_its_key_never_another(root):
     look(first, DAY + 4 * MINUTE)
     look(serve(root), DAY + 30 * MINUTE)           # a restart
     assert [r["id"] for r in runs(first)] == [run["id"]]
+    # One to skip is saved with the reason alone, and doesn't start later either, when nothing says to skip it
+    skipped = {"key": "capped", "message": "text from outside", "reply_to": {"pr": 7}, "skip": "3 runs today"}
+    (root / "events.json").write_text(json.dumps({"events": [skipped]}))
+    look(first, DAY + 60 * MINUTE)
+    assert claims(root)["capped"] == {"skipped": "3 runs today", "seen": DAY + 60 * MINUTE}
+    found(root, "capped")
+    look(first, 2 * DAY)
+    assert claims(root)["capped"] == {"skipped": "3 runs today", "seen": 2 * DAY}
+    assert [r["id"] for r in runs(first)] == [run["id"]]
 
 
 def test_two_processes_on_one_store_take_turns_and_start_an_event_once(root, monkeypatch):

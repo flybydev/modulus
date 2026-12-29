@@ -374,8 +374,11 @@ def replay(run_id: str, deployment: str | None = None) -> bool:
     return event.error is None
 
 
-def resume(deployment: str | None = None, run_id: str | None = None) -> bool:
-    """Carry on with a run from the step it was on, showing its progress like the terminal chat."""
+def resume(deployment: str | None = None, run_id: str | None = None, max_cost: float | None = None) -> bool:
+    """
+    Carry on with a run from the step it was on, showing its progress like the terminal chat. `max_cost` replaces
+    the run's limit, and what it spent before counts.
+    """
     from modulus.core.live import LiveDeployment, ReloadError
     from modulus.core.resources.runtime.terminal import TerminalChat
 
@@ -394,5 +397,6 @@ def resume(deployment: str | None = None, run_id: str | None = None) -> bool:
         print(f"{Fore.RED}Flow {name} can't start: {e}{Style.RESET_ALL}")
         return False
     chat = TerminalChat(live, record.data["node"])
+    chat.request_limit = max_cost
     event = chat.resume(record.id)
     return event is not None and event.error is None

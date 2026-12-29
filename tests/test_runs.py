@@ -11,6 +11,7 @@ import json
 import re
 import threading
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from rich.console import Console
@@ -175,6 +176,150 @@ def test_a_runs_tokens_and_cost_are_saved_as_it_goes_and_carried_on_when_it_resu
     [done] = deployment.run_store.list()
     assert done.data["usage"] == {"cost": 0.03, "input_tokens": 3700, "output_tokens": 87}
     assert done.data["cost"] == 0.03
+
+
+@pytest.fixture
+def a_cent_a_call(monkeypatch):
+    """Each model call costs a cent, as a priced model's would."""
+    from modulus.core.resources.agent import Agent
+    monkeypatch.setattr(Agent, "_record_call_cost", lambda self, llm, response: self.budget.charge(0.01) or 0.01)
+
+
+def calls_of(team: dict[str, Any]) -> dict[str, int]:
+    return {name: len(agent.llm.messages) for name, agent in team.items()}
+
+
+@pytest.mark.parametrize("how", ["resume", "answered", "sweeper", "a limit set now", "saved without one", "automatic"])
+def test_a_resumed_run_keeps_its_max_cost_and_counts_what_it_spent_before(tmp_path, monkeypatch, a_cent_a_call, how):
+    team: dict[str, Any] = agents(a=["A"], b=["B"], c=["C"])
+    deployment = deployment_with(team, tmp_path)
+    event = deployment.new_event("chat")
+    if how == "automatic":
+        # The chat gives an automatic turn what is left for automatic work, which isn't the run's own limit
+        with monkeypatch.context() as during:
+            during.setenv("AUTO_MAX_COST", "0.02")
+            during.setattr(deployment, "new_event", lambda node: event)
+            during.setattr(team["b"].llm, "chat", lambda *a, **k: (_ for _ in ()).throw(ConnectionError("model is down")))
+            source = SimpleNamespace(deployment=deployment, name="d", root=tmp_path)
+            chat = TerminalChat(source, "chat", console=Console(file=io.StringIO()))
+            chat._run_request(chat.tasks.current, "[automatic] go")
+    else:
+        event.max_cost = 0.02
+        deployment.push("chat", "go", on_event=stop_at("b", event.cancel), event=event)
+    [record] = deployment.run_store.list()
+    assert event.max_cost == 0.02 and record.data.get("max_cost") == (None if how == "automatic" else 0.02)
+    assert calls_of(team) == {"a": 1, "b": 0, "c": 0}
+    if how == "saved without one":          # by an earlier Modulus
+        del record.data["max_cost"]
+        record.save()
+    if how in ("answered", "sweeper"):
+        # As a run that stopped to wait is saved, and carried on by its own thread
+        kind = {"kind": "budget"} if how == "sweeper" else {"key": "k"}
+        record.data.update(status="waiting", wait=kind)
+        record.save()
+        ended = threading.Event()
+        real = deployment.push
+        monkeypatch.setattr(deployment, "push", lambda *a, **k: (real(*a, **k), ended.set()))
+        assert deployment.resume_waiting("k", "yes") if how == "answered" else deployment.sweep()
+        assert ended.wait(15)
+    else:
+        again = deployment.new_event("chat")
+        again.max_cost = 0.03 if how == "a limit set now" else None
+        deployment.resume(record.id, event=again)
+    # Two cents: a's call before the stop and b's after it, so c finds nothing left
+    assert calls_of(team) == {"a": 1, "b": 1, "c": 0 if how in ("resume", "answered", "sweeper") else 1}
+
+
+@pytest.mark.parametrize("before", ["a finished subflow", "a call after the last checkpoint"])
+def test_a_resumed_run_counts_what_no_checkpoint_says_it_spent(tmp_path, monkeypatch, a_cent_a_call, before):
+    monkeypatch.setattr("modulus.core.resources.deployment.USAGE_SAVE_INTERVAL", 0)
+    team: dict[str, Any] = agents(a=["A", "A again"], b=["B"], c=["C"])
+    parser = TomlParser()
+    flows: dict[str, Flow] = {}
+    flows["inner"] = Flow(parser.parse_flow_text("inner", '[node.a]\nagent = "a"'), team, flows=flows)
+    first = 'flow = "inner"' if before == "a finished subflow" else 'agent = "a"'
+    flows["f"] = Flow(parser.parse_flow_text(
+        "f", f'[flow]\nmax_cost = 0.02\n[node.first]\n{first}\nnext = ["b"]\n[node.b]\nagent = "b"\nnext = ["c"]\n'
+             '[node.c]\nagent = "c"'), team, flows=flows)
+    config = parser.parse_deployment_text("d", '[terminal.chat]\ninput = "f"\n[flow.f]\ninput = "chat"')
+    deployment = Deployment(config, flows, root=tmp_path)
+    event = deployment.new_event("chat")
+    if before == "a finished subflow":
+        deployment.push("chat", "go", on_event=stop_at("b", event.cancel), event=event)
+        calls = {"a": 1, "b": 1, "c": 0}
+    else:
+        # The process ends as a's answer comes: its cost is saved, and nothing says that a is done
+        file = tmp_path / ".modulus/runs/d" / f"{event.id}.json"
+        kept = []
+        deployment.push("chat", "go", event=event,
+                        on_event=lambda e: kept.append(file.read_text()) if e["event"] == "turn_done" and not kept else None)
+        file.write_text(json.dumps({**json.loads(kept[0]), "pid": 0}))
+        for agent in team.values():
+            agent.llm.messages.clear()
+        team["a"].llm.responses, team["b"].llm.responses = ["A again"], ["B"]
+        calls = {"a": 1, "b": 0, "c": 0}         # a's second call uses the rest
+    [record] = deployment.run_store.list()
+    assert record.data["usage"]["cost"] == 0.01
+    resumed = deployment.resume(record.id)
+    assert calls_of(team) == calls
+    [done] = deployment.run_store.list()
+    assert resumed.cost == pytest.approx(0.02) and done.data["cost"] == pytest.approx(0.02)
+
+
+@pytest.mark.parametrize("usage", [0.02, 0.005, None])
+def test_a_stop_between_an_agents_checkpoint_and_its_end_counts_nothing_twice(tmp_path, a_cent_a_call, usage):
+    from modulus.core.resources.llm.llm import LLMResponse
+    from modulus.core.resources.llm.messages import ToolCall
+
+    team = agents(a=["A"], b=[LLMResponse(text="", tool_calls=[ToolCall("1", "nothing", {})]), "B"], c=["C"])
+    deployment = deployment_with(team, tmp_path)
+    event = deployment.new_event("chat")
+    turns = []
+
+    def stop_in_b(e):
+        turns.extend([e] if e["event"] == "turn_done" else [])
+        if e["event"] == "tool":
+            event.cancel.set()
+    deployment.push("chat", "go", on_event=stop_in_b, event=event)
+    [record] = deployment.run_store.list()
+    # a's step says a cent and b's own checkpoint another; the record counts both, fewer, or (an old one) nothing
+    assert len(turns) == 2 and record.data["agent_steps"]["f/b"]["spent"] == 0.01
+    record.data.pop("cost")
+    record.data.update(usage={"cost": usage} if usage else None)
+    record.save()
+    resumed = deployment.resume(record.id)
+    assert resumed.response == "C" and resumed.cost == pytest.approx(0.04)
+
+
+@pytest.mark.parametrize("own", [True, False])
+def test_a_run_resumed_at_its_limit_says_so_before_any_model_call(tmp_path, monkeypatch, a_cent_a_call, own):
+    from typer.testing import CliRunner
+
+    from modulus.cli.main import app
+
+    team = agents(a=["A"], b=["B"], c=["C"])
+    deployment = deployment_with(team, tmp_path, "[flow]\nmax_cost = 0.01\n" + CHAIN if own else CHAIN)
+    event = deployment.new_event("chat")
+    event.max_cost = None if own else 0.01
+    deployment.push("chat", "go", event=event,
+                    on_event=lambda e: event.cancel.set() if e["event"] == "step_done" else None)
+    refused = deployment.resume(event.id)
+    assert refused.error and refused.error["message"] == (
+        "The run had spent $0.0100 before it was resumed, and its max_cost is $0.0100, so no model was called. To go on, "
+        f"give it a higher limit for the whole run: modulus resume d {event.id} --max-cost <dollars>"
+        + (", or raise max_cost in flows/d.toml" if own else ""))
+    assert calls_of(team) == {"a": 1, "b": 0, "c": 0} and refused.cost == pytest.approx(0.01)
+    # The command it names goes on with the run, up to the new limit
+    (tmp_path / "modulus.toml").write_text("")
+    (tmp_path / "flows").mkdir()
+    (tmp_path / "flows/d.toml").write_text('[node.chat]\ntype = "terminal.chat"\nnext = ["r"]\n[node.r]\ntype = "terminal.reply"')
+    monkeypatch.chdir(tmp_path)
+    live = SimpleNamespace(start=lambda: None, deployment=deployment, name="d", root=tmp_path)
+    monkeypatch.setattr("modulus.core.live.LiveDeployment", lambda name, root: live)
+    result = CliRunner().invoke(app, ["resume", "d", event.id, "--max-cost", "0.04"])
+    assert result.exit_code == 0, result.output
+    [done] = deployment.run_store.list()
+    assert calls_of(team) == {"a": 1, "b": 1, "c": 1} and done.data["max_cost"] == 0.04
 
 
 def test_a_run_saved_without_its_totals_resumes_from_its_cost_or_from_zero():

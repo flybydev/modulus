@@ -399,9 +399,11 @@ def replay(run: str = typer.Argument(..., help="The run's id (or the start of it
 
 @app.command()
 def resume(deployment: str | None = typer.Argument(None, help="The flow (default: choose from a list)"),
-           run: str | None = typer.Argument(None, help="Which run: its number in `modulus runs`, or its id (default: the latest)")) -> None:
+           run: str | None = typer.Argument(None, help="Which run: its number in `modulus runs`, or its id (default: the latest)"),
+           max_cost: float | None = typer.Option(None, "--max-cost", help="The most the whole run may cost, in dollars, with "
+                                                 "what it spent before (default: the limit it had)")) -> None:
     """Carry on with a paused, failed or cut-off run from the step it was on."""
-    if not commands.resume(deployment, run):
+    if not commands.resume(deployment, run, max_cost):
         raise typer.Exit(1)
 
 

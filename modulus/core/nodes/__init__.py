@@ -174,12 +174,14 @@ def _safe_path(root: Path, relative: str) -> Path:
 class PollEvent:
     """
     Something a trigger's poll() found. The first time its key is seen, a run starts with `message` as its input; the
-    same key never starts another. `reply_to` is as for SourceContext.start_run, {"key": key} by default.
+    same key never starts another. `reply_to` is as for SourceContext.start_run, {"key": key} by default. One with `skip`
+    (why, in words) never starts a run, later either: its key is saved with the reason only.
     """
     key: str
     message: str
     reply_to: Any = None
     max_cost: float | None = None
+    skip: str = ""
 
 
 @dataclass
@@ -277,6 +279,14 @@ class NodeType:
             self._module = module
         return self._module
 
+    def load_error(self) -> str | None:
+        """Why its Python file can't be loaded (a missing import, say), in one line, or None when it can."""
+        try:
+            self.module()
+        except Exception as e:
+            return f"can't be loaded: {type(e).__name__}: {' '.join(str(e).split())}"
+        return None
+
     def runner(self) -> Callable:
         name = self.entry.split(":", 1)[1] if ":" in self.entry else "run"
         run = getattr(self.module(), name, None)
@@ -325,16 +335,14 @@ class NodeType:
             if port is not None and (isinstance(port, bool) or not isinstance(port, int)) \
                     and not (isinstance(port, str) and port.startswith(("@var:", "@env:"))):
                 yield "'port' should be a number"
-        try:
-            polled = self.kind == "trigger" and self.has_callable("poll")
-        except Exception:
-            polled = True   # its code can't be loaded, which verify reports; its settings may be fine
-        if polled:
+        # verify reports code that can't be loaded, once for the type; a trigger's settings may be a polled one's then
+        broken = self.load_error() is not None
+        if self.kind == "trigger" and (broken or self.has_callable("poll")):
             known |= POLL_SETTINGS
         for key in config:
             if key not in known:
                 yield f"'{key}' isn't a setting of {self.name} nodes ({', '.join(sorted(known)) or 'it has none'})"
-        check = getattr(self.module(), "check", None) if (self.folder / "node.py").is_file() else None
+        check = getattr(self.module(), "check", None) if not broken and (self.folder / "node.py").is_file() else None
         if callable(check):
             problems: Any = check(config)
             yield from (problems or [])
