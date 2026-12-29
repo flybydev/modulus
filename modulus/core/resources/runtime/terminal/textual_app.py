@@ -1251,7 +1251,7 @@ class ModulusTerminalApp(App[bool]):
         with self._question_lock:
             waiting = len(self._question_queue) + len(self.chat.tasks.current.gathering)
         if approval:
-            title = "Run a destructive command" if who.get("destructive") else "Run a command"
+            title = approval.get("title") or f"Run a {'destructive ' if who.get('destructive') else ''}command"
         elif asked.get("batch"):
             title = "Approvals"
         else:

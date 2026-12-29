@@ -333,6 +333,8 @@ def command_action(command: str, contained: bool = False, pane: str = "") -> Act
     details = {"command": command, "where": where, "needs": keys}
     if danger or destroys:
         details["danger"] = danger or destroys
+    if pane:
+        details["title"] = f"Type {'a destructive command' if danger or destroys else 'text'} into a pane"
     if beyond:
         details["hint"] = f"{beyond}. That's asked about each time"
     scripts = _scripts_outside(command) if _reports_to_another() else []

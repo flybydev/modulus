@@ -1123,6 +1123,54 @@ def test_naming_the_pane_leaves_rules_as_they_were(repo, labeled, monkeypatch):
     assert permissions._choices(named) == permissions._choices(plain) and named.keys == plain.keys
 
 
+def test_a_yes_for_later_counts_only_for_typing_into_the_pane_it_named(repo, panes, monkeypatch):
+    mode(monkeypatch, "ask")
+    labels = {"chat": "block:9"}
+
+    def run(args, timeout=30):
+        panes.append(args)
+        if args[1:3] != ["block", "inspect"]:
+            return 0, ""
+        return 0, json.dumps({"session_id": "s", "block": {"block_id": labels.get(args[-1], args[-1])}})
+    monkeypatch.setattr(rex, "_run", run)
+    state._rex_panes.update({"block:8", "block:9", "chat"})
+    inbox = TaskInbox(lambda text: None)
+
+    def waits(use):
+        """Whether it's left for the person, whose question is then taken away again."""
+        try:
+            refused = use()
+        except ValueError as e:
+            refused = str(e)
+        for kept in inbox.kept_questions():
+            inbox.drop_question(kept.key)
+        return "not done" in (refused or "")
+
+    def typed_in(pane):
+        return lambda: rex.send_terminal(pane, "1") and None
+
+    def yes_to(pane):
+        with pytest.raises(ValueError, match="not done"):
+            rex.send_terminal(pane, "1")
+        [kept] = inbox.kept_questions()
+        inbox.answer_question(kept.id, "yes")
+    with with_inbox(inbox), unattended():
+        yes_to("block:9")
+        assert waits(typed_in("block:8")) and waits(lambda: shell._approve("1"))
+        assert not waits(typed_in("block:9")) and waits(typed_in("block:9"))      # once
+        yes_to("chat")
+        assert not waits(typed_in("block:9"))
+        yes_to("chat")
+        labels["chat"] = "block:8"
+        assert waits(typed_in("chat"))                # the label is another pane's now
+        assert not waits(typed_in("block:9"))
+    assert [c[3] for c in panes if c[1] == "send"] == ["block:9"] * 3
+    # A label is looked up once for a call, also when nothing is asked
+    panes.clear()
+    rex.send_terminal("chat", "ls")
+    assert [c[1] for c in panes] == ["capture", "block", "send", "send-key"]
+
+
 @pytest.mark.parametrize("command, asked", [
     (f"rex send -b block:9 '{ADD}'", True), (f"printf '{ADD}' | rex send && rex send-key enter", True),
     (f"bash -c \"tmux send-keys -t 1 '{ADD}' Enter\"", True), (f"modulus run code -m '{ADD}'", True),

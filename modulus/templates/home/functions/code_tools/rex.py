@@ -12,6 +12,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import replace
+from functools import cache
 from typing import Annotated
 
 from code_tools.permissions import ONLY_THIS, SETTINGS, Action, _deny_rule, _one_line, permit, secrets_action
@@ -220,11 +221,6 @@ def _pane_name(target: str, block: dict | None = None) -> str:
     if not label:
         return f"pane {block_id} ({whose})"
     return f"pane `{label}` ({f'{block_id}, ' if block_id else ''}{whose})"
-
-
-def _pane_id(rex: str, target: str) -> str:
-    """One name for a pane, whether it's called by its ID or its label."""
-    return _tail(target if target.startswith("block:") else _inspect(rex, target)[1].get("block_id", target))
 
 
 def _line_after(pane: str, text: str, key: str) -> tuple[str, bool]:
@@ -709,9 +705,18 @@ def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
     if text and key:
         raise ValueError("pass either text or key, not both")
 
-    # Nothing runs before the approval, but for finding the pane of a label when there's a line it may go on with, and
-    # the pane's label for the question
-    typed = _line_after(_pane_id(rex, target) if _typed else target, text, key)
+    @cache
+    def block_of() -> dict:
+        return _inspect(rex, target)[1]
+
+    def pane_id() -> str:
+        """One name for the pane, whether it's called by its ID or its label: that text itself when no pane is found."""
+        found = target if target.startswith("block:") else block_of().get("block_id")
+        return f"block:{_tail(found)}" if found else target
+
+    # Nothing runs before the approval, but for finding the pane of a label, when there's a line it may go on with or a yes
+    # to compare it with, and the pane's label for the question
+    typed = _line_after(pane_id() if _typed else target, text, key)
     # A key that edits the line sends nothing by itself: the Enter or the text after it is asked about
     sends = bool(text) or len(key) == 1 or _is_enter(key)
     connects = _connects(*typed) if sends else None
@@ -719,8 +724,8 @@ def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
 
     def approve(action: Callable[[str], Action]) -> None:
         # The label is looked up only for a question that is asked, and without it the question has the ID
-        if refused := permit(replace(action(_pane_name(target)),
-                                     asked=lambda: action(_pane_name(target, _inspect(rex, target)[1])))):
+        if refused := permit(replace(action(_pane_name(target)), pane=pane_id,
+                                     asked=lambda: action(_pane_name(target, block_of())))):
             raise ValueError(refused)
 
     def allowed(why: str | None) -> None:
@@ -746,7 +751,7 @@ def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
         approve(lambda pane: command_action(stripped, pane=pane))
     if look and (shown := _shows_connect(rex, target)):
         allowed(shown)
-    pane = _pane_id(rex, target)
+    pane = pane_id()
     _typed[pane] = typed
 
     if text:

@@ -138,6 +138,8 @@ class Action:
     details: dict[str, Any] | None = None
     # It types into a pane, which the question's first line names
     typed: bool = False
+    # Finds that pane's ID, which is part of what makes a later try the same action
+    pane: Callable[[], str] | None = None
     # The same action in better words, when finding them takes a call to another program: only for a question that is asked
     asked: "Callable[[], Action] | None" = None
 
@@ -821,7 +823,7 @@ def _choice(action: Action, answer: str, hard: bool = False) -> str | None:
 
 def _same_action(action: Action) -> str:
     """What makes a later try the same action: all of what the person was shown, not only its keys."""
-    what = [action.summary, action.command, str(action.path or ""), action.change]
+    what = [action.summary, action.command, str(action.path or ""), action.change, *([action.pane()] if action.pane else [])]
     return json.dumps([str(_permission_workspace()), action.kind, *(what if any(what) else [action.question])])
 
 

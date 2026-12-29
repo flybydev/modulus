@@ -1690,6 +1690,26 @@ def test_an_approval_shows_the_command_as_code_and_where_it_runs():
     asyncio.run(_run())
 
 
+@pytest.mark.parametrize("text, title", [("1", "Type text into a pane"),
+                                         ("git reset --hard", "Type a destructive command into a pane")])
+def test_an_approval_of_typed_text_says_so_in_its_title(text, title):
+    from tests.tool_parts import shell
+
+    async def _run():
+        app = ModulusTerminalApp(_make_demo_chat(100, 36))
+        async with app.run_test(size=(100, 36)) as pilot:
+            action = shell.command_action(text, pane="pane `chat` (block:9, opened by this session)")
+            app._pending_question = {
+                "id": "q1", "choices": ["yes", "no"], "question": action.question,
+                "from": {"agent": "code_quick", "destructive": bool(action.destructive), "approval": action.details}}
+            app._refresh_bottom()
+            await pilot.pause(0.1)
+            screen = _export_screen_text(app)
+            assert title in screen and "Run a" not in screen and "block:9" in screen
+
+    asyncio.run(_run())
+
+
 @pytest.mark.parametrize("sizes", [
     [(100, 30), (45, 40), (30, 20), (120, 40)],
     [(40, 70), (24, 50), (90, 25)],             # a phone held upright, then a narrower one, then a laptop

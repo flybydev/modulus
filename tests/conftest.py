@@ -325,6 +325,16 @@ def no_cheap_model(monkeypatch):
     monkeypatch.setattr(sys.modules["code_tools.permissions"], "_get_classifier_llm", lambda: None)
 
 
+@pytest.fixture(autouse=True)
+def no_panes_remembered(no_cheap_model):
+    """What the terminal tools remember of the panes a test typed in or opened is forgotten after it."""
+    rex = sys.modules["code_tools.rex"]
+    remembered = (rex._typed, rex._allowed_in, rex._worker_panes)    # a test may put others in their place
+    yield
+    for panes in remembered:
+        panes.clear()
+
+
 @pytest.fixture(scope="session")
 def _template_repo(tmp_path_factory):
     """Build the sample git repository once per session and copy it per test."""
