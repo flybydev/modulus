@@ -114,6 +114,9 @@ class _FakeCheckpoint:
     def agent(self, step):
         return None
 
+    def carry(self, saved, budget, outermost):
+        return ""
+
 
 def test_flow_invariant_step_finishes_twice_in_one_round(monkeypatch, tmp_path, capsys):
     cfg = FlowConfig("dup", start=["a"], steps={"a": StepConfig("a", "a")})
