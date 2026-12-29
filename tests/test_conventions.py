@@ -10,9 +10,11 @@ the style of `modulus verify`.
 """
 
 import ast
+import re
 import socket
 import subprocess
 import sys
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -49,17 +51,17 @@ EMOJI_ALLOWLIST_PREFIXES: tuple[tuple[str, str], ...] = (
     (".modulus/skills/", "third-party installed skills"),
 )
 
-# Unicode BMP code points in U+2600..U+27BF and U+2B00..U+2BFF that have
-# Emoji_Presentation=Yes (so TUI glyphs like ✓, ✗, ✕, ✻, ❯, ⚠, arrows and
-# box-drawing characters are not flagged).
-_BMP_EMOJI_PRESENTATION = frozenset({
+# U+1F000..U+1FAFF, the emoji variation selector, and the code points in U+2600..U+27BF and
+# U+2B00..U+2BFF that have Emoji_Presentation=Yes (so TUI glyphs like ✓, ✗, ✕, ✻, ❯, ⚠, arrows
+# and box-drawing characters are not flagged).
+EMOJI = re.compile("[\U0001F000-\U0001FAFF\uFE0F" + "".join(map(chr, (
     0x2614, 0x2615, 0x2648, 0x2649, 0x264A, 0x264B, 0x264C, 0x264D, 0x264E,
     0x264F, 0x2650, 0x2651, 0x2652, 0x2653, 0x267F, 0x2693, 0x26A1, 0x26AA,
     0x26AB, 0x26BD, 0x26BE, 0x26C4, 0x26C5, 0x26CE, 0x26D4, 0x26EA, 0x26F2,
     0x26F3, 0x26F5, 0x26FA, 0x26FD, 0x2705, 0x270A, 0x270B, 0x2728, 0x274C,
     0x274E, 0x2753, 0x2754, 0x2755, 0x2757, 0x2795, 0x2796, 0x2797, 0x27B0,
     0x27BF, 0x2B1B, 0x2B1C, 0x2B50, 0x2B55,
-})
+))) + "]")
 
 # Existing TOML writers outside modulus/editor/document.py.
 TOML_WRITE_ALLOWLIST: dict[str, str] = {
@@ -81,31 +83,18 @@ SENSITIVE_SUBSTRINGS = ("api_key", "token", "secret", "password")
 LOG_METHODS = frozenset({"debug", "info", "warning", "warn", "error", "exception", "critical", "log"})
 
 
+@cache
 def _tracked_files() -> list[str]:
+    """The files in git that are there."""
     out = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True)
-    return [line for line in out.splitlines() if line]
+    return [line for line in out.splitlines() if line and (ROOT / line).is_file()]
 
 
-def _is_emoji_char(ch: str) -> bool:
-    cp = ord(ch)
-    if 0x1F000 <= cp <= 0x1FAFF:
-        return True
-    if cp == 0xFE0F:
-        return True
-    if cp in _BMP_EMOJI_PRESENTATION:
-        return True
-    return False
-
-
-def _find_emoji_in_text(text: str) -> tuple[int, str] | None:
-    for lineno, line in enumerate(text.splitlines(), 1):
-        for i, ch in enumerate(line):
-            if _is_emoji_char(ch):
-                return lineno, ch
-            if ch == "\u200d" and 0 < i < len(line) - 1:
-                if _is_emoji_char(line[i - 1]) or _is_emoji_char(line[i + 1]):
-                    return lineno, ch
-    return None
+@cache
+def _package_sources() -> dict[str, str]:
+    """The text of each Python file under modulus/."""
+    return {rel: (ROOT / rel).read_text(encoding="utf-8") for rel in _tracked_files()
+            if rel.startswith("modulus/") and rel.endswith(".py")}
 
 
 def _check_license_header(rel: str, text: str) -> str | None:
@@ -127,6 +116,8 @@ def _check_license_header(rel: str, text: str) -> str | None:
 
 
 def _check_toml_writes(rel: str, src: str) -> list[str]:
+    if "tomlkit" not in src and not ("write_text" in src and ".toml" in src):
+        return []       # parsing every file takes seconds
     tree = ast.parse(src, filename=rel)
     problems: list[str] = []
     for node in ast.walk(tree):
@@ -164,6 +155,9 @@ def _sensitive_names_in(node: ast.AST) -> list[str]:
 
 
 def _check_secrets_logged(rel: str, src: str) -> list[str]:
+    low = src.lower()
+    if not any(k in low for k in SENSITIVE_SUBSTRINGS) or not re.search(r"\b(?:print|warn|logging|logger|log)\b", src):
+        return []       # parsing every file takes seconds
     tree = ast.parse(src, filename=rel)
     problems: list[str] = []
     for node in ast.walk(tree):
@@ -211,10 +205,7 @@ def test_license_header():
         is_sh = rel.endswith(".sh")
         if not (is_py or is_js or is_sh):
             continue
-        path = ROOT / rel
-        if not path.is_file():
-            continue
-        err = _check_license_header(rel, path.read_text(encoding="utf-8", errors="replace"))
+        err = _check_license_header(rel, (ROOT / rel).read_text(encoding="utf-8", errors="replace"))
         if err:
             problems.append(err)
     assert not problems, "\n".join(problems)
@@ -225,18 +216,15 @@ def test_no_emojis():
     for rel in _tracked_files():
         if any(rel.startswith(prefix) for prefix, _ in EMOJI_ALLOWLIST_PREFIXES):
             continue
-        path = ROOT / rel
-        if not path.is_file():
-            continue
         try:
-            text = path.read_text(encoding="utf-8")
+            text = (ROOT / rel).read_text(encoding="utf-8")
         except UnicodeDecodeError:
             continue
-        hit = _find_emoji_in_text(text)
+        hit = EMOJI.search(text)
         if hit is not None:
-            lineno, ch = hit
+            lineno = text.count("\n", 0, hit.start()) + 1
             problems.append(
-                f"{rel}:{lineno} contains emoji character U+{ord(ch):04X}: "
+                f"{rel}:{lineno} contains emoji character U+{ord(hit[0]):04X}: "
                 "remove the emoji (use plain text instead)."
             )
     assert not problems, "\n".join(problems)
@@ -244,27 +232,16 @@ def test_no_emojis():
 
 def test_toml_writes_go_through_document():
     problems: list[str] = []
-    for rel in _tracked_files():
-        if not rel.startswith("modulus/") or not rel.endswith(".py"):
-            continue
-        if rel == "modulus/editor/document.py" or rel in TOML_WRITE_ALLOWLIST:
-            continue
-        path = ROOT / rel
-        if not path.is_file():
-            continue
-        problems.extend(_check_toml_writes(rel, path.read_text(encoding="utf-8")))
+    for rel, src in _package_sources().items():
+        if rel != "modulus/editor/document.py" and rel not in TOML_WRITE_ALLOWLIST:
+            problems.extend(_check_toml_writes(rel, src))
     assert not problems, "\n".join(problems)
 
 
 def test_no_secrets_logged():
     problems: list[str] = []
-    for rel in _tracked_files():
-        if not rel.startswith("modulus/") or not rel.endswith(".py"):
-            continue
-        path = ROOT / rel
-        if not path.is_file():
-            continue
-        problems.extend(_check_secrets_logged(rel, path.read_text(encoding="utf-8")))
+    for rel, src in _package_sources().items():
+        problems.extend(_check_secrets_logged(rel, src))
     assert not problems, "\n".join(problems)
 
 
@@ -289,17 +266,10 @@ _LLM_ADAPTER_SDKS: dict[str, frozenset[str]] = {
 }
 
 
-def _module_package(rel: str) -> list[str]:
-    parts = rel[:-3].split("/")
-    if parts[-1] == "__init__":
-        return parts[:-1]
-    return parts[:-1]
-
-
 def _extract_imports(rel: str, src: str) -> list[tuple[int, str]]:
     """Return (lineno, resolved_module) for every import in a file, including inside functions."""
     tree = ast.parse(src, filename=rel)
-    pkg = _module_package(rel)
+    pkg = rel.split("/")[:-1]
     found: list[tuple[int, str]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -396,13 +366,8 @@ def _check_import_boundaries(rel: str, src: str) -> list[str]:
 
 def test_import_boundaries():
     problems: list[str] = []
-    for rel in _tracked_files():
-        if not rel.startswith("modulus/") or not rel.endswith(".py"):
-            continue
-        path = ROOT / rel
-        if not path.is_file():
-            continue
-        problems.extend(_check_import_boundaries(rel, path.read_text(encoding="utf-8")))
+    for rel, src in _package_sources().items():
+        problems.extend(_check_import_boundaries(rel, src))
     assert not problems, "\n".join(problems)
 
 
@@ -437,13 +402,10 @@ def _check_file_sizes(lines: dict[str, int], over: dict[str, int]) -> list[str]:
 
 
 def test_python_files_stay_within_their_size():
-    files = [rel for rel in _tracked_files()
-             if rel.startswith("modulus/") and rel.endswith(".py") and (ROOT / rel).is_file()]
-    problems = _check_file_sizes({rel: len((ROOT / rel).read_bytes().splitlines()) for rel in files}, LINES_OVER_LIMIT)
+    problems = _check_file_sizes({rel: len((ROOT / rel).read_bytes().splitlines()) for rel in _package_sources()},
+                                 LINES_OVER_LIMIT)
     assert not problems, "\n".join(problems)
-
-
-def test_the_size_check_names_files_over_their_limit_and_entries_to_remove():
+    # It names files over their limit, and entries to remove
     problems = _check_file_sizes(
         {"grew.py": 2001, "shrank.py": 1001, "new.py": 1001, "full.py": 1000, "split.py": 1000},
         {"grew.py": 2000, "shrank.py": 2000, "split.py": 2000, "gone.py": 2000})
@@ -465,7 +427,6 @@ def test_no_network_blocks_external_sockets():
 
 def test_replays_have_no_user_paths():
     import getpass
-    import re
 
     replays_dir = ROOT / "tests" / "replays"
     if not replays_dir.is_dir():

@@ -28,10 +28,10 @@ def _chat(tmp_path, monkeypatch, hook="functions/undo.put_back"):
     from modulus.core.resources.memory import LocalConversationMemory
 
     (tmp_path / "functions").mkdir()
-    (tmp_path / "functions/undo.py").write_text("calls = []\n\ndef put_back(since):\n    calls.append(since)\n    return 'put back'\n")
+    (tmp_path / "functions/undo.py").write_text("def put_back(since):\n    return f'put back since {since > 0}'\n")
     monkeypatch.chdir(tmp_path)
     memory = LocalConversationMemory("chat")
-    team = {"explainer": Agent("explainer", ScriptedLLM("a", "b", "c", "d"), memories=[memory])}
+    team = {"explainer": Agent("explainer", ScriptedLLM("a", "b", "c", "d", "e"), memories=[memory])}
     parser = TomlParser()
     flows = {"ask": Flow(parser.parse_flow_text("ask", '[node.explainer]\nagent = "explainer"'), team)}
     config = parser.parse_deployment_text("demo", f'[terminal.main]\ninput = "ask"\nundo = "{hook}"\n[flow.ask]\ninput = "main"')
@@ -48,36 +48,29 @@ def _users(chat, memory):
     return [t.user for t in memory.history(chat.session_id, "explainer")]
 
 
-def test_rewind_both_goes_several_requests_back(tmp_path, monkeypatch):
+def test_rewind_and_undo_put_back_the_code_the_conversation_or_both(tmp_path, monkeypatch):
     chat, memory, out = _chat(tmp_path, monkeypatch)
-    for text in ("one", "two", "three"):
+    texts = ["one", "two", "three", "four", "five"]
+    for text in texts:
         chat.send(text)
     task = chat._active_task(None)
-    assert [r["text"] for r in task.requests] == ["one", "two", "three"]
-    chat.rewind(task, 1, "both")
-    assert _users(chat, memory) == ["one"]
-    assert [r["text"] for r in task.requests] == ["one"]
-    assert "put back" in out.getvalue() and "Forgot 2 requests" in out.getvalue()
 
-
-def test_rewind_conversation_only_leaves_the_files(tmp_path, monkeypatch):
-    chat, memory, out = _chat(tmp_path, monkeypatch)
-    for text in ("one", "two"):
-        chat.send(text)
-    task = chat._active_task(None)
-    chat.rewind(task, 0, "conversation")
-    assert _users(chat, memory) == []
-    assert "put back" not in out.getvalue()
-
-
-def test_rewind_code_only_leaves_the_conversation(tmp_path, monkeypatch):
-    chat, memory, out = _chat(tmp_path, monkeypatch)
-    for text in ("one", "two"):
-        chat.send(text)
-    task = chat._active_task(None)
-    chat.rewind(task, 1, "code")
-    assert _users(chat, memory) == ["one", "two"]
-    assert "put back" in out.getvalue()
+    def says(change, *args):
+        """What the chat says as it does this; the conversation and the list of requests go together."""
+        before = len(out.getvalue())
+        change(*args)
+        assert [r["text"] for r in task.requests] == _users(chat, memory)
+        return out.getvalue()[before:]
+    assert "put back since True" in says(chat.rewind, task, 4, "code") and _users(chat, memory) == texts
+    # Remembered in the list, so it isn't done twice
+    assert task.requests[4]["code_rewound"] is True
+    assert "already put back" in says(chat.rewind, task, 4, "both") and _users(chat, memory) == texts[:4]
+    assert "put back" not in says(chat.rewind, task, 3, "conversation") and _users(chat, memory) == texts[:3]
+    said = says(chat.rewind, task, 1, "both")
+    assert "put back since" in said and "Forgot 2 requests" in said and _users(chat, memory) == ["one"]
+    said = says(chat.handle, "/undo")
+    assert "put back since True" in said and "Forgot the last request (1 saved turn)" in said and _users(chat, memory) == []
+    assert "Nothing to undo yet" in says(chat.handle, "/undo")
 
 
 def _request(repo, text="fix it"):
@@ -123,10 +116,11 @@ def test_a_file_changed_outside_modulus_asks_before_it_is_overwritten(repo):
     assert "return 42" in (repo / "pkg/calc.py").read_text()
 
 
-def test_only_the_last_requests_are_kept(repo):
+def test_only_the_last_requests_are_kept(repo, monkeypatch):
     import sys
     code("baseline")  # loads the code_tools modules
     module = sys.modules["code_tools.rewind"]
+    monkeypatch.setattr(module, "KEEP_REQUESTS", 3)
     base = time.time()
     for i in range(module.KEEP_REQUESTS + 5):
         module.begin_request(base + i)
@@ -199,21 +193,6 @@ def _two_file_repo(repo):
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "other")
 
 
-def test_undo_and_rewind_restore_the_origin_after_a_worktree_merge(repo, tmp_path):
-    import sys
-
-    from modulus.core.session_bus import with_session_context
-    _worktree_request(repo, tmp_path, "one", "s1", 1, [("pkg/calc.py", "a - b", "a + b")])
-    assert "a + b" in (repo / "pkg/calc.py").read_text()
-    history = _git(repo, "log", "--oneline")
-    module = sys.modules["code_tools.rewind"]
-    with with_session_context("s1", 1, str(repo)):
-        said = module.restore(0)
-    assert "a - b" in (repo / "pkg/calc.py").read_text()
-    assert "merged as a commit" in said and "Put back 1 file" in said
-    assert _git(repo, "log", "--oneline") == history  # history is never rewritten
-
-
 def test_chat_undo_and_rewind_use_the_deployments_real_hook(repo, tmp_path, monkeypatch):
     from tests.test_code import HOME_TEMPLATE
     path = repo / "pkg/calc.py"
@@ -223,9 +202,11 @@ def test_chat_undo_and_rewind_use_the_deployments_real_hook(repo, tmp_path, monk
     _worktree_request(repo, tmp_path, "w1", chat.session_id, task.id, [("pkg/calc.py", "a - b", "a + b")])
     task.requests[-1]["started"] = 0.0
     assert "a + b" in path.read_text()
+    history = _git(repo, "log", "--oneline")
     chat.undo(task=task)
     assert "a - b" in path.read_text()
-    assert "merged as a commit" in out.getvalue()
+    assert "merged as a commit" in out.getvalue() and "Put back 1 file" in out.getvalue()
+    assert _git(repo, "log", "--oneline") == history  # history is never rewritten
     # The person commits the put-back files, then /rewind goes through the same hook
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-am", "undo")
     _worktree_request(repo, tmp_path, "w2", chat.session_id, task.id, [("pkg/calc.py", "a - b", "a * b")])
@@ -425,16 +406,6 @@ def test_picker_chooses_by_position_and_mode(tmp_path, monkeypatch):
     assert "put back" not in out.getvalue()
 
 
-def test_code_only_rewind_is_remembered_in_the_list(tmp_path, monkeypatch):
-    chat, memory, out = _chat(tmp_path, monkeypatch)
-    chat.send("one")
-    task = chat._active_task(None)
-    chat.rewind(task, 0, "code")
-    assert task.requests[0]["code_rewound"] is True
-    chat.rewind(task, 0, "both")
-    assert "already put back" in out.getvalue()
-
-
 def test_the_agent_can_undo_its_own_changes_back_to_a_checkpoint(repo):
     request = _request(repo)
     code("read_file")("pkg/calc.py")
@@ -454,8 +425,7 @@ def test_the_agent_can_undo_its_own_changes_back_to_a_checkpoint(repo):
     assert "Put back 1 file" in code("undo")(request)
     assert "a - b" in (repo / "pkg/calc.py").read_text()
 
-
-def test_undo_to_the_start_of_the_request_and_unknown_checkpoints(repo):
+    # Without a name it's back to the start of the request
     _request(repo)
     code("read_file")("pkg/calc.py")
     code("edit_file")("pkg/calc.py", "a - b", "a + b")
