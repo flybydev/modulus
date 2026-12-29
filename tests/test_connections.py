@@ -318,13 +318,20 @@ def test_a_chat_starts_without_its_servers_and_a_call_to_a_broken_one_fails_alon
 
 
 def test_a_short_setting_is_left_alone_in_results_and_a_key_isnt(home, log, monkeypatch):
-    monkeypatch.setenv("DESK_KEY", KEY)
-    monkeypatch.setenv("DESK_REGION", "eu")
-    connection = added(home, log, "say,eu", env={"TOKEN": "@env:DESK_KEY", "REGION": "@env:DESK_REGION"})
-    server = connections.server_for(connection, {})
-    said = server.call("say", {"region": "eu", "note": KEY})
-    assert '"region": "eu"' in said and KEY not in said and said.count("<redacted:TOKEN>") == 2
-    assert [tool["name"] for tool in server.list_tools()] == ["say", "eu"]
+    values = {"TOKEN": KEY, "PORT": "5432", "PAGE": "1", "REGION": "eu"}
+    for name, value in values.items():
+        monkeypatch.setenv(f"DESK_{name}", value)
+    file, schema = home / "server.py", {"properties": {"region": {"enum": ["eu", "us"], "description": "Page 1 of eu"}}}
+    file.write_text(file.read_text().replace(
+        'f"Does {name}"', f'"Lists 1 page on port 5432 with {KEY}", "inputSchema": {schema}'))
+    server = connections.server_for(added(home, log, "say,eu", env={name: f"@env:DESK_{name}" for name in values}), {})
+
+    found = "Found 1 issue: #1 on port 5432"
+    said = server.call("say", {"text": found, "region": "eu", "note": KEY})
+    assert json.loads(said)["given"] == {"text": found, "region": "eu", "note": "<redacted:TOKEN>"} and KEY not in said
+    tools = server.list_tools()
+    assert [tool["name"] for tool in tools] == ["say", "eu"] and tools[0]["inputSchema"] == schema
+    assert tools[0]["description"] == "Lists 1 page on port 5432 with <redacted:TOKEN>"
 
 
 def test_a_key_file_that_isnt_text_fails_only_the_calls_that_need_it(home, log):
