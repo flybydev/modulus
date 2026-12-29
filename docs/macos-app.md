@@ -49,6 +49,23 @@ A menu bar app:
 
 It's useful by itself, and shows whether a full app is worth it.
 
+## Or use someone else's app: ACP
+
+The [Agent Client Protocol](https://agentclientprotocol.com) is a standard way for an app to drive a coding agent: send a
+prompt, stream the work back, ask for approvals. Modulus doesn't speak it. With a command such as `modulus acp`, apps that do
+could run Modulus, T3 Code's desktop and phone apps among them, without an interface of our own.
+
+- **What fits.** Prompts, progress, approvals, cancelling and resuming. Routing, tests and reviews run as they do now.
+- **What doesn't.** Coordinator jobs, workers, merge queues and wake-ups are more than one chat thread, so the coding agent
+  comes first. The session protocol stays for the rest.
+- **Approvals.** An app can approve by itself: T3 Code does in its Auto and Full access modes. Questions marked `person_only`
+  would have to be refused there, or asked another way.
+- **Versions.** Version 2 of the protocol is a preview, so version 1 comes first.
+- **The other way round,** Modulus driving other agents over ACP, is less attractive: they run their own tools by their own
+  rules, outside Modulus's permissions and budgets.
+
+It may be the cheaper way to find out whether a graphical interface is worth it, before building one.
+
 ## Approving from a phone
 
 - **Connection.** Sessions only take connections from their own machine, so a small server on the computer has to pass
