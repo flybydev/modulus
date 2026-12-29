@@ -739,33 +739,34 @@ def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
 
     opened = target in _rex_panes
     look = sends and not connects
+    # From here on the pane goes by its ID: a label may be another pane's by the time a question is answered.
     # Before the question, so there's one. Not for a pane that may not be used yet, whose screen isn't the agent's to
     # read, nor for a command that's asked about each time anyway: there the screen can lead to a second question
     if look and (opened or target in _allowed_in) and not (stripped and reaches_beyond(stripped)):
-        connects, look = _shows_connect(rex, target), False
+        connects, look = _shows_connect(rex, pane_id()), False
     if connects or not opened:
         allowed(connects)
         if not opened:
             _allowed_in.add(target)
     elif stripped and not command_is_safe(stripped):
         approve(lambda pane: command_action(stripped, pane=pane))
-    if look and (shown := _shows_connect(rex, target)):
+    if look and (shown := _shows_connect(rex, pane_id())):
         allowed(shown)
     pane = pane_id()
     _typed[pane] = typed
 
     if text:
-        code, output = _run([rex, "send", "-b", target, "--", text], timeout=15)
+        code, output = _run([rex, "send", "-b", pane, "--", text], timeout=15)
         if code != 0:
             raise ValueError(f"rex send failed (exit {code}): {output.strip() or 'no output'}")
         if enter:
-            code, output = _run([rex, "send-key", "-b", target, "enter"], timeout=15)
+            code, output = _run([rex, "send-key", "-b", pane, "enter"], timeout=15)
             if code != 0:
                 raise ValueError(f"rex send-key failed (exit {code}): {output.strip() or 'no output'}")
             _typed.pop(pane, None)
         return f"sent text to Rex pane {target}"
 
-    code, output = _run([rex, "send-key", "-b", target, key], timeout=15)
+    code, output = _run([rex, "send-key", "-b", pane, key], timeout=15)
     if code != 0:
         raise ValueError(f"rex send-key failed (exit {code}): {output.strip() or 'no output'}")
     if _is_enter(key):

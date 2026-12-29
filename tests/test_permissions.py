@@ -1169,7 +1169,36 @@ def test_a_yes_for_later_counts_only_for_typing_into_the_pane_it_named(repo, pan
     # A label is looked up once for a call, also when nothing is asked
     panes.clear()
     rex.send_terminal("chat", "ls")
-    assert [c[1] for c in panes] == ["capture", "block", "send", "send-key"]
+    assert [c[1] for c in panes] == ["block", "capture", "send", "send-key"]
+
+
+@pytest.mark.parametrize("opened", [True, False], ids=["its own pane", "another pane"])
+@pytest.mark.parametrize("call", [{"text": "1"}, {"key": "enter"}])
+def test_a_label_that_moves_while_its_question_is_open_doesnt_move_the_text(repo, panes, monkeypatch, opened, call):
+    mode(monkeypatch, "ask")
+    labels = {"chat": "block:9"}
+
+    def run(args, timeout=30):
+        panes.append(args)
+        if args[1:3] == ["block", "inspect"]:
+            return 0, json.dumps({"session_id": "s", "block": {"block_id": labels[args[-1]], "label": "chat"}})
+        # The pane shows a /connect line, so that a key is asked about in its own pane too
+        return 0, f"> {ADD}\n" if args[1] == "capture" and "key" in call else ""
+    monkeypatch.setattr(rex, "_run", run)
+    if opened:
+        state._rex_panes.update({"block:9", "chat"})
+    asked = []
+
+    def moves(question, choices):
+        asked.append(question)
+        labels["chat"] = "block:8"
+        return "yes"
+    with asking(moves):
+        assert rex.send_terminal("chat", **call).endswith("to Rex pane chat")
+    assert asked and all("(block:9, " in question for question in asked)
+    assert [c[1] for c in panes].count("block") == 1
+    used = [c for c in panes if c[1] in ("capture", "send", "send-key")]
+    assert {c[c.index("-b") + 1] for c in used} == {"block:9"} and {c[1] for c in used} >= {"capture", "send-key"}
 
 
 @pytest.mark.parametrize("command, asked", [

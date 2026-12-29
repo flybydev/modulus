@@ -114,6 +114,30 @@ def files_added(folder: str, head: str, target: str) -> list[Path]:
     return [path for path in paths if not os.path.lexists(path)]
 
 
+def without_empty_commits(worktree: str, head: str) -> str:
+    """
+    The tip of the commits picked onto `head` in `worktree`, a throwaway one, made again without those that change
+    nothing: `head` has their change already. As they are when none does, and when that's all of them: whether such work
+    has landed is for already_on to say, which it was asked before.
+    """
+    tip = git(worktree, "rev-parse", "HEAD").stdout.strip()
+    before, kept = git(worktree, "rev-parse", f"{head}^{{tree}}").stdout.strip(), []
+    log = git(worktree, "log", "--reverse", "--format=%H %T", f"{head}..{tip}").stdout.splitlines()
+    for commit, tree in map(str.split, log):
+        if tree != before:
+            kept.append(commit)
+        before = tree
+    if not kept or len(kept) == len(log):
+        return tip
+    git(worktree, "reset", "-q", "--hard", head)
+    if git(worktree, "-c", "user.name=modulus", "-c", "user.email=modulus@localhost", "cherry-pick",
+           *kept).returncode == 0:
+        return git(worktree, "rev-parse", "HEAD").stdout.strip()
+    git(worktree, "cherry-pick", "--abort")
+    git(worktree, "reset", "-q", "--hard", tip)
+    return tip
+
+
 def is_ancestor(folder: str | Path, older: str, newer: str) -> bool:
     return git(folder, "merge-base", "--is-ancestor", older, newer).returncode == 0
 

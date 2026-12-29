@@ -451,6 +451,37 @@ def test_a_snapshot_commit_is_never_merged_even_when_no_base_is_given(repo, tmp_
     assert SNAPSHOT_MESSAGE not in _git(repo, "log", "--format=%s")
 
 
+def test_a_commit_main_has_already_leaves_no_empty_one_when_the_branch_is_replayed(repo, tmp_path):
+    from modulus.core.worktree import SNAPSHOT_MESSAGE, merge_flow_branch
+
+    _git(repo, "config", "user.name", "t")
+    _git(repo, "config", "user.email", "t@t")
+    wt, main = _worktree(repo, tmp_path), _git(repo, "branch", "--show-current")
+    (repo / "ideas.txt").write_text("my notes\n")
+    _commit(wt, SNAPSHOT_MESSAGE, ideas="my notes\n")
+    _commit(repo, "Shared work", shared="shared\n")
+    _git(wt, "cherry-pick", main)
+    _git(wt, "commit", "-q", "--allow-empty", "-m", "Empty already")
+    (wt / "own.txt").write_text("own\n")
+    _git(wt, "add", "own.txt")
+    _git(wt, "-c", "user.name=Ann", "-c", "user.email=ann@a", "commit", "-qm", "Own work\n\nWhy.")
+    before, checked = _git(repo, "rev-parse", "HEAD"), []
+
+    def verify(folder, changed):
+        checked.append((_git(folder, "rev-parse", "HEAD^1"), changed, _git(folder, "ls-files", "*.txt").split()))
+    ok, said = merge_flow_branch(str(repo), main, "flow", worktree=str(wt), verify=verify)
+    assert ok and said.startswith("Merged flow"), said
+    assert _git(repo, "log", "--format=%an %B", f"{before}..HEAD") == "Ann Own work\n\nWhy."
+    assert _git(repo, "rev-parse", "HEAD^") == before and _git(repo, "status", "--porcelain") == "?? ideas.txt"
+    assert checked == [(before, ["own.txt"], ["own.txt", "shared.txt"])]
+    # With nothing of its own it's still said to be there already, and adds no commit
+    before = _git(repo, "rev-parse", "HEAD")
+    _git(wt, "checkout", "-q", "-b", "again", _git(wt, "log", "--format=%H", "--grep=Shared work"))
+    ok, said = merge_flow_branch(str(repo), main, "again", worktree=str(wt), verify=verify)
+    assert ok and "already on" in said and "nothing left to merge" in said, said
+    assert _git(repo, "rev-parse", "HEAD") == before and len(checked) == 1
+
+
 def test_a_merge_refused_by_the_persons_checkout_answers_instead_of_sending_the_lead_back(repo, tmp_path):
     """The lead can't fix the person's own files in the way: the answer goes out, saying where the work is kept."""
     (repo / "notes.md").write_text("the person's own notes\n")      # untracked in their checkout

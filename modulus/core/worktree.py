@@ -30,6 +30,7 @@ from modulus.core.branches import (
     is_ancestor,
     joined_message,
     merge_trees,
+    without_empty_commits,
     work_start,
 )
 
@@ -304,7 +305,7 @@ def _replay_after(origin_workspace: str, head: str, branch: str, base: str,
             # settling that merges the origin branch in, after which only the person's files can be the reason
             theirs = conflicts - (names(fork, base) - since) if since else set()
             return None, "it changes files that only your uncommitted work has", sorted(theirs)
-        tip = git("rev-parse", "HEAD", cwd=path).stdout.strip()
+        tip = without_empty_commits(path, head)
         if verify is not None:
             changed = [c for c in git("diff", "--name-only", head, tip, cwd=path).stdout.split("\n") if c]
             if len(commits) > 1:
