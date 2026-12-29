@@ -13,7 +13,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -1419,8 +1419,8 @@ class Agent:
                 raise box["error"]
             return box["value"]
 
-        def interject() -> bool:
-            queued = drain_interjections()
+        def interject(taken: Sequence[str] = ()) -> bool:
+            queued = [*taken, *drain_interjections()]
             if not queued:
                 return False
             text = "\n\n".join(queued)
@@ -1846,13 +1846,15 @@ class Agent:
                             is_error=True,
                         ))
                 touch("processing")
+            taken: list[str] = []       # what the person interrupted these calls with: it goes after their results
             for i, call in enumerate(response.tool_calls):
                 check()
                 own, purpose = given[i]
                 arguments = json.dumps(own, ensure_ascii=False) if own is not None else call.raw_arguments
                 if together:
                     result = ran[i]
-                elif steer_requested():
+                # Interrupted for nothing (they selected that message, to edit it), the calls go on
+                elif taken or steer_requested() and (taken := drain_interjections()):
                     result = ToolResult(tool_call_id=call.id, name=call.name,
                                         content="Skipped: user interjected with a new message.", is_error=True)
                 else:
@@ -1911,7 +1913,7 @@ class Agent:
                                                            purpose=purpose))
             messages.append(Message(role="tool", tool_results=results))
             unsent = results
-            interject()
+            interject(taken)
             if self._restate:
                 give_again(messages, start)
                 self._restate = "told"

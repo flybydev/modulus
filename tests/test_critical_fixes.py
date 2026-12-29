@@ -153,7 +153,8 @@ def test_editor_server_rejects_bad_content_length_and_json(tmp_path):
         server.server_close()
 
 
-def test_interjecting_while_tools_run_one_at_a_time_skips_the_rest():
+@pytest.mark.parametrize("said", [["stop, do something else"], []])     # nothing when the queued message is being edited
+def test_interjecting_while_tools_run_one_at_a_time_skips_the_rest(said):
     """The skipped calls' results used to leave out the tool's name, which raised TypeError."""
     from modulus.core.resources.tool import Function
 
@@ -161,13 +162,14 @@ def test_interjecting_while_tools_run_one_at_a_time_skips_the_rest():
     steer_event = threading.Event()
 
     def write(text: str) -> str:
-        pending.append("stop, do something else")
+        pending.extend(said)
         steer_event.set()
         return f"wrote {text}"
 
     two = LLMResponse(text="", tool_calls=[ToolCall(id="1", name="write", arguments={"text": "a"}),
                                            ToolCall(id="2", name="write", arguments={"text": "b"})])
-    agent = Agent("a", ScriptedLLM(two, "changed course"), tools={"write": Function("write", write)})
+    llm = ScriptedLLM(two, "changed course")
+    agent = Agent("a", llm, tools={"write": Function("write", write)})
 
     def drain():
         out = list(pending)
@@ -178,7 +180,15 @@ def test_interjecting_while_tools_run_one_at_a_time_skips_the_rest():
     with steering(drain, steer_event):
         assert agent.message("go") == "changed course"
     first, second = agent.last_tool_calls[:2]
-    assert first.result == "wrote a" and second.is_error and "interjected" in second.result
+    assert first.result == "wrote a"
+    if said:
+        assert second.is_error and "interjected" in second.result
+    else:
+        assert second.result == "wrote b" and not second.is_error
+    # The message comes after the results of the round, once
+    after = llm.messages[-1]
+    assert [m.content for m in after if m.role == "user"] == ["go", *said]
+    assert after[-1].role == ("user" if said else "tool")
 
 
 def test_a_kept_conversation_with_an_unparsable_load_tools_call_still_runs():
