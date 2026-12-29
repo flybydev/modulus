@@ -52,5 +52,5 @@ class Parts:
             setattr(part, name, value)
 
 
-git_flow = Parts("git_flow")
-shell = Parts("shell", "shell_read", "shell_danger", "shell_calls")
+git_flow = Parts("git_flow", "stopping", "static_checks", "change_since")
+shell = Parts("shell", "shell_read", "shell_danger", "shell_calls", "shell_rules", "shell_approve")

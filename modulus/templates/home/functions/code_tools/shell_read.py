@@ -4,7 +4,7 @@
 
 """
 Reading a shell command as the shell would: its here-documents, quotes, substitutions, loops and variables, its
-segments, and the folder each one runs in. Text in, parts out: what may run is decided elsewhere (shell.py).
+segments, and the folder each one runs in. Text in, parts out: what may run is decided elsewhere (shell_rules.py).
 """
 
 import errno
@@ -45,9 +45,10 @@ _CHANGES_PROGRAMS = re.compile(r"(?:LD|DYLD|BASH|GIT|PYTHON|NODE|RUBY|PERL|NPM_C
 # A switch or a number names no program, file or option
 _SWITCH = re.compile(r"\d*|true|false|yes|no|on|off", re.IGNORECASE)
 
-# Names that can change what one of those runs, loads or writes, on top of _CHANGES_PROGRAMS: where programs, libraries
-# and settings are found (GCONV_PATH, HOME, XDG_CONFIG_HOME, RIPGREP_CONFIG_PATH), programs others start (PAGER, EDITOR,
-# SSH_ASKPASS, LESSOPEN), options added to a program's own, and logs the loader or allocator writes
+# Names that can change what a program that only reads (_PLAIN_READERS in shell_rules.py) runs, loads or writes, on top
+# of _CHANGES_PROGRAMS: where programs, libraries and settings are found (GCONV_PATH, HOME, XDG_CONFIG_HOME,
+# RIPGREP_CONFIG_PATH), programs others start (PAGER, EDITOR, SSH_ASKPASS, LESSOPEN), options added to a program's own,
+# and logs the loader or allocator writes
 _REACHES_PROGRAMS = re.compile(r"\w*(?:PATH|PAGER|EDITOR|ASKPASS|COMMAND|CMD|OPTIONS|OPTS|FLAGS|CONFIG|CONF|HOME|FILE|"
                                r"DIR|SHELL|(?i:PROXY))|VISUAL|BROWSER|LESS\w*|XDG_\w*|(?i:MALLOC)\w*|GLIBC\w*|"
                                r"OPENSSL\w*|PWD|OLDPWD|SSH\w*|COMMAND_MODE|TOOLCHAINS|SDKROOT|MAGIC|HOSTALIASES|"

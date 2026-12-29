@@ -1,0 +1,312 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+The question before a command runs: what it still needs approval for, what the question says of it, and what is refused
+outright.
+"""
+
+import os
+import re
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+from code_tools.permissions import LEAVE_SETTINGS, ONLY_THIS, SETTINGS, Action, _rules, _tilde, permit, secrets_action
+from code_tools.shell_calls import _changes_stash, _in_flow_worktree, reaches_beyond
+from code_tools.shell_danger import dangerous_reason, destructive_reason
+from code_tools.shell_read import (
+    SHELLS,
+    SUBSTITUTED,
+    _folders,
+    _has_short_flag,
+    _inner_commands,
+    _prepare,
+    _segments,
+    _split_for_danger,
+    _strip_heredocs,
+    _unwrapped,
+)
+from code_tools.shell_rules import (
+    READ_ONLY,
+    SAFE_COMMANDS,
+    Grant,
+    _grant,
+    _program,
+    _segment_safe,
+    _ssh_grants,
+    _without_own_path,
+    command_is_safe,
+    denied_by,
+    settings_changed,
+)
+from code_tools.state import SENSITIVE, sandbox_network, sandbox_on, workspace
+
+
+def _unapproved(command: str) -> list[Grant] | None:
+    """
+    What "don't ask again" would cover for a command: the program and subcommand of each part of it (between
+    &&, ||, ; and |) that isn't allowed already. None when the command can't be split into such parts
+    (redirects, substitution), so only the command as it is can be approved.
+    """
+    cleaned = _prepare(command)
+    if cleaned is None or "`" in cleaned or "$(" in cleaned:
+        return None
+    segments = _segments(cleaned)
+    if not segments:
+        return None
+    allow = _rules()[0]
+    folders = _folders(command, segments)
+    needed: list[Grant] = []
+    for segment in segments:
+        if _segment_safe(segment, allow, folders=folders):
+            continue
+        if any(SUBSTITUTED in token for token in segment):
+            return None
+        segment = _without_own_path(segment) or segment
+        program, args = _program(segment)
+        if program == "ssh":
+            found = _ssh_grants(args, allow)
+        else:
+            grant = _grant(segment)
+            found = None if grant is None else [grant]
+        if found is None:
+            return None
+        needed += [grant for grant in found if grant not in needed]
+    return needed
+
+
+def _unapproved_keys(command: str) -> list[str] | None:
+    """The keys of what a command still needs approval for (see _unapproved)."""
+    needed = _unapproved(command)
+    return None if needed is None else [grant.key for grant in needed]
+
+
+def _covers_text(needed: list[Grant], saved: bool = False) -> str:
+    """
+    What allowing these covers, as the longer choices say it: `git add`, `git commit` with any arguments. A `saved`
+    rule for a command always covers it with more arguments.
+    """
+    def names(grants: list[Grant]) -> str:
+        return ", ".join(f"`{g.key if len(g.key) <= 80 else g.key[:50] + ' ... ' + g.key[-25:]}`" for g in grants)
+    exact = [g for g in needed if g.exact and (not saved or g.key.endswith(READ_ONLY))]
+    wide = [g for g in needed if g not in exact]
+    return ", ".join([*([f"{names(wide)} with any arguments"] if wide else []), *([names(exact)] if exact else [])])
+
+
+def _where_shown() -> str:
+    """Where a command runs, as a person knows it: the repository's name (a flow's worktree is a temporary copy of
+    it, whose path means nothing to them), else the folder with ~ for home."""
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE
+
+    origin = ORIGIN_WORKSPACE.get()
+    if origin:
+        return Path(origin).name
+    root = workspace()
+    if _is_git_root(root):
+        return root.name
+    home = str(Path.home())
+    return "~" + str(root)[len(home):] if str(root).startswith(home) else str(root)
+
+
+def _is_git_root(folder: Path) -> bool:
+    return (folder / ".git").exists()
+
+
+# Programs whose effects land on other machines, which no local sandbox contains: they ask even with SANDBOX on
+REMOTE_PROGRAMS = {"ssh", "scp", "sftp", "rsync", "docker", "podman", "kubectl", "helm", "gh", "aws", "gcloud", "az",
+                   "terraform", "heroku", "fly", "flyctl", "vercel", "netlify", "twine"}
+# Programs that only talk to the network: harmless when the sandbox has no network, else they ask
+NETWORK_PROGRAMS = {"curl", "wget", "http", "https", "nc", "ncat", "telnet", "ftp"}
+
+
+def _sandbox_contains(command: str) -> bool:
+    """
+    Whether SANDBOX can contain a command, so it needn't ask: it writes only in the workspace (a worktree, undone
+    with git or /undo) and temporary folders; it isn't dangerous or destructive; and it doesn't act on another
+    machine (ssh, git push, docker, a cloud CLI, or a network tool while the sandbox has network).
+    """
+    if dangerous_reason(command) or destructive_reason(command):
+        return False
+    offline = not sandbox_network()
+    for (program, *args), host in _inner_commands(command):
+        name = os.path.basename(program)
+        if host or name in REMOTE_PROGRAMS:
+            return False
+        if name == "git" and args and args[0] in ("push", "send-email", "remote"):
+            return False
+        if name in ("npm", "pnpm", "yarn", "cargo", "poetry", "uv") and "publish" in args:
+            return False
+        if name in NETWORK_PROGRAMS and not offline:
+            return False
+    return True
+
+
+def _secrets_in(text: str, between: str = r"[\s=()`<;|&]+") -> str:
+    """The files a command names that may hold secrets (the first three), or "". `between` separates its words."""
+    return ", ".join([t for t in re.split(between, text) if SENSITIVE.search(os.path.expanduser(t.strip("'\"")))][:3])
+
+
+def _secrets_allowed(what: str) -> None:
+    """Ask before something that would read secrets; raise when the person says no or no one can answer."""
+    refused = permit(secrets_action(what))
+    if refused:
+        raise ValueError(refused)
+
+
+def _refuse_denied(command: str) -> None:
+    """
+    Raise when a deny rule forbids a command (permit() checks too; this is for commands that run without it), or when it
+    changes the stash from a flow's worktree, which no rule, answer or mode allows.
+    """
+    rule = denied_by(command)
+    if rule:
+        raise ValueError(f"the permission rule deny = {rule!r} forbids this command. Don't try to get around it: "
+                         f"do without it, or ask the person")
+    if _in_flow_worktree() and _changes_stash(command):
+        raise ValueError("not run: the git stash is shared by all worktrees of the repository, so this could take or "
+                         "change an entry of the person or another session. To put edits aside, use checkpoint and "
+                         "undo_to_checkpoint; to try the code from before, run_tests with before_change=true, or "
+                         "`git archive <commit>` into a temporary folder")
+
+
+def _sandbox_or_approve(command: str) -> str | None:
+    """None when a command that runs in the sandbox, if that's on, may run; else why not."""
+    if sandbox_on() and _sandbox_contains(command):
+        return permit(command_action(command, contained=True))
+    return _approve(command)
+
+
+def _approve(command: str) -> str | None:
+    """None when a command may run, whatever the sandbox would do about it; else what to tell the agent."""
+    return permit(command_action(command))
+
+
+# Programs that run the file they're given
+_RUNS_FILES = re.compile(r"(ba|z|da|k|c|tc)?sh|source|\.|python[\d.]*|node|deno|bun|ruby|perl|php|lua|Rscript|osascript")
+# The most of a script's text an approval carries
+SCRIPT_CHARS = 20_000
+
+
+def _reports_to_another() -> bool:
+    """Whether a session that can't see this one's files may answer its approvals."""
+    from modulus.core.session_bus import coordinator_of
+    return coordinator_of() is not None
+
+
+def _scripts_outside(command: str) -> list[dict[str, Any]]:
+    """
+    The script files a command runs from outside the workspace (the session folder, /tmp), which no diff shows: `path`
+    and `text`, with how many characters are `cut` from its end, or a `note` on why the text isn't there.
+    """
+    root = workspace().resolve()
+    found: dict[Path, dict[str, Any]] = {}
+
+    def walk(text: str, folder: Path, depth: int) -> None:
+        for tokens in _split_for_danger(_strip_heredocs(text) or text):
+            tokens = _unwrapped(tokens)
+            if not tokens:
+                continue
+            program, args = tokens[0], tokens[1:]
+            name = os.path.basename(program)
+            if name == "cd":
+                folder = folder / os.path.expanduser(args[0]) if args else Path.home()
+                continue
+            inner = next((i for i, a in enumerate(args) if _has_short_flag(a, "c")), None) if name in SHELLS else None
+            if inner is not None:
+                if depth < 4:
+                    walk(" ".join(args[inner + 1:inner + 2]), folder, depth + 1)
+                continue
+            named = [program] if "/" in program else []
+            if _RUNS_FILES.fullmatch(name):
+                for arg in args:
+                    if arg in ("-c", "-m", "-e"):
+                        break
+                    if not arg.startswith("-") and (folder / os.path.expanduser(arg)).is_file():
+                        named.append(arg)
+                        break
+            for script in named:
+                path = (folder / os.path.expanduser(script)).resolve()
+                if path not in found and path.is_file() and root not in path.parents:
+                    if (shown := _script_text(path)) is not None:
+                        found[path] = {"path": str(path), **shown}
+
+    try:
+        walk(command, root, 0)
+    except (OSError, ValueError, RuntimeError):
+        pass    # a path that can't be looked at: the approval shows the command, as it always does
+    return list(found.values())
+
+
+def _script_text(path: Path) -> dict[str, Any] | None:
+    if SENSITIVE.search(path.as_posix()):
+        return {"note": "it may hold secrets, so its text isn't here"}
+    try:
+        with path.open("rb") as file:
+            if b"\0" in file.read(4096):
+                return None    # a program, not a script
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        return {"note": f"its text couldn't be read ({e.strerror or e})"}
+    return {"text": text[:SCRIPT_CHARS], "cut": max(0, len(text) - SCRIPT_CHARS)}
+
+
+def command_action(command: str, contained: bool = False) -> Action:
+    """
+    Running a command, for `permit`. The keys to stop asking about name every part of it that needs approval (in
+    `git add x && git commit`, after `git add` was allowed, that's `git commit`), so what's saved is what was
+    asked about. One that can't be told apart into parts, destroys something or names files that may hold secrets can
+    be allowed for the session as it is, and no further. Dangerous commands have none: they always need approval,
+    each time. Nor do git commands that reach beyond a flow's worktree.
+    """
+    danger = dangerous_reason(command)
+    settings = settings_changed(command)
+    beyond = reaches_beyond(command)
+    needed = [] if danger or settings or beyond else _unapproved(command)
+    keys = [grant.key for grant in needed or []]
+    named = ", ".join(f"`{k}`" for k in keys)
+    destroys = destructive_reason(command)
+    if danger:
+        needs = f"\n\nWarning: {danger}. This command always requires one-time approval."
+    elif destroys:
+        needs = f"\n\nDestructive: {destroys}." + (f"\nNeeds your approval: {named}" if keys else "")
+    elif keys:
+        needs = f"\n\nNeeds your approval: {named}"
+    else:
+        needs = ""
+    if settings:
+        needs += (f"\n\nIt may change {_tilde(settings)}, {SETTINGS}, which decides what runs without a question, so it's "
+                  f"asked about each time.")
+    if beyond:
+        needs += f"\n\n{beyond}. That's asked about each time."
+    # Split at quotes and commas too, as a Python snippet names files
+    secrets = _secrets_in(command) or _secrets_in(command, r"[\s'\"(),=]+")
+    as_it_is = not danger and not settings and not beyond and (needed is None or bool(destroys or secrets))
+    where = _where_shown()
+    details = {"command": command, "where": where, "needs": keys}
+    if danger or destroys:
+        details["danger"] = danger or destroys
+    if beyond:
+        details["hint"] = f"{beyond}. That's asked about each time"
+    scripts = _scripts_outside(command) if _reports_to_another() else []
+    if scripts:
+        details["scripts"] = scripts
+    action = Action(
+        "command", f"Run this command in {where}?\n\n  $ {command}{needs}", command=command,
+        keys=(ONLY_THIS + command,) if as_it_is else tuple(keys),
+        covers="only this exact command" if as_it_is else _covers_text(needed or []),
+        rule_covers="" if as_it_is else _covers_text(needed or [], saved=True),
+        lasting=not as_it_is and all(grant.lasting for grant in needed or []),
+        danger=danger, destructive=destroys, denied=denied_by(command), secrets=secrets,
+        # What runs without asking by itself isn't something the person allowed: its tool lets it through before this
+        allowed=command_is_safe(command) and not command_is_safe(command, saved=False), contained=contained,
+        otherwise=("Allowed without asking: " + ", ".join(sorted(SAFE_COMMANDS)) + " (read-only git, tests and checks)"),
+        details=details)
+    if settings is None:
+        return action if beyond is None else replace(
+            action, contained=False, person_decides=True,
+            otherwise="From a worktree, a rule for git counts for such a command only when it names it exactly, without a *")
+    return replace(action, contained=False, person_decides=True, otherwise=LEAVE_SETTINGS,
+                   needs=f"this command may change {settings}, {SETTINGS}, which needs a person's approval, and no one can "
+                         f"approve it here")

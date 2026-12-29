@@ -18,7 +18,6 @@ import time
 import tokenize
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -26,6 +25,26 @@ from types import SimpleNamespace
 from typing import Annotated, Any
 
 from code_tools import commit_message, impact, last_change, review, rewind, suite_watch
+from code_tools.change_since import (  # noqa: F401  (others import some of these from here)
+    CACHE_FILES,
+    DOC_NAMES,
+    DOC_SUFFIXES,
+    REVIEW_DIFF_CHARS,
+    _code_change_size,
+    _files_tree,
+    _numstat,
+    _review_diff,
+    _snapshot,
+    _untracked,
+    changed_files_since_baseline,
+    changes,
+    changes_since_baseline,
+    code_lines_since_baseline,
+    is_doc_file,
+    is_test_file,
+    revert,
+    undo,
+)
 from code_tools.diagnostics import tells_errors
 from code_tools.ownership import note_outside
 from code_tools.state import (
@@ -43,23 +62,31 @@ from code_tools.state import (
     _resolve,
     _results,
     _run,
-    _static_results,
-    _step_log,
-    _stop_flag,
     _targeted_results,
     _tree_state,
     _var,
-    _var_raw,
     git_names,
     run_process,
     save_todos,
     workspace,
 )
+from code_tools.static_checks import (  # noqa: F401  (others import some of these from here)
+    _check_tool_kind,
+    _parse_check_findings,
+    _run_static_checks,
+    check_commands,
+)
 from code_tools.stopped_work import held_back, no_work_left, on_hold, says_to_merge
+from code_tools.stopping import (  # noqa: F401  (others import some of these from here)
+    _merge_in_time,
+    _step_stopped,
+    _stopping,
+    _watch_step,
+)
 from code_tools.suite_watch import NO_PROGRESS
 from modulus.core import machine_lock
 from modulus.core.branches import already_on, git, is_ancestor, landed_by_hand, merge_trees, work_start
-from modulus.core.resources.human import PausableClock, ask_user, clocks_paused, pause_on_ask
+from modulus.core.resources.human import ask_user, clocks_paused
 from modulus.core.resources.tool import function
 from modulus.core.scope import persons_words
 
@@ -109,302 +136,6 @@ def test_command() -> str | None:
         return "make test"
     return None
 
-
-ESLINT_CONFIGS = (
-    "eslint.config.js", "eslint.config.mjs", "eslint.config.cjs",
-    ".eslintrc", ".eslintrc.js", ".eslintrc.cjs", ".eslintrc.json", ".eslintrc.yml", ".eslintrc.yaml",
-)
-
-# Static-check finding patterns: normalized as "path | rule code | message" (no line numbers)
-_CHECK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    # ruff: path/to/file.py:12:5: F401 [*] `os` imported but unused
-    ("ruff", re.compile(r"^([^:\s][^:]*):(\d+):(\d+):\s+([A-Z]+\d+)\s+(.*)$")),
-    # pyright output:   /path/file.py:12:5 - error: Message (reportGeneralTypeIssues)
-    ("pyright", re.compile(r"^\s*([^:\s][^:]*):(\d+):(\d+)\s+-\s+(?:error|warning):\s+(.*?)(?:\s+\(([^)]+)\))?$")),
-    # mypy: path/file.py:12: error: Message  [code]
-    ("mypy", re.compile(r"^([^:\s][^:]*):(\d+)(?::\d+)?:\s+(?:error|warning):\s+(.*?)(?:\s+\[([^\]]+)\])?$")),
-    # tsc: src/app.ts(12,5): error TS2322: Message
-    ("tsc", re.compile(r"^([^(]+)\(\d+,\d+\):\s+(?:error|warning)\s+(TS\d+):\s+(.*)$")),
-    # eslint: src/app.js:12:5: Message (rule-name)
-    ("eslint", re.compile(r"^([^:\s][^:]*):(\d+):(\d+):\s+(.*?)\s+\(([^)]+)\)\s*$")),
-)
-
-
-def _find_tool(name: str) -> str | None:
-    """Find an executable in the workspace's virtualenv (or origin worktree's), then on PATH."""
-    from modulus.core.resources.agent import ORIGIN_WORKSPACE
-    root = workspace()
-    roots = [root]
-    origin = ORIGIN_WORKSPACE.get()
-    if origin:
-        origin_path = Path(origin)
-        if origin_path != root:
-            roots.append(origin_path)
-    for base in roots:
-        for candidate in (base / ".venv/bin" / name, base / "venv/bin" / name):
-            if candidate.is_file() and os.access(candidate, os.X_OK):
-                return shlex.quote(str(candidate))
-    return name if shutil.which(name) else None
-
-
-def _venv_python(tool: str) -> str | None:
-    """The Python next to a tool found in a virtualenv (.venv/bin/pyright -> .venv/bin/python), or None."""
-    path = Path(shlex.split(tool)[0]) if tool else None
-    if path is None or not path.is_absolute():
-        return None
-    python = path.parent / "python"
-    return str(python) if python.is_file() and os.access(python, os.X_OK) else None
-
-
-def _parse_configured_checks(raw) -> list[str] | None:
-    """Parse CHECK_COMMANDS (list or string) into a list of commands, or None if unset."""
-    if raw is None:
-        return None
-    if isinstance(raw, list):
-        items = [str(c).strip() for c in raw if str(c).strip()]
-        return items if items else None
-    text = str(raw).strip()
-    if not text:
-        return None
-    if text.lower() in ("off", "none"):
-        return []
-    if text.startswith("["):
-        try:
-            parsed = json.loads(text)
-            if isinstance(parsed, list):
-                return [str(c).strip() for c in parsed if str(c).strip()]
-        except ValueError:
-            pass
-    return [c.strip() for c in re.split(r"[;\n]+", text) if c.strip()]
-
-
-def _command_available(command: str) -> tuple[bool, str]:
-    """Check whether the executable for a configured static-check command is available."""
-    try:
-        parts = shlex.split(command)
-    except ValueError:
-        return False, command
-    if not parts:
-        return False, command
-    exe = parts[0]
-    root = workspace()
-    if "/" in exe:
-        p = Path(exe) if Path(exe).is_absolute() else (root / exe)
-        return (p.is_file() and os.access(p, os.X_OK)), exe
-    if _find_tool(exe) is not None:
-        return True, exe
-    return False, exe
-
-
-def check_commands() -> tuple[list[str], list[str]]:
-    """
-    Static-check commands for the workspace and any notes about skipped missing tools.
-    Uses CODE_CHECK_COMMANDS / CHECK_COMMANDS when set, else detects from project config files.
-    """
-    env_val = os.environ.get("CODE_CHECK_COMMANDS")
-    configured = _parse_configured_checks(env_val if env_val is not None else _var_raw("CHECK_COMMANDS"))
-    notes: list[str] = []
-    if configured is not None:
-        commands: list[str] = []
-        for cmd in configured:
-            ok, exe = _command_available(cmd)
-            if ok:
-                commands.append(cmd)
-            else:
-                notes.append(f"{exe} not installed (skipped)")
-        return commands, notes
-
-    root = workspace()
-    pyproject = ""
-    if (root / "pyproject.toml").is_file():
-        try:
-            pyproject = (root / "pyproject.toml").read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            pyproject = ""
-
-    commands = []
-    if (root / "ruff.toml").is_file() or (root / ".ruff.toml").is_file() or "[tool.ruff]" in pyproject:
-        tool = _find_tool("ruff")
-        if tool:
-            commands.append(f"{tool} check")
-        else:
-            notes.append("ruff not installed (skipped)")
-
-    if (root / "pyrightconfig.json").is_file() or "[tool.pyright]" in pyproject:
-        tool = _find_tool("pyright")
-        if tool:
-            # Told which Python to read packages from: run in a copy of the tree (the merge's re-check), it finds no
-            # virtualenv of its own, and every third-party import reads as unresolved
-            python = _venv_python(tool)
-            commands.append(f"{tool} --pythonpath {shlex.quote(python)}" if python else tool)
-        else:
-            notes.append("pyright not installed (skipped)")
-
-    if "[tool.mypy]" in pyproject or (root / "mypy.ini").is_file() or (root / ".mypy.ini").is_file():
-        tool = _find_tool("mypy")
-        if tool:
-            commands.append(tool)
-        else:
-            notes.append("mypy not installed (skipped)")
-
-    if (root / "tsconfig.json").is_file():
-        if shutil.which("npx") and ((root / "node_modules/.bin/tsc").is_file() or shutil.which("tsc")):
-            commands.append("npx tsc --noEmit")
-        else:
-            notes.append("tsc not installed (skipped)")
-
-    if any((root / cfg).is_file() for cfg in ESLINT_CONFIGS):
-        if shutil.which("npx") and ((root / "node_modules/.bin/eslint").is_file() or shutil.which("eslint")):
-            commands.append("npx eslint")
-        else:
-            notes.append("eslint not installed (skipped)")
-
-    return commands, notes
-
-
-def _normalize_check_path(raw_path: str) -> str:
-    root = workspace()
-    p = raw_path.strip()
-    if p.startswith("./"):
-        p = p[2:]
-    try:
-        path_obj = Path(p)
-        if path_obj.is_absolute():
-            p = path_obj.resolve().relative_to(root).as_posix()
-    except ValueError:
-        pass
-    return p
-
-
-def _parse_check_findings(output: str) -> list[str]:
-    """
-    Extract static-check findings normalized as 'path | rule code | message' without line numbers, nor the workspace's
-    own path in the message: the same finding reads the same in a copy of the tree.
-    """
-    findings: list[str] = []
-    here = f"{workspace()}/"
-    for line in output.splitlines():
-        for kind, pat in _CHECK_PATTERNS:
-            m = pat.match(line)
-            if not m:
-                continue
-            if kind == "ruff":
-                path, _, _, code, msg = m.groups()
-            elif kind == "pyright":
-                path, _, _, msg, code = m.groups()
-                code = code or "pyright"
-            elif kind == "mypy":
-                path, _, msg, code = m.groups()
-                code = code or "mypy"
-            elif kind == "tsc":
-                path, code, msg = m.groups()
-            else:  # eslint
-                path, _, _, msg, code = m.groups()
-            findings.append(f"{_normalize_check_path(path)} | {code.strip()} | {msg.strip().replace(here, '')}")
-            break
-    return findings
-
-
-def _check_tool_kind(command: str) -> str:
-    """Identify a known tool from a command string, or 'custom'."""
-    try:
-        parts = shlex.split(command)
-    except ValueError:
-        return "custom"
-    if not parts:
-        return "custom"
-    head = Path(parts[0]).name
-    if head == "npx" and len(parts) >= 2:
-        head = parts[1]
-    if head in ("ruff", "pyright", "mypy", "tsc", "eslint"):
-        return head
-    return "custom"
-
-
-def _command_for_files(command: str, changed_files: list[str] | None) -> str | None:
-    """
-    Append relevant changed file paths to a static-check command when it accepts them.
-    Returns None if no changed files apply to this tool (so it can be skipped).
-    """
-    if changed_files is None:
-        return command
-    root = workspace()
-    existing = [f for f in changed_files if (root / f).is_file()]
-    if not existing:
-        return None
-    kind = _check_tool_kind(command)
-    if kind == "tsc":
-        ts_files = [f for f in existing if Path(f).suffix.lower() in {".ts", ".tsx", ".mts", ".cts"} or f == "tsconfig.json"]
-        return command if ts_files else None
-    if kind in ("ruff", "pyright", "mypy"):
-        targets = [f for f in existing if Path(f).suffix.lower() in {".py", ".pyi"}]
-    elif kind == "eslint":
-        targets = [f for f in existing if Path(f).suffix.lower() in {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}]
-    else:
-        targets = existing
-    if not targets:
-        return None
-    return f"{command} {' '.join(shlex.quote(f) for f in targets)}"
-
-
-def _run_one_static_check(base_cmd: str, cmd: str, root: Path, stop, report) -> tuple[str, list[str], str]:
-    if report is not None:
-        report(f"running static check: {cmd}")
-    try:
-        code, out = run_process(cmd, root, 120, stop)
-    except TimeoutError:
-        code, out = 124, f"{base_cmd} didn't finish in 120s"
-    parsed = _parse_check_findings(out)
-    if code != 0 and not parsed:
-        parsed = [f"{base_cmd} | exit-{code} | failed (exit code {code})"]
-    formatted = f"$ {cmd}\n{out.strip()}" if out.strip() else ""
-    return cmd, parsed, formatted
-
-
-def _static_check_mutates(cmd: str) -> bool:
-    tokens = shlex.split(cmd)
-    return any(t in ("--fix", "--write", "-w", "format", "fmt") or t.startswith("--fix=") for t in tokens)
-
-
-def _run_static_checks(changed_files: list[str] | None = None) -> dict:
-    """Run configured or detected static checks in parallel (when read-only) and cache per tree state."""
-    commands, notes = check_commands()
-    if not commands:
-        return {"commands": [], "findings": [], "output": "", "notes": notes}
-    root = workspace()
-    state = _tree_state()
-    files_key = tuple(sorted(changed_files)) if changed_files is not None else None
-    cache_key = (root, state, files_key)
-    if state and cache_key in _static_results:
-        return _static_results[cache_key]
-    jobs: list[tuple[str, str]] = []
-    for base_cmd in commands:
-        cmd = _command_for_files(base_cmd, changed_files)
-        if cmd is not None:
-            jobs.append((base_cmd, cmd))
-    report = _progress()
-    stop = _stopping()
-    if len(jobs) > 1 and not any(_static_check_mutates(cmd) for _, cmd in jobs):
-        with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
-            futures = [
-                pool.submit(contextvars.copy_context().run, _run_one_static_check, base, cmd, root, stop, report)
-                for base, cmd in jobs
-            ]
-            outcomes = [f.result() for f in futures]
-    else:
-        outcomes = [_run_one_static_check(base, cmd, root, stop, report) for base, cmd in jobs]
-    ran = [cmd for cmd, _, _ in outcomes]
-    findings = [f for _, parsed, _ in outcomes for f in parsed]
-    outputs = [out for _, _, out in outcomes if out]
-    result = {
-        "commands": ran,
-        "findings": findings,
-        "output": _clip_middle("\n\n".join(outputs), 6000) if outputs else "",
-        "notes": notes,
-    }
-    if state and _tree_state() == state:
-        _static_results[cache_key] = result
-    return result
 
 PYTEST_FAILED = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.MULTILINE)
 # What failed, by name, in other test runners' output: go test, cargo test, Jest and Vitest
@@ -605,66 +336,6 @@ def _test_run(skip_files: list[str] | None = None, skipped_count: int | None = N
     if state and not result.get("unfinished"):
         _results[key] = result
     return result
-
-
-# What tells the tests a flow step's request was stopped (check, baseline and merge set it from their ctx)
-_step_stopped: dict[str, Callable[[], bool]] = {}
-
-
-def _watch_step(ctx) -> None:
-    """Let what a flow step runs stop with its request, and show its progress in the step's log."""
-    if ctx is not None and hasattr(ctx, "stopped"):
-        _step_stopped["now"] = ctx.stopped
-    else:
-        _step_stopped.pop("now", None)
-    if ctx is not None and hasattr(ctx, "log"):
-        _step_log["now"] = ctx.log
-
-
-# The merge step's own stop flag (see _merge_in_time), for this merge only: _step_stopped is shared by every task of
-# the chat, and one task's merge running out of time must not stop another's check
-_merge_stopped: contextvars.ContextVar[Callable[[], bool] | None] = contextvars.ContextVar(
-    "modulus_merge_stopped", default=None)
-
-
-def _stopping() -> Callable[[], bool] | None:
-    """What tells a command run now to stop: the merge's request or limit, the running agent's request, or the step's."""
-    return _merge_stopped.get() or _stop_flag() or _step_stopped.get("now")
-
-
-# How long before the merge step's time limit the merge stops itself, at most (seconds): a stop is seen between git
-# commands, and each takes a moment. Cleaning up isn't in it, since the clock stands still for that
-MERGE_STOPS_EARLY = 30
-
-
-@contextmanager
-def _merge_in_time(ctx) -> Iterator[None]:
-    """
-    Stop what the merge runs a little before the step's time limit. The flow engine can only walk away from a step
-    that runs out of time, leaving it to go on unseen: its tests running, its worktrees there, and the change still
-    to be applied. Stopping itself, the merge cleans up and says where the work is, however long that takes: the
-    step's clock stands still from then on.
-    """
-    limit = getattr(ctx, "timeout", None)
-    if not limit:
-        yield
-        return
-    clock, late = PausableClock(), False
-    request_stopped = getattr(ctx, "stopped", lambda: False)
-    with ExitStack() as cleaning_up:
-        def stopped() -> bool:
-            nonlocal late
-            if not late and clock.elapsed() >= limit - min(MERGE_STOPS_EARLY, limit / 4):
-                late = True
-                cleaning_up.enter_context(clocks_paused())
-            return late or request_stopped()
-
-        token = _merge_stopped.set(stopped)
-        try:
-            with pause_on_ask(clock):
-                yield
-        finally:
-            _merge_stopped.reset(token)
 
 
 def failures(output: str) -> list[str]:
@@ -1469,8 +1140,6 @@ def baseline(text: str, ctx) -> str:
 # costs a slow, careful model's turns and later rounds tend to find smaller things
 REVIEW_LINES = 60
 REVIEW_ROUNDS = 1
-# How much of the diff the reviewer gets in its input, so it doesn't spend turns reading it
-REVIEW_DIFF_CHARS = 40000
 
 # Patterns that weaken tests when removed from or added to a test file's diff since the baseline.
 # Any match sends the change to the reviewer regardless of size (still capped by REVIEW_ROUNDS).
@@ -1804,151 +1473,6 @@ def _test_weakening(diff_command: str | None, before_count: int | None, after_co
     return findings
 
 
-def _snapshot() -> str | None:
-    """A commit of the working tree as it is, made without changing anything (git stash create), or HEAD."""
-    if not _is_git():
-        return None
-    code, out = _run(["git", "stash", "create"], 30)
-    if code == 0 and out.strip():
-        return out.strip()
-    code, out = _run(["git", "rev-parse", "HEAD"], 10)
-    return out.strip() if code == 0 else None
-
-
-def _untracked() -> list[str]:
-    return git_names("ls-files", "-z", "--others", "--exclude-standard") or [] if _is_git() else []
-
-
-def _numstat(*revisions: str) -> list[str]:
-    """A line for each changed file: its added and removed lines and its name, unescaped, with tabs between."""
-    return _run(["git", "-c", "core.quotePath=false", "diff", "--numstat", *revisions], 30)[1].splitlines()
-
-
-# Files no test or reviewer needs to look at: a change to only these is done once it's made
-DOC_SUFFIXES = {".md", ".markdown", ".mdx", ".rst", ".txt", ".adoc", ".org", ".png", ".jpg", ".jpeg", ".gif",
-                ".svg", ".webp", ".ico", ".pdf"}
-DOC_NAMES = {"LICENSE", "LICENCE", "NOTICE", "AUTHORS", "CONTRIBUTORS", "CHANGELOG", "CHANGES", "COPYING"}
-
-
-def is_doc_file(name: str) -> bool:
-    path = Path(name)
-    return path.suffix.lower() in DOC_SUFFIXES or path.name.upper() in DOC_NAMES
-
-
-def changed_files_since_baseline() -> list[str] | None:
-    """The files changed or created since the baseline (None without a git snapshot to compare with, or when git fails)."""
-    before = _baseline.get(workspace(), {})
-    snapshot = before.get("snapshot")
-    if not snapshot:
-        return None
-    changed = git_names("diff", "--name-only", "-z", snapshot)
-    untracked = git_names("ls-files", "-z", "--others", "--exclude-standard")
-    if changed is None or untracked is None:
-        return None
-    return sorted(set(changed) | (set(untracked) - set(before.get("untracked", []))))
-
-
-def is_test_file(name: str) -> bool:
-    path = Path(name)
-    return ("tests" in path.parts or "test" in path.parts or path.name.startswith("test_")
-            or path.stem.endswith(("_test", ".test", ".spec")))
-
-
-def code_lines_since_baseline() -> int:
-    """Lines changed since the baseline outside test files and documentation: what the review threshold counts."""
-    before = _baseline.get(workspace(), {})
-    snapshot = before.get("snapshot")
-    if not snapshot:
-        return 0
-    lines = 0
-    for row in _numstat(snapshot):
-        added, removed, name = (row.split("\t") + ["0", "0", ""])[:3]
-        if not is_test_file(name) and not is_doc_file(name):
-            lines += (int(added) if added.isdigit() else 0) + (int(removed) if removed.isdigit() else 0)
-    for name in sorted(set(_untracked()) - set(before.get("untracked", []))):
-        if not is_test_file(name) and not is_doc_file(name):
-            try:
-                lines += len((workspace() / name).read_text(encoding="utf-8").splitlines())
-            except (OSError, UnicodeDecodeError):
-                pass
-    return lines
-
-
-def changes_since_baseline() -> tuple[str | None, list[str], int]:
-    """How to see what changed since the baseline: the git diff command, new files, and how many lines changed."""
-    before = _baseline.get(workspace(), {})
-    snapshot = before.get("snapshot")
-    if not snapshot:
-        return None, [], 0
-    new_files = sorted(set(_untracked()) - set(before.get("untracked", [])))
-    lines = 0
-    for row in _numstat(snapshot):
-        added, removed = (row.split("\t") + ["0", "0"])[:2]
-        lines += int(added) if added.isdigit() else 0
-        lines += int(removed) if removed.isdigit() else 0
-    for name in new_files:
-        try:
-            lines += len((workspace() / name).read_text(encoding="utf-8").splitlines())
-        except (OSError, UnicodeDecodeError):
-            pass
-    return f"git diff {snapshot}", new_files, lines
-
-
-def changes(since: float, session_id: str | None = None) -> str:
-    """/diff in the terminal chat: what the last request changed, as a unified diff ("" when nothing)."""
-    shown = rewind.changes(since, session_id)
-    return shown or "No files changed since then."
-
-
-def revert(patch: str) -> str:
-    """/review in the terminal chat: take back the hunks you chose of what the last request changed."""
-    return rewind.revert(patch)
-
-
-def undo(since: float, session_id: str | None = None) -> str:
-    """
-    /undo in the terminal chat: put the files back as they were before the last request, if it was one
-    that could change them, and delete files it created. Only the files those requests changed are
-    touched (see rewind.py); `since` may reach back several requests.
-    """
-    seen = rewind.covered(since, session_id)
-    said = rewind.restore(since, session_id)
-    # Changes the tools can't see (a worktree merged back, say) are put back from the baseline's snapshot
-    before = _baseline.get(workspace())
-    extra: list[str] = []
-    # Shell changes can't be told apart from another task's, so this is skipped while another task of the
-    # workspace has recorded work since the baseline (its files are only ever put back by its own /undo)
-    if (before and before.get("snapshot") and before.get("at", 0) >= since and _is_git()
-            and not rewind.others_since(before["at"])):
-        names = _run(["git", "diff", "--name-only", "-z", before["snapshot"]], 60)[1].split("\0")
-        for name in sorted(n for n in names if n and n not in seen and not n.startswith(".modulus/")):
-            if _run(["git", "checkout", before["snapshot"], "--", name], 60)[0] == 0:
-                extra.append(name)
-    if extra:
-        said = (said + "\n" if said else "") + f"Put back {len(extra)} file(s) changed outside the tools: {', '.join(extra[:10])}"
-    if not said:
-        return "The last request didn't change files (it was a question), so there's nothing to put back."
-    _baseline.pop(workspace(), None)
-    return said
-
-
-def _review_diff(diff_command: str, new_files: list[str]) -> str:
-    """This request's changes for the reviewer: the diff since the baseline, then the new files, cut to size."""
-    text = _run(diff_command.split(), 60)[1]
-    for name in new_files:
-        try:
-            body = (workspace() / name).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-        text += f"\n--- new file: {name}\n" + "\n".join(f"+{line}" for line in body.splitlines())
-    if len(text) > REVIEW_DIFF_CHARS:
-        text = text[:REVIEW_DIFF_CHARS] + f"\n[... diff cut at {REVIEW_DIFF_CHARS} characters: run `{diff_command}` for the rest]"
-    outside = rewind.outside_diff()
-    if outside:
-        text += f"\n\nChanged outside the workspace too (applied already; git diff doesn't have it):\n{outside}"
-    return text
-
-
 # A change's related tests when the merge can run the whole suite: more than RELATED_SERIAL files or
 # RELATED_SERIAL_TESTS test functions of them run on up to RELATED_WORKERS cores (where the project has pytest-xdist),
 # fewer when the machine's are taken (see _share), and so do the ones an agent picks with run_tests. The check's stop
@@ -2112,29 +1636,6 @@ SMALL_CHANGE_LINES = 40
 SMALL_CHANGE_FILES = 3
 
 
-def _code_change_size() -> tuple[int, int]:
-    """Lines and files of code changed since the baseline, tests and documentation not counted."""
-    snapshot = _baseline.get(workspace(), {}).get("snapshot")
-    if not snapshot:
-        return 0, 0
-    lines = files = 0
-    for row in _numstat(snapshot):
-        parts = row.split("\t")
-        if len(parts) < 3 or is_doc_file(parts[2]) or is_test_file(parts[2]):
-            continue
-        files += 1
-        lines += sum(int(n) for n in parts[:2] if n.isdigit())
-    for name in sorted(set(_untracked()) - set(_baseline.get(workspace(), {}).get("untracked", []))):
-        if is_doc_file(name) or is_test_file(name):
-            continue
-        files += 1
-        try:
-            lines += len((workspace() / name).read_text(encoding="utf-8").splitlines())
-        except (OSError, UnicodeDecodeError):
-            pass
-    return lines, files
-
-
 def _related_tests_settle(quick_route: bool) -> bool:
     """
     Whether a change's own tests, when they pass, are enough (TEST_SCOPE): "full" never, "related" always,
@@ -2235,34 +1736,6 @@ def _evidence(since: str) -> str:
         more = f" and {len(files) - 12} more" if len(files) > 12 else ""
         lines.append(f"Changed: {', '.join(files[:12])}{more}")
     return "\n\n".join(lines)
-
-
-def _files_tree() -> str:
-    """
-    The git tree of the workspace's files as they are, new ones included and caches not: what a commit of all of them
-    would hold. Made with an index of its own. "" when it can't be told.
-    """
-    import subprocess
-    import tempfile
-
-    root = workspace()
-    index = root / _run(["git", "rev-parse", "--git-path", "index"], 10)[1].strip()
-    with tempfile.TemporaryDirectory(prefix="modulus-index-") as folder:
-        own = Path(folder) / "index"
-        if index.is_file():
-            shutil.copy2(index, own)
-
-        def git(*args: str, names: str = "") -> subprocess.CompletedProcess[str]:
-            return subprocess.run(["git", *args], cwd=root, env={**os.environ, "GIT_INDEX_FILE": str(own)}, input=names,
-                                  capture_output=True, text=True)
-        new = [name for name in _untracked() if not CACHE_FILES.search(name)]
-        if git("add", "-u").returncode != 0:
-            return ""
-        if new and git("--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul",
-                       names="\0".join(new)).returncode != 0:
-            return ""
-        made = git("write-tree")
-        return made.stdout.strip() if made.returncode == 0 else ""
 
 
 def _new_failures(result: dict, related: bool = False) -> tuple[bool, list[str], dict[str, str]]:
@@ -3872,10 +3345,6 @@ def _leave_uncommitted(answer: str, branch: str, orig_ws: str, orig_br: str, bas
 # How merge_flow_branch starts a refusal that comes from the person's checkout rather than from the change
 PERSON_SIDE = ("Origin checkout (", "Could not stash", "Uncommitted changes in", "The change needs your uncommitted files")
 
-
-# New files that are never the change itself: caches and environments tools fill on their own
-CACHE_FILES = re.compile(r"(^|/)(__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|node_modules|\.venv|venv|\.tox)/"
-                         r"|\.py[co]$|(^|/)\.DS_Store$")
 # Dotfiles that are ordinary project configuration
 PLAIN_DOTFILES = re.compile(r"^\.(gitignore|gitattributes|gitkeep|editorconfig|dockerignore|npmignore|prettierrc.*|"
                             r"eslintrc.*|nvmrc|node-version|python-version|tool-versions|pre-commit-config\.ya?ml|"

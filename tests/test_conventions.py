@@ -419,10 +419,9 @@ LINES_OVER_LIMIT: dict[str, int] = {
     "modulus/core/resources/runtime/terminal/textual_app.py": 1847,
     "modulus/core/session_bus.py": 1252,
     "modulus/core/worktree.py": 1568,
-    "modulus/templates/home/functions/code_tools/git_flow.py": 4354,
+    "modulus/templates/home/functions/code_tools/git_flow.py": 3566,
     "modulus/templates/home/functions/code_tools/permissions.py": 1158,
     "modulus/templates/home/functions/code_tools/repomap.py": 1084,
-    "modulus/templates/home/functions/code_tools/shell.py": 2127,
 }
 
 
