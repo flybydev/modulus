@@ -34,7 +34,7 @@ def test_task_manager_focus_next_previous_wrap():
     t3 = mgr.new("three")
 
     assert mgr.focus(2) is t2
-    assert mgr.focused == 2
+    assert mgr.focused == 2 and mgr.current is t2
     assert mgr.focus(999) is None
     assert mgr.focused == 2
 
@@ -368,8 +368,8 @@ def test_parallel_task_cost_counted_and_session_budget_stops_it():
     assert "budget" in _render_transcript(t3.transcript).lower()
 
 
-def test_parallel_task_does_not_record_p_suffix_session(tmp_path, monkeypatch):
-    """Background /parallel tasks must not record <session>-pN in .modulus/sessions/."""
+def test_a_background_parallel_task_records_no_session_and_reports_no_status(tmp_path, monkeypatch):
+    """It must not record <session>-pN in .modulus/sessions/, nor emit OSC 7501 status reports while unfocused."""
     import io
 
     from rich.console import Console
@@ -389,10 +389,14 @@ def test_parallel_task_does_not_record_p_suffix_session(tmp_path, monkeypatch):
     buf = io.StringIO()
     chat = TerminalChat(dep, "term", console=Console(file=buf, width=100, force_terminal=False))
 
+    recorded: list[tuple[str, str]] = []
+    chat.reports.status = lambda state, text="", force=False: recorded.append((state, text))
+
     assert chat.handle("/parallel background work") is True
     t2 = chat.tasks.tasks[2]
     assert_returns_within(lambda: t2.thread.join(timeout=5.0), 5.0)
     assert t2.status == "done"
+    assert recorded == []
 
     sessions = list_sessions(dep.deployment.name, str(tmp_path))
     assert sessions
@@ -461,45 +465,6 @@ def test_stopping_waiting_parallel_task_unblocks_worker_and_clears_question():
     assert not t2.thread.is_alive()
     assert not t2.questions
     assert app._pending_question is None
-
-
-def test_background_parallel_task_does_not_overwrite_terminal_reports():
-    """Unfocused /parallel tasks must not emit OSC 7501 status reports."""
-    import io
-
-    from rich.console import Console
-
-    from modulus.core.resources.agent import Agent
-    from modulus.core.resources.llm.messages import LLMResponse
-    from modulus.core.resources.runtime.terminal.chat import TerminalChat
-    from tests.fakes import ScriptedLLM
-    from tests.faults import assert_returns_within
-
-    llm = ScriptedLLM(LLMResponse(text="background done"))
-    dep = _make_dep(Agent("coder", llm=llm))
-    buf = io.StringIO()
-    chat = TerminalChat(dep, "term", console=Console(file=buf, width=100, force_terminal=False))
-
-    recorded: list[tuple[str, str]] = []
-    chat.reports.status = lambda state, text="", force=False: recorded.append((state, text))
-
-    assert chat.handle("/parallel quiet background") is True
-    t2 = chat.tasks.tasks[2]
-    assert_returns_within(lambda: t2.thread.join(timeout=5.0), 5.0)
-    assert t2.status == "done"
-    assert recorded == []
-
-
-def _render_transcript(items: list) -> str:
-    import io
-
-    from rich.console import Console
-
-    buf = io.StringIO()
-    con = Console(file=buf, width=100, force_terminal=False)
-    for item in items:
-        con.print(item)
-    return buf.getvalue()
 
 
 def test_session_resume_restores_all_tasks_titles_and_transcripts(tmp_path, monkeypatch):
@@ -660,74 +625,6 @@ def test_resumed_unfinished_task_2_can_ask_question_and_get_answer(tmp_path, mon
     assert t2.status == "done"
     assert t2.result == "resumed with yes"
     assert steering_active == [True]
-
-
-def test_restored_finished_task_elapsed_shows_real_duration_or_omits_time(tmp_path, monkeypatch):
-    """Restored finished tasks show their real elapsed time from the run record, or omit time instead of 0s."""
-    from io import StringIO
-
-    from rich.console import Console
-
-    from modulus.core.resources.runtime.terminal.activity import Activity
-    from modulus.core.resources.runtime.terminal.chat import TerminalChat
-    from modulus.core.runs import RunStore
-    from modulus.core.sessions import record_session
-
-    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
-    monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
-
-    store = RunStore(tmp_path, "coder")
-    base_sid = "sess-elapsed"
-    record_session(
-        "coder",
-        str(tmp_path),
-        base_sid,
-        "main",
-        tasks=[
-            {"id": 1, "session_id": base_sid, "title": "main"},
-            {"id": 2, "session_id": f"{base_sid}-p2", "title": "twelve sec task"},
-            {"id": 3, "session_id": f"{base_sid}-p3", "title": "zero sec task"},
-        ],
-    )
-
-    # Task 2: finished in 12s
-    r2 = store.create("run-elapsed-2", "chat", "twelve sec task", f"{base_sid}-p2")
-    r2.set(status="done", output="ok 2", started=1000.0, finished=1012.0, updated=1012.0)
-
-    # Task 3: finished with no duration (started == finished)
-    r3 = store.create("run-elapsed-3", "chat", "zero sec task", f"{base_sid}-p3")
-    r3.set(status="done", output="ok 3", started=1000.0, finished=1000.0, updated=1000.0)
-
-    class _Dep:
-        name = "coder"
-        run_store = store
-
-        def new_event(self, node):
-            return SimpleNamespace(cancel=threading.Event(), max_cost=None, error=None, response=None)
-
-    chat = TerminalChat(SimpleNamespace(deployment=_Dep()), node="chat")
-    chat.session_id = base_sid
-    chat.tasks.tasks[1].session_id = base_sid
-    chat._restore_tasks()
-
-    t2 = chat.tasks.tasks[2]
-    t3 = chat.tasks.tasks[3]
-    assert t2.status == "done"
-    assert t2.elapsed == 12.0
-    assert t3.status == "done"
-    assert t3.elapsed is None
-
-    buf = StringIO()
-    con = Console(file=buf, width=100, force_terminal=False, color_system=None)
-    act = Activity(con)
-    for part in act._render_input_chrome(
-        ("", [], None, {"tasks": chat.tasks.snapshot(), "focused_task": 1})
-    ):
-        con.print(part)
-    rendered = buf.getvalue()
-    assert "[done 12s]" in rendered
-    assert "[done] " in rendered
-    assert "[done 0s]" not in rendered
 
 
 def test_queued_message_runs_when_queued_just_as_worker_finishes(tmp_path, monkeypatch):
@@ -901,8 +798,8 @@ def test_the_focused_task_gets_its_history_back_after_the_banner(tmp_path, monke
     assert _render_transcript(chat.tasks.tasks[1].transcript).count("here is what is new") == 1
 
 
-def test_a_finished_task_shows_what_it_cost_in_the_task_list(tmp_path, monkeypatch):
-    """The reply's footer scrolls away; the task's row keeps its cost, also after a resume."""
+def test_a_restored_finished_task_shows_how_long_it_took_and_what_it_cost_in_the_task_list(tmp_path, monkeypatch):
+    """The reply's footer scrolls away; the task's row keeps its time and cost, also after a resume."""
     from io import StringIO
 
     from rich.console import Console
@@ -910,13 +807,16 @@ def test_a_finished_task_shows_what_it_cost_in_the_task_list(tmp_path, monkeypat
     from modulus.core.resources.runtime.terminal.activity import Activity
 
     chat, store = _restorable_chat(tmp_path, monkeypatch, [{"id": 1, "session_id": "sess", "title": "main"},
-                                                          {"id": 2, "session_id": "sess-p2", "title": "other"}])
+                                                          {"id": 2, "session_id": "sess-p2", "title": "other"},
+                                                          {"id": 3, "session_id": "sess-p3", "title": "no time"}])
     store.create("run-1", "chat", "a", "sess").set(status="done", output="x", started=1000.0, finished=1012.0, cost=1.5)
     store.create("run-1b", "chat", "b", "sess").set(status="done", output="y", started=1020.0, finished=1030.0,
                                                      cost=0.75)
     store.create("run-2", "chat", "c", "sess-p2").set(status="done", output="z", started=1002.0, finished=1003.0)
+    store.create("run-3", "chat", "d", "sess-p3").set(status="done", output="w", started=1000.0, finished=1000.0)
 
     chat._restore_tasks()
+    assert [(t.status, t.elapsed) for t in chat.tasks.tasks.values()][1:] == [("done", 1.0), ("done", None)]
 
     buf = StringIO()
     con = Console(file=buf, width=100, force_terminal=False, color_system=None)
@@ -925,4 +825,4 @@ def test_a_finished_task_shows_what_it_cost_in_the_task_list(tmp_path, monkeypat
     rendered = buf.getvalue()
     assert "[done 10s · $2.25]" in rendered
     # Nothing known, nothing shown
-    assert "[done 1s]" in rendered
+    assert "[done 1s]" in rendered and "[done] " in rendered and "[done 0s]" not in rendered

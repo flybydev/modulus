@@ -9,7 +9,7 @@ import time
 
 from rich.console import Console
 
-from modulus.core.resources.runtime.terminal import Activity, TerminalChat
+from modulus.core.resources.runtime.terminal import Activity
 from tests.tui_helpers import _chat
 
 run_cmd = importlib.import_module("modulus.cli.commands.run")
@@ -101,13 +101,4 @@ def test_main_view_render_is_bounded_to_console_height():
     rendered = activity._render()
     rendered_lines = console.render_lines(rendered, console.options.update(width=60), pad=False)
     assert len(rendered_lines) <= 12
-
-
-def test_esc_dismisses_btw_panel():
-    chat = TerminalChat(object(), "chat", console=Console(file=io.StringIO(), force_terminal=False, color_system=None))
-    chat._view.open_btw(1, "side question")
-    # Esc dismisses the /btw overlay
-    chat._feed_key("\x1b")
-    assert chat._btw_panel is None
-
 

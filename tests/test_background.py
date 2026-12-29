@@ -23,7 +23,7 @@ from modulus.core.crash import list_crashes
 from modulus.core.resources.background import Background, Shell, background_of, stop_one
 from modulus.core.resources.inbox import TaskInbox, with_inbox
 from modulus.core.resources.runtime.dashboard import apply_dashboard_action
-from modulus.core.resources.runtime.terminal.activity import Activity, background_text
+from modulus.core.resources.runtime.terminal.activity import Activity
 from modulus.core.resources.runtime.terminal.attach_app import AttachApp
 from modulus.core.resources.runtime.terminal.background_pane import BackgroundPane, Entry, PolledOutput
 from modulus.core.resources.runtime.terminal.state import Running
@@ -843,7 +843,7 @@ def test_ctrl_x_stops_only_the_shell_or_monitor_that_is_shown(live_home, shell):
     _with_keys(scenario)
 
 
-def test_a_message_or_a_new_conversation_leaves_the_shells_view(live_home, shell):
+def test_a_message_or_a_new_conversation_leaves_the_shells_view_and_a_refresh_as_the_chat_closes_is_harmless(live_home, shell):
     async def scenario(chat, app, pilot) -> None:
         chat.tasks.current.inbox.schedule_wakeup(60, "check the build")
         await pilot.press("down")
@@ -856,6 +856,14 @@ def test_a_message_or_a_new_conversation_leaves_the_shells_view(live_home, shell
         # Cleared from elsewhere: there's nothing left to show
         chat.tasks.current.inbox.cancel_all()
         assert await _soon(lambda: REQUEST in _transcript(app) and chat.tasks.current.picked is None)
+
+        # A refresh while the chat closes, its top line already gone, raises nothing
+        chat.tasks.current.inbox.schedule_wakeup(60, "check the build")
+        await pilot.press("down")
+        assert await _soon(lambda: "watches: check the build" in _transcript(app))
+        with app.batch_update():
+            await app.query_one("#view-line").remove()
+            app._refresh_bottom()
 
     _with_keys(scenario)
 
@@ -977,18 +985,6 @@ def test_the_attached_viewer_says_so_when_a_stop_is_refused_or_the_session_goes(
     asyncio.run(run())
 
 
-def test_a_refresh_while_the_chat_closes_and_its_top_line_is_gone_raises_nothing(live_home):
-    async def scenario(chat, app, pilot) -> None:
-        chat.tasks.current.inbox.schedule_wakeup(60, "check the build")
-        await pilot.press("down")
-        assert await _soon(lambda: "watches: check the build" in _transcript(app))
-        with app.batch_update():
-            await app.query_one("#view-line").remove()
-            app._refresh_bottom()
-
-    _with_keys(scenario)
-
-
 @pytest.mark.parametrize("gone", ["#view-line", "#transcript", "#agents"])
 def test_a_refresh_while_the_attached_viewer_closes_and_a_widget_is_gone_raises_nothing(gone):
     snapshot = _snap()
@@ -1021,11 +1017,6 @@ def _behind(line: str) -> str:
 
 def _counted(screen: str) -> list[str]:
     return [found for line in screen.splitlines() if "enter sends" not in line and (found := _behind(line))]
-
-
-@pytest.mark.parametrize(("counts", "text"), BAR)
-def test_the_bar_text_counts_shells_and_monitors(counts, text):
-    assert background_text(*counts) == text
 
 
 @pytest.mark.parametrize(("counts", "text"), BAR)

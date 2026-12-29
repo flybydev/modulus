@@ -75,21 +75,6 @@ def _in_chat(check, chat=None) -> None:
     _run_with_timeout(run)
 
 
-def test_choosing_a_helper_shows_only_what_it_did_also_beside_another_of_the_same_tool():
-    async def check(chat, app, pilot):
-        _start(chat)
-        await pilot.press("down", "down")
-        await pilot.pause(0.05)
-        shown = _shown(app)
-        assert all(part in shown for part in ("tool_two", "result two", "reply two"))
-        assert not any(part in shown for part in ("lead_tool", "lead result", "tool_one", "result one", "reply one"))
-        screen = _export_screen_text(app)
-        assert "explore (h2) · ↓ back to the whole request" in screen
-        assert "[3: explore]" in screen
-
-    _in_chat(check)
-
-
 def test_the_whole_request_comes_back_in_order_and_once_with_what_arrived_meanwhile():
     async def check(chat, app, pilot):
         activity = _start(chat)
@@ -102,6 +87,9 @@ def test_the_whole_request_comes_back_in_order_and_once_with_what_arrived_meanwh
             for who, name in ((LEAD, "late_lead"), (FIRST, "late_one"), (SECOND, "late_two"))])
         worker.start()
         worker.join(timeout=5)
+        await until(lambda: "late_one" in _shown(app), "what the chosen helper does shows as it comes")
+        await pilot.pause(0.1)
+        assert "late_lead" not in _shown(app) and "late_two" not in _shown(app)
         await pilot.press("down", "down")
         await pilot.pause(0.1)
         shown = _shown(app)
@@ -115,23 +103,17 @@ def test_the_whole_request_comes_back_in_order_and_once_with_what_arrived_meanwh
     _in_chat(check)
 
 
-def test_new_lines_of_the_chosen_helper_show_as_they_come_and_the_others_dont():
-    async def check(chat, app, pilot):
-        activity = _start(chat)
-        await pilot.press("down")
-        for who, name in ((LEAD, "late_lead"), (FIRST, "late_one"), (SECOND, "late_two")):
-            _call(activity, who, name, "ok")
-        await pilot.pause(0.1)
-        shown = _shown(app)
-        assert "late_one" in shown and "late_lead" not in shown and "late_two" not in shown
-
-    _in_chat(check)
-
-
-def test_a_helper_that_finishes_stays_on_screen_marked_until_the_person_moves():
+def test_a_chosen_helper_shows_only_what_it_did_and_stays_marked_as_finished_until_the_person_moves():
     async def check(chat, app, pilot):
         activity = _start(chat)
         await pilot.press("down", "down")
+        await pilot.pause(0.05)
+        shown = _shown(app)
+        assert all(part in shown for part in ("tool_two", "result two", "reply two"))
+        # Nor what the other helper of the same tool did
+        assert not any(part in shown for part in ("lead_tool", "lead result", "tool_one", "result one", "reply one"))
+        screen = _export_screen_text(app)
+        assert "explore (h2) · ↓ back to the whole request" in screen and "[3: explore]" in screen
         activity.on_event({"event": "step_done", **FIRST})
         activity.on_event({"event": "step_done", **SECOND, "answer": "the final answer"})
         await until(lambda: "[explore · finished]" in _export_screen_text(app), "the bar marks the helper as finished")
@@ -316,12 +298,16 @@ def _views_of(background: bool, nested: bool = False) -> tuple[str, dict[str, st
         for name, id in ids.items()}
 
 
-def test_what_a_background_helper_does_shows_in_its_view_and_not_in_the_whole_request():
+def test_what_a_helper_does_shows_in_its_view_and_in_the_whole_request_unless_its_in_the_background():
     request, views = _views_of(background=True)
     assert "explorer" in request and "in the background" in request and "answered" in request
     assert "peek" not in request and "42 lines" not in request and "the finding" not in request
     assert all(part in views["explorer"] for part in ("peek", "42 lines", "the finding", "answered"))
     assert "wait" not in views["explorer"]
+
+    request, views = _views_of(background=False)
+    assert "peek" in request and "42 lines" in request
+    assert "peek" in views["explorer"] and "the finding" in views["explorer"]
 
 
 def test_the_end_of_a_background_helper_names_it_so_it_isnt_taken_for_the_leads_own():
@@ -337,12 +323,6 @@ def test_the_end_of_a_background_helper_names_it_so_it_isnt_taken_for_the_leads_
         assert "⎿  review (h4) answered" in after and "⎿  explore (h3) ✕ it broke" in after
 
     _in_chat(check)
-
-
-def test_a_helper_the_lead_waits_for_shows_in_the_whole_request_as_before():
-    request, views = _views_of(background=False)
-    assert "peek" in request and "42 lines" in request
-    assert "peek" in views["explorer"] and "the finding" in views["explorer"]
 
 
 @pytest.mark.parametrize("background", [False, True])
@@ -394,7 +374,7 @@ def _attached(monkeypatch, check, read_only: bool, start=_start) -> None:
 
 
 @pytest.mark.parametrize("read_only", [False, True])
-def test_an_attached_viewer_switches_between_the_agents_and_back(monkeypatch, read_only):
+def test_an_attached_viewer_switches_between_the_agents_and_keeps_the_view_of_one_that_finished(monkeypatch, read_only):
     async def check(chat, activity, app, pilot):
         before = _shown(app)
         assert "lead_tool" in before and "tool_two" in before
@@ -420,12 +400,6 @@ def test_an_attached_viewer_switches_between_the_agents_and_back(monkeypatch, re
         assert shown.startswith(before)
         assert all(shown.count(f"{name} result") == 1 for name in ("late_lead", "late_one", "late_two"))
 
-    _attached(monkeypatch, check, read_only)
-
-
-@pytest.mark.parametrize("read_only", [False, True])
-def test_an_attached_viewer_keeps_a_finished_agents_view_until_it_moves(monkeypatch, read_only):
-    async def check(chat, activity, app, pilot):
         await pilot.press("down")
         for who in (FIRST, SECOND):
             activity.on_event({"event": "step_done", **who, "answer": f"answer of {who['helper']}"})

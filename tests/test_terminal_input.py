@@ -6,6 +6,7 @@ import importlib
 import io
 import threading
 from types import SimpleNamespace
+from typing import Any
 
 from rich.console import Console
 
@@ -69,27 +70,7 @@ def test_prompt_session_survives_missing_private_vt100_cache(monkeypatch):
     assert isinstance(session, FakeSession)
 
 
-def test_workspace_files_respects_gitignore(tmp_path):
-    import subprocess
-
-    from modulus.core.resources.runtime.terminal import _workspace_files
-
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
-    (tmp_path / ".gitignore").write_text("ignored.txt\nbuild/\n")
-    (tmp_path / "tracked.py").write_text("x = 1\n")
-    (tmp_path / "untracked.py").write_text("y = 2\n")
-    (tmp_path / "ignored.txt").write_text("secret\n")
-    (tmp_path / "build").mkdir()
-    (tmp_path / "build" / "out.bin").write_text("bin\n")
-
-    files = _workspace_files(str(tmp_path))
-    assert "tracked.py" in files
-    assert "untracked.py" in files
-    assert "ignored.txt" not in files
-    assert "build/out.bin" not in files
-
-
-def test_workspace_files_keeps_names_with_accents_and_spaces(tmp_path):
+def test_workspace_files_respects_gitignore_and_keeps_names_with_accents_and_spaces(tmp_path):
     import subprocess
 
     from modulus.core.resources.runtime.terminal import _workspace_files
@@ -97,24 +78,16 @@ def test_workspace_files_keeps_names_with_accents_and_spaces(tmp_path):
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     # git's default, whatever the machine's own configuration says
     subprocess.run(["git", "-C", str(tmp_path), "config", "core.quotePath", "true"], check=True)
-    for name in ("café.py", "my notes.md"):
+    (tmp_path / ".gitignore").write_text("ignored.txt\nbuild/\n")
+    (tmp_path / "build").mkdir()
+    for name in ("café.py", "my notes.md", "ignored.txt", "build/out.bin"):
         (tmp_path / name).write_text("x\n")
     subprocess.run(["git", "-C", str(tmp_path), "add", "café.py"], check=True)
 
-    assert sorted(_workspace_files(str(tmp_path))) == ["café.py", "my notes.md"]
+    assert sorted(_workspace_files(str(tmp_path))) == [".gitignore", "café.py", "my notes.md"]
 
 
-def test_input_history_uses_modulus_home(tmp_path, monkeypatch):
-    import pytest
-    pytest.importorskip("prompt_toolkit")
-    monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "custom_home"))
-    chat, _ = _chat()
-    session = chat._prompt_session()
-    assert session is not None
-    assert str(tmp_path / "custom_home" / "history") in str(session.history.filename)
-
-
-def test_multiline_input_keybindings(tmp_path, monkeypatch):
+def test_multiline_input_keybindings_and_the_history_is_in_modulus_home(tmp_path, monkeypatch):
     import pytest
     pytest.importorskip("prompt_toolkit")
     from prompt_toolkit.input.defaults import create_pipe_input
@@ -124,6 +97,7 @@ def test_multiline_input_keybindings(tmp_path, monkeypatch):
     chat, _ = _chat()
     session = chat._prompt_session()
     assert session is not None
+    assert str(tmp_path / "home" / "history") in str(session.history.filename)
 
     with create_pipe_input() as pipe:
         session.app.input = pipe
@@ -211,7 +185,7 @@ def test_feed_key_reorders_queued_messages_with_ctrl_and_alt_arrows():
 
 
 def test_drain_and_loop_preserve_selection_and_saved_draft():
-    chat, _ = _chat()
+    chat, buf = _chat()
     chat._feed_key("first\rsecond\rwip")
     # Select "first" and start editing it
     chat._feed_key("\x1b[A\x1b[A edited")
@@ -231,48 +205,24 @@ def test_drain_and_loop_preserve_selection_and_saved_draft():
     chat.read = lambda: None
     assert chat._loop() is True
     assert seen == ["first edited", "second"]
+    assert "> first edited" in buf.getvalue() and "> second" in buf.getvalue()
     assert chat._selected_queued is None
     assert chat._draft == "wip"
     assert chat._saved_draft == ""
 
 
-def test_activity_renders_selected_queued_message():
-    from modulus.core.resources.runtime.terminal import Activity
-
-    buf = io.StringIO()
-    console = Console(file=buf, force_terminal=False, color_system=None, width=80)
-    activity = Activity(console, input_box=lambda: ("editing", ["first", "second"], 1))
-    console.print(activity._render())
-    out = buf.getvalue()
-    assert "▸ queued: second" in out
-    assert "edit [2/2]> editing" in out
-    assert "ctrl/alt+↑/↓ reorder" in out
-
-
-def test_loop_drains_queued_messages_before_reading():
-    chat, buf = _chat()
-    seen = []
-    chat.handle = lambda text: seen.append(text) or True
-    chat.read = lambda: None
-    chat._queued.extend(["first", "second"])
-
-    assert chat._loop() is True
-    assert seen == ["first", "second"]
-    assert "> first" in buf.getvalue() and "> second" in buf.getvalue()
-
-
-def test_activity_renders_input_box_and_queued_messages():
-    from modulus.core.resources.runtime.terminal import Activity
-
-    buf = io.StringIO()
-    console = Console(file=buf, force_terminal=False, color_system=None, width=80)
-    activity = Activity(console, input_box=lambda: ("typing now", ["next one", "after that"]))
-    console.print(activity._render())
-    out = buf.getvalue()
+def test_activity_renders_input_box_and_queued_messages_and_the_selected_one():
+    console = Console(file=io.StringIO(), force_terminal=False, color_system=None, width=80)
+    out = _render_activity_to_text(Activity(console, input_box=lambda: ("typing now", ["next one", "after that"])))
     assert "queued: next one" in out
     assert "queued: after that" in out
     assert "> typing now" in out
     assert "enter queues message" in out
+
+    out = _render_activity_to_text(Activity(console, input_box=lambda: ("editing", ["first", "second"], 1)))
+    assert "▸ queued: second" in out
+    assert "edit [2/2]> editing" in out
+    assert "ctrl/alt+↑/↓ reorder" in out
 
 
 def test_ctrl_o_flushes_draft_and_sets_steer_now():
@@ -447,75 +397,10 @@ def test_slash_autocomplete_matching_popup_and_tab_completion():
     assert chat._cursor == len("/help")
 
 
-def test_cursor_movement_home_end_delete_and_input_history():
-    chat, _ = _chat()
-    chat._feed_key("ac")
-    chat._feed_key("\x1b[D")
-    chat._feed_key("b")
-    assert chat._draft == "abc"
-
-    chat._feed_key("\x1b[H")
-    chat._feed_key("\x1b[3~")
-    assert chat._draft == "bc"
-
-    chat._record_history("first")
-    chat._record_history("second")
-
-    chat._feed_key("\x1b[A")
-    assert chat._draft == "second"
-    chat._feed_key("\x1b[A")
-    assert chat._draft == "first"
-    chat._feed_key("\x1b[B")
-    assert chat._draft == "second"
-    chat._feed_key("\x1b[B")
-    assert chat._draft == "bc"
-
-
-def test_history_indicator_busy_and_idle():
-    # Busy mode
-    chat, _ = _chat()
-    chat._history = ["first cmd", "second cmd"]
-    chat._draft = "wip"
-    chat._cursor = 3
-
-    # Snapshot helper mirrors _snapshot_input() meta["history_pos"]
-    def _meta():
-        hist_pos = (
-            (chat._history_idx + 1, len(chat._history))
-            if chat._history_idx is not None
-            else None
-        )
-        return {
-            "cursor": chat._cursor,
-            "history_pos": hist_pos,
-            "slash_idx": chat._slash_idx,
-            "slash_dismissed": chat._slash_dismissed,
-        }
-
-    act = Activity(
-        chat.console,
-        input_box=lambda: (chat._draft, list(chat._queued), chat._selected_queued, _meta()),
-    )
-
-    assert _meta()["history_pos"] is None
-    assert "History " not in _render_activity_to_text(act)
-
-    chat._feed_key("\x1b[A")
-    assert _meta()["history_pos"] == (2, 2)
-    assert "History 2/2" in _render_activity_to_text(act)
-
-    chat._feed_key("\x1b[A")
-    assert _meta()["history_pos"] == (1, 2)
-    assert "History 1/2" in _render_activity_to_text(act)
-
-    # Return to draft
-    chat._feed_key("\x1b[B\x1b[B")
-    assert _meta()["history_pos"] is None
-    assert "History " not in _render_activity_to_text(act)
-
-    # Idle mode: chat._box_top(buf)
+def test_history_indicator_idle():
     import pytest
     pytest.importorskip("prompt_toolkit")
+    chat, _ = _chat()
     buf_hist_1 = SimpleNamespace(working_index=0, working_lines=["one", "two", ""])
     top_1 = chat._box_top(buf_hist_1).value
     assert "History 1/2" in top_1
@@ -619,8 +504,8 @@ def test_command_menu_esc_dismiss_and_history_arrows():
 def test_history_scrolling_through_slash_commands_and_exit_on_edit():
     chat, _ = _chat()
     chat._history = ["first", "/memory", "last"]
-    chat._draft = "wip"
-    chat._cursor = 3
+    chat._feed_key("wp\x1b[Di")  # Left, then a letter in between
+    assert chat._draft == "wip"
 
     def _meta():
         hist_pos = (
@@ -640,10 +525,13 @@ def test_history_scrolling_through_slash_commands_and_exit_on_edit():
         input_box=lambda: (chat._draft, list(chat._queued), chat._selected_queued, _meta()),
     )
 
+    assert "History " not in _render_activity_to_text(act)
+
     # Up enters history scrolling and moves past "/memory" without getting stuck
     chat._feed_key("\x1b[A")
     assert chat._draft == "last"
     assert chat._history_idx == 2
+    assert "History 3/3" in _render_activity_to_text(act)
 
     chat._feed_key("\x1b[A")
     assert chat._draft == "/memory"
@@ -667,6 +555,7 @@ def test_history_scrolling_through_slash_commands_and_exit_on_edit():
     chat._feed_key("\x1b[B")
     assert chat._draft == "wip"
     assert chat._history_idx is None
+    assert "History " not in _render_activity_to_text(act)
 
     # Editing a recalled entry leaves the history scrolling state
     chat._feed_key("\x1b[A")  # "last"
@@ -809,57 +698,25 @@ def test_double_ctrl_c_detaches_from_stuck_worker(monkeypatch):
     assert event.error == {"stopped": True, "message": "Stopped by user"}
 
 
-def test_handle_live_resize_clears_alternate_screen_and_resets_shape(monkeypatch):
+def test_handle_live_resize_clears_the_screen_or_the_wrapped_rows_and_resets_the_shape(monkeypatch):
     import sys
 
     from modulus.core.resources.runtime.terminal import _handle_live_resize
 
-    buf = io.StringIO()
-    monkeypatch.setattr(sys, "stdout", buf)
+    def resize(shape, height, screen):
+        buf = io.StringIO()
+        monkeypatch.setattr(sys, "stdout", buf)
+        live = SimpleNamespace(_live_render=SimpleNamespace(_shape=shape))
+        console: Any = SimpleNamespace(is_terminal=True, width=60, height=height)
+        _handle_live_resize(live, console, screen=screen)
+        assert live._live_render._shape is None
+        return buf.getvalue()
 
-    class _FakeRender:
-        _shape = (100, 20)
-
-    class _FakeLive:
-        _live_render = _FakeRender()
-
-    class _FakeConsole:
-        is_terminal = True
-        width = 60
-        height = 20
-
-    live = _FakeLive()
-    _handle_live_resize(live, _FakeConsole(), screen=True)
-    assert buf.getvalue() == "\x1b[2J\x1b[H"
-    assert live._live_render._shape is None
-
-
-def test_handle_live_resize_inline_shrink_erases_wrapped_rows(monkeypatch):
-    import sys
-
-    from modulus.core.resources.runtime.terminal import _handle_live_resize
-
-    buf = io.StringIO()
-    monkeypatch.setattr(sys, "stdout", buf)
-
-    class _FakeRender:
-        _shape = (100, 6)
-
-    class _FakeLive:
-        _live_render = _FakeRender()
-
-    class _FakeConsole:
-        is_terminal = True
-        width = 60
-        height = 24
-
-    live = _FakeLive()
-    _handle_live_resize(live, _FakeConsole(), screen=False)
-    out = buf.getvalue()
+    assert resize((100, 20), 20, screen=True) == "\x1b[2J\x1b[H"
+    out = resize((100, 6), 24, screen=False)
     # old_h=6, wrap_factor=ceil(100/60)=2 -> est_h=12 -> 11 rows up
     assert out.count("\x1b[1A\x1b[2K") == 11
     assert out.endswith("\x1b[J")
-    assert live._live_render._shape is None
 
 
 def test_narrow_terminal_clips_hints_without_wrapping():
@@ -885,18 +742,10 @@ def test_narrow_terminal_clips_hints_without_wrapping():
     assert len(clean_hint) <= 30
 
 
-def test_history_isolated_from_real_home():
-    """Default test fixtures isolate MODULUS_HOME so TerminalChat never touches ~/.modulus."""
-    from pathlib import Path
-
-    chat, _ = _chat()
-    hist_path = chat._history_path()
-    assert hist_path is not None
-    assert not str(hist_path).startswith(str(Path.home() / ".modulus"))
-
-
 def test_non_interactive_loop_does_not_persist_history():
     """Piped/scripted non-interactive loops must not write scripted inputs to disk history."""
+    from pathlib import Path
+
     inputs = iter(["scripted msg", None])
     chat, _ = _chat()
     chat.read = lambda: next(inputs)
@@ -908,6 +757,8 @@ def test_non_interactive_loop_does_not_persist_history():
     hist_path = chat._history_path()
     assert hist_path is not None
     assert not hist_path.exists()
+    # The tests' own MODULUS_HOME keeps every chat they start away from the person's history
+    assert not str(hist_path).startswith(str(Path.home() / ".modulus"))
 
 
 def test_legacy_prompt_toolkit_does_not_duplicate_history(monkeypatch):

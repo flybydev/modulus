@@ -727,6 +727,7 @@ def test_key_binding_behaviors():
             await until(lambda: chat._selected_task == t2.id, "down selects task 2")
             await pilot.press("enter")
             await until(lambda: chat.tasks.current is t2 and chat._selected_task is None, "enter focuses task 2")
+            assert "second task" in _export_screen_text(app)
 
             # single esc dismisses task selection; double esc clears draft
             await pilot.press("down")
@@ -751,6 +752,10 @@ def test_key_binding_behaviors():
             await until(lambda: chat._selected_task == t3.id, "down selects the done task")
             await pilot.press("d")
             await until(lambda: all(row["id"] != t3.id for row in chat.tasks.snapshot()), "d dismisses it")
+
+            # enter takes the command the menu shows, in an idle task
+            await pilot.press("/", "h", "e", "enter")
+            await until(lambda: chat._draft.startswith("/help"), "enter takes /help from the menu")
 
             # ctrl+o flushes draft and sets steer_now when busy
             t1.status = "running"
@@ -794,18 +799,12 @@ def test_key_binding_behaviors():
             t1.status = "idle"
             await pilot.press("ctrl+d")
             await until(lambda: not app.is_running, "ctrl+d quits")
+            assert app._user_quit is True and app.return_value is True
 
     _run_with_timeout(_run)
 
 
 def test_command_surface_contract(tmp_path, monkeypatch):
-    # Verify key-binding / interaction hooks exist on the Textual classes.
-    assert hasattr(ModulusTerminalApp, "on_key")
-    assert hasattr(ModulusTerminalApp, "on_mouse_scroll_up")
-    assert hasattr(ModulusTerminalApp, "on_mouse_scroll_down")
-    assert hasattr(_SelectableRichLog, "get_selection")
-    assert hasattr(_SelectableRichLog, "selection_updated")
-
     app_bindings = [
         b.key if hasattr(b, "key") else b[0]
         for b in getattr(ModulusTerminalApp, "BINDINGS", [])

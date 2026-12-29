@@ -94,14 +94,34 @@ def test_the_modulus_chat_shows_one_name_for_each_role(chat_of):
     assert not [line for lines in seen for line in lines if INTERNAL.search(line)]
 
 
+@pytest.fixture
+def steps_so_far(monkeypatch):
+    """The line of a request's steps, each way it was drawn, and the names it's drawn from at the end."""
+    drawn, steps, on_event = set(), [], Activity.on_event
+
+    def watch(self, event):
+        on_event(self, event)
+        drawn.add(str(self._trail()))
+        steps[:] = [item[0] for item in self.trail]
+    monkeypatch.setattr(Activity, "on_event", watch)
+    return drawn, steps
+
+
+def _no_plumbing(steps_so_far):
+    """Each chat has one step with a name for people, and a line of one step says nothing."""
+    drawn, steps = steps_so_far
+    return len(steps) == 2 and steps[-1] == "answer" and drawn == {"None"}
+
+
 @pytest.mark.parametrize("name, agent, shown", [("code", "code", ["⏺ coder"]), ("flow", "flow", ["⏺ flow", "⏺ review"])])
-def test_the_other_chats_show_one_name_too(chat_of, name, agent, shown):
+def test_the_other_chats_show_one_name_too(chat_of, steps_so_far, name, agent, shown):
     say, _, _ = chat_of(name)
     lines = say("@task look around", **{agent: ["Nothing to change"]})
     assert _named(lines) == shown and not [line for line in lines if INTERNAL.search(line)]
+    assert _no_plumbing(steps_so_far), steps_so_far
 
 
-def test_the_task_list_names_the_role_at_work(chat_of, monkeypatch):
+def test_the_task_list_and_the_steps_so_far_name_the_role_at_work(chat_of, steps_so_far, monkeypatch):
     say, chat, _ = chat_of("modulus")
     doing = set()
     monkeypatch.setattr(chat, "publish_attach", lambda line: doing.add(chat.tasks.current.doing))
@@ -111,23 +131,7 @@ def test_the_task_list_names_the_role_at_work(chat_of, monkeypatch):
                     code=["Nothing to change"]).result()
     assert {"step modulus", "step coder"} <= doing
     assert not doing & {"step working", "step coding", "step lead", "step code"}
-
-
-@pytest.mark.parametrize("name, replies", [
-    ("modulus", {"modulus": [tool_call("escalate", to="coder", task="Fix the parser"), "One file"], "code": ["Nothing"]}),
-    ("code", {"code": ["Nothing"]}), ("flow", {"flow": ["Nothing"]})])
-def test_the_steps_so_far_name_no_plumbing_of_the_chats(chat_of, monkeypatch, name, replies):
-    say, _, _ = chat_of(name)
-    drawn, steps, on_event = set(), [], Activity.on_event
-
-    def watch(self, event):
-        on_event(self, event)
-        drawn.add(str(self._trail()))
-        steps[:] = [item[0] for item in self.trail]
-    monkeypatch.setattr(Activity, "on_event", watch)
-    say("do the first" if name == "modulus" else "@task look around", **replies)
-    # Each chat has one step with a name for people, and a line of one step says nothing
-    assert len(steps) == 2 and steps[-1] == "answer" and drawn == {"None"}
+    assert _no_plumbing(steps_so_far), steps_so_far
 
 
 @pytest.mark.parametrize("title, line", [
@@ -143,7 +147,7 @@ def test_the_steps_so_far_go_by_their_titles(title, line):
     assert str(activity._trail()) == line
 
 
-def test_a_pause_names_the_role_and_the_real_step(chat_of):
+def test_a_pause_and_the_dashboard_name_the_role_and_not_its_plumbing(chat_of):
     _, chat, out = chat_of("modulus")
     event = SimpleNamespace(error={"message": "Stopped", "flow": "modulus", "step": "working", "stopped": True}, response=None)
     activity = Activity(chat.console)
@@ -159,19 +163,11 @@ def test_a_pause_names_the_role_and_the_real_step(chat_of):
                  {"flow": "coding", "step": "rules", "depth": 2}):
         activity.on_event({"event": "step", "agent": None, "type": "function", **step})
     assert "Paused during coder  (flow modulus, step working)  /resume" in paused()
+    items = collect_dashboard_items(SimpleNamespace(_active_activity=activity))
+    assert [item["title"] for item in items] == ["subagent coder"]
     # A step the project gives no title is named as it is
     activity.on_event({"event": "step", "flow": "f", "step": "writer", "agent": "writer", "type": "agent", "depth": 0})
     assert "Paused during working  /resume" in paused()
-
-
-def test_the_dashboard_names_the_role_and_not_its_plumbing():
-    activity = Activity(Console(file=io.StringIO()))
-    for step in ({"flow": "modulus", "step": "working", "title": "", "subflow": "working", "depth": 0},
-                 {"flow": "working", "step": "coder", "title": "coder", "subflow": "coding", "depth": 1},
-                 {"flow": "coding", "step": "rules", "depth": 2}):
-        activity.on_event({"event": "step", "agent": None, "type": "function", **step})
-    items = collect_dashboard_items(SimpleNamespace(_active_activity=activity))
-    assert [item["title"] for item in items] == ["subagent coder"]
 
 
 def test_trace_gives_the_real_names_after_the_title(chat_of):

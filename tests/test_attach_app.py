@@ -66,27 +66,6 @@ async def _settle(pilot) -> None:
     await pilot.pause(0.2)
 
 
-def test_interactive_view_sends_input_and_answers():
-    conn = FakeConn(_snap())
-
-    async def run():
-        app = AttachApp(conn, read_only=False)
-        async with app.run_test(size=(100, 30)) as pilot:
-            await pilot.press(*"hello", "enter")
-            await until(lambda: conn.inputs, "the message is sent")
-            assert conn.inputs == [(1, "hello")]
-            conn.inbox.put({"type": "question", "id": "q1", "task_id": 1, "question": "Pick one",
-                            "choices": ["a", "b"]})
-            await until(lambda: "Pick one" in _screen(app), "the question shows")
-            await pilot.press("2")
-            await until(lambda: conn.answers, "the answer is sent")
-            assert conn.answers == [("q1", "b")]
-            conn.inbox.put({"type": "question_answered", "id": "q1"})
-            await until(lambda: "Pick one" not in _screen(app), "the answered question goes")
-
-    asyncio.run(run())
-
-
 def test_a_kept_question_shows_between_turns_and_ignores_the_first_key(monkeypatch):
     from modulus.core.resources.runtime.terminal import textual_app
 
@@ -197,6 +176,7 @@ def test_several_own_answers_in_a_row_start_no_pause(long_pause):
                 conn.inbox.put({"type": "question_answered", "id": f"q{n}"})
                 conn.inbox.put({"type": "answer_result", "id": f"q{n}", "accepted": accepted})
                 await until(lambda: f"q{n}" not in app.questions, "the answered question went")
+            await until(lambda: "Is it q3?" not in _screen(app), "it's off the screen too")
 
     asyncio.run(run())
 

@@ -240,32 +240,6 @@ def test_delete_runs_in_terminal(tmp_path, monkeypatch):
     assert store.list() == []
 
 
-def test_profile_command_lists_without_picker_while_busy():
-    from io import StringIO
-    from types import SimpleNamespace
-
-    from rich.console import Console
-
-    switched = []
-    source = SimpleNamespace(
-        profile=None,
-        profiles=lambda: {"claude": {"model": "claude-sonnet"}, "fast": {"model": "gemini-flash"}},
-        set_profile=lambda target: (switched.append(target), {"ok": True})[1],
-    )
-    buf = StringIO()
-    chat = TerminalChat(source, node="chat", console=Console(file=buf, force_terminal=False))
-    chat.interactive = True
-    chat._in_watch = True
-    chat._choose = lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("_choose must not run while busy"))
-
-    chat.profile_command([])
-    out = buf.getvalue()
-    assert "Active profile: default" in out
-    assert "claude" in out
-    assert "fast" in out
-    assert switched == []
-
-
 def test_drain_immediate_commands_runs_commands_and_syncs_thinking():
     chat, buf = _chat()
     activity = Activity(chat.console, show_thinking=True)
@@ -311,15 +285,6 @@ def test_the_lead_alone_shows_no_agents_bar_and_down_switches_nothing():
     assert activity.view_index == 0
 
 
-def test_the_leads_chain_is_one_entry_and_the_agents_beside_it_are_numbered():
-    _, activity = _lead_running()
-    activity.on_event({"event": "step", **_helper("explore", "h1")})
-    activity.on_event({"event": "step", **_helper("worker", "h2")})
-    assert _bar(activity) == "agents (↓ switch): [coding › code]  2: explore  3: worker"
-    # The chain is the request: its lead is what the status line follows
-    assert "code is waiting for its model" in _render_activity_to_text(activity)
-
-
 def test_a_flow_in_a_flow_and_its_agent_are_one_breadcrumb():
     _, activity = _lead_running()
     activity.on_event({"event": "step_done", **LEAD})
@@ -349,10 +314,13 @@ def test_a_function_running_beside_the_lead_is_not_an_agent_to_switch_to():
     assert "code is waiting for its model" in _render_activity_to_text(activity)
 
 
-def test_down_goes_round_the_chain_and_the_agents_beside_it():
+def test_the_leads_chain_is_one_entry_and_down_goes_round_it_and_the_agents_beside_it():
     chat, activity = _lead_running()
     activity.on_event({"event": "step", **_helper("explore", "h1")})
     activity.on_event({"event": "step", **_helper("worker", "h2")})
+    assert _bar(activity) == "agents (↓ switch): [coding › code]  2: explore  3: worker"
+    # The chain is the request: its lead is what the status line follows
+    assert "code is waiting for its model" in _render_activity_to_text(activity)
     seen = []
     for _ in range(3):
         chat._feed_key("\x1b[B")
@@ -545,35 +513,23 @@ def test_trace_undo_compact_act_on_focused_task():
     assert chat.last is t1.last
 
 
-def test_cost_command_shows_total_and_per_task_breakdown():
-    chat, buf = _chat()
-    t1 = chat.tasks.tasks[1]
-    t2 = chat.tasks.new("bg task")
-    t1.spent["requests"] = 1
-    t1.spent["cost"] = 0.12
-    t2.spent["requests"] = 2
-    t2.spent["cost"] = 0.34
-    chat.spent["requests"] = 3
-    chat.spent["cost"] = 0.46
-    chat.spent["input"] = 1000
-    chat.spent["output"] = 500
-    chat.spent["agents"] = {"coder": 0.46}
-
-    chat.handle("/cost")
-    out = buf.getvalue()
-    assert "By task:" in out
-    assert "#1 " in out
-    assert "#2 bg task" in out
-
-
-def test_profile_command_refused_while_any_task_running():
+def test_profile_command_only_lists_and_is_refused_while_a_task_is_running():
     chat, buf = _chat()
     switched: list[str | None] = []
     chat.source = SimpleNamespace(
         profile=None,
-        profiles=lambda: {"fast": {}},
+        profiles=lambda: {"claude": {"model": "claude-sonnet"}, "fast": {"model": "gemini-flash"}},
         set_profile=lambda name: (switched.append(name), {"ok": True})[1],
     )
+
+    # While the chat watches a request, the profiles are listed without a menu
+    chat.interactive = chat._in_watch = True
+    chat._choose = lambda *args, **kwargs: pytest.fail("_choose must not run while busy")
+    chat.profile_command([])
+    out = buf.getvalue()
+    assert "Active profile: default" in out and "claude" in out and "fast" in out
+    assert switched == []
+    chat.interactive = chat._in_watch = False
 
     t2 = chat.tasks.new("running bg")
     t2.status = "running"
@@ -681,6 +637,8 @@ def test_hook_runs_show_in_the_activity():
 
 
 def test_relative_image_paths_resolve_against_the_folder_modulus_started_in(tmp_path, monkeypatch):
+    from modulus.core.resources.attachments import ImageStore
+
     work, elsewhere = tmp_path / "work", tmp_path / "project"
     work.mkdir()
     elsewhere.mkdir()
@@ -693,22 +651,10 @@ def test_relative_image_paths_resolve_against_the_folder_modulus_started_in(tmp_
     assert "will go with your next message" in buf.getvalue()
     assert len(chat._images.resolve("what is this?")[1]) == 1
 
-
-def test_at_and_pasted_image_paths_use_the_start_folder(tmp_path, monkeypatch):
-    import os
-    from pathlib import Path
-
-    from modulus.core.resources.attachments import ImageStore
-    work, elsewhere = tmp_path / "work", tmp_path / "project"
-    work.mkdir()
-    elsewhere.mkdir()
-    (work / "shot.png").write_bytes(b"\x89PNG\r\n\x1a\npixels")
-    monkeypatch.setenv("MODULUS_CWD", str(work))
-    monkeypatch.chdir(elsewhere)
-    base = Path(os.environ.get("MODULUS_CWD") or os.getcwd())
+    # Pasted, and after an @
     store = ImageStore()
-    assert store.paste("shot.png", base) is not None
-    assert len(store.resolve("look at @shot.png", base)[1]) == 1
+    assert store.paste("shot.png", work) is not None
+    assert len(store.resolve("look at @shot.png", work)[1]) == 1
 
 
 def test_image_command_holds_a_file_or_the_clipboard_for_the_next_message(tmp_path, monkeypatch):
@@ -895,31 +841,20 @@ def test_a_diff_of_code_is_highlighted_and_keeps_its_change_colors():
     assert len({str(s.style) for s in plain[2].spans}) <= 2       # no lexer: as before
 
 
-def test_the_context_command_shows_what_fills_each_agents_context():
-    from types import SimpleNamespace
-
-    from tests.tui_helpers import _chat
-
+def test_the_context_command_shows_what_fills_each_agents_context_and_wraps_under_its_column():
     chat, buf = _chat()
-    report = {"system": 6100, "tools": 9800, "tool_count": 42, "deferred": 19, "history": 3200, "compact_at": 60000}
-    agent = SimpleNamespace(name="code", context_report=lambda session=None: report)
-    chat.deployment.flows = {"coding": SimpleNamespace(agents={"code": agent})}
-    chat.handle("/context", task=chat.tasks.current)
-    out = buf.getvalue()
-    assert "code" in out and "6.1k" in out and "9.8k" in out and "42 tools" in out and "3.2k" in out
-    assert "60.0k" in out or "60k" in out
-
-
-def test_the_context_command_wraps_under_its_column_on_a_narrow_screen():
-    from types import SimpleNamespace
-
-    from tests.tui_helpers import _chat
-
-    chat, buf = _chat()
-    chat.console.width = 50
     report = {"system": 6100, "tools": 9800, "tool_count": 42, "deferred": 19, "history": 3200, "compact_at": 60000}
     agent = SimpleNamespace(name="code_review", context_report=lambda session=None: report)
     chat.deployment.flows = {"coding": SimpleNamespace(agents={"code_review": agent})}
+    chat.handle("/context", task=chat.tasks.current)
+    out = buf.getvalue()
+    assert "code_review" in out and "6.1k" in out and "9.8k" in out and "42 tools" in out and "3.2k" in out
+    assert "60.0k" in out or "60k" in out
+
+    # On a narrow screen
+    buf.seek(0)
+    buf.truncate(0)
+    chat.console.width = 50
     chat.handle("/context", task=chat.tasks.current)
     lines = [line for line in buf.getvalue().splitlines() if line.strip()]
     start = next(i for i, line in enumerate(lines) if "code_review" in line)

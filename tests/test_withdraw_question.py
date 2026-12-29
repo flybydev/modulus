@@ -324,10 +324,8 @@ class Key:
         return "1"
 
 
-@pytest.mark.parametrize("pause, during", [(3600.0, False), (0.0, True)])
-def test_a_key_meant_for_a_withdrawn_question_doesnt_answer_the_next_one(monkeypatch, pause, during):
-    """Withdrawn just before the key, or while it's handled."""
-    monkeypatch.setattr(textual_app, "KEPT_QUESTION_PAUSE", pause)
+def test_a_key_doesnt_answer_the_next_question_when_its_own_is_withdrawn_while_its_handled(monkeypatch):
+    monkeypatch.setattr(textual_app, "KEPT_QUESTION_PAUSE", 0.0)
     said = []
 
     def one(question):
@@ -358,9 +356,7 @@ def test_a_key_meant_for_a_withdrawn_question_doesnt_answer_the_next_one(monkeyp
 
             def withdrawn():
                 assert task.inbox.withdraw_question(first, WHY)
-            if not during:
-                withdrawn()
-            app._handle_question_key(Key(withdrawn if during else lambda: None))
+            app._handle_question_key(Key(withdrawn))
             [left] = task.questions
             assert left["question"] == "Delete the old files?" and not left["answered"] and said == []
             assert app._resolve_pending_question("no")

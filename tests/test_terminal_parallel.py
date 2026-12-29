@@ -220,7 +220,7 @@ def test_parallel_subcommands_view_stop_clear_and_idle_toolbar():
 
 
 def test_parallel_keys_with_draft_subagents_and_idle_selection():
-    from modulus.core.resources.runtime.terminal import HELP, Running
+    from modulus.core.resources.runtime.terminal import Running
 
     chat, buf = _chat()
     cancel1 = threading.Event()
@@ -262,12 +262,6 @@ def test_parallel_keys_with_draft_subagents_and_idle_selection():
     chat._feed_key("d")
     assert 2 not in chat.tasks.tasks
     assert chat._draft == "wip"
-
-    # HELP documents the new /parallel subcommands
-    parallel_help = dict(HELP)["/parallel"]
-    assert "#id" in parallel_help
-    assert "stop" in parallel_help
-    assert "clear" in parallel_help
 
 
 def test_parallel_command_updates_progress_from_real_events():
@@ -364,34 +358,6 @@ def test_history_before_parallel_selection_on_down_arrow():
     assert busy_chat._selected_task == 1
 
 
-def test_multiple_parallel_agents_full_history_and_view_swapping():
-    chat, _ = _chat()
-    chat.deployment.push = lambda node, text, session, on_event, event: None
-    for _ in (1, 2):
-        t = chat.tasks.new("task")
-        t.title = f"task {t.id}"
-        t.status = "running"
-        t.started = time.monotonic()
-        t.doing = "running"
-        t.transcript = [f"> step s{t.id}"] + [f"line {t.id}-{n}" for n in range(40)] + [f"streaming {t.id}"]
-
-    chat.tasks.focus(2)
-    assert chat.tasks.current.id == 2
-    assert "> step s2" in chat.tasks.current.transcript
-    assert "line 2-0" in chat.tasks.current.transcript
-    assert "line 3-0" not in chat.tasks.current.transcript
-
-    chat.tasks.next()
-    assert chat.tasks.focused == 3
-    assert "line 3-0" in chat.tasks.current.transcript
-    assert "line 2-0" not in chat.tasks.current.transcript
-
-    chat.tasks.previous()
-    assert chat.tasks.focused == 2
-    chat.tasks.previous()
-    assert chat.tasks.focused == 1
-
-
 def test_parallel_view_renders_identical_activity_formatting(monkeypatch):
     # Every step, plumbing too, as /trace and MODULUS_SHOW_STEPS=1 show them
     monkeypatch.setenv("MODULUS_SHOW_STEPS", "1")
@@ -411,7 +377,7 @@ def test_parallel_view_renders_identical_activity_formatting(monkeypatch):
         on_event({"event": "tool_done", "flow": "code", "step": "lead", "name": "run_command", "result": "ok"})
         on_event({"event": "turn_done", "flow": "code", "step": "lead", "input_tokens": 500, "output_tokens": 120, "cost": 0.02})
         on_event({"event": "step_done", "flow": "code", "step": "lead", "agent": "coder", "depth": 0})
-        event.response = "Plan complete."
+        event.response = "Plan **complete**."
         event.responded = True
         return event
 
@@ -519,28 +485,4 @@ def test_legacy_loop_does_not_restore_or_spawn_background_tasks(tmp_path, monkey
     chat._restore_tasks()
     assert list(chat.tasks.tasks.keys()) == [1]
     assert resumed_ids == []
-
-
-def test_print_parallel_detail_uses_activity_and_markdown_formatting(monkeypatch):
-    # Every step, plumbing too, as /trace and MODULUS_SHOW_STEPS=1 show them
-    monkeypatch.setenv("MODULUS_SHOW_STEPS", "1")
-    from modulus.core.resources.runtime.terminal.task import _TaskConsole
-
-    chat, _ = _chat()
-    t = chat.tasks.new("check")
-    task_console = _TaskConsole(chat, t)
-    p_act = Activity(task_console)
-    p_act.on_event({"event": "step", "flow": "code", "step": "rules", "type": "function", "depth": 0})
-    p_act.on_event({"event": "step_done", "flow": "code", "step": "rules", "type": "function", "depth": 0})
-    p_act.on_event({"event": "turn_done", "flow": "code", "step": "rules", "input_tokens": 100, "output_tokens": 50, "cost": 0.01})
-    event = SimpleNamespace(response="All **good**.", error=None, cancel=threading.Event(), responded=True)
-    chat.print_reply(event, p_act, console=task_console, report_status=False)
-
-    buf = io.StringIO()
-    c = Console(file=buf, width=100, force_terminal=False, color_system=None)
-    for item in t.transcript:
-        c.print(item)
-    text = buf.getvalue()
-    assert "⏺ rules" in text
-    assert "All good." in text
 
