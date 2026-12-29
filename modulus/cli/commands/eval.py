@@ -16,12 +16,14 @@ from modulus.core.evals import (
     MIN_ALLOWED,
     EvalError,
     compare,
+    cost_text,
     deployment_runner,
     function_runner,
     last_results,
     load_eval,
     run_eval,
     save_results,
+    total_cost_text,
 )
 from modulus.core.resources.llm.prices import money
 from modulus.core.resources.runtime.terminal import duration
@@ -101,7 +103,7 @@ def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_c
             return
         why = f"  {Style.DIM}{result['failed'][0][:100]}{Style.RESET_ALL}" if result["failed"] else ""
         print(f"  {_mark(result['passed'])}  {result['case']:<24} {duration(result['seconds']):>8}  "
-              f"{money(result['cost']):>8}  "
+              f"{cost_text(result):>8}  "
               + (f"{result['decision'] or 'error':<10}" if approvals else f"{result['turns']:>3} turns") + why, flush=True)
 
     if text:
@@ -126,7 +128,7 @@ def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_c
         print(json.dumps({**result, "saved": str(saved),
                           "compared": compare(result, previous) if previous else None}, default=str))
         return good
-    print(f"\n{summary['passed']}/{summary['cases']} passed in {duration(summary['seconds'])} for {money(summary['cost'])}"
+    print(f"\n{summary['passed']}/{summary['cases']} passed in {duration(summary['seconds'])} for {total_cost_text(summary)}"
           f"  {Style.DIM}(saved to {saved}){Style.RESET_ALL}")
     if result.get("budget_exhausted"):
         print(f"{Fore.YELLOW}Stopped at total budget cap {money(result['max_total_cost'])} "
@@ -153,7 +155,7 @@ def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_c
                       f"  {Fore.RED}worse{Style.RESET_ALL}")
             print(f"  {row['case']:<24} pass {before['passed']:.0%} -> {now['passed']:.0%}   "
                   f"{duration(before['seconds'])} -> {duration(now['seconds'])}   "
-                  f"{money(before['cost'])} -> {money(now['cost'])}{change}")
+                  f"{cost_text(before)} -> {cost_text(now)}{change}")
     return good
 
 

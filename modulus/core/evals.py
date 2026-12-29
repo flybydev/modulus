@@ -38,6 +38,7 @@ from typing import Any
 import tomlkit
 
 from modulus.core.insights import PATTERNS, Report, command_patterns
+from modulus.core.resources.llm.prices import money
 
 RESULTS_DIR = Path(".modulus") / "evals"
 # What a case may spend when the eval doesn't say
@@ -417,6 +418,11 @@ def grade(case: Case, answer: str | None, folder: Path | None,
 Runner = Callable[[str, str, float | None], dict[str, Any]]
 
 
+def _failed(e: Exception, cost: float | None) -> dict[str, Any]:
+    """A runner's result for a case that ended in an exception."""
+    return {"response": None, "error": {"message": f"{type(e).__name__}: {e}"}, "cost": cost, "trace": []}
+
+
 def deployment_runner(root: Path = Path("."), profile: str | None = None) -> Runner:
     """
     Runs requests through the project's flows in this process, each built once: in through the
@@ -429,18 +435,25 @@ def deployment_runner(root: Path = Path("."), profile: str | None = None) -> Run
     built: dict[str, Any] = {}
 
     def run(flow: str, text: str, max_cost: float | None) -> dict[str, Any]:
-        if flow not in built:
-            built[flow] = LiveDeployment(flow, root, profile=profile).start()
-        live = built[flow]
-        chats = live.nodes_of("terminal", "web", "api")
-        node = chats[0].name if chats else next((n.name for n in live.source_nodes()), None)
-        if node is None:
-            raise EvalError(f"flow {flow} has no trigger to send requests to")
-        event = live.new_event(node)
+        try:
+            if flow not in built:
+                built[flow] = LiveDeployment(flow, root, profile=profile).start()
+            live = built[flow]
+            chats = live.nodes_of("terminal", "web", "api")
+            node = chats[0].name if chats else next((n.name for n in live.source_nodes()), None)
+            if node is None:
+                raise EvalError(f"flow {flow} has no trigger to send requests to")
+            event = live.new_event(node)
+        except Exception as e:
+            return _failed(e, 0.0)      # nothing ran
         event.max_cost = max_cost
         # A new conversation for every case
-        with without_replies():
-            live.push(node, text, f"eval-{event.id}", None, event)
+        try:
+            with without_replies():
+                live.push(node, text, f"eval-{event.id}", None, event)
+        except Exception as e:
+            # A flow's failure ends the event with `error`: this is one around it, like a run that can't be saved
+            return {**_failed(e, event.cost), "trace": event.trace, "run_id": event.id}
         return {"response": event.response if event.responded else event.output, "error": event.error,
                 "cost": event.cost, "trace": event.trace, "run_id": event.id}
 
@@ -513,7 +526,11 @@ def _turns(trace: list[dict[str, Any]]) -> int:
 
 def run_case(spec: EvalSpec, case: Case, runner: Runner, scratch: Path,
              max_cost: float | None = None) -> dict[str, Any]:
-    """Set up, run and grade one case. Its environment (the workspace, `env`) is put back afterwards."""
+    """
+    Set up, run and grade one case. Its environment (the workspace, `env`) is put back afterwards. When the runner raised,
+    what the case cost isn't known: the result has its budget as the cost and `cost_basis` "assumed", or without a
+    budget no cost and "unknown".
+    """
     case_budget = spec.max_cost if max_cost is None else max_cost
     folder = prepare(spec, case, scratch / case.name)
     changed = dict(spec.env)
@@ -523,6 +540,7 @@ def run_case(spec: EvalSpec, case: Case, runner: Runner, scratch: Path,
     saved = {k: os.environ.get(k) for k in changed}
     os.environ.update(changed)
     started = time.monotonic()
+    cost_basis = None
     try:
         if case.answers:
             from modulus.core.resources.human import asking
@@ -536,7 +554,8 @@ def run_case(spec: EvalSpec, case: Case, runner: Runner, scratch: Path,
         else:
             result = runner(spec.deployment, case.input, case_budget)
     except Exception as e:
-        result = {"response": None, "error": {"message": f"{type(e).__name__}: {e}"}, "cost": 0.0, "trace": []}
+        result = _failed(e, case_budget)
+        cost_basis = "unknown" if case_budget is None else "assumed"
     finally:
         seconds = time.monotonic() - started
         for k, v in saved.items():
@@ -559,7 +578,9 @@ def run_case(spec: EvalSpec, case: Case, runner: Runner, scratch: Path,
         diff = subprocess.run(["git", "diff", "--cached", "--stat"], cwd=folder, capture_output=True,
                               text=True).stdout.strip()
     return {"case": case.name, "passed": graded["passed"], "failed": graded["failed"],
-            "seconds": round(seconds, 1), "cost": round(result.get("cost") or 0.0, 6),
+            "seconds": round(seconds, 1),
+            "cost": None if cost_basis == "unknown" else round(result.get("cost") or 0.0, 6),
+            **({"cost_basis": cost_basis} if cost_basis else {}),
             "turns": _turns(result.get("trace") or []), "answer": result.get("response"),
             "error": (result.get("error") or {}).get("message"), "run_id": result.get("run_id"), "diff": diff,
             "behaviour": behaviour(result.get("trace") or []),
@@ -616,13 +637,46 @@ def run_eval(spec: EvalSpec, runner: Runner, cases: list[str] | None = None, run
     return out
 
 
+def _cost_basis(results: list[dict[str, Any]]) -> str | None:
+    """What results' cost together is based on: "unknown" or "assumed" when any one's is (see run_case), else None."""
+    found = {r.get("cost_basis") for r in results}
+    return next((basis for basis in ("unknown", "assumed") if basis in found), None)
+
+
+def cost_text(result: dict[str, Any]) -> str:
+    """A case's cost (a result's, or a compared case's) in words that don't make an assumed one look exact."""
+    basis = result.get("cost_basis")
+    return "unknown" if basis == "unknown" else money(result["cost"]) + (" assumed" if basis else "")
+
+
+def total_cost_text(summary: dict[str, Any]) -> str:
+    """A summary's cost, with how much of it is assumed and how many cases it leaves out."""
+    def broke_off(n: int) -> str:
+        return f"{n} case{'' if n == 1 else 's'} broke off without saying what {'it' if n == 1 else 'they'} cost"
+
+    text, unknown, assumed = money(summary["cost"]), summary.get("cost_unknown_cases"), summary.get("cost_assumed_cases")
+    if assumed:
+        text += (f", {money(summary['cost_assumed'])} of it assumed ({broke_off(assumed)}, so "
+                 f"{'its budget counts' if assumed == 1 else 'their budgets count'})")
+    return f"at least {text} ({broke_off(unknown)})" if unknown else text
+
+
 def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """
+    The results' totals. `cost` includes what's assumed (`cost_assumed` dollars, for `cost_assumed_cases`) and leaves out
+    the `cost_unknown_cases`; these keys are there only when there are such cases.
+    """
+    assumed = [r for r in results if r.get("cost_basis") == "assumed"]
+    unknown = sum(r.get("cost_basis") == "unknown" for r in results)
     patterns: Counter = Counter()
     for r in results:
         patterns.update((r.get("behaviour") or {}).get("patterns") or {})
     return {"cases": len(results), "passed": sum(r["passed"] for r in results),
             "seconds": round(sum(r["seconds"] for r in results), 1),
-            "cost": round(sum(r["cost"] for r in results), 6),
+            "cost": round(sum(r["cost"] or 0.0 for r in results), 6),
+            **({"cost_assumed": round(sum(r["cost"] for r in assumed), 6), "cost_assumed_cases": len(assumed)}
+               if assumed else {}),
+            **({"cost_unknown_cases": unknown} if unknown else {}),
             **{key: sum((r.get("behaviour") or {}).get(key, 0) for r in results)
                for key in ("commands", "errors", "denied", "images_read")},
             "patterns": dict(patterns.most_common())}
@@ -665,14 +719,22 @@ def last_results(name: str, root: Path = Path("."), before: Path | None = None,
 
 
 def compare(new: dict[str, Any], old: dict[str, Any]) -> list[dict[str, Any]]:
-    """Each case's pass rate, time and cost now and before (averaged over runs)."""
+    """
+    Each case's pass rate, time and cost now and before (averaged over runs), with the `cost_basis` when a run's cost
+    was assumed or unknown (then there's no cost).
+    """
     def by_case(result):
         cases: dict[str, list[dict[str, Any]]] = {}
         for r in result["results"]:
             cases.setdefault(r["case"], []).append(r)
-        return {name: {"passed": sum(r["passed"] for r in rs) / len(rs),
-                       "seconds": sum(r["seconds"] for r in rs) / len(rs),
-                       "cost": sum(r["cost"] for r in rs) / len(rs)} for name, rs in cases.items()}
+
+        def stats(rs: list[dict[str, Any]]) -> dict[str, Any]:
+            basis = _cost_basis(rs)
+            return {"passed": sum(r["passed"] for r in rs) / len(rs),
+                    "seconds": sum(r["seconds"] for r in rs) / len(rs),
+                    "cost": None if basis == "unknown" else sum(r["cost"] for r in rs) / len(rs),
+                    **({"cost_basis": basis} if basis else {})}
+        return {name: stats(rs) for name, rs in cases.items()}
     now, before = by_case(new), by_case(old)
     return [{"case": name, "now": stats, "before": before.get(name)} for name, stats in now.items()]
 
@@ -704,7 +766,7 @@ def scoreboard(name: str, root: Path = Path(".")) -> list[dict[str, Any]]:
         rows.append({"profile": profile or "default", "cases": len({r["case"] for r in results}),
                      "passed": sum(1 for r in results if r.get("passed")),
                      "seconds": round(sum(float(r.get("seconds") or 0) for r in results)),
-                     "cost": round(sum(float(r.get("cost") or 0) for r in results), 4),
+                     "cost": round(sum(float(r.get("cost") or 0) for r in results), 4), "cost_basis": _cost_basis(results),
                      "workarounds": workarounds, "started": data.get("started")})
     return rows
 
@@ -715,6 +777,9 @@ def format_scoreboard(rows: list[dict[str, Any]]) -> str:
     for r in sorted(rows, key=lambda r: (-r["passed"] / max(1, r["cases"]), r["seconds"])):
         when = time.strftime("%Y-%m-%d", time.localtime(r["started"])) if r.get("started") else ""
         minutes, seconds = divmod(int(r["seconds"]), 60)
-        lines.append(f"| {r['profile']} | {r['passed']}/{r['cases']} | {minutes}m {seconds:02d}s | ${r['cost']:.2f} | "
+        cost = f"${r['cost']:.2f}"
+        if r.get("cost_basis"):
+            cost = f"at least {cost}" if r["cost_basis"] == "unknown" else f"{cost} (partly assumed)"
+        lines.append(f"| {r['profile']} | {r['passed']}/{r['cases']} | {minutes}m {seconds:02d}s | {cost} | "
                      f"{r['workarounds']} | {when} |")
     return "\n".join(lines)

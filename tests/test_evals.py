@@ -484,6 +484,80 @@ def test_run_eval_stops_when_max_total_cost_is_reached(tmp_path):
     with pytest.raises(EvalError, match="max_total_cost must be a positive number"):
         run_eval(spec, runner, max_total_cost=0.0)
 
+    # A case that breaks off without saying what it cost counts at its budget, so the cap holds for it too
+    def breaks(_dep, _prompt, _max_cost):
+        raise RuntimeError("model unreachable")
+
+    broken = run_eval(spec, breaks)
+    [one] = broken["results"]
+    assert broken["budget_exhausted"] is True and broken["skipped_cases"] == 2
+    assert one["cost"] == pytest.approx(0.5) and one["cost_basis"] == "assumed"
+    assert broken["summary"]["cost"] == broken["summary"]["cost_assumed"] == pytest.approx(0.5)
+    # Without a budget of its own, a case may spend all that's left of the cap
+    spec.max_cost = None
+    assert run_eval(spec, breaks)["summary"]["cost"] == pytest.approx(0.85)
+
+
+@pytest.mark.parametrize("max_cost, case_line, total, compared, scored", [
+    (0.5, "$0.50 assumed", "for $0.95, $0.50 of it assumed (1 case broke off without saying what it cost, so its budget "
+                           "counts)", "$0.50 assumed -> $0.50 assumed", "$0.95 (partly assumed)"),
+    (0, "unknown", "for at least $0.45 (1 case broke off without saying what it cost)", "unknown -> unknown",
+     "at least $0.45"),
+])
+def test_the_eval_command_says_which_costs_it_doesnt_know(tmp_path, monkeypatch, capsys, max_cost, case_line, total,
+                                                          compared, scored):
+    from modulus.cli.commands import eval as command
+
+    write(tmp_path / "e.toml", f'flow = "d"\nmax_cost = {max_cost}\n'
+                               '[[case]]\nname = "fine"\ninput = "a"\nexpect_contains = "ok"\n'
+                               '[[case]]\nname = "broke"\ninput = "b"\nexpect_contains = "ok"\n')
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+
+    def runner(_flow, text, _max_cost):
+        if text == "b":
+            raise RuntimeError("model unreachable")
+        return {"response": "ok", "error": None, "cost": 0.45, "trace": []}
+
+    monkeypatch.setattr(command, "deployment_runner", lambda *a, **k: runner)
+    assert not command.eval_command("e.toml")
+    out = capsys.readouterr().out
+    assert case_line in next(line for line in out.splitlines() if "broke" in line) and total in out
+    # The next run's comparison and the scoreboard don't make it look exact either
+    assert not command.eval_command("e.toml")
+    out = capsys.readouterr().out
+    assert compared in out and "$0.45 -> $0.45" in out
+    assert command.eval_scoreboard("e.toml")
+    assert scored in capsys.readouterr().out
+
+
+def test_a_case_that_breaks_off_counts_what_its_run_had_spent(tmp_path, monkeypatch):
+    from modulus.core.live import LiveDeployment
+    from modulus.core.runs import RunRecord
+    from tests.test_flow import agents
+    from tests.test_runs import deployment_with
+
+    team = agents(a=["A"] * 2, b=["B"] * 2, c=["C"] * 2)
+    monkeypatch.setattr(type(team["a"]), "_record_call_cost", lambda self, llm, response: self.budget.charge(0.01) or 0.01)
+    monkeypatch.setattr(LiveDeployment, "start", lambda self: deployment_with(team, tmp_path))
+    monkeypatch.setattr(RunRecord, "finish", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    spec = load_eval(write(tmp_path / "e.toml", 'flow = "d"\n[[case]]\ninput = "go"\nexpect_contains = "C"\n'))
+    result = run_eval(spec, deployment_runner(tmp_path))
+    [case] = result["results"]
+    assert case["cost"] == pytest.approx(0.03) and "cost_basis" not in case
+    assert not case["passed"] and case["error"] == "OSError: disk full" and case["run_id"]
+    assert "cost_assumed" not in result["summary"]
+
+    # A flow that can't start has spent nothing, for certain
+    monkeypatch.setattr(LiveDeployment, "start", lambda self: (_ for _ in ()).throw(ValueError("no such flow")))
+    [case] = run_eval(spec, deployment_runner(tmp_path))["results"]
+    assert case["error"] == "ValueError: no such flow" and case["cost"] == 0 and "cost_basis" not in case
+
+    # Ctrl+C ends the eval: it's no failed case
+    monkeypatch.setattr(LiveDeployment, "start", lambda self: (_ for _ in ()).throw(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        run_eval(spec, deployment_runner(tmp_path))
+
 
 def test_draft_eval_from_failed_runs_and_crashes_is_safe_and_filters_by_flow(tmp_path):
     from modulus.core.crash import record_crash

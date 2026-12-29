@@ -443,6 +443,8 @@ The function gets the case as a dict and returns `{"decision": ..., "reason": ..
 | `--no-compare` | Don't compare. |
 | `--output-format json` | Everything, answers and diffs included. |
 
+A case that ends in an error counts what it had spent. When that isn't known, its budget (`max_cost`) counts instead, so that `--max-total-cost` still holds, and the output calls that cost assumed: `1/2 passed in 40s for $0.95, $0.50 of it assumed (1 case broke off without saying what it cost, so its budget counts)`. Without a budget the case's cost is unknown, and the total reads `at least $0.45`. In the JSON, such a result has `cost_basis` (`"assumed"` or `"unknown"`), and the summary `cost_assumed` with `cost_assumed_cases`, or `cost_unknown_cases`.
+
 Drafted evals scrub known secret patterns, but still contain real user prompts (paths, names, hostnames) — keep drafts under a git-ignored path such as `.modulus/drafts.toml` and review them before committing.
 
 Results are saved to `.modulus/evals/<eval>/`, and each case's run id points into [run history](#run-history) for the full trace. An eval runs real models and costs money; this repository's `evals/code.toml` cost about $0.20 a run on the default Gemini tiers when it had four cases, and costs more now that it has ten. A model on your own machine runs it for nothing.
