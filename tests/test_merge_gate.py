@@ -2228,7 +2228,7 @@ def _merge_approval(monkeypatch, value):
     monkeypatch.setattr(git_flow, "_var", lambda name, **kw: value if name == "MERGE_APPROVAL" else real(name, **kw))
 
 
-@pytest.mark.parametrize("said", ["merge", "yes", "OK", " go ahead "])
+@pytest.mark.parametrize("said", ["merge", "merge it", "yes", "OK", " go ahead "])
 def test_with_merge_approval_the_person_sees_the_change_before_it_merges(gated, repo, monkeypatch, said):
     _merge_approval(monkeypatch, "ask")
     script, _ = gated

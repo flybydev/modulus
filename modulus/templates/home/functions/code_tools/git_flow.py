@@ -633,7 +633,7 @@ def _merge_decision(branch: str, origin_branch: str, since: str) -> tuple[str, s
     except NoOneToAsk:
         return ("kept", keep)
     picked = choice.strip().lower()
-    if picked == yes or picked in APPROVALS:
+    if picked in (yes, "merge it") or picked in APPROVALS:
         return None
     if picked == no:
         return ("kept", keep)
