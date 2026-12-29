@@ -33,10 +33,10 @@ FIRST_STEP = "modulus"
 TOOL = "escalate"
 CODER, COORDINATOR = "coder", "coordinator"
 ESCALATIONS = (CODER, COORDINATOR)
-# The person's words that keep a request with the first agent, at the start of their message: "don't just do it
-# in one file" further in is an ordinary request
-STAY = re.compile(r"^\s*(?:no[,.!\s]+)?just do it\b|^\s*@here\b", re.IGNORECASE)
-# And those that send it there whatever else is going on, but not a path like @modulus/cli/main.py
+# The command that keeps a request with the first agent, at the start of the person's message. No words do: "just do it
+# with the coder" is an ordinary request
+STAY = re.compile(r"^\s*@here\b", re.IGNORECASE)
+# And the one that sends it there whatever else is going on, but not a path like @modulus/cli/main.py
 TO_FIRST = re.compile(r"^\s*@modulus(?!\.?[\w/-])", re.IGNORECASE)
 ANNOUNCED_CHARS = 200
 FOUND_CHARS = 8000
@@ -55,7 +55,7 @@ _SESSIONS = re.compile(r"^\[from session |^\[automatic\] session |^\[automatic\]
           "worktree, runs the tests, has the change reviewed and merges it. "
           "to=\"coordinator\": on the strongest model, for a big job (several changes, or several "
           "agents at once): it plans, opens other sessions for the parts, follows them and reports. Call it once, "
-          "then end your turn with a short note of what you found. It fails when the person said to just do it.")
+          "then end your turn with a short note of what you found. It fails when the person's message starts with @here.")
 def escalate(to: Annotated[Literal["coder", "coordinator"], "Who takes the request over"],
              task: Annotated[str, "The whole task for them, who haven't read what you read: what to do, where, and "
                                   "what you found"]) -> str:
@@ -68,8 +68,8 @@ def escalate(to: Annotated[Literal["coder", "coordinator"], "Who takes the reque
         raise ValueError("say what to hand over")
     request = current_request()
     if request is not None and STAY.search(request.text):
-        raise ValueError("not escalated: the person asked you to do this yourself (\"just do it\"). Do it here, as "
-                         "well as your tools allow, and say what you left out")
+        raise ValueError("not escalated: the person asked you to do this yourself (@here). Do it here, as well as "
+                         "your tools allow, and say what you left out")
     return f"escalating to {to}: {task}"
 
 
@@ -156,7 +156,7 @@ def waiting_for(text: str, before: Collection[str], unfinished: Collection[str] 
     `unfinished` whose last request didn't finish, and `job_open` whether the coordinator has workers or reports.
 
     A person's message goes to whoever left something unfinished (the coder first: it's the more specific), then to
-    the coordinator while its job is open, unless it starts with words that keep it with the first agent. A message no
+    the coordinator while its job is open, unless it starts with @here or @modulus. A message no
     person wrote (a wake-up, a worker's report or question, a command that ended) goes to who set it up: the first
     agent has none of the tools for most of these, and gets only the end of its own commands.
     """
@@ -325,7 +325,8 @@ def hand_off(text: str, ctx) -> str:
     if len(line) > ANNOUNCED_CHARS:
         line = line[:ANNOUNCED_CHARS - 1].rstrip() + "…"
     end = "" if line.endswith((".", "!", "?", "…")) else "."
-    ctx.notice(f"The {_shown(ctx, to)} takes this over: {line}{end} To keep it here, stop it and say \"just do it\".")
+    ctx.notice(f"The {_shown(ctx, to)} takes this over: {line}{end} To keep it here, stop it and "
+               "start your next message with @here.")
     parts = [f"@task {task}" if to == CODER else f"Coordinate this job: {task}"]
     request = (getattr(ctx, "request", "") or "").strip()
     if request and to == CODER:

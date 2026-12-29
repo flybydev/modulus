@@ -126,7 +126,7 @@ def test_escalating_to_the_coder_runs_the_coding_flow_and_undo_covers_both(worki
     # Announced in one line, with the way to refuse
     announced = _notices(events)
     assert len(announced) == 1 and announced[0].startswith("The coder takes this over: Add a README")
-    assert "just do it" in announced[0] and "\n" not in announced[0]
+    assert "start your next message with @here" in announced[0] and "\n" not in announced[0]
     # The coding flow kept its pipeline: the change was merged into the checkout
     assert (repo / "README.md").read_text() == "# Calc\n" and (repo / "NOTES.md").is_file()
     load_function(f"{HOME_TEMPLATE}/functions/code.undo")(started, "s")
@@ -151,18 +151,22 @@ def test_the_last_escalation_wins_and_the_coordinator_gets_the_job(working_flow)
     assert len(agents["coordinator"].llm.messages) == 1 and len(_notices(events)) == 1
 
 
-def test_the_same_words_further_into_a_message_dont_block_an_escalation(working_flow):
-    script, agents = working_flow
-    for n, message in enumerate(("don't just do it in one file: rename add to plus everywhere",
+def test_only_here_at_the_start_of_a_message_blocks_an_escalation(working_flow):
+    script, _ = working_flow
+    for n, message in enumerate(("just do it with the coder", "no, just do it: rename add to plus everywhere",
                                  "rename add to plus, and no shortcuts @here")):
         flow = script(modulus=[tool_call("escalate", to="coordinator", task="Rename add to plus"), "Found 3 uses"],
                       coordinator=["Coordinated"])
-        assert flow.run(message, session_id=f"s{n}").output == "Coordinated", message
+        events = []
+        assert flow.run(message, session_id=f"s{n}", on_event=events.append).output == "Coordinated", message
+        # Handed over once, and said so once
+        [notice] = _notices(events)
+        assert notice.startswith("The coordinator takes this over: Rename add to plus."), message
 
 
 def test_the_person_can_keep_a_request_with_the_first_agent(working_flow):
     script, agents = working_flow
-    for n, message in enumerate(("no, just do it: rename add to plus everywhere", "Just do it", "@here rename add to plus")):
+    for n, message in enumerate(("@here rename add to plus", " @Here, rename it", "@here")):
         flow = script(modulus=[tool_call("escalate", to="coder", task="Rename add to plus"), "Renamed it myself"])
         events = []
         assert flow.run(message, session_id=f"s{n}", on_event=events.append).output == "Renamed it myself", message
@@ -235,8 +239,9 @@ def test_waiting_for_sends_the_persons_message_to_who_has_the_job(waiting_for):
     # The coder's is the more recent and specific thing
     assert waiting_for("try again", both, both, job_open=True) == "coder"
     assert waiting_for("try again", both, ["coordinator"]) == "coordinator"
-    for kept in ("@modulus how is it?", " @Modulus, look", "@modulus", "@here look", "no, just do it", "just do it"):
+    for kept in ("@modulus how is it?", " @Modulus, look", "@modulus", "@here look"):
         assert waiting_for(kept, both, both, job_open=True) is None, kept
+    assert waiting_for("just do it with the coder", both, both, job_open=True) == "coder"
     # A path completed with @ isn't addressed to anyone
     for path in ("@modulus/cli/main.py is wrong", "@modulus.toml is wrong", "@modulus-x is wrong"):
         assert waiting_for(path, both, job_open=True) == "coordinator", path
@@ -281,7 +286,7 @@ def test_the_person_can_reach_the_first_agent_during_a_job(working_flow):
     script, agents = working_flow
     _coordinated(script)
     with _worker():
-        for message in ("@modulus where is add?", "@here where is add?", "no, just do it"):
+        for message in ("@modulus where is add?", "@here where is add?"):
             assert script(modulus=["In pkg/calc.py"]).run(message, session_id="s").output == "In pkg/calc.py", message
             assert _asked(agents) == {"modulus"}, message
             # That message only
@@ -590,7 +595,18 @@ def test_an_automatic_turn_that_merges_the_work_finishes_it(in_worktrees, repo):
 def test_a_message_kept_with_the_first_agent_is_the_one_message(in_worktrees):
     request, _ = in_worktrees
     _stopped(request, [])
-    assert request("no, just do it", modulus=["Did it"]) == "Did it"
+    assert request("@here do it", modulus=["Did it"]) == "Did it"
+    assert request("thanks", modulus=["Sure"]) == "Sure"
+
+
+def test_the_old_phrase_after_a_stopped_request_goes_once_to_who_was_stopped(in_worktrees, repo):
+    request, agents = in_worktrees
+    where = []
+    _stopped(request, where)
+    assert "Merged" in request("no, just do it", code=[lambda: where.append(_place()) or "Finished the notes"])
+    # The same work goes on in the same place, and the first agent isn't asked, so nothing is handed over again
+    assert where[0] == where[1] and not agents["modulus"].llm.messages
+    assert (repo / "NOTES.md").is_file()
     assert request("thanks", modulus=["Sure"]) == "Sure"
 
 
@@ -980,11 +996,11 @@ def test_a_conversation_through_every_role_reads_as_one_assistant(working_flow):
     # Nothing extra while the first agent answers
     assert at_work() == {"modulus"} and not any("coder" in line or "coordinator" in line for line in shown)
     assert lines("do the first", modulus=_escalated("Fix the parser", "coder"), code=["Nothing to change"]) == [
-        '→ The coder takes this over: Fix the parser. To keep it here, stop it and say "just do it".']
+        '→ The coder takes this over: Fix the parser. To keep it here, stop it and start your next message with @here.']
     assert at_work() == {"modulus", "coder"}
     assert lines("and the index?", modulus=["Still open"]) == []
     assert lines("do it all", modulus=_escalated("Two parts"), coordinator=["Started a worker"]) == [
-        '→ The coordinator takes this over: Two parts. To keep it here, stop it and say "just do it".']
+        '→ The coordinator takes this over: Two parts. To keep it here, stop it and start your next message with @here.']
     assert at_work() == {"modulus", "coordinator"}
     with _worker():
         assert lines("how is it?", coordinator=["Testing"]) == [

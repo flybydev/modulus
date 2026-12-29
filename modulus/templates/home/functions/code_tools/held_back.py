@@ -72,22 +72,31 @@ def _held_back(files: list[str]) -> dict[str, str]:
     return held
 
 
-def _gate_new_files() -> tuple[list[str], dict[str, str]]:
+LEAVE_OUT, COMMIT_TOO = "leave them out", "commit them too"
+
+
+def _gate_new_files() -> tuple[list[str], dict[str, str], str]:
     """
     Which new files to leave out of this commit: caches always, and the rest of _held_back unless the person
-    (when someone can answer) says to commit them. Returns (caches, others with why).
+    (when someone can answer) picks the choice that commits them. Any other answer leaves them all out: "commit none of
+    them" and "commit only a.py" aren't that choice. Returns (caches, others with why, what to say of such an answer).
     """
     from modulus.core.resources.human import can_ask_now
 
     held = _held_back(_untracked())
     caches = [f for f, why in held.items() if why == "cache"]
     others = {f: why for f, why in held.items() if why != "cache"}
+    note = ""
     if others and can_ask_now():
         listing = ", ".join(f"{f} ({why})" for f, why in list(others.items())[:20])
         more = f" and {len(others) - 20} more" if len(others) > 20 else ""
         choice = ask_user(f"This change made new files that usually aren't committed: {listing}{more}. Leave them out "
                           f"of the commit (they're copied to your working tree, uncommitted), or commit them too?",
-                          ["leave them out", "commit them too"])
-        if choice.strip().lower().startswith("commit"):
+                          [LEAVE_OUT, COMMIT_TOO])
+        picked = choice.strip().lower()
+        if picked == COMMIT_TOO:
             others = {}
-    return caches, others
+        elif picked != LEAVE_OUT:
+            note = (f"The answer \"{' '.join(choice.split())}\" is neither \"{LEAVE_OUT}\" nor \"{COMMIT_TOO}\", so all of "
+                    f"them were left out.")
+    return caches, others, note

@@ -207,8 +207,8 @@ request ─▶ rules ─▶ triage ─▶ route ─┬─▶ ask ─────
    A change that conflicts with commits made to the origin branch since goes back to the lead first, with the files in conflict named, and your working tree is left alone until that's settled.
    An answer for a change that wasn't merged says which tests ran too, and whether the whole suite still hasn't passed on it.
    New files that usually aren't committed are left out of the commit: caches (`__pycache__`, `node_modules`, ...) are dropped, and binaries, images, files of 1 MB or more, dotfiles and files that may hold secrets (the question names the line; an obvious placeholder such as `sk-ant-test...` in a test doesn't count) are copied to your working tree uncommitted, for you to decide.
-   When you're watching, it asks first whether to commit them too, and the merge waits for your answer however long it takes.
-   With `MERGE_APPROVAL = "ask"`, you approve each change before it merges: keep it on its branch instead, or say what to change and the lead carries on.
+   When you're watching, it asks first whether to commit them too, and the merge waits for your answer however long it takes. Only the choice `commit them too` commits them: any other answer leaves them all out, and the request's answer quotes it.
+   With `MERGE_APPROVAL = "ask"`, you approve each change before it merges: keep it on its branch instead, or say what to change and the lead carries on. A plain `yes`, `ok` or `go ahead` merges too, and anything longer is an instruction.
    A stopped or failed request keeps its worktree, so `/resume` carries on in it; once nothing has touched one for a day and it has nothing uncommitted, the next request removes the folder, keeping the branch with the work on it, and a later `/resume` makes the worktree again from the branch.
    Worktrees and branches a merge couldn't clear (it was cut off, or landed after its request had ended) go when a later request starts, once their work is proved to be on the origin branch: [what is removed and what is kept](flows.md#what-a-new-run-clears-away).
 7. **Sent back, it carries on.**

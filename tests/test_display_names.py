@@ -84,8 +84,9 @@ def test_the_modulus_chat_shows_one_name_for_each_role(chat_of):
     seen.append(say("thanks", modulus=["Sure thing"]))
     assert [_named(lines) for lines in seen] == [
         ["⏺ modulus"],
-        ["⏺ modulus", '→ The coder takes this over: Fix the parser. To keep it here, stop it and say "just do it".', "⏺ coder"],
-        ["⏺ modulus", '→ The coordinator takes this over: Two parts. To keep it here, stop it and say "just do it".',
+        ["⏺ modulus", "→ The coder takes this over: Fix the parser. To keep it here, stop it and start your next message with @here.",
+         "⏺ coder"],
+        ["⏺ modulus", "→ The coordinator takes this over: Two parts. To keep it here, stop it and start your next message with @here.",
          "⏺ coordinator"],
         ["→ The coordinator answers while its workers run. Start a message with @modulus to ask modulus instead.",
          "⏺ coordinator"],

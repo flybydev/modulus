@@ -22,14 +22,14 @@ modulus -p "where is the retry logic?"  # one request, then print the answer and
 When a request is escalated, the chat says so in one line:
 
 ```
-→ The coder takes this over: Add retries to the HTTP client in net/client.py. To keep it here, stop it and say "just do it".
+→ The coder takes this over: Add retries to the HTTP client in net/client.py. To keep it here, stop it and start your next message with @here.
 ```
 
 While one of them works, the status line starts with who it is: `coder is thinking  12s`, or `coordinator is thinking  12s`. Whoever takes over has the conversation so far, your message as you wrote it, and what the first agent found.
 
 **It's one conversation, whoever answers.** Each of them knows what you were told by the others, so "do all 3" works right after a change of role. In a long chat your last two exchanges stay (up to 8,000 characters of each answer), older ones are shortened, and what tools returned goes first; anything that was cut says so. What was said in a request you stopped, or that failed, counts too. See [conversation memory](memory.md#conversation-memory).
 
-**To keep a request with the first agent,** stop the run and send a message that starts with `no, just do it` (or `just do it`, or `@here`). It then does the work itself as well as its tools allow, and says what it left out. This holds for that message only: a later one can be escalated again.
+**To keep a request with the first agent,** stop the run and start your next message with `@here`. It then does the work itself as well as its tools allow, and says what it left out. This holds for that message only: a later one can be escalated again. Words such as `just do it` no longer do this: a message with them goes where any other would, so after a stopped request the coder or the coordinator carries on.
 
 **Your next message** goes to whoever has the job:
 
@@ -41,7 +41,7 @@ The chat says so once when your messages start going straight to the coordinator
 
 The line under the prompt says who that is: `coordinator`, `coder`, or nothing extra for the first agent. While a request runs it names only a coordinator whose job is open. It's checked every two seconds, so it can be a moment behind when a worker closes.
 
-**To reach the first agent whatever is open,** start your message with `@modulus`. It may still escalate that one. `@here` and `no, just do it` go to the first agent too, which then does the work itself. After an unfinished request, a message sent there is the one message: the next doesn't go to the coder.
+**To reach the first agent whatever is open,** start your message with `@modulus`. It may still escalate that one. `@here` goes to the first agent too, which then does the work itself. After an unfinished request, a message sent there is the one message: the next doesn't go to the coder.
 
 **What wakes the chat by itself** goes to whoever is waiting for it. A worker's question or report and a wake-up the agent scheduled reach the coordinator once the conversation has escalated to one, also after `--resume`, and otherwise the coder. When the conversation has had both, the coordinator gets everything except the coder's own tasks and background helpers, so a command the coder left running wakes the coordinator too.
 

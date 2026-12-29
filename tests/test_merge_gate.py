@@ -2149,6 +2149,21 @@ def test_the_person_can_have_risky_new_files_committed_too(gated, repo):
     assert _on_origin(repo, "pkg/__pycache__/x.pyc") is None
 
 
+@pytest.mark.parametrize("said", ["commit none of them", "Commit only\nchart.png", "commit", "leave them out"])
+def test_only_the_offered_choice_commits_risky_new_files(gated, repo, said):
+    script, _ = gated
+    with asking(lambda _question, _choices: said):
+        result = script(code=[lambda: _write_in_worktree({name: RISKY[name] for name in ("pkg/more.py", "chart.png", ".env")})],
+                        code_review=[APPROVED], code_commit=["Add g"]).run("@task add g", session_id="s")
+    assert _on_origin(repo, "pkg/more.py") is not None, result.output
+    for name in ("chart.png", ".env"):
+        assert _on_origin(repo, name) is None and (repo / name).is_file(), name
+    # The person sees that their words weren't followed to the letter
+    assert "left out of the commit" in result.output
+    quoted = f'The answer "{" ".join(said.split())}" is neither'
+    assert (quoted in result.output) is (said != "leave them out"), result.output
+
+
 def test_merged_flow_branches_and_dead_worktrees_are_tidied_but_unmerged_work_is_kept(repo, tmp_path):
     from modulus.core.worktree import tidy_flow_branches
 
@@ -2213,7 +2228,8 @@ def _merge_approval(monkeypatch, value):
     monkeypatch.setattr(git_flow, "_var", lambda name, **kw: value if name == "MERGE_APPROVAL" else real(name, **kw))
 
 
-def test_with_merge_approval_the_person_sees_the_change_before_it_merges(gated, repo, monkeypatch):
+@pytest.mark.parametrize("said", ["merge", "yes", "OK", " go ahead "])
+def test_with_merge_approval_the_person_sees_the_change_before_it_merges(gated, repo, monkeypatch, said):
     _merge_approval(monkeypatch, "ask")
     script, _ = gated
     asked = []
@@ -2221,13 +2237,26 @@ def test_with_merge_approval_the_person_sees_the_change_before_it_merges(gated, 
     def person(question, choices):
         if "Merge" in question:
             asked.append(question)
-            return "merge"
+            return said
         return "yes"
     with asking(person):
         script(code=[tool_call("write_file", path="pkg/more.py", content="def g():\n    return 2\n"), "Added g"],
                code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'], code_commit=["Add g"]).run("@task add g", session_id="s")
     assert len(asked) == 1 and "pkg/more.py" in asked[0]
     assert _on_origin(repo, "pkg/more.py") is not None
+
+
+@pytest.mark.parametrize("said", ["keep going, fix the name first", "yes, but fix the name first"])
+def test_an_instruction_to_the_merge_question_goes_to_the_lead(gated, repo, monkeypatch, said):
+    _merge_approval(monkeypatch, "ask")
+    script, agents = gated
+    answers = [said, "merge"]
+    with asking(lambda _question, _choices: answers.pop(0)):
+        result = script(code=[tool_call("write_file", path="pkg/more.py", content="def g():\n    return 2\n"), "Added g",
+                              tool_call("write_file", path="pkg/more.py", content="def two():\n    return 2\n"), "Renamed"],
+                        code_review=[APPROVED] * 2, code_commit=["Add g", "Rename g to two"]).run("@task add g", session_id="s")
+    assert said in str(agents["code"].llm.messages[2][-1].content)
+    assert answers == [] and _on_origin(repo, "pkg/more.py") == "def two():\n    return 2\n", result.output
 
 
 def _merge_facts(flow, request="@task add more"):

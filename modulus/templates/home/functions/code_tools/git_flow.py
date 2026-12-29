@@ -21,6 +21,7 @@ from code_tools.checking import _evidence, _with_checks
 from code_tools.commit_step import _choose_message, _coauthor_trailer_args, _unfold_leftovers
 from code_tools.held_back import _gate_new_files
 from code_tools.ownership import note_outside
+from code_tools.routing import APPROVALS
 from code_tools.running_tests import _known
 from code_tools.state import (  # noqa: F401  (others import some of these from here)
     _after_request,
@@ -146,9 +147,9 @@ def _merge(text: str, ctx, rejected: dict | None = None, files: list[str] | None
     branch = _run(["git", "branch", "--show-current"], 10)[1].strip()
     held: dict[str, str] = {}
     caches: list[str] = []
-    staged = False
+    staged, unclear = False, ""
     if status:
-        caches, held = _gate_new_files()
+        caches, held, unclear = _gate_new_files()
         _run(["git", "add", "-A"], 60)
         if caches or held:
             _run(["git", "reset", "-q", "--", *caches, *held], 60)
@@ -157,7 +158,7 @@ def _merge(text: str, ctx, rejected: dict | None = None, files: list[str] | None
     if held:
         note = ", ".join(f"{f} ({why})" for f, why in held.items())
         left_out = (f"\n\nNew files left out of the commit, copied to your working tree uncommitted for you to "
-                    f"decide: {note}")
+                    f"decide: {note}{f'. {unclear}' if unclear else ''}")
         answer += left_out
     if status and not staged and not has_commits:
         _hand_over(held, caches, orig_ws)
@@ -610,8 +611,9 @@ def _asks_before_merging() -> bool:
 def _merge_decision(branch: str, origin_branch: str, since: str) -> tuple[str, str] | None:
     """
     With MERGE_APPROVAL = "ask", the person decides before a change merges into their branch: None to merge,
-    ("kept", why) to leave it on its branch, or ("fix", their words) for the lead to act on. With no one to ask,
-    it stays on its branch rather than merging unseen.
+    ("kept", why) to leave it on its branch, or ("fix", their words) for the lead to act on. Only a choice as it's
+    offered, or a plain yes (APPROVALS), decides: "keep going, fix the name first" is an instruction. With no one to
+    ask, it stays on its branch rather than merging unseen.
     """
     from modulus.core.resources.human import NoOneToAsk
 
@@ -620,15 +622,15 @@ def _merge_decision(branch: str, origin_branch: str, since: str) -> tuple[str, s
     stat = _run(["git", "diff", "--stat", f"{since}..HEAD"], 30)[1].strip()
     keep = (f"Left on branch {branch}, not merged into {origin_branch}. Look at it with `git diff "
             f"{origin_branch}...{branch}`, and merge it with `git merge {branch}`.")
+    yes, no = "merge", "keep it on its branch"
     try:
-        choice = ask_user(f"Merge these changes into {origin_branch}?\n\n{_clip_middle(stat, 3000)}",
-                          ["merge", "keep it on its branch"])
+        choice = ask_user(f"Merge these changes into {origin_branch}?\n\n{_clip_middle(stat, 3000)}", [yes, no])
     except NoOneToAsk:
         return ("kept", keep)
     picked = choice.strip().lower()
-    if picked == "merge":
+    if picked == yes or picked in APPROVALS:
         return None
-    if picked.startswith("keep"):
+    if picked == no:
         return ("kept", keep)
     return ("fix", choice.strip())
 
