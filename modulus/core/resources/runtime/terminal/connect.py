@@ -258,7 +258,7 @@ def _listed(server: Any) -> list[dict[str, Any]]:
 
 
 def _left_out(server: Any, usable: int) -> str:
-    """What to say about the tools with a given value in their names, or "". Not their names: those would show it."""
+    """What to say about the tools with a given value in a name, or "". Not the names: those would show it."""
     if not server.unusable:
         return ""
     count, names = len(server.unusable), " or ".join(sorted(set().union(*server.unusable)))
@@ -267,9 +267,9 @@ def _left_out(server: Any, usable: int) -> str:
         "start this chat again (until then it refuses a line with the value in it), and add the server without that " \
         "--env, with the value as an argument of its command or in its own settings file"
     return (f"{count} of its {count + usable} tools can't be used, and {'is' if count == 1 else 'are'} left out: the value "
-            f"of {names} is part of the tool's name. Modulus takes that value out of all the server says, as it would a "
-            f"key, so it can't call the tool by its name.\nIf the value isn't a key, the server can get it another way: "
-            f"/connect remove {server.label} if it's added, then {steps}")
+            f"of {names} is part of the tool's name or of a parameter's. Modulus takes that value out of all the server "
+            f"says, as it would a key, so it can't use the real name in a call.\nIf the value isn't a key, the server can "
+            f"get it another way: /connect remove {server.label} if it's added, then {steps}")
 
 
 def _show_tools(chat: Any, task: Any, connection: Any, tools: list[dict[str, Any]]) -> None:

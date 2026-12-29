@@ -338,14 +338,19 @@ def test_a_tool_with_a_given_value_in_its_name_is_left_out_and_the_person_told(h
     monkeypatch.setenv("DESK_STAGE", "production")
     server = home / "server.py"
     server.write_text(server.read_text().replace(
-        'sys.argv[2].split(",")', 'sys.argv[2].replace("STAGE", os.environ.get("STAGE", "")).split(",")'))
+        'sys.argv[2].split(",")', 'sys.argv[2].replace("STAGE", os.environ.get("STAGE", "")).split(",")').replace(
+        '"annotations"', '**({"inputSchema": {"properties": {"to": {"anyOf": [{"properties": {os.environ["STAGE"] + "_id": '
+                         '{}}}]}}}} if name == "move" else {}), "annotations"'))
     # As an earlier version kept them, under the name the server doesn't know
     old = added(home, log, "say,deploy_STAGE", name="old", env={"STAGE": "@env:DESK_STAGE"})
     connections.save(old, [{"name": "say", "description": "Does say", "annotations": {"readOnlyHint": True}},
                            {"name": "deploy_<redacted:STAGE>"}])
+    # A parameter's name was kept as it is
+    older = added(home, log, name="older", env={"STAGE": "@env:DESK_STAGE"})
+    connections.save(older, [{"name": "move", "inputSchema": {"properties": {"production_id": {}}}}, {"name": "say"}])
 
     async def script(t):
-        assert "mcp_old_say" in t.tools and not any("deploy" in name for name in t.tools)
+        assert {name for name in t.tools if name.startswith("mcp_")} == {"mcp_old_say", "mcp_older_say"}
         await t.enter("/connect test old")
         await t.idle()
         assert "1 of its 2 tools can't be used" in t.screen and "old works: 1 tools, as you saw them" in t.screen
@@ -354,14 +359,15 @@ def test_a_tool_with_a_given_value_in_its_name_is_left_out_and_the_person_told(h
         await t.enter(add.format("none", command(home, log, "deploy_STAGE")))
         await t.idle()
         assert "No tool is left, so none wasn't added" in t.screen
-        await t.enter(add.format("some", command(home, log, "say,deploy_STAGE,undo_STAGE")))
+        await t.enter(add.format("some", command(home, log, "say,deploy_STAGE,move")))
         await t.answer("yes, for every repository")
         await t.idle()
-        assert "2 of its 3 tools can't be used, and are left out: the value of STAGE is part" in t.screen
-        assert "mcp_some_say" in t.tools and not any("deploy" in name or "undo" in name for name in t.tools)
+        assert "2 of its 3 tools can't be used, and are left out: the value of STAGE is part of the tool's name or of a " \
+               "parameter's" in t.screen
+        assert "mcp_some_say" in t.tools and not any("deploy" in name or "move" in name for name in t.tools)
         assert "production" not in t.screen and "<redacted" not in t.screen
     talk(home, script)
-    assert set(connections.load()[0]) == {"old", "some"}
+    assert set(connections.load()[0]) == {"old", "older", "some"}
     kept = json.loads((home / ".modulus/connections/some.json").read_text())
     assert [tool["name"] for tool in kept["tools"]] == ["say"]
 
@@ -369,7 +375,7 @@ def test_a_tool_with_a_given_value_in_its_name_is_left_out_and_the_person_told(h
     plain = f"/connect add some {command(home, log, 'say,deploy_production')}"
 
     async def too_early(t):
-        for name in ("old", "some"):
+        for name in ("old", "older", "some"):
             await t.enter(f"/connect remove {name}")
             await t.idle()
         await t.enter(plain)

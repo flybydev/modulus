@@ -26,7 +26,7 @@ import threading
 import tomllib
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -339,7 +339,7 @@ class ConnectionServer(MCPServer):
     def __init__(self, connection: Connection, env: dict[str, str], headers: dict[str, str]):
         super().__init__(connection.name, connection.command, connection.args, env, connection.url, headers,
                          connection.timeout)
-        # For each tool list_tools left out, the variables and headers whose values are in its name
+        # For each tool list_tools left out, the variables and headers whose values are in its names (see given_in)
         self.unusable: list[set[str]] = []
 
     def _connect(self) -> _Http | _Stdio:
@@ -368,13 +368,17 @@ class ConnectionServer(MCPServer):
         return text
 
     def list_tools(self) -> list[dict[str, Any]]:
-        """Its tools, without those whose names have a value in them: cleaned, such a name is no tool of the server's."""
-        listed = super().list_tools()
-        cleaned = self._cleaned(listed)
+        """Its tools, without those that have a value in a name: the server doesn't know such a name once it's cleaned."""
+        listed = [(tool, self.given_in(tool)) for tool in super().list_tools()]
+        self.unusable = [given for _, given in listed if given]
+        return [self._cleaned(tool) for tool, given in listed if not given]
+
+    def given_in(self, tool: dict[str, Any]) -> set[str]:
+        """The variables and headers whose values are in the tool's name, or in a name in its schema (a parameter's)."""
         pattern, names = self._configured
-        self.unusable = [{names[found[0]] for found in pattern.finditer(raw["name"]) if len(found[0]) >= SHORTEST_SECRET}
-                         for raw, tool in zip(listed, cleaned, strict=True) if raw["name"] != tool["name"]]
-        return [tool for raw, tool in zip(listed, cleaned, strict=True) if raw["name"] == tool["name"]]
+        return {names[found[0]] for name in (tool["name"], *_keys(tool.get("inputSchema")))
+                if self._cleaned(name) != name
+                for found in pattern.finditer(name) if len(found[0]) >= SHORTEST_SECRET}
 
     def call(self, name: str, arguments: dict[str, Any]) -> str:
         return self.clean(super().call(name, arguments), SHORTEST_SECRET)
@@ -385,6 +389,14 @@ class ConnectionServer(MCPServer):
         if isinstance(value, dict):
             return {key: self._cleaned(one) for key, one in value.items()}
         return [self._cleaned(one) for one in value] if isinstance(value, list) else value
+
+
+def _keys(value: Any) -> Iterator[str]:
+    """The keys in a JSON value, at every depth."""
+    if isinstance(value, dict):
+        yield from value
+    for one in value.values() if isinstance(value, dict) else value if isinstance(value, list) else ():
+        yield from _keys(one)
 
 
 _running: dict[str, ConnectionServer] = {}
@@ -478,8 +490,17 @@ def connection_tools(approve: Approve, taken: Iterable[str], config: dict[str, A
     """
     found, problems = load()
     folder = here() if found else Path()
-    offered = [(connection, tool) for connection in found.values() if connection.is_for(folder)
-               for tool in seen_tools(connection) or []]
+    offered: list[tuple[Connection, dict[str, Any]]] = []
+    for connection in found.values():
+        tools = (seen_tools(connection) or []) if connection.is_for(folder) else []
+        if tools:
+            try:
+                # The values are known to scrub_secrets from here on. An earlier version kept tools with one in a parameter
+                server = ConnectionServer(connection, *values_of(connection, config))
+                tools = [tool for tool in tools if not server.given_in(tool)]
+            except MCPError:
+                pass                            # said at the first call, which needs them
+        offered += [(connection, tool) for tool in tools]
     shared = clashes(((connection.name, tool["name"]) for connection, tool in offered), taken)
     said = [f"connection {name}: {problem}" if name else problem for name, problem in problems.items()]
     said += [f"{' and '.join(who)} would both be called {name}, so no connection adds it" for name, who in shared.items()]
@@ -487,10 +508,5 @@ def connection_tools(approve: Approve, taken: Iterable[str], config: dict[str, A
         if problem not in _warned:
             _warned.add(problem)
             print(f"[modulus] warning: {problem}", file=sys.stderr)
-    for connection in {connection.name: connection for connection, _ in offered}.values():
-        try:
-            values_of(connection, config)      # so that the keys are known to scrub_secrets from the start
-        except MCPError:
-            pass                                # said at the first call, which needs them
-    tools = [ConnectionTool(connection, tool, approve, config) for connection, tool in offered]
-    return {tool.name: tool for tool in tools if tool.name not in shared}
+    built = [ConnectionTool(connection, tool, approve, config) for connection, tool in offered]
+    return {tool.name: tool for tool in built if tool.name not in shared}

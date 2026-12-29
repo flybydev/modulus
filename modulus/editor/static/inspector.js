@@ -300,7 +300,7 @@ function fieldEditor(b, f) {
       wrap.append(labelFor(b, f));
       const ta = h("textarea", { class: "textarea", spellcheck: false, rows: 2 });
       ta.value = v === undefined ? "" : JSON.stringify(toEditable(v));
-      if (f.kind === "list") ta.placeholder = '["docs/*.md"]';
+      ta.placeholder = f.placeholder || "";
       const note = f.hint ? `${f.hint}. JSON` : "JSON";
       const hint = h("div", { class: "hint" }, note);
       ta.addEventListener("input", () => {

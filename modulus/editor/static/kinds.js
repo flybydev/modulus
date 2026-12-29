@@ -146,7 +146,7 @@ const KIND_DEFS = {
           { key: "embedding", kind: "ref", to: "embedding", required: isVectorMemoryValues, show: isVectorMemoryValues },
           { key: "top_k", kind: "number", placeholder: "4", show: isVectorMemoryValues, hint: "How many notes to recall per request" },
           { key: "min_score", kind: "number", placeholder: "0.3", show: isVectorMemoryValues, hint: "Skip notes less similar than this (0 to 1)" },
-          { key: "sources", kind: "list", show: isVectorMemoryValues, hint: "Files to load into memory at startup, e.g. [\"docs/*.md\"]" },
+          { key: "sources", kind: "list", placeholder: '["docs/*.md"]', show: isVectorMemoryValues, hint: "Files to load into memory at startup" },
           { key: "read_only", kind: "bool", show: v => isVectorMemoryValues(v) || v.type === "notes" },
           { key: "persist", kind: "bool", default: true, show: isVectorMemoryValues },
           { key: "path", kind: "string", placeholder: ".modulus/memory/<agent>/<name>", show: v => isVectorMemoryValues(v) || v.type === "notes" },
