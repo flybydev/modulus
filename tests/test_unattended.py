@@ -407,7 +407,7 @@ def test_an_automatic_turn_leaves_its_question_does_other_work_and_hears_the_ans
         (None, "pending"), ("yes", "allowed") if allowed else ("no", "declined")]
 
 
-def test_questions_come_in_order_and_esc_leaves_one_for_later(repo, code_chat):
+def test_questions_come_in_order_and_esc_leaves_one_for_later(code_chat):
     made = code_chat(tool_call("run_command", command="touch a.txt"), tool_call("run_command", command="mkdir b.d"),
                      "Both wait.", "ok", "ok")
     chat = made.chat
@@ -437,7 +437,7 @@ def test_questions_come_in_order_and_esc_leaves_one_for_later(repo, code_chat):
 
 
 @pytest.mark.parametrize("key, allowed", [("1", True), ("4", False)])
-def test_questions_left_by_an_automatic_turn_are_answered_at_once(repo, code_chat, key, allowed):
+def test_questions_left_by_an_automatic_turn_are_answered_at_once(code_chat, key, allowed):
     made = code_chat(tool_call("run_command", command="touch a.txt"), tool_call("run_command", command="mkdir b.d"),
                      "Both wait.", "ok", "ok")
     chat = made.chat
@@ -493,7 +493,7 @@ async def _idle(app):
     await _until(lambda: not app._focused_task_busy())
 
 
-def test_a_kept_question_shows_by_itself_and_only_its_first_key_is_ignored(repo, code_chat):
+def test_a_kept_question_shows_by_itself_and_only_its_first_key_is_ignored(code_chat):
     made = code_chat("ok")
     chat = made.chat
 
@@ -518,7 +518,7 @@ def test_a_kept_question_shows_by_itself_and_only_its_first_key_is_ignored(repo,
     asyncio.run(run())
 
 
-def test_a_kept_question_waits_for_the_turn_to_end(repo, code_chat):
+def test_a_kept_question_waits_for_the_turn_to_end(code_chat):
     asked, go_on = threading.Event(), threading.Event()
 
     def turn(text):
@@ -541,7 +541,7 @@ def test_a_kept_question_waits_for_the_turn_to_end(repo, code_chat):
     asyncio.run(run())
 
 
-def test_a_kept_question_waits_for_an_empty_prompt(repo, code_chat):
+def test_a_kept_question_waits_for_an_empty_prompt(code_chat):
     made = code_chat(tool_call("run_command", command="touch a.txt"), "It waits.")
     chat = made.chat
 
@@ -561,7 +561,7 @@ def test_a_kept_question_waits_for_an_empty_prompt(repo, code_chat):
     asyncio.run(run())
 
 
-def test_an_automatic_turn_runs_past_the_question_on_screen_which_comes_back(repo, code_chat):
+def test_an_automatic_turn_runs_past_the_question_on_screen_which_comes_back(code_chat):
     started, go_on, requests = threading.Event(), threading.Event(), []
 
     def turn(text):
@@ -623,8 +623,7 @@ def test_a_kept_question_doesnt_hold_back_the_approval_a_request_waits_for(repo,
 
 
 @pytest.mark.parametrize("seconds, expected", [(3600.0, True), (0.0, False)])
-def test_asking_for_the_questions_counts_as_reading_them_only_for_a_moment(repo, code_chat, monkeypatch, seconds,
-                                                                          expected):
+def test_asking_for_the_questions_counts_as_reading_them_only_for_a_moment(code_chat, monkeypatch, seconds, expected):
     """/watchers ask during a turn: a question that shows long after it comes by itself."""
     monkeypatch.setattr(textual_app, "EXPECTED_SECONDS", seconds)
     asked, go_on, requests = threading.Event(), threading.Event(), []
@@ -653,7 +652,7 @@ def test_asking_for_the_questions_counts_as_reading_them_only_for_a_moment(repo,
     asyncio.run(run())
 
 
-def test_an_ignored_key_starts_the_pause_again(repo, code_chat, monkeypatch):
+def test_an_ignored_key_starts_the_pause_again(code_chat, monkeypatch):
     made = code_chat(tool_call("run_command", command="touch a.txt"), "It waits.")
     now = [1000.0]
     monkeypatch.setattr(textual_app, "KEPT_QUESTION_PAUSE", 0.6)
@@ -676,7 +675,7 @@ def test_an_ignored_key_starts_the_pause_again(repo, code_chat, monkeypatch):
     asyncio.run(run())
 
 
-def test_a_paste_that_comes_with_the_question_is_ignored(repo, code_chat):
+def test_a_paste_that_comes_with_the_question_is_ignored(code_chat):
     made = code_chat(tool_call("run_command", command="touch a.txt"), "It waits.")
 
     async def run():
@@ -691,7 +690,7 @@ def test_a_paste_that_comes_with_the_question_is_ignored(repo, code_chat):
     asyncio.run(run())
 
 
-def test_a_question_put_off_stays_off_when_the_task_goes_on(repo, code_chat):
+def test_a_question_put_off_stays_off_when_the_task_goes_on(code_chat):
     made = code_chat(tool_call("run_command", command="touch a.txt"), "It waits.", "Woken.")
     chat = made.chat
 
@@ -710,7 +709,7 @@ def test_a_question_put_off_stays_off_when_the_task_goes_on(repo, code_chat):
     asyncio.run(run())
 
 
-def test_a_question_being_answered_elsewhere_isnt_put_again(repo, code_chat):
+def test_a_question_being_answered_elsewhere_isnt_put_again(code_chat):
     """Between leaving the screen and reaching the inbox, an answer from another thread is in neither."""
     made = code_chat(tool_call("run_command", command="touch a.txt"), "It waits.", "ok")
     chat = made.chat
@@ -741,7 +740,7 @@ def test_a_question_being_answered_elsewhere_isnt_put_again(repo, code_chat):
     asyncio.run(run())
 
 
-def test_a_shown_question_doesnt_hold_up_wake_ups_and_new_drops_it(repo, code_chat):
+def test_a_shown_question_doesnt_hold_up_wake_ups_and_new_drops_it(code_chat):
     made = code_chat(tool_call("run_command", command="touch a.txt"), "It waits.", "Woken.")
     chat = made.chat
 
@@ -781,7 +780,7 @@ def test_switching_to_a_task_shows_its_question_and_leaving_the_chat_answers_not
     assert [e["outcome"] for e in _log()] == ["pending"] and not (repo / "a.txt").exists()
 
 
-def test_an_answer_past_the_automatic_cap_is_kept_and_shown(repo, code_chat):
+def test_an_answer_past_the_automatic_cap_is_kept_and_shown(code_chat):
     made = code_chat(tool_call("run_command", command="touch a.txt"), "It waits.")
     chat = made.chat
 

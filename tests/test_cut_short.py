@@ -265,7 +265,7 @@ def test_the_lead_takes_over_from_a_quick_agent_that_was_cut_short(code_flow, re
     assert quick["cut_short"] == "rounds" and quick["why"].startswith("the quick agent was cut short") and "cut_short" not in lead
 
 
-def test_the_lead_goes_on_at_its_limit_and_the_trace_says_when_that_wasnt_enough(code_flow, repo):
+def test_the_lead_goes_on_at_its_limit_and_the_trace_says_when_that_wasnt_enough(code_flow):
     script, agents = code_flow
     assert agents["code"].continue_at_limit == 2
     agents["code"].max_iter = 1
@@ -348,7 +348,7 @@ def test_a_larger_change_gets_a_longer_review(code_flow, monkeypatch, lines, rou
     assert function() == rounds
 
 
-def test_files_a_review_didnt_read_are_told_to_the_person_and_left_open(code_flow, repo, monkeypatch):
+def test_files_a_review_didnt_read_are_told_to_the_person_and_left_open(code_flow, monkeypatch):
     monkeypatch.setenv("CODE_TEST_COMMAND", "true")     # a quick one: this isn't about the tests
     script, _ = code_flow
     big = "".join(f"def f{n}():\n    return {n}\n\n\n" for n in range(20))

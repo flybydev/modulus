@@ -77,7 +77,7 @@ def release_after(lock, seconds):
 # Who waits
 # ----------------------------
 
-def test_two_sessions_never_run_the_whole_suite_at_once(repo, said, monkeypatch):
+def test_two_sessions_never_run_the_whole_suite_at_once(said, monkeypatch):
     from tests.tool_parts import git_flow
 
     running, most, go = [], [], threading.Event()
@@ -279,7 +279,7 @@ def test_the_full_run_on_the_merged_result_uses_every_core(repo, said, monkeypat
     assert len(runs) == 1 and runs[0].endswith(" -n auto")
 
 
-def test_a_stopped_request_stops_waiting_and_runs_nothing(repo, said, monkeypatch):
+def test_a_stopped_request_stops_waiting_and_runs_nothing(said, monkeypatch):
     from tests.tool_parts import git_flow
 
     runs, stop = [], threading.Event()
@@ -370,7 +370,7 @@ def test_waiting_for_another_merge_does_not_count_against_a_time_limit(repo):
 # Holders
 # ----------------------------
 
-def test_a_dead_holders_turn_is_taken_over_at_once(repo, said, monkeypatch):
+def test_a_dead_holders_turn_is_taken_over_at_once(said, monkeypatch):
     from tests.tool_parts import git_flow
     monkeypatch.setattr(git_flow, "_run_tests_in", lambda folder, command, label=None: {"command": command, **PASSED})
     gone = subprocess.Popen([sys.executable, "-c", ""])
@@ -477,7 +477,7 @@ def test_a_run_with_its_own_number_of_processes_waits_beside_a_full_run_and_then
     assert taken() == []
 
 
-def test_a_command_with_its_own_number_of_processes_says_that_it_waits_beside_a_full_run(repo, said, ten_cores,
+def test_a_command_with_its_own_number_of_processes_says_that_it_waits_beside_a_full_run(said, ten_cores,
                                                                                          monkeypatch):
     from tests.tool_parts import shell
     monkeypatch.setattr(machine_lock, "SHARE_WAIT", 0.1)
@@ -558,7 +558,7 @@ def test_a_run_with_its_own_number_of_processes_waits_for_as_many_cores(ten_core
     got[0].release()
 
 
-def test_without_the_shared_state_tests_run_as_if_alone(repo, said, tmp_path, monkeypatch, ten_cores):
+def test_without_the_shared_state_tests_run_as_if_alone(said, tmp_path, monkeypatch, ten_cores):
     from tests.tool_parts import git_flow
 
     (tmp_path / "not-a-folder").write_text("")
@@ -570,7 +570,7 @@ def test_without_the_shared_state_tests_run_as_if_alone(repo, said, tmp_path, mo
     assert any("not taking turns" in line for line in said)
 
 
-def test_the_checks_related_run_uses_the_cores_it_gets_and_more_time_when_that_saves_a_full_run(repo, said, monkeypatch,
+def test_the_checks_related_run_uses_the_cores_it_gets_and_more_time_when_that_saves_a_full_run(said, monkeypatch,
                                                                                                ten_cores):
     from tests.tool_parts import git_flow
 
@@ -731,7 +731,7 @@ def test_skipped_slow_tests_are_told_on_several_cores(repo, said, ten_cores, all
     ("pytest a.py && pytest -n 2 b.py", 2), ("pytest --co -q a.py", 0), ("pytest --version", 0),
     ("grep -rn pytest .", 0), ("ssh box pytest a.py", 0), ("ls", 0),
 ])
-def test_how_many_cores_a_command_counts_for(repo, ten_cores, command, processes):
+def test_how_many_cores_a_command_counts_for(ten_cores, command, processes):
     from tests.tool_parts import git_flow, shell
 
     assert shell._processes_of_some_tests(command) == processes

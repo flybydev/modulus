@@ -419,7 +419,7 @@ def test_each_choice_counts_in_a_batch(repo, action):
     assert all(items)
 
 
-def test_words_that_only_begin_like_a_choice_stay_the_persons_own(repo, action):
+def test_words_that_only_begin_like_a_choice_stay_the_persons_own(action):
     choices = permissions._choices(action)
     longest = [c for c in choices if c not in ("yes", "no")]
     for said in [f"{SESSION}: but not for main", f"{HERE}: but not for main", f"{EVERYWHERE}: except this one",

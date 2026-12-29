@@ -259,7 +259,7 @@ def test_search_of_an_allowed_secret_folder_finds_what_git_ignores_in_it(repo):
         assert SECRET in code("search")("TOKEN", path=".secrets")
 
 
-def test_search_of_an_ignored_folder_shows_context_and_no_secrets(repo, design):
+def test_search_of_an_ignored_folder_shows_context_and_no_secrets(design):
     (design / "plan.txt").write_text("before\nParser TOKEN\nafter\n")
     with asking(nobody):
         found = code("search")("TOKEN", path="design", context=1)

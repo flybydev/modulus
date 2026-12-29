@@ -146,7 +146,7 @@ def test_choosing_one_by_one_asks_each_in_order(repo, session):
     assert sorted((e["person"], "batched" in e) for e in log()) == [("no", False), ("no", False), ("yes", False)]
 
 
-def test_yes_to_all_for_the_session_is_remembered(repo, session):
+def test_yes_to_all_for_the_session_is_remembered(session):
     async def drive(pilot, task):
         await until(lambda: task.questions)
         await pilot.press("2")

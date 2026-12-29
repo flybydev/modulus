@@ -219,7 +219,7 @@ def test_what_the_sandbox_contains_runs_without_the_classifier(repo, monkeypatch
 
 # --- Mode auto ---
 
-def test_auto_is_the_default_and_classifier_is_its_old_name(repo, monkeypatch):
+def test_auto_is_the_default_and_classifier_is_its_old_name(monkeypatch):
     assert permissions.approval_mode() == "auto"
     for value, expected in (("classifier", "auto"), ("auto", "auto"), ("ask", "ask"), ("allow", "allow"),
                             ("Allow ", "allow"), ("alow", "ask")):
@@ -347,7 +347,7 @@ def test_the_current_request_is_gone_when_the_agent_is_done():
     assert current_request() is None
 
 
-def test_the_classifier_uses_the_profile_in_use(repo, tmp_path, monkeypatch):
+def test_the_classifier_uses_the_profile_in_use(tmp_path, monkeypatch):
     from modulus.core import build, project
     loaded = []
 
@@ -626,7 +626,7 @@ def test_a_worktree_is_kept_to_its_own_copy_of_the_persons_files(repo, outside, 
     assert len(person.asked) == 1 and (origin / "local.toml").read_text() == "b\n"
 
 
-def test_a_request_keeps_the_first_backup_and_a_file_its_last_ones(repo, outside, request_running):
+def test_a_request_keeps_the_first_backup_and_a_file_its_last_ones(outside, request_running):
     settings.set_var("CODE_ADDED_DIRS", str(outside.parent))
     for n in range(15):
         code("write_file")(str(outside.parent / "new.txt"), f"{n}\n")
@@ -639,7 +639,7 @@ def test_a_request_keeps_the_first_backup_and_a_file_its_last_ones(repo, outside
     assert len(list(folder.iterdir())) == 10
 
 
-def test_a_persons_edit_between_two_writes_is_backed_up_and_named(repo, outside, request_running):
+def test_a_persons_edit_between_two_writes_is_backed_up_and_named(outside, request_running):
     settings.set_var("CODE_ADDED_DIRS", str(outside.parent))
     new = outside.parent / "new.txt"
     code("write_file")(str(new), "mine\n")
@@ -651,7 +651,7 @@ def test_a_persons_edit_between_two_writes_is_backed_up_and_named(repo, outside,
     assert Path(backup).read_text() == "theirs\n"
 
 
-def test_the_backup_of_a_secret_file_still_counts_as_one(repo, outside, request_running):
+def test_the_backup_of_a_secret_file_still_counts_as_one(outside, request_running):
     config = outside.parent.parent / ".ssh" / "config"    # only its folder says it's a secret
     config.parent.mkdir()
     config.write_text("a\n")
@@ -661,7 +661,7 @@ def test_the_backup_of_a_secret_file_still_counts_as_one(repo, outside, request_
     assert state.SENSITIVE.search(backup.as_posix()) and backup.read_text() == "a\n"
 
 
-def test_undo_puts_back_files_outside_the_workspace(repo, outside, request_running):
+def test_undo_puts_back_files_outside_the_workspace(outside, request_running):
     settings.set_var("CODE_ADDED_DIRS", str(outside.parent))
     add_profile(outside)
     new = outside.parent / "new.txt"
@@ -672,7 +672,7 @@ def test_undo_puts_back_files_outside_the_workspace(repo, outside, request_runni
     assert "merged as a commit" not in said and str(outside) in said
 
 
-def test_the_merge_names_what_changed_outside_the_workspace(repo, outside, request_running):
+def test_the_merge_names_what_changed_outside_the_workspace(outside, request_running):
     settings.set_var("CODE_ADDED_DIRS", str(outside.parent))
     assert json.loads(code("merge")("Done.", None))["answer"] == "Done."
     add_profile(outside)
@@ -850,7 +850,7 @@ def test_the_status_line_shows_the_mode_the_ladder_uses(where, value, approvals_
     assert settings_commands.mode_text(approvals_chat.chat) == f"{permissions.approval_mode()} mode"
 
 
-def test_a_projects_own_settings_cant_add_folders(repo, outside, tmp_path, monkeypatch):
+def test_a_projects_own_settings_cant_add_folders(outside, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "modulus.toml").write_text(f"[vars]\nCODE_ADDED_DIRS = '{outside.parent}'\n")
     assert permissions.added_folders() == []

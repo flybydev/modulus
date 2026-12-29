@@ -47,7 +47,7 @@ def out(repo, tmp_path):
 
 
 @pytest.mark.parametrize("program", PROGRAMS)
-def test_a_program_that_runs_a_folders_code_asks_outside_the_workspace(repo, out, program):
+def test_a_program_that_runs_a_folders_code_asks_outside_the_workspace(out, program):
     assert shell.command_is_safe(program) and shell.command_is_safe(f"cd pkg && {program}")
     assert not shell.command_is_safe(f"cd {out} && {program}")
 
@@ -66,7 +66,7 @@ def test_a_program_that_runs_a_folders_code_asks_outside_the_workspace(repo, out
     # The shell takes `..` off the path as typed, `cd -P` off where the link leads
     "cd deep && cd ../.. && git status", "cd deep/../.. && pytest", "cd here && cd -P .. && git status",
     "cd pkg && ls & cd ..; git status"])
-def test_a_folder_change_that_may_lead_out_makes_git_and_tests_ask(repo, out, command):
+def test_a_folder_change_that_may_lead_out_makes_git_and_tests_ask(out, command):
     assert not shell.command_is_safe(command.replace("OUT", str(out)))
 
 
@@ -91,7 +91,7 @@ OUTSIDE = [
     "pytest -clink.ini", "pytest -qclink.ini", "pytest -qc.."]
 
 
-def test_naming_a_place_outside_the_workspace_asks(repo, out):
+def test_naming_a_place_outside_the_workspace_asks(out):
     wrong = []
     for command in OUTSIDE:
         shell._approved.clear()
@@ -145,7 +145,7 @@ def test_links_in_a_circle_may_name_a_file_the_command_mentions(repo, out, any_r
 
 
 @pytest.mark.parametrize("command", ["echo x > circle", "echo x > circle/x", "cat < circle"])
-def test_a_redirect_through_links_in_a_circle_asks(repo, out, any_resolve, command):
+def test_a_redirect_through_links_in_a_circle_asks(out, any_resolve, command):
     assert not shell.command_is_safe(command)
 
 
@@ -180,7 +180,7 @@ def test_a_script_written_in_the_session_folder_isnt_run_as_a_test_unasked(repo,
     assert len(asked) == 2 and not (tmp_path / "ran").exists()
 
 
-def test_what_the_person_allowed_still_covers_these_commands(repo, out):
+def test_what_the_person_allowed_still_covers_these_commands(out):
     file = permissions._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('allow = ["git", "python"]\n')
@@ -191,7 +191,7 @@ def test_what_the_person_allowed_still_covers_these_commands(repo, out):
     assert shell.command_is_safe(f"cd {out} && npm test")
 
 
-def test_a_request_that_only_reads_runs_git_in_its_own_checkout_only(repo, out):
+def test_a_request_that_only_reads_runs_git_in_its_own_checkout_only(out):
     assert shell._only_reads("cd pkg && git log -3") and shell._only_reads(f"cd {out} && ls")
     assert not shell._only_reads(f"cd {out} && git log -3") and not shell._only_reads("cd link && git status")
 
@@ -209,7 +209,7 @@ def test_gits_folder_and_the_permission_rules_arent_written_unasked(repo, path):
     assert shell.workaround_reason(f"cat > {path} <<'EOF'\nx\nEOF") is None
 
 
-def test_gits_folder_in_an_added_folder_isnt_written_unasked(repo, out, monkeypatch):
+def test_gits_folder_in_an_added_folder_isnt_written_unasked(out, monkeypatch):
     monkeypatch.setenv("CODE_ADDED_DIRS", str(out))
     files.write_file(str(out / "notes.txt"), "x\n")
     with pytest.raises(ValueError, match="run_command"):
@@ -228,12 +228,12 @@ def test_an_existing_git_setting_isnt_edited_unasked_but_the_commit_message_is_w
     files.write_file(".modulus/skills/a/SKILL.md", "x\n")
 
 
-def test_a_folder_change_with_a_search_path_set_makes_git_ask(repo, out, monkeypatch):
+def test_a_folder_change_with_a_search_path_set_makes_git_ask(out, monkeypatch):
     assert shell.command_is_safe("cd pkg && git status")
     monkeypatch.setenv("CDPATH", str(out))
     assert not shell.command_is_safe("cd pkg && git status")
 
 
-def test_a_setting_that_programs_have_already_isnt_changed_before_tests_unasked(repo, out, monkeypatch):
+def test_a_setting_that_programs_have_already_isnt_changed_before_tests_unasked(out, monkeypatch):
     monkeypatch.setenv("PYTHONPATH", "pkg")
     assert not shell.command_is_safe(f"PYTHONPATH={out}; pytest")

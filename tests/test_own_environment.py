@@ -60,7 +60,7 @@ def test_ps_asks_before_it_can_show_an_environment(repo, command):
 @pytest.mark.parametrize("command", [
     "PATH=VENV:$PATH pytest -q", 'PATH="VENV:$PATH" python -m pytest', "PATH=VENV:${PATH} ls", "CI=1 PATH=VENV:$PATH pytest",
     "P=VENV; PATH=$P:$PATH pytest", "cd pkg && PATH=VENV:$PATH pytest", "PATH=VENV:$PATH git status | head"])
-def test_the_projects_own_environment_in_path_changes_nothing_about_asking(repo, venv, command):
+def test_the_projects_own_environment_in_path_changes_nothing_about_asking(venv, command):
     assert shell.command_is_safe(command.replace("VENV", str(venv)))
 
 
@@ -97,7 +97,7 @@ def test_a_worktree_may_use_the_environment_of_the_checkout_it_came_from(repo, v
         ORIGIN_WORKSPACE.reset(origin)
 
 
-def test_a_yes_for_a_script_covers_it_with_the_projects_own_environment(repo, venv):
+def test_a_yes_for_a_script_covers_it_with_the_projects_own_environment(venv):
     with_path = f"PATH={venv}:$PATH scripts/check.sh"
     assert not shell.command_is_safe(with_path) and shell.command_action(with_path).keys == ("check.sh",)
     file = permissions._user_file()
