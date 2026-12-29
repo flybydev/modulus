@@ -107,10 +107,12 @@ def test_the_first_agent_changes_the_checkout_itself(working_flow, repo):
     assert (repo / "NOTES.md").read_text() == "# Notes\n" and _branches(repo) == before
 
 
-def test_escalating_to_the_coder_runs_the_coding_flow_and_returns_its_answer(working_flow, repo):
+def test_escalating_to_the_coder_runs_the_coding_flow_and_undo_covers_both(working_flow, repo):
     script, agents = working_flow
+    started = time.time()
     flow = script(
-        modulus=[tool_call("escalate", to="coder", task="Add a README that documents pkg/calc.py:1 add()"),
+        modulus=[tool_call("write_file", path="NOTES.md", content="# Notes\n"),
+                 tool_call("escalate", to="coder", task="Add a README that documents pkg/calc.py:1 add()"),
                  "add() is at pkg/calc.py:1 and subtracts"],
         code=[tool_call("write_file", path="README.md", content="# Calc\n"), "Added README"])
     events = []
@@ -126,12 +128,15 @@ def test_escalating_to_the_coder_runs_the_coding_flow_and_returns_its_answer(wor
     assert len(announced) == 1 and announced[0].startswith("The coder takes this over: Add a README")
     assert "just do it" in announced[0] and "\n" not in announced[0]
     # The coding flow kept its pipeline: the change was merged into the checkout
-    assert (repo / "README.md").read_text() == "# Calc\n"
+    assert (repo / "README.md").read_text() == "# Calc\n" and (repo / "NOTES.md").is_file()
+    load_function(f"{HOME_TEMPLATE}/functions/code.undo")(started, "s")
+    assert not (repo / "NOTES.md").exists() and not (repo / "README.md").exists()
 
 
-def test_escalating_to_the_coordinator_runs_it_on_the_job(working_flow):
+def test_the_last_escalation_wins_and_the_coordinator_gets_the_job(working_flow):
     script, agents = working_flow
-    flow = script(modulus=[tool_call("escalate", to="coordinator", task="Move every module to the new API, in three parts"),
+    flow = script(modulus=[tool_call("escalate", to="coder", task="Add a README"),
+                           tool_call("escalate", to="coordinator", task="Move every module to the new API, in three parts"),
                            "42 call sites in 9 files"],
                   coordinator=["One worker is enough: done"])
     events = []
@@ -141,61 +146,35 @@ def test_escalating_to_the_coordinator_runs_it_on_the_job(working_flow):
     assert "Coordinate this job: Move every module to the new API, in three parts" in given
     assert "migrate the codebase to the new API" in given and "42 call sites" in given
     assert [n for n in _notices(events) if n.startswith("The coordinator takes this over: Move every module")]
-
-
-def test_a_request_goes_to_one_of_them_only(working_flow):
-    script, agents = working_flow
-    flow = script(modulus=[tool_call("escalate", to="coder", task="Add a README"),
-                           tool_call("escalate", to="coordinator", task="Split the package in three parts"), "Found it"],
-                  coordinator=["Coordinated"])
-    events = []
-    assert flow.run("sort the package out", session_id="s", on_event=events.append).output == "Coordinated"
-    # The last escalation wins, and the other never starts
+    # The coder never starts
     assert _asked(agents) == {"modulus", "coordinator"}
     assert len(agents["coordinator"].llm.messages) == 1 and len(_notices(events)) == 1
 
 
-def test_undo_covers_the_first_agents_changes_and_the_escalations(working_flow, repo):
+def test_the_same_words_further_into_a_message_dont_block_an_escalation(working_flow):
     script, agents = working_flow
-    started = time.time()
-    flow = script(
-        modulus=[tool_call("write_file", path="NOTES.md", content="# Notes\n"),
-                 tool_call("escalate", to="coder", task="Add a README"), "Wrote NOTES.md first"],
-        code=[tool_call("write_file", path="README.md", content="# Calc\n"), "Added README"])
-    assert flow.run("document the package", session_id="s").output == "Added README"
-    assert (repo / "NOTES.md").is_file() and (repo / "README.md").is_file()
-    load_function(f"{HOME_TEMPLATE}/functions/code.undo")(started, "s")
-    assert not (repo / "NOTES.md").exists() and not (repo / "README.md").exists()
+    for n, message in enumerate(("don't just do it in one file: rename add to plus everywhere",
+                                 "rename add to plus, and no shortcuts @here")):
+        flow = script(modulus=[tool_call("escalate", to="coordinator", task="Rename add to plus"), "Found 3 uses"],
+                      coordinator=["Coordinated"])
+        assert flow.run(message, session_id=f"s{n}").output == "Coordinated", message
 
 
-@pytest.mark.parametrize("message", ["don't just do it in one file: rename add to plus everywhere",
-                                     "rename add to plus, and no shortcuts @here"])
-def test_the_same_words_further_into_a_message_dont_block_an_escalation(working_flow, message):
+def test_the_person_can_keep_a_request_with_the_first_agent(working_flow):
     script, agents = working_flow
-    flow = script(modulus=[tool_call("escalate", to="coordinator", task="Rename add to plus"), "Found 3 uses"],
-                  coordinator=["Coordinated"])
-    assert flow.run(message, session_id="s").output == "Coordinated"
-
-
-@pytest.mark.parametrize("message", ["no, just do it: rename add to plus everywhere", "Just do it",
-                                     "@here rename add to plus"])
-def test_the_person_can_keep_a_request_with_the_first_agent(working_flow, message):
-    script, agents = working_flow
-    flow = script(modulus=[tool_call("escalate", to="coder", task="Rename add to plus"), "Renamed it myself"])
-    events = []
-    assert flow.run(message, session_id="s", on_event=events.append).output == "Renamed it myself"
-    # The call failed, the agent was told why, and nothing was handed over
-    refused = agents["modulus"].llm.messages[1][-1].tool_results[0]
-    assert refused.is_error and "not escalated" in refused.content
-    assert _asked(agents) == {"modulus"} and _notices(events) == []
+    for n, message in enumerate(("no, just do it: rename add to plus everywhere", "Just do it", "@here rename add to plus")):
+        flow = script(modulus=[tool_call("escalate", to="coder", task="Rename add to plus"), "Renamed it myself"])
+        events = []
+        assert flow.run(message, session_id=f"s{n}", on_event=events.append).output == "Renamed it myself", message
+        # The call failed, the agent was told why, and nothing was handed over
+        refused = agents["modulus"].llm.messages[1][-1].tool_results[0]
+        assert refused.is_error and "not escalated" in refused.content, message
+        assert _asked(agents) == {"modulus"} and _notices(events) == [], message
 
 
 # ---------- what wakes the chat ----------
 
-@pytest.mark.parametrize("message", ["[automatic] wake-up: check the build", REPORT,
-                                     "[automatic] session b1b1b1b1 finished a request",
-                                     "[from session b1b1b1b1] the parser is done"])
-def test_what_the_coordinator_waits_for_reaches_the_coordinator(working_flow, tmp_path, message):
+def test_what_the_coordinator_waits_for_reaches_the_coordinator(working_flow, tmp_path):
     script, agents = working_flow
     script(modulus=[tool_call("escalate", to="coordinator", task="Two parts"), "Big"],
            coordinator=["Started two workers"]).run("migrate it all", session_id="s")
@@ -205,12 +184,14 @@ def test_what_the_coordinator_waits_for_reaches_the_coordinator(working_flow, tm
     script(modulus=[tool_call("escalate", to="coder", task="Fix add"), "One bug"],
            code=["Nothing to change"]).run("fix add", session_id="s")
     script, agents = _scripted(tmp_path / "home")
-    events = []
-    result = script(coordinator=["Checked"]).run(message, session_id="s", on_event=events.append)
-    assert result.output == "Checked" and _asked(agents) == {"coordinator"}
-    # The message as it came, and no line about an escalation nobody asked for
-    assert agents["coordinator"].llm.messages[0][-1].content.count(message) == 1
-    assert _notices(events) == []
+    for message in ("[automatic] wake-up: check the build", REPORT, "[automatic] session b1b1b1b1 finished a request",
+                    "[from session b1b1b1b1] the parser is done"):
+        events = []
+        result = script(coordinator=["Checked"]).run(message, session_id="s", on_event=events.append)
+        assert result.output == "Checked" and _asked(agents) == {"coordinator"}, message
+        # The message as it came, and no line about an escalation nobody asked for
+        assert agents["coordinator"].llm.messages[0][-1].content.count(message) == 1, message
+        assert _notices(events) == [], message
 
 
 def test_what_the_coder_waits_for_reaches_the_coder(working_flow):
@@ -296,15 +277,15 @@ def test_a_follow_up_during_an_open_job_goes_to_the_coordinator(working_flow, tm
         assert script(modulus=["Hello"]).run("hi", session_id="other").output == "Hello"
 
 
-@pytest.mark.parametrize("message", ["@modulus where is add?", "@here where is add?", "no, just do it"])
-def test_the_person_can_reach_the_first_agent_during_a_job(working_flow, message):
+def test_the_person_can_reach_the_first_agent_during_a_job(working_flow):
     script, agents = working_flow
     _coordinated(script)
     with _worker():
-        assert script(modulus=["In pkg/calc.py"]).run(message, session_id="s").output == "In pkg/calc.py"
-        assert _asked(agents) == {"modulus"}
-        # That message only
-        assert script(coordinator=["Fine"]).run("and the workers?", session_id="s").output == "Fine"
+        for message in ("@modulus where is add?", "@here where is add?", "no, just do it"):
+            assert script(modulus=["In pkg/calc.py"]).run(message, session_id="s").output == "In pkg/calc.py", message
+            assert _asked(agents) == {"modulus"}, message
+            # That message only
+            assert script(coordinator=["Fine"]).run("and the workers?", session_id="s").output == "Fine", message
 
 
 def test_the_person_is_told_once_who_has_the_conversation_and_when_modulus_is_back(working_flow):
@@ -380,14 +361,14 @@ def test_a_job_belongs_to_the_task_that_opened_its_workers(working_flow, monkeyp
             assert script(coordinator=["Second"]).run("how is it?", session_id="s-p2").output == "Second"
 
 
-@pytest.mark.parametrize("last, listens", [("Two parts: the parser, then the CLI. Shall I start?", "coordinator"),
-                                           ("One worker was enough: done", "modulus")])
-def test_a_coordinator_that_asks_before_it_has_workers_gets_the_answer(working_flow, last, listens):
+def test_a_coordinator_that_asks_before_it_has_workers_gets_the_answer(working_flow):
     script, _ = working_flow
-    script(modulus=[tool_call("escalate", to="coordinator", task="Two parts"), "Big"],
-           coordinator=[last]).run("migrate it all", session_id="s")
-    assert script(**{listens: ["Right"]}).run("yes", session_id="s").output == "Right"
-    assert script(modulus=["Hello"]).run("hi", session_id="s").output == "Hello"
+    for last, listens in (("Two parts: the parser, then the CLI. Shall I start?", "coordinator"),
+                          ("One worker was enough: done", "modulus")):
+        script(modulus=[tool_call("escalate", to="coordinator", task="Two parts"), "Big"],
+               coordinator=[last]).run("migrate it all", session_id=listens)
+        assert script(**{listens: ["Right"]}).run("yes", session_id=listens).output == "Right", last
+        assert script(modulus=["Hello"]).run("hi", session_id=listens).output == "Hello", last
 
 
 # ---------- an unfinished request of the coder ----------
@@ -441,10 +422,26 @@ def _place():
     return folder, branch.stdout.strip()
 
 
-def test_after_a_stop_the_next_message_carries_on_in_the_same_worktree_and_branch(in_worktrees, repo):
+def test_after_a_stop_the_next_message_carries_on_in_the_same_worktree_and_branch(in_worktrees, chat_app, monkeypatch):
+    from modulus.core.nodes import NodeContext
+
+    async def _shows(expected):     # each time a chat that was just started, as after a restart
+        app = chat_app()
+        async with app.run_test(size=(100, 30)):
+            assert await _wait_for(lambda: _line(app).startswith(expected)), _line(app)
+            if expected.startswith("coder"):
+                # How a running request ends isn't known yet
+                app.chat.tasks.current.status = "running"
+                assert await _wait_for(lambda: _line(app).startswith("auto mode"))
+            else:
+                await asyncio.sleep(0.2)
+                assert _line(app).startswith(expected)
+
     request, agents = in_worktrees
-    where = []
+    where, said = [], []
     _stopped(request, where)
+    asyncio.run(_shows("coder · auto mode · enter sends"))
+    monkeypatch.setattr(NodeContext, "notice", lambda self, text: said.append(text))
 
     def look():
         where.append(_place())
@@ -457,22 +454,12 @@ def test_after_a_stop_the_next_message_carries_on_in_the_same_worktree_and_branc
     for agent in ("code", "code_triage"):
         given = agents[agent].llm.messages[0][-1].content
         assert "go on" in given and "Add notes on merge rules" in given
-    # One message only
-    assert request("where are they?", modulus=["In NOTES.md"]) == "In NOTES.md"
-
-
-def test_the_person_is_told_that_the_coder_has_the_message_after_a_stop(in_worktrees, monkeypatch):
-    from modulus.core.nodes import NodeContext
-
-    request, _ = in_worktrees
-    said = []
-    _stopped(request, [])
-    monkeypatch.setattr(NodeContext, "notice", lambda self, text: said.append(text))
-    request("go on", code=["Finished the notes"])
     assert ("The coder answers because its last request isn't finished. Start a message with @modulus to ask modulus "
             "instead.") in said
+    # One message only
+    asyncio.run(_shows("auto mode · enter sends"))
     said.clear()
-    request("thanks", modulus=["Sure"])
+    assert request("where are they?", modulus=["In NOTES.md"]) == "In NOTES.md"
     assert said == ["modulus answers again instead of the coder."]
 
 
@@ -487,7 +474,7 @@ def test_the_person_isnt_told_that_a_job_is_done_when_there_was_none(working_flo
         "modulus answers again instead of the coordinator"]
 
 
-def test_a_message_sent_to_modulus_says_nothing_of_an_open_job_after_the_coder_had_the_last(in_worktrees, monkeypatch):
+def test_a_stopped_coder_comes_before_an_open_job_and_a_message_to_modulus_says_nothing_of_it(in_worktrees, monkeypatch):
     from modulus.core.nodes import NodeContext
 
     request, _ = in_worktrees
@@ -495,11 +482,11 @@ def test_a_message_sent_to_modulus_says_nothing_of_an_open_job_after_the_coder_h
     monkeypatch.setattr(NodeContext, "notice", lambda self, text: said.append(text))
     _stopped(request, [])
     with _worker():
-        request("go on", code=["Which name do you want?"])
+        assert "Which name" in request("go on", code=["Which name do you want?"])
         said.clear()
         request("@modulus how far is it?", modulus=["Nearly there"])
         assert said == []
-        request("and now?", coordinator=["Testing"])
+        assert request("and now?", coordinator=["Testing"]) == "Testing"
         assert [notice.partition(" while")[0] for notice in said] == ["The coordinator answers"]
 
 
@@ -581,14 +568,6 @@ def test_a_finished_coder_request_changes_nothing(in_worktrees, repo):
     request("add notes", modulus=_to_coder("Add notes"), code=[WRITE, "Added. Want an index too?"])
     assert (repo / "NOTES.md").is_file()
     assert request("where?", modulus=["In NOTES.md"]) == "In NOTES.md"
-
-
-def test_the_coders_message_comes_before_the_coordinators_job(in_worktrees):
-    request, _ = in_worktrees
-    _stopped(request, [])
-    with _worker():
-        assert "Finished" in request("go on", code=["Finished the notes"])
-        assert request("and the others?", coordinator=["Testing"]) == "Testing"
 
 
 def test_an_automatic_message_doesnt_use_up_the_persons(in_worktrees):
@@ -764,16 +743,15 @@ def test_one_item_of_the_plan_changes_without_writing_the_others_again(working_f
     assert returned == [f"1/2 done\n1. [x] {PLAN[0][4:]}\n2. [ ] Docs (worker b3)"] and "Reports" not in view
 
 
-@pytest.mark.parametrize("arguments, problem", [
-    ({"change": 3, "to": "[x]"}, "no item 3"), ({"change": -1, "to": "[x]"}, "no item -1"), ({"remove": 9}, "no item 9"),
-    ({"change": 1}, "go together"), ({"add": "Docs"}, "start each item"), ({"add": "[ ] a", "remove": 1}, "give one of these"),
-    ({}, "give one of these"),
-])
-def test_a_plan_is_left_alone_by_a_change_that_cant_be_made(working_flow, arguments, problem):
+def test_a_plan_is_left_alone_by_a_change_that_cant_be_made(working_flow):
     script, agents = working_flow
     _start_job(script)
-    [returned], view = _view(script, agents, tool_call("todo_write", **arguments))
-    assert problem in returned and all(item in view for item in PLAN)
+    changes = [({"change": 3, "to": "[x]"}, "no item 3"), ({"change": -1, "to": "[x]"}, "no item -1"),
+               ({"remove": 9}, "no item 9"), ({"change": 1}, "go together"), ({"add": "Docs"}, "start each item"),
+               ({"add": "[ ] a", "remove": 1}, "give one of these"), ({}, "give one of these")]
+    returned, view = _view(script, agents, *(tool_call("todo_write", **arguments) for arguments, _ in changes))
+    wrong = [(arguments, said) for (arguments, problem), said in zip(changes, returned, strict=True) if problem not in said]
+    assert not wrong and f"## Your plan for the job\n\n1. {PLAN[0]}\n2. {PLAN[1]}\n\n## Decisions" in view, (wrong, view)
 
 
 def test_a_decision_is_replaced_or_dropped_and_the_others_keep_their_numbers(working_flow):
@@ -987,42 +965,33 @@ def _drawn(flow_run):
 
 def test_a_conversation_through_every_role_reads_as_one_assistant(working_flow):
     script, _ = working_flow
+    shown = []
 
     def lines(message, **replies):
-        text, _ = _drawn(lambda watch: script(**replies).run(message, session_id="s", on_event=watch))
+        text, shown[:] = _drawn(lambda watch: script(**replies).run(message, session_id="s", on_event=watch))
+        assert "Escalating" not in text or len(replies) > 1
         return [line.strip() for line in text.splitlines() if line.strip().startswith(("→ The ", "→ modulus "))]
 
+    def at_work():
+        """Who the status line said is working, of the three."""
+        return {who for who in ("modulus", "coder", "coordinator") if any(line.startswith(f"{who} is") for line in shown)}
+
     assert lines("what is left?", modulus=["The parser, the index"]) == []
+    # Nothing extra while the first agent answers
+    assert at_work() == {"modulus"} and not any("coder" in line or "coordinator" in line for line in shown)
     assert lines("do the first", modulus=_escalated("Fix the parser", "coder"), code=["Nothing to change"]) == [
         '→ The coder takes this over: Fix the parser. To keep it here, stop it and say "just do it".']
+    assert at_work() == {"modulus", "coder"}
     assert lines("and the index?", modulus=["Still open"]) == []
     assert lines("do it all", modulus=_escalated("Two parts"), coordinator=["Started a worker"]) == [
         '→ The coordinator takes this over: Two parts. To keep it here, stop it and say "just do it".']
+    assert at_work() == {"modulus", "coordinator"}
     with _worker():
         assert lines("how is it?", coordinator=["Testing"]) == [
             "→ The coordinator answers while its workers run. Start a message with @modulus to ask modulus instead."]
         assert lines("@modulus where is add?", modulus=["In pkg/calc.py"]) == []
         assert lines("go on", coordinator=["Both are merged"]) == []
     assert lines("thanks", modulus=["Sure"]) == ["→ modulus answers again: the coordinator's job is done."]
-
-
-def test_the_status_line_says_who_a_request_was_escalated_to(working_flow):
-    script, agents = working_flow
-    flow = script(modulus=[tool_call("escalate", to="coder", task="Fix add"), "One bug"], code=["Nothing to change"])
-    text, shown = _drawn(lambda watch: flow.run("fix add", session_id="s", on_event=watch))
-    assert "→ The coder takes this over: Fix add" in text
-    assert any(line.startswith("modulus is") for line in shown)
-    assert any(line.startswith("coder is") for line in shown)
-
-    flow = script(modulus=[tool_call("escalate", to="coordinator", task="Two parts"), "Big"], coordinator=["Done"])
-    text, shown = _drawn(lambda watch: flow.run("migrate it", session_id="t", on_event=watch))
-    assert "→ The coordinator takes this over: Two parts" in text
-    assert any(line.startswith("coordinator is") for line in shown)
-
-    # Nothing extra while the first agent answers
-    flow = script(modulus=["It's in pkg/calc.py"])
-    text, shown = _drawn(lambda watch: flow.run("where is add?", session_id="u", on_event=watch))
-    assert "Escalating" not in text and not any("coder" in line or "coordinator" in line for line in shown)
 
 
 @pytest.fixture
@@ -1063,26 +1032,6 @@ def test_the_status_line_follows_an_open_job_without_a_request(chat_app):
             assert await _wait_for(lambda: _line(app).startswith("auto mode · enter sends"))
             assert "listening" not in app.chat.attach_snapshot()["tasks"][0]
     asyncio.run(_run())
-
-
-def test_the_status_line_says_coder_for_one_message_after_an_unfinished_request(chat_app, in_worktrees):
-    request, _ = in_worktrees
-    _stopped(request, [])
-
-    async def _shows(expected):     # each time a chat that was just started, as after a restart
-        app = chat_app()
-        async with app.run_test(size=(100, 30)):
-            assert await _wait_for(lambda: _line(app).startswith(expected)), _line(app)
-            if expected.startswith("coder"):
-                # How a running request ends isn't known yet
-                app.chat.tasks.current.status = "running"
-                assert await _wait_for(lambda: _line(app).startswith("auto mode"))
-            else:
-                await asyncio.sleep(0.2)
-                assert _line(app).startswith(expected)
-    asyncio.run(_shows("coder · auto mode · enter sends"))
-    request("go on", code=["Finished the notes"])
-    asyncio.run(_shows("auto mode · enter sends"))
 
 
 def test_drawing_the_status_line_doesnt_ask_who_listens(chat_app, monkeypatch):

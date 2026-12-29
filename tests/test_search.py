@@ -4,6 +4,7 @@
 
 """The coder's search finds the same with ripgrep, git and Python, and never says "No matches" when it couldn't look."""
 import importlib
+import json
 import os
 import shutil
 import subprocess
@@ -176,8 +177,7 @@ def test_no_glob_brings_in_what_may_hold_secrets(way):
     assert not wrong, f"no secret should come out with {way}:\n" + "\n".join(wrong)
 
 
-@pytest.mark.parametrize("glob", ["", "*", "*.{env,key,txt}", "**/.env"])
-def test_secrets_stay_out_of_links_ignored_folders_and_other_repositories(way, repo, glob):
+def test_secrets_stay_out_of_links_ignored_folders_and_other_repositories(way, repo):
     (repo / ".gitattributes").write_text("*.key -diff\n")       # git says of these only that they match
     (repo / "link.txt").symlink_to(repo / ".env")
     (repo / "linked").symlink_to(repo / "pkg")
@@ -188,8 +188,16 @@ def test_secrets_stay_out_of_links_ignored_folders_and_other_repositories(way, r
         for name in (".env", "my.key", "plain.txt"):
             (repo / folder / name).write_text("SECRET = 1\n" if name != "plain.txt" else "plain\n")
         (repo / folder / "link.txt").symlink_to(repo / folder / ".env")
-    for path in (".", "pkg", "linked", "built", "clone", "built/clone"):
-        assert "SECRET" not in search("SECRET|plain", path=path, glob=glob, context=2), path
+    wrong = []
+    for glob in ("", "*", "*.{env,key,txt}", "**/.env"):
+        for path in (".", "pkg", "linked", "built", "clone", "built/clone"):
+            try:
+                out = search("SECRET|plain", path=path, glob=glob, context=2)
+            except Exception as e:
+                out = f"SECRET not looked for: {e!r}"
+            if "SECRET" in out:
+                wrong.append(f"{glob!r} in {path}:\n{out}")
+    assert not wrong, f"no secret should come out with {way}:\n" + "\n".join(wrong)
     assert found("plain", path="built", glob="*.txt") == {"built/plain.txt", "built/clone/plain.txt"}
     assert found("def after", path="linked") in ({"pkg/deep/tool.py"}, {"linked/deep/tool.py"})
 
@@ -253,41 +261,54 @@ def test_a_search_that_failed_isnt_no_matches(tools, monkeypatch):
 
 # In a process of its own, which can be ended: nothing in this one could stop such a match
 SLOW_SEARCH = """
-import importlib, sys, threading
+import importlib, json, sys, threading
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
 
 search = load_function(f"{HOME_TEMPLATE}/functions/code.search")
 tools = importlib.import_module("code_tools.files")
-pattern, printed = sys.argv[1:]
-if printed:
-    real = tools._run
-    tools.shutil.which = lambda name: f"/bin/{name}"
-    tools._run = lambda args, *rest, **more: (0, printed.replace("|", chr(0))) if args[0] == "rg" else real(args, *rest, **more)
+matcher = importlib.import_module("code_tools.line_matcher")
+assert matcher.SLOW_SECONDS <= 10
+matcher.SLOW_SECONDS = 2      # the time is always waited out: only a line that takes years gets there
+real, which = tools._run, tools.shutil.which
 
-def run():
+def run(pattern, printed):
+    if printed:
+        tools.shutil.which = lambda name: f"/bin/{name}"
+        tools._run = lambda args, *rest, **more: (0, printed.replace("|", chr(0))) if args[0] == "rg" else real(args, *rest, **more)
+    else:
+        tools.shutil.which, tools._run = which, real
     try:
-        print(search(pattern))
+        said = search(pattern)
     except ValueError as e:
-        print("error:", e)
+        said = f"error: {e}"
+    print(json.dumps(said), flush=True)
 
-thread = threading.Thread(target=run)
-thread.start()
-thread.join()
+for case in json.loads(sys.argv[1]):
+    thread = threading.Thread(target=run, args=case)
+    thread.start()
+    thread.join()
 """
 
 
-@pytest.mark.parametrize("pattern, printed", [
-    (r"(?<!\w)(a+)+$", ""),
-    (r"(?<!\w)a*a*a*a*a*a*a*a*a*a*c", ""),
-    # ripgrep finds the line at once, and Python looks at it again
-    (r"(a+)+b", f"./slow.txt|1:{'a' * 60}! ab\n"),
-], ids=["nested repeats", "many repeats", "a line ripgrep found"])
-def test_a_pattern_that_takes_too_long_on_a_line_is_stopped_and_named(repo, pattern, printed):
+def test_a_pattern_that_takes_too_long_on_a_line_is_stopped_and_named(repo):
+    cases = {
+        "nested repeats": (r"(?<!\w)(a+)+$", ""),
+        "many repeats": (r"(?<!\w)a*a*a*a*a*a*a*a*a*a*c", ""),
+        # ripgrep finds the line at once, and Python looks at it again
+        "a line ripgrep found": (r"(a+)+b", f"./slow.txt|1:{'a' * 60}! ab\n"),
+    }
     (repo / "slow.txt").write_text(f"{'a' * 60}! ab\n")
-    done = subprocess.run([sys.executable, "-c", SLOW_SEARCH, pattern, printed], capture_output=True, text=True, timeout=40,
-                          env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[1])})
-    assert done.stdout.startswith("error: the pattern takes too long") and "slow.txt" in done.stdout, done.stderr
+    try:
+        done = subprocess.run([sys.executable, "-c", SLOW_SEARCH, json.dumps(list(cases.values()))], capture_output=True,
+                              text=True, timeout=60, env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[1])})
+        said, errors = done.stdout, done.stderr
+    except subprocess.TimeoutExpired as e:
+        said, errors = (e.stdout or b"").decode(), "the case after these never ended"
+    answers = dict(zip(cases, map(json.loads, said.splitlines()), strict=False))
+    wrong = {name: answers.get(name) for name in cases if not (
+        (answers.get(name) or "").startswith("error: the pattern takes too long") and "slow.txt" in answers[name])}
+    assert not wrong, errors
 
 
 LONG = "x" * 5000

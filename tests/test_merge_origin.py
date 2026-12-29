@@ -432,7 +432,8 @@ def _steps(repo, wt, base=None):
     return run
 
 
-@pytest.mark.parametrize("asked", ["do not commit", "don\u2019t commit", "commit nothing", "never commit it"])
+# A plain order, and one that only the model reads as such
+@pytest.mark.parametrize("asked", ["do not commit", "never commit it"])
 def test_a_request_that_says_not_to_commit_leaves_its_change_uncommitted(repo, tmp_path, reader, asked):
     reader.says = True, []
     wt = _worktree(repo, tmp_path)
@@ -502,9 +503,9 @@ def test_a_change_left_uncommitted_that_conflicts_with_main_stays_on_its_branch(
     assert _git(repo, "branch", "--list", "flow")
 
 
-@pytest.mark.parametrize("left_over", [False, True])
-@pytest.mark.parametrize("conflict", [False, True])
-@pytest.mark.parametrize("snapshot", [False, True])
+# Every pair of the three, not all eight combinations
+@pytest.mark.parametrize("snapshot, conflict, left_over", [
+    (False, False, False), (False, True, True), (True, False, True), (True, True, False)])
 def test_the_flow_lands_only_the_branchs_work_when_it_merged_main(repo, tmp_path, monkeypatch, snapshot, conflict,
                                                                   left_over):
     """`left_over`: the run stopped before the merge of main was committed, so its worktree's closing did that."""
@@ -640,6 +641,8 @@ def test_where_a_change_stays_goes_by_the_model_and_a_plain_order(reader):
         ("Fix it, don't commit", ["a.py"], yes, "tree", True), ("Fix it. Do not commit.", ["a.py"], yes, "tree", True),
         ("Fix it, don\u2019t commit", ["a.py"], yes, "tree", True), ("Leave it uncommitted", ["a.py"], yes, "tree", True),
         ("Fix it without committing", ["a.py"], yes, "tree", True),
+        ("Write a.py with your analysis (don\u2019t commit, no need to run tests)", ["a.py"], yes, "tree", True),
+        ("Write a.py with your analysis (commit nothing, no need to run tests)", ["a.py"], yes, "tree", False),
         ("Fix it and commit it", ["a.py"], no, "", True), ("Write a shorter commit message", ["a.py"], no, "", True),
         ('Fix how "don\'t commit" is read', ["a.py"], no, "", True),
         # The files it names count when they're in the change

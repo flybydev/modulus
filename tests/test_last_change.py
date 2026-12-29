@@ -17,7 +17,7 @@ import pytest
 
 from modulus.core import merge_queue
 from modulus.core.resources.flow import FlowError
-from tests.test_merge_gate import APPROVED, FAILING_ROUNDS, _flow_branches, _git, _on_origin
+from tests.test_merge_gate import APPROVED, BIG, FAILING_ROUNDS, _flow_branches, _git, _on_origin, _write_in_worktree
 from tests.test_merge_gate import _template_home as _template_home
 from tests.test_merge_gate import gated as gated
 from tests.test_merge_gate import healthy as healthy
@@ -25,7 +25,7 @@ from tests.test_merge_queue import Ahead, told, wait_for
 from tests.test_merge_queue import quick as quick
 from tests.test_merge_queue import worker as worker
 from tests.test_reports_to import live as live
-from tests.test_rounds import three_rounds
+from tests.test_rounds import TEST, three_rounds
 from tests.test_session_bus import short_home as short_home
 
 
@@ -55,14 +55,9 @@ def test_a_question_comes_with_what_each_round_of_the_last_change_said_and_its_c
     assert "\n".join(str(m.content) for m in messages).count('"last_change"') == 1
     # Another conversation has no part in it, and a plain `git status` needs none of it
     assert ask(gated, session="other")[0] is None and ask(gated, "git status")[0] is None
-
-
-def test_an_answer_that_changed_nothing_does_not_take_the_changes_place(gated, healthy):
-    script, _ = gated
-    three_rounds(script).run("@task add twenty functions", session_id="s")
-    script(code=["Nothing needs to change"]).run("@task is it right?", session_id="s")
-    change, _, _ = ask(gated)
-    assert change is not None and change["request"] == "@task add twenty functions"
+    # An answer that changed nothing doesn't take its place
+    gated[0](code=["Nothing needs to change"]).run("@task is it right?", session_id="s")
+    assert ask(gated)[0] == change
 
 
 def test_a_question_after_a_stopped_or_given_up_change_says_where_the_work_is(gated, repo):
@@ -76,17 +71,22 @@ def test_a_question_after_a_stopped_or_given_up_change_says_where_the_work_is(ga
 
     def stopped():
         stop.set()
-        return APPROVED
+        return "never heard"
     with pytest.raises(FlowError):
-        three_rounds(script, stopped).run("@task add functions", session_id="t", cancel=stop)
+        script(code=[*FAILING_ROUNDS[:2], stopped]).run("@task add functions", session_id="t", cancel=stop)
     change, _, _ = ask(gated, session="t")
-    assert change is not None and [one["answer"] for one in change["answers"]] == ["Added twenty functions", "Fixed the test"]
+    assert change is not None and [one["answer"] for one in change["answers"]] == ["Added a test"]
     assert change["work"]["merged"] is False and "still being checked" in change["work"]["why_not_merged"]
 
 
 def test_a_queued_merge_is_noted_when_it_ends(live, gated, healthy, worker):
     ahead = Ahead(healthy)
-    worker(three_rounds(gated[0]), "r1", "@task add twenty functions")
+
+    def write():     # large enough to leave the whole suite to the merge, which is what queues it
+        _write_in_worktree({"pkg/more.py": BIG, "tests/test_more.py": TEST.format(0)})
+        return "Added twenty functions"
+    flow = gated[0](code=[write], code_review=[APPROVED], code_commit=["Add twenty functions"] * 2)
+    worker(flow, "r1", "@task add twenty functions")
     change, _, _ = ask(gated, session="wwww33334444")
     assert change is not None and change["work"]["queued"] is True and _on_origin(healthy, "pkg/more.py") is None
     ahead.go.set()
@@ -94,7 +94,8 @@ def test_a_queued_merge_is_noted_when_it_ends(live, gated, healthy, worker):
     wait_for(lambda: not merge_queue.going())
     change, _, _ = ask(gated, session="wwww33334444")
     assert change is not None and change["work"]["merged"] is True
-    assert _git(healthy, "rev-parse", "HEAD").startswith(change["work"]["commit"]) and len(change["answers"]) == 3
+    assert _git(healthy, "rev-parse", "HEAD").startswith(change["work"]["commit"])
+    assert [one["answer"] for one in change["answers"]] == ["Added twenty functions"]
 
 
 def test_what_is_kept_is_small_and_has_no_secrets_and_a_later_change_keeps_its_place(tmp_path, gated):

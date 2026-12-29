@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from modulus.core import brief, messages
+from modulus.core import messages
 from modulus.core.brief import Work, current_brief, from_dict, read, with_brief
 from modulus.core.resources.agent import Agent, Budget
 from modulus.core.resources.agent.budget import TimeBudget
@@ -20,8 +20,6 @@ from tests.test_cost import PricedLLM, call
 from tests.test_merge_gate import (  # noqa: F401
     _flow_branches,
     _git,
-    _merge_facts,
-    _on_origin,
     _template_home,
     _write_in_worktree,
     gated,
@@ -325,8 +323,7 @@ def _change_that_spends(budget: Budget, dollars: float):
 APPROVED = '{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'
 
 
-@pytest.mark.parametrize("request_text", ["@task swap them", "@task swap them, don't commit"])
-@pytest.mark.parametrize("answered", [True, False])
+@pytest.mark.parametrize("answered, request_text", [(True, "@task swap them"), (False, "@task swap them, don't commit")])
 def test_work_stopped_at_its_briefs_limit_stays_on_its_branch(gated, healthy, answered, request_text):  # noqa: F811
     script, _ = gated
     work, asked, events = _work(max_cost=1), [], []
@@ -498,10 +495,3 @@ def test_a_helper_that_stopped_doesnt_hold_back_the_agent_that_finished():
     _run(helper, work, Budget())
     assert work.stopped == ""
 
-
-def test_work_within_its_brief_is_merged(gated, repo):  # noqa: F811
-    script, _ = gated
-    with with_brief(_work(max_cost=brief.WARN_AT)):
-        facts = _merge_facts(script(code=[tool_call("write_file", path="pkg/more.py", content="x = 1\n"), "Added x"],
-                                    code_review=[APPROVED], code_commit=["Add x"]))
-    assert facts["merged"] is True

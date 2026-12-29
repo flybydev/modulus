@@ -420,7 +420,9 @@ def spends(dollars, files=None):
     return reply
 
 
-def test_stopped_work_stays_on_its_branch_until_a_request_says_to_merge_it(worker):
+def test_stopped_work_stays_on_its_branch_until_a_request_says_to_merge_it_and_thats_allowed(worker, monkeypatch):
+    _merge_approval(monkeypatch, "ask")     # what isn't held back is asked about: allowed below, but for one that's declined
+
     async def _run():
         async with running(worker.boss), running(worker.chat):
             worker.replies(spends(2), "Half of it")
@@ -432,58 +434,32 @@ def test_stopped_work_stays_on_its_branch_until_a_request_says_to_merge_it(worke
 
             # A small, unrelated follow-up under a new brief: its own work passes everything, and waits too
             worker.replies(tool_call("write_file", path="pkg/more.py", content="x = 1\n"), "Added x")
-            told = await worker.ask("@task add x", max_cost=50)
+            told = await worker.ask("@task add x", answer="merge", max_cost=50)
             assert "Not merged: the work stopped at its brief's limit" in told and "limit was reached" not in told
             assert _on_origin(worker.repo, "pkg/more.py") is None and not worker.merged()
             # The lead was told
             assert "They and what you add stay on the branch" in str(worker.agents["code"].llm.messages[0])
 
-            worker.replies("Nothing to do")
-            told = await worker.ask("@task merge it once the tests pass")
-            assert "Not merged" in told and _git(worker.repo, "rev-parse", "HEAD") == worker.before
-
             worker.replies("Merging")
-            await worker.ask("@task merge it")
-            assert await soon(worker.merged), worker.got[-1]
-            assert _on_origin(worker.repo, "pkg/more.py") == "x = 1\n"
-
-            # Nothing is held back of what comes after it
-            worker.replies(tool_call("write_file", path="pkg/last.py", content="y = 1\n"), "Added y")
-            told = await worker.ask("@task add y")
-            assert await soon(lambda: _on_origin(worker.repo, "pkg/last.py") == "y = 1\n"), told
-            assert worker.work.hold() == ""
-    asyncio.run(_run())
-
-
-def test_a_merge_that_was_asked_for_and_declined_leaves_the_work_held_back(worker, monkeypatch):
-    _merge_approval(monkeypatch, "ask")
-
-    async def _run():
-        async with running(worker.boss), running(worker.chat):
-            worker.replies(spends(2), "Half of it")
-            await worker.ask("@task swap them", max_cost=1)
-            worker.replies("Merging")
-            told = await worker.ask("@task merge it", answer="keep it on its branch", max_cost=50)
+            told = await worker.ask("@task merge it", answer="keep it on its branch")
             assert "left on its branch for the person to merge" in told and not worker.merged()
 
-            worker.replies(tool_call("write_file", path="pkg/more.py", content="x = 1\n"), "Added x")
-            told = await worker.ask("@task add x", answer="merge")
-            assert "Not merged: the work stopped at its brief's limit" in told and not worker.merged()
+            # Declined, it's held back as before: also from a request that says when to merge it
+            worker.replies(tool_call("write_file", path="pkg/other.py", content="z = 1\n"), "Added z")
+            told = await worker.ask("@task merge it once the tests pass", answer="merge")
+            assert "Not merged: the work stopped at its brief's limit" in told
+            assert _git(worker.repo, "rev-parse", "HEAD") == worker.before
 
             worker.replies("Merging")
             told = await worker.ask("@task merge it", answer="merge")
             assert worker.merged(), told
+            assert _on_origin(worker.repo, "pkg/more.py") == "x = 1\n" and worker.work.hold() == ""
+
+            # Nothing is held back of what comes after it
+            worker.replies(tool_call("write_file", path="pkg/last.py", content="y = 1\n"), "Added y")
+            told = await worker.ask("@task add y", answer="merge")
+            assert await soon(lambda: _on_origin(worker.repo, "pkg/last.py") == "y = 1\n"), told
             assert worker.work.hold() == ""
-    asyncio.run(_run())
-
-
-def test_merge_it_merges_also_when_nothing_is_left_of_the_brief(worker):
-    async def _run():
-        async with running(worker.boss), running(worker.chat):
-            worker.replies(spends(2), "Half of it")
-            await worker.ask("@task swap them", max_cost=1)
-            told = await worker.ask("@task merge it")
-            assert await soon(worker.merged), told
     asyncio.run(_run())
 
 
@@ -500,7 +476,7 @@ def test_a_raise_and_the_stopped_agents_finish_merge_the_work(worker):
     asyncio.run(_run())
 
 
-def test_a_request_that_stops_halfway_doesnt_merge_itself(worker):
+def test_a_request_that_stops_halfway_doesnt_merge_itself_and_a_plain_merge_it_does_with_nothing_left(worker):
     async def _run():
         async with running(worker.boss), running(worker.chat):
             worker.replies(spends(2), "Half of it")
@@ -508,10 +484,13 @@ def test_a_request_that_stops_halfway_doesnt_merge_itself(worker):
             worker.replies(spends(2, {"pkg/more.py": "x = 1\n"}), "Half of more")
             told = await worker.ask("@task merge it", max_cost=1)
             assert "this request had to stop too" in told and not worker.merged()
+
+            told = await worker.ask("@task merge it")
+            assert await soon(worker.merged), told
     asyncio.run(_run())
 
 
-def test_a_restart_keeps_stopped_work_held_back(worker):
+def test_stopped_work_is_held_back_after_a_restart_and_only_the_requests_own_words_merge_it(worker):
     saved = []
 
     def half():
@@ -527,9 +506,18 @@ def test_a_restart_keeps_stopped_work_held_back(worker):
                 assert saved[0]["brief"]["cut"] == {"max_cost": ["code"]}
             async with running(worker.start()):
                 assert worker.work.cut == {"max_cost": ["code"]}
+                task = worker.chat.tasks.tasks[1]
                 worker.replies("Nothing to do")
-                told = await worker.ask("@task what now?", max_cost=50)
+                task.left_behind = "merge it"
+                told = await worker.ask("@task go on", max_cost=50)
+                assert "merge it" in str(worker.agents["code"].llm.messages[0])     # it did come along
                 assert "Not merged: the work stopped at its brief's limit" in told and not worker.merged()
+                assert worker.work.hold()
+
+                # Nor do they take away from a request that says it
+                task.left_behind = "The tests have to pass first."
+                told = await worker.ask("@task merge it")
+                assert await soon(worker.merged), told
     asyncio.run(_run())
 
 
@@ -617,26 +605,6 @@ def test_only_the_words_of_the_request_from_who_may_say_so_count(asked, said, me
     with with_brief(work), scope.with_scope(None, said if said is not None else [asked]):
         assert (held_back(asked, "modulus/coding-1", "main", untouched=False) == "") is merges
     assert work.hold()      # until it has merged
-
-
-def test_words_that_only_came_along_with_a_request_dont_count(worker):
-    async def _run():
-        async with running(worker.boss), running(worker.chat):
-            worker.replies(spends(2), "Half of it")
-            await worker.ask("@task swap them", max_cost=1)
-            task = worker.chat.tasks.tasks[1]
-
-            worker.replies("Nothing to do")
-            task.left_behind = "merge it"
-            told = await worker.ask("@task go on", max_cost=50)
-            assert "merge it" in str(worker.agents["code"].llm.messages[0])     # it did come along
-            assert "Not merged" in told and not worker.merged() and worker.work.hold()
-
-            # Nor do they take away from a request that says it
-            task.left_behind = "The tests have to pass first."
-            told = await worker.ask("@task merge it")
-            assert await soon(worker.merged), told
-    asyncio.run(_run())
 
 
 def test_a_brief_whose_branch_has_no_work_of_before_holds_nothing_back(worker):

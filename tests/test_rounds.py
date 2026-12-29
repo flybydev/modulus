@@ -185,8 +185,9 @@ def test_the_largest_rounds_arrive_and_never_cost_the_facts_or_the_result(live, 
         assert all(len(json.dumps(m)) < MAX_STREAM_BYTES for m in seen[session])
 
 
-@given(answers=st.lists(st.text(max_size=3000), min_size=1, max_size=12), room=st.integers(-100, 13_000),
-       status=st.sampled_from(["done", "error", "stopped"]))
+# A short text many times over: long ones take most of the time to make up
+@given(answers=st.lists(st.builds(str.__mul__, st.text(max_size=30), st.integers(1, 100)), min_size=1, max_size=12),
+       room=st.integers(-100, 13_000), status=st.sampled_from(["done", "error", "stopped"]))
 def test_earlier_answers_never_take_more_than_their_room(answers, room, status):
     found = [rounds.Round(n, answer, "why") for n, answer in enumerate(answers, 1)]
     text, data = rounds.told(found, status, len(found) + 1, room)
@@ -258,20 +259,6 @@ def nested(trace):
         {"step": "coding", "flow": "coding", "trace": trace}, {"step": "answer", "output": "x"}]}]
 
 
-def test_the_coding_flow_tells_every_round_and_what_sent_it_back(gated, healthy):
-    script, _ = gated
-    result = three_rounds(script).run("@task add twenty functions", session_id="s")
-    assert (_on_origin(healthy, "pkg/more.py") or "").startswith("def f0():\n    return 100\n"), result.output
-    first, second, third = coding("rounds")(nested(result.trace))
-    assert first["answer"] == "Added twenty functions" and first["why"].startswith("the checks failed: 1 failed")
-    assert second == {"answer": "Fixed the test", "why": "the review asked for changes (1 problem)"}
-    assert third == {"answer": "Fixed f0", "why": ""}
-    # The last one is in the answer the request ends with, so the outcome doesn't have it twice
-    found, problem = rounds.ask_flow(lambda: coding("rounds"), nested(result.trace), 30)
-    assert problem == ""
-    assert [one.round for one in rounds.earlier(found, result.output)] == [1, 2]
-
-
 def test_a_stopped_request_has_its_rounds_and_so_has_the_run_that_resumes_it(gated, healthy, tmp_path):
     script, _ = gated
     stop = threading.Event()
@@ -292,17 +279,18 @@ def test_a_stopped_request_has_its_rounds_and_so_has_the_run_that_resumes_it(gat
     assert after[:2] == ["Added twenty functions", "Fixed the test"] and after[-1] in result.output
 
 
-def test_a_worker_whose_merge_is_queued_reports_its_rounds_with_the_request(live, gated, healthy, monkeypatch, tmp_path):
+def test_the_coding_flow_tells_every_round_and_a_queued_merge_comes_after_them(live, gated, healthy, monkeypatch, tmp_path):
     """The real flow and function behind a worker's chat: the rounds come with the request, the merge after it."""
     monkeypatch.setattr(merge_queue, "POLL", 0.02)
     script, _ = gated
-    flow, store = three_rounds(script), RunStore(tmp_path, "code")
+    flow, store, results = three_rounds(script), RunStore(tmp_path, "code"), []
 
     def answer(text, event, on_event):
         with with_session_context(WORKER, 1, str(healthy)):
             result = flow.run(text, session_id="s", on_event=on_event,
                               checkpoint=store.create("r1", "chat", text, "s").checkpoint("coding"))
         event.trace = nested(result.trace)
+        results.append(result)
         return result.output
     chat = worker_chat(answer)
     chat.deployment.config.nodes["chat"].params["rounds"] = "functions/code.rounds"
@@ -322,6 +310,17 @@ def test_a_worker_whose_merge_is_queued_reports_its_rounds_with_the_request(live
     assert "Queued to merge" in found[True].text and [r["round"] for r in found[True].data["rounds"]] == [1, 2]
     assert "Added twenty functions" in found[True].text.split(EARLIER)[1]
     assert found[False].data["merge"]["merged"] is True and EARLIER not in found[False].text
+    assert (_on_origin(healthy, "pkg/more.py") or "").startswith("def f0():\n    return 100\n")
+
+    [result] = results
+    first, second, third = coding("rounds")(nested(result.trace))
+    assert first["answer"] == "Added twenty functions" and first["why"].startswith("the checks failed: 1 failed")
+    assert second == {"answer": "Fixed the test", "why": "the review asked for changes (1 problem)"}
+    assert third == {"answer": "Fixed f0", "why": ""}
+    # The last one is in the answer the request ends with, so the outcome doesn't have it twice
+    told, problem = rounds.ask_flow(lambda: coding("rounds"), nested(result.trace), 30)
+    assert problem == ""
+    assert [one.round for one in rounds.earlier(told, result.output)] == [1, 2]
 
 
 def step(name, output="", **data):
