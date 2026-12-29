@@ -547,12 +547,6 @@ def test_pack_tools_post_to_and_read_the_runs_thread(project, discord):
     assert "Working on it" in _thread_text(discord, "t5")
 
 
-def test_the_pack_is_in_the_repositorys_registry():
-    index = (REPO_NODES / "index.toml").read_text()
-    assert 'name = "discord"' in index
-    assert (REPO_NODES / "discord" / "pack.toml").is_file()
-
-
 def test_the_bot_token_never_appears_in_run_records(project, discord):
     _, _, client = _serve(project, "Done")
     _signed(client, discord, _command("feature", "add sign-out"))

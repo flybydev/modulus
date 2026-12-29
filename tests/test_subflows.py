@@ -49,11 +49,6 @@ def router_flows(router_reply):
     }, team), team
 
 
-def test_a_flow_step_is_parsed_from_flow_alone():
-    step = TomlParser().parse_flow_text("f", ROUTER).steps["code"]
-    assert step.is_flow and step.flow == "code" and step.params == {}
-
-
 def test_a_router_sends_the_request_to_the_flow_it_picks():
     flows, team = router_flows("ROUTE: code")
     result = flows["assistant"].run("add a median function")

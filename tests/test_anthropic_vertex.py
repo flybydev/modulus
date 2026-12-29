@@ -67,13 +67,9 @@ def test_the_client_is_made_for_the_project_and_region(vertex_client):
     _, provider = _provider({"project": "modulus-flow-visitor", "region": "us-east5"})
     provider.connect()
     assert made["project_id"] == "modulus-flow-visitor" and made["region"] == "us-east5"
-
-
-def test_the_region_defaults_to_global(vertex_client):
-    made, _ = vertex_client
     _, provider = _provider({"project": "p"})
     provider.connect()
-    assert made["region"] == "global"
+    assert made["region"] == "global"       # when none is set
 
 
 def test_requests_keep_caching_and_thinking_but_not_server_side_fallbacks(vertex_client):

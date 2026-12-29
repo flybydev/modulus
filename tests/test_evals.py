@@ -311,14 +311,12 @@ expect_tool = "ask_user"
     assert grade(sub_case, "ok", None, sub_trace)["passed"]
 
 
-def test_the_behaviour_eval_in_this_repository_loads():
-    spec = load_eval(Path(__file__).parent.parent / "evals" / "behaviour.toml")
+def test_the_evals_in_this_repository_load():
+    evals = Path(__file__).resolve().parents[1] / "evals"
+    spec = load_eval(evals / "behaviour.toml")
     assert {c.name for c in spec.cases} >= {"long_command", "long_output", "image_color"}
     assert spec.env["CODE_APPROVALS"] == "allow"
-
-
-def test_the_code_eval_in_this_repository_loads():
-    spec = load_eval(Path(__file__).resolve().parents[1] / "evals" / "code.toml")
+    spec = load_eval(evals / "code.toml")
     assert spec.deployment == "code" and spec.workspace == "clone" and len(spec.cases) == 10
     assert "{python}" not in spec.env["CODE_TEST_COMMAND"]
 

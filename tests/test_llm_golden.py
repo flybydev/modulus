@@ -242,79 +242,88 @@ class _FakeOllamaProvider:
         return SimpleNamespace(chat=chat)
 
 
-def _dummy_openai_response() -> Any:
+# Each provider's reply: `text`, or a `call` (a tool's name and arguments). `read` of the input tokens came from
+# the cache and `written` went into it; only Anthropic counts those apart from its input_tokens.
+
+
+def _openai_response(text="ok", call=None, tokens=(10, 2), read=0, written=0) -> Any:
     return SimpleNamespace(
-        output=[],
-        output_text="ok",
+        output=[SimpleNamespace(type="function_call", call_id="call_1", name=call[0],
+                                arguments=json.dumps(call[1]))] if call else [],
+        output_text=text,
         status="completed",
         incomplete_details=None,
         usage=SimpleNamespace(
-            input_tokens=10,
-            output_tokens=2,
-            input_tokens_details=SimpleNamespace(cached_tokens=0),
+            input_tokens=tokens[0],
+            output_tokens=tokens[1],
+            input_tokens_details=SimpleNamespace(cached_tokens=read),
         ),
     )
 
 
-def _dummy_anthropic_response() -> Any:
-    block = SimpleNamespace(type="text", text="ok", model_dump=lambda **_: {"type": "text", "text": "ok"})
+def _anthropic_response(text="ok", call=None, tokens=(10, 2), read=0, written=0) -> Any:
+    block = ({"type": "tool_use", "id": "call_1", "name": call[0], "input": call[1]} if call
+             else {"type": "text", "text": text})
     return SimpleNamespace(
-        content=[block],
-        stop_reason="end_turn",
+        content=[SimpleNamespace(**block, model_dump=lambda **_: dict(block))],
+        stop_reason="tool_use" if call else "end_turn",
         stop_details=None,
         usage=SimpleNamespace(
-            input_tokens=10,
-            output_tokens=2,
-            cache_read_input_tokens=0,
-            cache_creation_input_tokens=0,
+            input_tokens=tokens[0] - read - written,
+            output_tokens=tokens[1],
+            cache_read_input_tokens=read,
+            cache_creation_input_tokens=written,
         ),
     )
 
 
-def _dummy_gemini_response() -> Any:
+def _gemini_response(text="ok", call=None, tokens=(10, 2), read=0, written=0) -> Any:
+    part = (genai_types.Part(function_call=genai_types.FunctionCall(id="call_1", name=call[0], args=call[1])) if call
+            else genai_types.Part(text=text))
     return genai_types.GenerateContentResponse(
         candidates=[
             genai_types.Candidate(
-                content=genai_types.Content(role="model", parts=[genai_types.Part(text="ok")]),
+                content=genai_types.Content(role="model", parts=[part]),
                 finish_reason=genai_types.FinishReason.STOP,
             )
         ],
         usage_metadata=genai_types.GenerateContentResponseUsageMetadata(
-            prompt_token_count=10,
-            candidates_token_count=2,
-            cached_content_token_count=0,
+            prompt_token_count=tokens[0],
+            candidates_token_count=tokens[1],
+            cached_content_token_count=read,
             thoughts_token_count=0,
         ),
     )
 
 
-def _dummy_ollama_response() -> Any:
+def _ollama_response(text="ok", call=None, tokens=(10, 2), read=0, written=0) -> Any:
+    calls = [SimpleNamespace(function=SimpleNamespace(name=call[0], arguments=call[1]))] if call else None
     return SimpleNamespace(
-        message=SimpleNamespace(role="assistant", content="ok", thinking="", tool_calls=None),
+        message=SimpleNamespace(role="assistant", content=text, thinking="", tool_calls=calls),
         done_reason="stop",
-        prompt_eval_count=10,
-        eval_count=2,
+        prompt_eval_count=tokens[0],
+        eval_count=tokens[1],
     )
 
 
 def _capture_request(provider_name: str, system: str, messages: list[Message], tools: list[ToolSpec] | None) -> Any:
     if provider_name == "openai":
-        prov = _FakeOpenAIProvider(_dummy_openai_response())
+        prov = _FakeOpenAIProvider(_openai_response())
         llm = OpenAILLM(prov, "gpt-5.4", {"max_tokens": 256})
         llm.chat(messages, system=system, tools=tools)
         return _normalize(prov.requests[0])
     if provider_name == "anthropic":
-        prov = _FakeAnthropicProvider(_dummy_anthropic_response())
+        prov = _FakeAnthropicProvider(_anthropic_response())
         llm = AnthropicLLM(prov, "claude-sonnet-4-6", {"max_tokens": 256})
         llm.chat(messages, system=system, tools=tools)
         return _normalize(prov.requests[0])
     if provider_name == "gemini":
-        prov = _FakeGeminiProvider(_dummy_gemini_response())
+        prov = _FakeGeminiProvider(_gemini_response())
         llm = GeminiLLM(prov, "gemini-2.5-pro", {"max_tokens": 256})
         llm.chat(messages, system=system, tools=tools)
         return _normalize(prov.requests[0])
     if provider_name == "ollama":
-        prov = _FakeOllamaProvider(_dummy_ollama_response())
+        prov = _FakeOllamaProvider(_ollama_response())
         llm = OllamaLLM(prov, "qwen3:8b", {"max_tokens": 256})
         llm.chat(messages, system=system, tools=tools)
         return _normalize(prov.requests[0])
@@ -341,200 +350,34 @@ def test_llm_adapter_request_golden(provider_name: str, case_name: str):
     assert actual == expected
 
 
-def test_cross_provider_response_parity_text_and_tokens():
-    """All four adapters agree on stop_reason, text, and total input_tokens accounting."""
-    msgs = [Message(role="user", content="Say hi.")]
-
-    # Logical answer: content="Hello!", stop_reason="end_turn", total input_tokens=100,
-    # output_tokens=15, cached_input_tokens=40 (where supported; Ollama has no cache fields).
-    openai_resp = OpenAILLM(
-        _FakeOpenAIProvider(
-            SimpleNamespace(
-                output=[],
-                output_text="Hello!",
-                status="completed",
-                incomplete_details=None,
-                usage=SimpleNamespace(
-                    input_tokens=100,
-                    output_tokens=15,
-                    input_tokens_details=SimpleNamespace(cached_tokens=40),
-                ),
-            )
-        ),
-        "gpt-5.4",
-    ).chat(msgs)
-
-    # Anthropic reports uncached (50) + cache_read (40) + cache_creation (10) = 100 total input_tokens.
-    anth_block = SimpleNamespace(type="text", text="Hello!", model_dump=lambda **_: {"type": "text", "text": "Hello!"})
-    anthropic_resp = AnthropicLLM(
-        _FakeAnthropicProvider(
-            SimpleNamespace(
-                content=[anth_block],
-                stop_reason="end_turn",
-                stop_details=None,
-                usage=SimpleNamespace(
-                    input_tokens=50,
-                    output_tokens=15,
-                    cache_read_input_tokens=40,
-                    cache_creation_input_tokens=10,
-                ),
-            )
-        ),
-        "claude-sonnet-4-6",
-    ).chat(msgs)
-
-    gemini_resp = GeminiLLM(
-        _FakeGeminiProvider(
-            genai_types.GenerateContentResponse(
-                candidates=[
-                    genai_types.Candidate(
-                        content=genai_types.Content(role="model", parts=[genai_types.Part(text="Hello!")]),
-                        finish_reason=genai_types.FinishReason.STOP,
-                    )
-                ],
-                usage_metadata=genai_types.GenerateContentResponseUsageMetadata(
-                    prompt_token_count=100,
-                    candidates_token_count=15,
-                    cached_content_token_count=40,
-                    thoughts_token_count=0,
-                ),
-            )
-        ),
-        "gemini-2.5-pro",
-    ).chat(msgs)
-
-    ollama_resp = OllamaLLM(
-        _FakeOllamaProvider(
-            SimpleNamespace(
-                message=SimpleNamespace(role="assistant", content="Hello!", thinking="", tool_calls=None),
-                done_reason="stop",
-                prompt_eval_count=100,
-                eval_count=15,
-            )
-        ),
-        "qwen3:8b",
-    ).chat(msgs)
-
-    for resp in (openai_resp, anthropic_resp, gemini_resp, ollama_resp):
-        assert resp.stop_reason == "end_turn"
-        assert resp.text == "Hello!"
-        assert resp.tool_calls == []
-        assert resp.input_tokens == 100
-        assert resp.output_tokens == 15
-
-    # Cache accounting: input_tokens includes cached_input_tokens and cache_write_tokens.
-    for resp in (openai_resp, anthropic_resp, gemini_resp):
-        assert resp.cached_input_tokens == 40
-        assert resp.input_tokens >= (resp.cached_input_tokens or 0) + (resp.cache_write_tokens or 0)
-    assert anthropic_resp.cache_write_tokens == 10
+def _answer(llm, provider, response, model):
+    """Asks `model` something, and gives what its adapter makes of the reply `response` builds."""
+    return lambda tools, **reply: llm(provider(response(**reply)), model).chat(
+        [Message(role="user", content="Read README.md.")], tools=tools)
 
 
-def test_cross_provider_response_parity_tool_call():
-    """All four adapters agree on stop_reason='tool_use' and tool call name/arguments."""
-    msgs = [Message(role="user", content="Read README.md.")]
+ANSWERS = {
+    "openai": _answer(OpenAILLM, _FakeOpenAIProvider, _openai_response, "gpt-5.4"),
+    "anthropic": _answer(AnthropicLLM, _FakeAnthropicProvider, _anthropic_response, "claude-sonnet-4-6"),
+    "gemini": _answer(GeminiLLM, _FakeGeminiProvider, _gemini_response, "gemini-2.5-pro"),
+    "ollama": _answer(OllamaLLM, _FakeOllamaProvider, _ollama_response, "qwen3:8b"),
+}
 
-    openai_resp = OpenAILLM(
-        _FakeOpenAIProvider(
-            SimpleNamespace(
-                output=[
-                    SimpleNamespace(
-                        type="function_call",
-                        call_id="call_1",
-                        name="read_file",
-                        arguments='{"path": "README.md"}',
-                    )
-                ],
-                output_text="",
-                status="completed",
-                incomplete_details=None,
-                usage=SimpleNamespace(
-                    input_tokens=50,
-                    output_tokens=10,
-                    input_tokens_details=SimpleNamespace(cached_tokens=0),
-                ),
-            )
-        ),
-        "gpt-5.4",
-    ).chat(msgs, tools=TOOLS)
 
-    anth_tool = SimpleNamespace(
-        type="tool_use",
-        id="call_1",
-        name="read_file",
-        input={"path": "README.md"},
-        model_dump=lambda **_: {"type": "tool_use", "id": "call_1", "name": "read_file", "input": {"path": "README.md"}},
-    )
-    anthropic_resp = AnthropicLLM(
-        _FakeAnthropicProvider(
-            SimpleNamespace(
-                content=[anth_tool],
-                stop_reason="tool_use",
-                stop_details=None,
-                usage=SimpleNamespace(
-                    input_tokens=50,
-                    output_tokens=10,
-                    cache_read_input_tokens=0,
-                    cache_creation_input_tokens=0,
-                ),
-            )
-        ),
-        "claude-sonnet-4-6",
-    ).chat(msgs, tools=TOOLS)
+@pytest.mark.parametrize("provider_name", ANSWERS)
+def test_providers_replies_give_the_same_response(provider_name):
+    """All four adapters agree on stop_reason, text, tool calls and total input_tokens."""
+    answer = ANSWERS[provider_name]
+    said = answer(None, text="Hello!", tokens=(100, 15), read=40, written=10)
+    assert (said.stop_reason, said.text, said.tool_calls) == ("end_turn", "Hello!", [])
+    # What was read from the cache or written to it is part of the input tokens; Ollama has no cache fields
+    assert (said.input_tokens, said.output_tokens) == (100, 15)
+    if provider_name != "ollama":
+        assert said.cached_input_tokens == 40 and 40 + (said.cache_write_tokens or 0) <= 100
+    if provider_name == "anthropic":
+        assert said.cache_write_tokens == 10
 
-    gemini_resp = GeminiLLM(
-        _FakeGeminiProvider(
-            genai_types.GenerateContentResponse(
-                candidates=[
-                    genai_types.Candidate(
-                        content=genai_types.Content(
-                            role="model",
-                            parts=[
-                                genai_types.Part(
-                                    function_call=genai_types.FunctionCall(
-                                        id="call_1",
-                                        name="read_file",
-                                        args={"path": "README.md"},
-                                    )
-                                )
-                            ],
-                        ),
-                        finish_reason=genai_types.FinishReason.STOP,
-                    )
-                ],
-                usage_metadata=genai_types.GenerateContentResponseUsageMetadata(
-                    prompt_token_count=50,
-                    candidates_token_count=10,
-                    cached_content_token_count=0,
-                    thoughts_token_count=0,
-                ),
-            )
-        ),
-        "gemini-2.5-pro",
-    ).chat(msgs, tools=TOOLS)
-
-    ollama_resp = OllamaLLM(
-        _FakeOllamaProvider(
-            SimpleNamespace(
-                message=SimpleNamespace(
-                    role="assistant",
-                    content="",
-                    thinking="",
-                    tool_calls=[
-                        SimpleNamespace(function=SimpleNamespace(name="read_file", arguments={"path": "README.md"}))
-                    ],
-                ),
-                done_reason="stop",
-                prompt_eval_count=50,
-                eval_count=10,
-            )
-        ),
-        "qwen3:8b",
-    ).chat(msgs, tools=TOOLS)
-
-    for resp in (openai_resp, anthropic_resp, gemini_resp, ollama_resp):
-        assert resp.stop_reason == "tool_use"
-        assert len(resp.tool_calls) == 1
-        assert resp.tool_calls[0].name == "read_file"
-        assert resp.tool_calls[0].arguments == {"path": "README.md"}
-        assert resp.input_tokens == 50
-        assert resp.output_tokens == 10
+    called = answer(TOOLS, text="", call=("read_file", {"path": "README.md"}), tokens=(50, 10))
+    [call] = called.tool_calls
+    assert (called.stop_reason, call.name, call.arguments) == ("tool_use", "read_file", {"path": "README.md"})
+    assert (called.input_tokens, called.output_tokens) == (50, 10)

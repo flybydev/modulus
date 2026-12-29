@@ -236,17 +236,3 @@ def test_images_false_also_leaves_out_a_tools_images_with_a_note(provider, monke
 def test_a_tools_images_reach_a_model_that_takes_them(provider):
     text = json.dumps(_capture_request(provider, "", TOOL_TURNS, None), default=repr)
     assert base64.b64encode(PNG).decode() in text or repr(PNG) in text or PNG.decode("latin-1") in text
-
-
-def test_vllm_sends_a_tools_images_in_a_user_turn_after_the_results():
-    from modulus.core.resources.llm.vllm_llm import VLLMLLM
-
-    items = VLLMLLM._to_messages(TOOL_TURNS)
-    tool = next(i for i in items if i["role"] == "tool")
-    # Chat Completions takes only text in a tool message
-    assert isinstance(tool["content"], str) and "plot.png" in tool["content"]
-    after = items[items.index(tool) + 1]
-    assert after["role"] == "user"
-    assert any(part.get("type") == "image_url" for part in after["content"])
-    assert any("c1" in part.get("text", "") or "read_file" in part.get("text", "") or "plot.png" in part.get("text", "")
-               for part in after["content"] if part.get("type") == "text")

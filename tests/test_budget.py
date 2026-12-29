@@ -162,10 +162,13 @@ def _run(client, root, text) -> str:
     return run_id
 
 
-def test_runs_stop_starting_steps_once_the_month_is_over_budget(project):
+def test_a_run_over_the_months_budget_waits_until_the_cap_is_raised(project):
     deployment, llm, client = _serve(project)
     first = _run(client, project, "one")      # $0 spent before it: runs, $1.55 after
     second = _run(client, project, "two")     # $1.55 < $2.00 before it: runs, $3.10 after
+    # The first crossed warn_at, 0.5 * $2.00: said once
+    warnings = [e for e in _outbox(project) if e["kind"] == "notify" and "budget" in e["text"].lower()]
+    assert len(warnings) == 1 and warnings[0]["reply_to"] == {"chat": "one"}
     third = _run(client, project, "three")    # $3.10 >= $2.00 before it: waits
     store = RunStore(project, "main")
     assert [store.get(r).status for r in (first, second, third)] == ["done", "done", "waiting"]
@@ -175,24 +178,10 @@ def test_runs_stop_starting_steps_once_the_month_is_over_budget(project):
                               if e["kind"] == "notify" and e["reply_to"] == {"chat": "three"}])
     assert len(told) == 1 and "budget" in told[0]["text"].lower()
 
-
-def test_crossing_warn_at_warns_once(project):
-    deployment, llm, client = _serve(project)
-    _run(client, project, "one")   # $1.55 crosses 0.5 * $2.00
-    _run(client, project, "two")
-    warnings = [e for e in _outbox(project) if e["kind"] == "notify" and "budget" in e["text"].lower()]
-    assert len(warnings) == 1 and warnings[0]["reply_to"] == {"chat": "one"}
-
-
-def test_a_raised_cap_lets_waiting_runs_carry_on_at_the_next_sweep(project):
-    deployment, llm, client = _serve(project)
-    _run(client, project, "one")
-    _run(client, project, "two")
-    third = _run(client, project, "three")
-    assert RunStore(project, "main").get(third).status == "waiting"
+    # It carries on at the next sweep once there's room again
     (project / "modulus.toml").write_text("[vars]\n\n[budget]\nmonthly = 10.0\nwarn_at = 0.5\n")
     deployment.sweep()
-    _wait_for(lambda: RunStore(project, "main").get(third).status == "done")
+    _wait_for(lambda: store.get(third).status == "done")
     assert any(e["kind"] == "send" and e["reply_to"] == {"chat": "three"} for e in _outbox(project))
 
 
@@ -234,12 +223,14 @@ def test_a_bad_budget_is_reported_by_verify(tmp_path, monkeypatch):
     assert any("[budget]" in p and "monthly" in p for p in problems), problems
 
 
-def test_runtime_warns_once_for_unpriced_model_with_max_cost(capsys):
+def test_runtime_warns_once_for_an_unpriced_model_and_only_with_a_budget(capsys):
     from modulus.core.resources.agent import Agent
     from modulus.core.resources.llm import prices
     from tests.fakes import ScriptedLLM
 
     prices._warned_unpriced.discard("scripted")
+    Agent("a", ScriptedLLM(["ok"])).message("hi")
+    assert "has no price" not in capsys.readouterr().out
     llm = ScriptedLLM(["ok", "ok"])
     agent = Agent("a", llm, max_cost=1.0)
     agent.message("first")
@@ -247,17 +238,6 @@ def test_runtime_warns_once_for_unpriced_model_with_max_cost(capsys):
     out = capsys.readouterr().out
     expected = "[modulus] warning: scripted has no price, so budgets count its calls as free: add it to [prices]"
     assert out.count(expected) == 1
-
-
-def test_runtime_does_not_warn_without_budget_or_max_cost(capsys):
-    from modulus.core.resources.agent import Agent
-    from modulus.core.resources.llm import prices
-    from tests.fakes import ScriptedLLM
-
-    prices._warned_unpriced.discard("scripted")
-    llm = ScriptedLLM(["ok"])
-    Agent("a", llm).message("hi")
-    assert "has no price" not in capsys.readouterr().out
 
 
 def test_verify_skips_unresolved_var_and_accepts_llm_prices(tmp_path):

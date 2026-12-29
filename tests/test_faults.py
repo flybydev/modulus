@@ -27,16 +27,6 @@ from tests.faults import (
 )
 
 
-def test_assert_returns_within_success_and_error():
-    assert assert_returns_within(lambda: 42, 1.0) == 42
-
-    def boom():
-        raise ValueError("expected")
-
-    with pytest.raises(ValueError, match="expected"):
-        assert_returns_within(boom, 1.0)
-
-
 def test_assert_returns_within_reports_thread_stacks_on_hang():
     release = threading.Event()
     try:

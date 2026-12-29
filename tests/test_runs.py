@@ -141,7 +141,9 @@ def test_a_deployment_keeps_paused_and_failed_runs_and_resumes_them(tmp_path):
     broken["b"].llm.chat = lambda *a, **k: (_ for _ in ()).throw(ConnectionError("model is down"))
     deployment = deployment_with(broken, tmp_path)
     failed = deployment.push("chat", "go")
-    assert deployment.run_store.find().status == "failed"
+    kept = deployment.run_store.find()
+    assert kept is not None and kept.status == "failed" and "model is down" in kept.data["error"]
+    assert [s["step"] for s in kept.data["trace"][0]["steps"]] == ["a", "b"] and kept.data["flows"]
     del broken["b"].llm.chat
     broken["b"].llm.responses = ["B again"]
     assert deployment.resume(failed.id).response == "C"
@@ -211,13 +213,6 @@ def _newer_format_run(tmp_path):
     return store
 
 
-def test_resuming_a_run_from_a_newer_modulus_fails_with_a_sentence(tmp_path):
-    store = _newer_format_run(tmp_path)
-    assert store.resumable() == []
-    with pytest.raises(ValueError, match="newer Modulus"):
-        store.find("f1")
-
-
 def test_terminal_resume_reports_a_run_from_a_newer_modulus(tmp_path):
     class Source:
         pass
@@ -226,13 +221,6 @@ def test_terminal_resume_reports_a_run_from_a_newer_modulus(tmp_path):
     chat = TerminalChat(Source(), "chat", console=Console(file=out, width=100, color_system=None))
     chat.handle("/resume f1")
     assert "newer Modulus" in out.getvalue()
-
-
-def test_a_non_string_state_backend_is_reported_not_a_crash(tmp_path):
-    from modulus.core.project import load_project
-    from modulus.core.verify.flows import verify_project
-    (tmp_path / "modulus.toml").write_text('[state]\nbackend = ["x"]\n')
-    assert any("[state] backend" in p for p in verify_project(load_project(tmp_path)))
 
 
 def test_a_run_whose_process_ended_can_be_resumed(tmp_path):
@@ -312,17 +300,6 @@ def test_finished_runs_are_kept_as_history_up_to_keep_runs(tmp_path):
     deployment.config.params["keep_runs"] = 0
     deployment.push("chat", "go again")
     assert deployment.run_store.list() == []      # keep_runs = 0: no finished runs are kept
-
-
-def test_a_failed_run_keeps_its_trace_for_the_history(tmp_path):
-    broken = agents(a=["A"], b=[], c=["C"])
-    broken["b"].llm.chat = lambda *a, **k: (_ for _ in ()).throw(ConnectionError("model is down"))
-    deployment = deployment_with(broken, tmp_path)
-    deployment.push("chat", "go")
-    [record] = deployment.run_store.list()
-    assert record.status == "failed" and "model is down" in record.data["error"]
-    assert [s["step"] for s in record.data["trace"][0]["steps"]] == ["a", "b"]
-    assert record.data["flows"]          # still resumable
 
 
 def test_runs_lists_shows_and_replays_kept_runs(tmp_path, monkeypatch, capsys):

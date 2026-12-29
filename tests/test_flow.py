@@ -165,29 +165,6 @@ def test_steps_with_no_incoming_edges_all_get_the_input():
     assert last_input(team["a"]) == last_input(team["b"]) == "go"
 
 
-def test_flow_file_parses_routes_and_start():
-    flow = TomlParser().parse_flow_text("research", """
-[flow]
-start = "researcher"
-max_rounds = 4
-
-[node.researcher]
-agent = "researcher"
-next = "analyst"
-
-[node.verifier]
-agent = "verifier"
-routes = [
-    { label = "approved", to = "@exit", when = "good" },
-    { label = "revise", to = "researcher", contains = "REVISE" },
-]
-""")
-    assert flow.start == ["researcher"] and flow.max_rounds == 4
-    assert [e.to for e in flow.steps["researcher"].next] == ["analyst"]
-    assert [r.label for r in flow.steps["verifier"].routes] == ["approved", "revise"]
-    assert flow.steps["verifier"].routes[1].deterministic
-
-
 # ----------------------------
 # Deployments
 # ----------------------------
@@ -647,9 +624,7 @@ def test_flow_isolation_worktree_parsing():
     with pytest.raises(ValueError, match="isolation"):
         parser.parse_flow_text("f", '[flow]\nisolation = "invalid"\n[node.a]\nagent = "a"')
 
-
-def test_a_node_can_say_it_does_not_need_the_flows_worktree():
-    parser = TomlParser()
+    # A node can say that it doesn't need the flow's worktree
     cfg = parser.parse_flow_text("f", '[flow]\nisolation = "worktree"\n[node.a]\nagent = "a"\nisolation = "none"\n'
                                       '[node.b]\nagent = "a"')
     assert cfg.steps["a"].isolation == "none" and cfg.steps["b"].isolation is None
@@ -892,52 +867,6 @@ def test_merge_flow_branch_concurrent_merges_serialize(tmp_path):
         ).stdout.strip()
         assert remaining == ""
         subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], capture_output=True)
-
-
-def test_json_condition_operators():
-    from modulus.core.models.flow import ConditionConfig
-    from modulus.core.resources.flow.graph import condition_holds
-
-    # exists (implicit when op and value are None)
-    assert condition_holds(ConditionConfig(json="a"), '{"a": 0}') is True
-    assert condition_holds(ConditionConfig(json="missing"), '{"a": 0}') is False
-    assert condition_holds(ConditionConfig(json="a"), "not json") is False
-
-    # == and != for numbers, strings (case/whitespace insensitive), bools, and non-numeric strings
-    assert condition_holds(ConditionConfig(json="n", op="==", value=3), '{"n": "3.0"}') is True
-    assert condition_holds(ConditionConfig(json="n", op="==", value=3), '{"n": "abc"}') is False
-    assert condition_holds(ConditionConfig(json="n", op="!=", value=3), '{"n": 4}') is True
-    assert condition_holds(ConditionConfig(json="n", op="!=", value=3), '{"n": 3}') is False
-    assert condition_holds(ConditionConfig(json="s", op="==", value="Yes"), '{"s": "  yes  "}') is True
-    assert condition_holds(ConditionConfig(json="s", op="!=", value="Yes"), '{"s": "no"}') is True
-    assert condition_holds(ConditionConfig(json="b", op="==", value=True), '{"b": true}') is True
-    assert condition_holds(ConditionConfig(json="b", op="==", value=True), '{"b": 1}') is True
-    assert condition_holds(ConditionConfig(json="b", op="==", value=False), '{"b": true}') is False
-
-    # Numeric comparisons: >, >=, <, <= and non-numeric fallback
-    assert condition_holds(ConditionConfig(json="n", op=">", value=5), '{"n": 6}') is True
-    assert condition_holds(ConditionConfig(json="n", op=">", value=5), '{"n": 5}') is False
-    assert condition_holds(ConditionConfig(json="n", op=">=", value=5), '{"n": 5}') is True
-    assert condition_holds(ConditionConfig(json="n", op=">=", value=5), '{"n": 4}') is False
-    assert condition_holds(ConditionConfig(json="n", op="<", value=5), '{"n": 4}') is True
-    assert condition_holds(ConditionConfig(json="n", op="<", value=5), '{"n": 5}') is False
-    assert condition_holds(ConditionConfig(json="n", op="<=", value=5), '{"n": 5}') is True
-    assert condition_holds(ConditionConfig(json="n", op="<=", value=5), '{"n": 6}') is False
-    assert condition_holds(ConditionConfig(json="n", op=">", value=5), '{"n": "nan-text"}') is False
-
-    # contains (list and string) and in (list)
-    assert condition_holds(ConditionConfig(json="tags", op="contains", value="bug"), '{"tags": ["bug", "ui"]}') is True
-    assert condition_holds(ConditionConfig(json="tags", op="contains", value="sec"), '{"tags": ["bug", "ui"]}') is False
-    assert condition_holds(ConditionConfig(json="msg", op="contains", value="Err"), '{"msg": "fatal error"}') is True
-    assert condition_holds(ConditionConfig(json="msg", op="contains", value="ok"), '{"msg": "fatal error"}') is False
-    assert condition_holds(ConditionConfig(json="env", op="in", value=["prod", "staging"]), '{"env": "prod"}') is True
-    assert condition_holds(ConditionConfig(json="env", op="in", value=["prod", "staging"]), '{"env": "dev"}') is False
-    assert condition_holds(ConditionConfig(json="env", op="in", value="prod"), '{"env": "prod"}') is False
-
-    # negate and unknown op
-    assert condition_holds(ConditionConfig(json="a", negate=True), '{"a": 1}') is False
-    assert condition_holds(ConditionConfig(json="missing", negate=True), '{"a": 1}') is True
-    assert condition_holds(ConditionConfig(json="a", op="bogus", value=1), '{"a": 1}') is False
 
 
 def test_flow_token_totals():

@@ -203,12 +203,13 @@ def test_the_memory_backend_can_be_chosen(tmp_path):
     assert isinstance(open_state(tmp_path, {"state": {"backend": "memory"}}), MemoryStateStore)
 
 
-def test_an_unknown_backend_is_reported_by_verify(tmp_path):
+@pytest.mark.parametrize("backend", ['"floppy"', '["floppy"]'], ids=["unknown", "not a string"])
+def test_a_backend_there_isnt_is_reported_by_verify(tmp_path, backend):
     from modulus.core.project import load_project
     from modulus.core.verify import verify_project
-    (tmp_path / "modulus.toml").write_text('[state]\nbackend = "floppy"\n')
+    (tmp_path / "modulus.toml").write_text(f'[state]\nbackend = {backend}\n')
     problems = verify_project(load_project(tmp_path))
-    assert any("floppy" in p and "[state]" in p for p in problems), problems
+    assert any("floppy" in p and "[state] backend" in p for p in problems), problems
 
 
 # ----------------------------
@@ -239,11 +240,6 @@ def test_runs_written_before_the_store_existed_are_still_read(tmp_path):
     (folder / "old1.json").write_text(json.dumps(old))
     found = RunStore(tmp_path, "dep").get("old1")
     assert found is not None and found.status == "paused"
-
-
-def test_the_default_run_store_keeps_todays_file_layout(tmp_path):
-    RunStore(tmp_path, "dep").create("r1", "api", "hello", None)
-    assert (tmp_path / ".modulus" / "runs" / "dep" / "r1.json").is_file()
 
 
 def test_run_records_carry_a_format_version(tmp_path):

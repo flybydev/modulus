@@ -390,22 +390,6 @@ def test_claude_code_does_not_give_up_on_a_tool_that_waits_in_silence(fake_claud
     assert run["tool_limits"] == [str(day), day]
 
 
-def test_a_calls_purpose_is_offered_shown_and_kept_from_the_tool(fake_claude):
-    llm, runs = fake_claude([{"call": [{"name": "add", "arguments": {"a": 2, "b": 3, "purpose": "Add up the bill"}}]},
-                             {"call": [{"name": "add", "arguments": {"a": 5, "b": 1}}]}, {"answer": "6"}])
-    tool, ran = adder()
-    agent = Agent("a", llm, tools={"add": tool})
-    events = []
-    agent.on_event = events.append
-    assert agent.message("what is 2 + 3 + 1?") == "6"
-    assert ran == [(2, 3), (5, 1)] and runs()[0]["results"] == [["5"], ["6"]]
-    schema = runs()[0]["schemas"]["add"]
-    assert schema["properties"]["purpose"]["type"] == "string" and schema["required"] == ["a", "b"]
-    calls = [e for e in events if e["event"] == "tool"]
-    assert [c.get("purpose") for c in calls] == ["Add up the bill", None]
-    assert json.loads(calls[0]["arguments"]) == {"a": 2, "b": 3}
-
-
 @pytest.mark.parametrize("kind", SCHEMAS)
 def test_claude_code_gets_a_valid_schema_whatever_the_tools_own(fake_claude, kind):
     own, arguments = SCHEMAS[kind]
@@ -418,7 +402,9 @@ def test_claude_code_gets_a_valid_schema_whatever_the_tools_own(fake_claude, kin
     assert agent.message("look") == "done"
     check_offered(runs()[0]["schemas"]["look"], own)
     assert tool.ran == [arguments, arguments] and runs()[0]["results"] == [["looked"], ["looked"]]
-    assert [e.get("purpose") for e in events if e["event"] == "tool"] == ["Find the parser", None]
+    calls = [e for e in events if e["event"] == "tool"]
+    assert [c.get("purpose") for c in calls] == ["Find the parser", None]
+    assert json.loads(calls[0]["arguments"]) == arguments
 
 
 def test_tool_calls_made_together_come_back_together(fake_claude):

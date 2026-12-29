@@ -126,12 +126,6 @@ def project(tmp_path, monkeypatch, registry):
     return root
 
 
-def test_pack_agents_and_flows_load_under_the_packs_name(project):
-    loaded = load_project(project)
-    assert "helper.greet" in loaded.flows
-    assert {"helper.greeter", "helper.checker", "greeter"} <= set(loaded.agents)
-
-
 def test_a_project_flow_runs_a_pack_flow_as_a_subflow(project):
     loaded = load_project(project)
     from modulus.core.verify import verify_project

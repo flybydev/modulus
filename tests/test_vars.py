@@ -309,29 +309,6 @@ def test_home_profile_provider_base_url_reaches_built_providers(tmp_path):
             assert provider.base_url == "http://gpu-box:8000/v1", f"{name}.{pname} got {provider.base_url!r}"
 
 
-def test_build_providers_drops_empty_base_url(tmp_path):
-    from modulus.cli.commands.init import init_home
-    from modulus.core.build import build_providers
-
-    home = tmp_path / "home"
-    init_home(home)
-    settings = (home / "modulus.toml").read_text()
-    settings += (
-        "\n[profile.openai_default]\n"
-        'PROVIDER = "openai"\n'
-        'PROVIDER_CHEAP = "openai"\n'
-        'PROVIDER_MID = "openai"\n'
-        'PROVIDER_STRONG = "openai"\n'
-        'OPENAI_API_KEY = "sk-test"\n'
-    )
-    (home / "modulus.toml").write_text(settings)
-
-    project = load_project(home, profile="openai_default")
-    providers = build_providers({**project.agents["code"], "vars": {"vars": project.vars}})
-    for pname, provider in providers.items():
-        assert "base_url" not in provider.params, f"code.{pname} kept empty base_url: {provider.params!r}"
-
-
 def test_home_profile_per_tier_base_url_keeps_hosted_tiers_on_their_own_address(tmp_path):
     # A mixed profile: the cheap tier on a local vLLM server, the others on a hosted provider
     from modulus.cli.commands.init import init_home

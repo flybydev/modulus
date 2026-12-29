@@ -94,24 +94,19 @@ def _lock(root: Path) -> dict:
     return tomllib.loads((root / "modulus.lock").read_text())
 
 
-def test_install_vendors_the_newest_version_and_pins_it(registry, project):
-    result = _cli("install", "greet")
+@pytest.mark.parametrize("wanted, version", [("greet", "0.2.0"), ("greet@0.1.0", "0.1.0")], ids=["newest", "given"])
+def test_install_vendors_the_newest_or_given_version_and_pins_it(registry, project, wanted, version):
+    result = _cli("install", wanted)
     assert result.exit_code == 0, result.output
     assert (project / "packs/greet/pack.toml").is_file()
-    assert 'version = "0.2.0"' in (project / "packs/greet/pack.toml").read_text()
+    assert f'version = "{version}"' in (project / "packs/greet/pack.toml").read_text()
     config = tomllib.loads((project / "modulus.toml").read_text())
     assert "greet" in config["packs"]
     locked = _lock(project)["pack"]
-    assert [(p["name"], p["version"]) for p in locked] == [("greet", "0.2.0")]
+    assert [(p["name"], p["version"]) for p in locked] == [("greet", version)]
     assert locked[0]["hash"].startswith("sha256:")
     # The file's own comments and settings are kept
     assert "# my app" in (project / "modulus.toml").read_text()
-
-
-def test_install_a_given_version(registry, project):
-    assert _cli("install", "greet@0.1.0").exit_code == 0
-    assert _lock(project)["pack"][0]["version"] == "0.1.0"
-    assert 'version = "0.1.0"' in (project / "packs/greet/pack.toml").read_text()
 
 
 def test_a_pack_node_type_is_named_with_the_pack(registry, project):
@@ -121,20 +116,13 @@ def test_a_pack_node_type_is_named_with_the_pack(registry, project):
     _cli("install", "greet")
     (project / "flows").mkdir()
     (project / "flows/hi.toml").write_text('[flow]\nstart = "say"\n\n[node.say]\ntype = "greet.hello"\n')
+    # Its triggers start flows too
+    (project / "flows/served.toml").write_text('[node.inbox]\ntype = "greet.inbox"\nport = 8769\nnext = ["say"]\n\n'
+                                               '[node.say]\ntype = "greet.hello"\n')
     loaded = load_project(project)
     assert verify_project(loaded) == []
     flows, _, _ = build_flows(loaded, ["hi"])
     assert flows["hi"].run("there").output == "hello 0.2.0 there"
-
-
-def test_a_pack_trigger_can_start_a_flow(registry, project):
-    from modulus.core.project import load_project
-    from modulus.core.verify import verify_project
-    _cli("install", "greet")
-    (project / "flows").mkdir()
-    (project / "flows/hi.toml").write_text('[node.inbox]\ntype = "greet.inbox"\nport = 8769\nnext = ["say"]\n\n'
-                                           '[node.say]\ntype = "greet.hello"\n')
-    assert verify_project(load_project(project)) == []
 
 
 def test_a_changed_vendored_pack_is_reported(registry, project):
@@ -173,12 +161,9 @@ def test_a_registry_copy_that_doesnt_match_the_lock_is_refused(registry, project
     assert not (project / "packs/greet").exists()
 
 
-def test_an_unknown_pack_is_reported(registry, project):
+def test_an_unknown_pack_and_one_for_a_newer_modulus_are_refused(registry, project):
     result = _cli("install", "nothing")
     assert result.exit_code != 0 and "nothing" in result.output
-
-
-def test_a_pack_for_a_newer_modulus_is_refused(registry, project):
     result = _cli("install", "future")
     assert result.exit_code != 0 and ">=99" in result.output
     assert not (project / "packs/future").exists()

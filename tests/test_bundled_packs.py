@@ -131,16 +131,13 @@ def test_the_bundled_connectors_have_their_settings(tmp_path):
     assert {"path", "port", "input_schema", "trace"} <= keys("api.request")
 
 
-def test_flows_with_bundled_connectors_verify(project):
-    assert _problems(project) == []
-
-
-def test_an_api_request_is_answered_by_its_reply(project):
+def test_an_api_request_is_answered_by_its_reply_on_its_own_port(project):
     live = LiveFlow("api", root=project)
     live.start()
     assert live.ports() == {8811: ["ask"]}
     response = _client(live, 8811).post("/ask", json={"message": "hi"})
     assert response.status_code == 200 and response.json() == "HI"
+    assert _client(live, 8899).post("/ask", json={"message": "hi"}).status_code == 404
 
 
 def test_an_api_request_with_trace_gets_what_ran(project):
@@ -151,22 +148,11 @@ def test_an_api_request_with_trace_gets_what_ran(project):
     assert body["output"] == "HI" and "shout" in json.dumps(body["trace"])
 
 
-def test_the_api_is_only_served_on_its_port(project):
-    live = LiveFlow("api", root=project)
-    live.start()
-    assert _client(live, 8899).post("/ask", json={"message": "hi"}).status_code == 404
-
-
-def test_a_web_chat_is_answered_by_its_reply(project):
+def test_a_web_chat_is_answered_by_its_reply_whole_or_streamed(project):
     live = LiveFlow("web", root=project)
     live.start()
     body = _client(live, 8812).post("/chat", json={"message": "hi"}).json()
     assert body["output"] == "HI"
-
-
-def test_a_web_chat_streams_its_progress_and_answer(project):
-    live = LiveFlow("web", root=project)
-    live.start()
     response = _client(live, 8812).post("/chat", json={"message": "hi", "stream": True})
     events = [json.loads(line) for line in response.text.splitlines() if line.strip()]
     assert events[0]["event"] == "run" and events[-1] == {**events[-1], "event": "done", "output": "HI"}

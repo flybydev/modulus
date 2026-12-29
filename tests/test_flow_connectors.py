@@ -140,43 +140,46 @@ def test_node_blocks_are_a_flows_nodes():
     assert flow.steps["b"].type == "template" and flow.steps["b"].params == {"template": "{input}"}
 
 
-def test_step_blocks_are_refused_with_the_fix():
-    with pytest.raises(ValueError) as e:
-        TomlParser().parse_flow_text("f", '[step.a]\nagent = "x"\n')
-    message = str(e.value)
-    assert "[node." in message and "modulus migrate" in message
+DESCRIPTION = 'description = "Shout what comes in, and send it out"'
+# What is wrong with the flow: the edit that makes it so, and words of the problem that verify reports
+BROKEN_FLOWS = {
+    "[step.] blocks": ("[node.shout]", "[step.shout]", "flows/shout.toml", "[node.", "modulus migrate"),
+    "next names no node": ('next = ["outbox"]', 'next = ["nowhere"]', "Node 'shout'", "nowhere", "[node.nowhere]"),
+    "bad sweep_every": (DESCRIPTION, 'description = "x"\nsweep_every = -1', "flows/shout.toml", "sweep_every"),
+    "bad one_at_a_time": (DESCRIPTION, 'description = "x"\none_at_a_time = "yes"', "flows/shout.toml", "one_at_a_time"),
+    "bad host": (DESCRIPTION, 'description = "x"\nhost = 5', "flows/shout.toml", "host"),
+    "bad keep_runs": (DESCRIPTION, 'description = "x"\nkeep_runs = -3', "flows/shout.toml", "keep_runs"),
+    "a node leads into a trigger": ('next = ["outbox"]', 'next = ["outbox", "inbox"]', "Node 'shout'", "inbox", "trigger"),
+    "a trigger leads nowhere": ('port = 8801\nnext = ["shout"]', "port = 8801", "Node 'inbox'", "next"),
+    "a reply leads on": ('[node.outbox]\ntype = "outbox"', '[node.outbox]\ntype = "outbox"\nnext = ["shout"]',
+                         "Node 'outbox'", "reply"),
+    "start beside a trigger": (DESCRIPTION, 'description = "x"\nstart = "shout"', "flows/shout.toml", "start", "trigger"),
+    "nothing reaches a reply": ('next = ["outbox"]', "", "outbox", "never reached"),
+    "two triggers take over the terminal": (
+        "[node.shout]", '[node.chat_a]\ntype = "chat"\nnext = ["shout"]\n\n'
+                        '[node.chat_b]\ntype = "chat"\nnext = ["shout"]\n\n[node.shout]',
+        "flows/shout.toml", "chat_a", "chat_b"),
+    "a trigger's setting of the wrong type": ("port = 8801", 'port = "eighty"', "Node 'inbox'", "port", "number"),
+    "a setting the trigger doesn't have": ("port = 8801", 'port = 8801\ncolour = "red"', "Node 'inbox'", "colour"),
+}
 
 
-def test_a_flow_file_with_step_blocks_is_a_verify_problem(project):
-    _edit_flow(project, "[node.shout]", "[step.shout]")
-    assert _mentions(_problems(project), "flows/shout.toml", "modulus migrate")
-
-
-def test_verify_names_nodes_as_nodes(project):
-    _edit_flow(project, 'next = ["outbox"]', 'next = ["nowhere"]')
-    problems = _problems(project)
-    assert _mentions(problems, "Node 'shout'", "nowhere", "[node.nowhere]"), problems
+def test_what_is_wrong_with_a_flow_is_reported(project):
+    for wrong, (old, new, *words) in BROKEN_FLOWS.items():
+        (project / "flows/shout.toml").write_text(FLOW_TOML.lstrip("\n"))
+        _edit_flow(project, old, new)
+        problems = _problems(project)
+        assert _mentions(problems, *words), (wrong, problems)
 
 
 def test_flow_settings_for_running_triggers_are_kept(project):
-    _edit_flow(project, 'description = "Shout what comes in, and send it out"',
+    _edit_flow(project, DESCRIPTION,
                'description = "x"\nsweep_every = 10\none_at_a_time = true\nhost = "127.0.0.1"\nkeep_runs = 50')
     from modulus.core.project import load_project
     flow = load_project(project).flows["shout"]
     assert flow.params["sweep_every"] == 10 and flow.params["one_at_a_time"] is True
     assert flow.params["host"] == "127.0.0.1" and flow.params["keep_runs"] == 50
     assert _problems(project) == []
-
-
-@pytest.mark.parametrize("setting, value", [
-    ("sweep_every", "-1"),
-    ("one_at_a_time", '"yes"'),
-    ("host", "5"),
-    ("keep_runs", "-3"),
-])
-def test_bad_flow_settings_for_running_triggers_are_reported(project, setting, value):
-    _edit_flow(project, 'description = "Shout what comes in, and send it out"', f'description = "x"\n{setting} = {value}')
-    assert _mentions(_problems(project), "flows/shout.toml", setting)
 
 
 # ----------------------------
@@ -216,39 +219,10 @@ def test_no_flow_shipped_with_modulus_uses_step_blocks():
 # Triggers and replies in a flow
 # ----------------------------
 
-def test_a_flow_with_a_trigger_and_a_reply_verifies(project):
-    assert _problems(project) == []
-
-
 def test_a_trigger_starts_the_flow_without_start(project):
     from modulus.core.project import load_project
     from modulus.core.resources.flow.graph import starts_of
     assert starts_of(load_project(project).flows["shout"]) == ["inbox"]
-
-
-def test_nothing_can_lead_into_a_trigger(project):
-    _edit_flow(project, 'next = ["outbox"]', 'next = ["outbox", "inbox"]')
-    assert _mentions(_problems(project), "Node 'shout'", "inbox", "trigger")
-
-
-def test_a_trigger_must_lead_somewhere(project):
-    _edit_flow(project, 'port = 8801\nnext = ["shout"]', "port = 8801")
-    assert _mentions(_problems(project), "Node 'inbox'", "next")
-
-
-def test_a_reply_ends_its_path(project):
-    _edit_flow(project, '[node.outbox]\ntype = "outbox"', '[node.outbox]\ntype = "outbox"\nnext = ["shout"]')
-    assert _mentions(_problems(project), "Node 'outbox'", "reply")
-
-
-def test_a_flow_with_triggers_doesnt_take_start(project):
-    _edit_flow(project, 'description = "Shout what comes in, and send it out"', 'description = "x"\nstart = "shout"')
-    assert _mentions(_problems(project), "flows/shout.toml", "start", "trigger")
-
-
-def test_a_reply_nothing_reaches_is_reported(project):
-    _edit_flow(project, 'next = ["outbox"]', "")
-    assert _mentions(_problems(project), "outbox", "never reached")
 
 
 def test_a_flow_with_triggers_cant_run_as_a_step(project):
@@ -262,28 +236,15 @@ def test_a_flow_can_have_several_triggers(project):
     assert _problems(project) == []
 
 
-def test_only_one_trigger_can_take_over_the_terminal(project):
-    _edit_flow(project, "[node.shout]", '[node.chat_a]\ntype = "chat"\nnext = ["shout"]\n\n'
-                                        '[node.chat_b]\ntype = "chat"\nnext = ["shout"]\n\n[node.shout]')
-    assert _mentions(_problems(project), "flows/shout.toml", "chat_a", "chat_b")
-
-
-def test_a_trigger_type_without_routes_or_run_is_reported(project):
-    (project / "nodes/inbox/node.py").write_text("def send(*a):\n    pass\n")
+@pytest.mark.parametrize("node, code, words", [
+    ("inbox", "def send(*a):\n    pass\n", ("routes()", "run()")),
+    ("outbox", "def progress(*a):\n    pass\n", ("send()",)),
+    ("outbox", REPLY_PY + "\ndef progress(*a):\n    pass\n", ("progress()", "trigger")),
+], ids=["a trigger without routes or run", "a reply without send", "a reply with a trigger's hooks"])
+def test_a_node_type_with_the_wrong_functions_is_reported(project, node, code, words):
+    (project / f"nodes/{node}/node.py").write_text(code)
     problems = _problems(project)
-    assert _mentions(problems, "inbox", "routes()", "run()"), problems
-
-
-def test_a_reply_type_without_send_is_reported(project):
-    (project / "nodes/outbox/node.py").write_text("def progress(*a):\n    pass\n")
-    assert _mentions(_problems(project), "outbox", "send()")
-
-
-def test_trigger_settings_are_checked_like_any_nodes(project):
-    _edit_flow(project, 'port = 8801', 'port = "eighty"')
-    assert _mentions(_problems(project), "Node 'inbox'", "port", "number")
-    _edit_flow(project, 'port = "eighty"', 'port = 8801\ncolour = "red"')
-    assert _mentions(_problems(project), "Node 'inbox'", "colour")
+    assert _mentions(problems, node, *words), problems
 
 
 def test_agents_and_subflows_still_run_as_nodes(project):
@@ -301,8 +262,3 @@ def test_agents_and_subflows_still_run_as_nodes(project):
     for name in ("inner", "outer"):
         flows[name] = Flow(project_config.flows[name], {}, node_types=types, root=project, flows=flows)
     assert flows["outer"].run("hi").output == "HI!"
-
-
-def test_a_reply_type_with_conversation_hooks_is_told_to_move_them(project):
-    (project / "nodes/outbox/node.py").write_text(REPLY_PY + "\ndef progress(*a):\n    pass\n")
-    assert _mentions(_problems(project), "outbox", "progress()", "trigger")

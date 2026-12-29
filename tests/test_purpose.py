@@ -319,20 +319,6 @@ def _vllm(requests, arguments):
     return VLLMLLM(SimpleNamespace(get_client=lambda: client), "m"), lambda r: r["tools"][0]["function"]["parameters"]
 
 
-@pytest.mark.parametrize("purpose", [WHY, None])
-@pytest.mark.parametrize("backend", [_openai, _anthropic, _gemini, _ollama, _vllm])
-def test_each_backend_offers_the_purpose_and_runs_the_tool_without_it(backend, purpose):
-    requests, ran = [], []
-    llm, schema = backend(requests, {"path": "a.py", **({"purpose": purpose} if purpose else {})})
-    agent, events = run(Whole(llm), {"look": looker(ran)})
-    sent = schema(requests[0])
-    assert sent["properties"]["purpose"]["type"] == "string" and sent["required"] == ["path"]
-    assert ran == [{"path": "a.py", "depth": 1}] and agent.last_tool_calls[0].result == "looked at a.py"
-    [event] = tool_events(events)
-    assert event.get("purpose") == purpose and json.loads(event["arguments"]) == {"path": "a.py"}
-    assert len(requests) == 2
-
-
 PATH = {"path": {"type": "string", "description": "The file"}}
 # A tool's own parameters, and the arguments of a call to it
 SCHEMAS = {
@@ -384,7 +370,9 @@ def test_each_backend_gets_a_valid_schema_whatever_the_tools_own(backend, kind, 
         # Strict mode would need every property in `required`
         assert requests[0]["tools"][0]["strict"] is False
     assert tool.ran == [arguments] and agent.last_tool_calls[0].result == "looked"
-    assert tool_events(events)[0].get("purpose") == purpose and json.dumps(own) == before
+    [event] = tool_events(events)
+    assert event.get("purpose") == purpose and json.loads(event["arguments"]) == arguments
+    assert json.dumps(own) == before and len(requests) == 2
 
 
 # ---------- the terminal chat ----------

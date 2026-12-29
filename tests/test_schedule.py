@@ -131,28 +131,17 @@ def test_at_start_fires_on_the_first_look(tmp_path, monkeypatch):
     assert live.deployment.fire_schedules(at("2026-12-23T09:00")) == ["run1"] and runs == [("Go", None)]
 
 
-def test_a_reload_moves_the_sweeper_to_the_new_version(tmp_path):
-    root = project(tmp_path, 'every = "1h"\nmessage = "Go"')
-    live = LiveDeployment("nightly", root)
-    old = live.start()
-    old.start_sweeper()
-    try:
-        (root / "flows/nightly.toml").write_text((root / "flows/nightly.toml").read_text().replace("1h", "2h"))
-        assert live.reload()["ok"]
-        assert not old.sweeping and live.deployment.sweeping
-    finally:
-        live.deployment.stop_sweeper()
-
-
-@pytest.mark.parametrize("change", ["apply_settings", "set_profile"])
-def test_changing_settings_moves_the_sweeper_to_the_new_version(tmp_path, change):
+@pytest.mark.parametrize("change", ["reload", "apply_settings", "set_profile"])
+def test_a_change_moves_the_sweeper_to_the_new_version(tmp_path, change):
     root = project(tmp_path, 'every = "1h"\nmessage = "Go"')
     (root / "modulus.toml").write_text('[profile.other]\nX = "1"\n')
     live = LiveDeployment("nightly", root)
     old = live.start()
     old.start_sweeper()
     try:
-        assert (live.apply_settings() if change == "apply_settings" else live.set_profile("other"))["ok"]
+        if change == "reload":
+            (root / "flows/nightly.toml").write_text((root / "flows/nightly.toml").read_text().replace("1h", "2h"))
+        assert getattr(live, change)(*["other"] * (change == "set_profile"))["ok"]
         assert live.deployment is not old
         assert not old.sweeping and live.deployment.sweeping
     finally:

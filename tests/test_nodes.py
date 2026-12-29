@@ -37,20 +37,41 @@ def node(name, type, **params):
 # Conditional edges
 # ----------------------------
 
-@pytest.mark.parametrize("condition, output, holds", [
-    (ConditionConfig(contains="claim"), "One CLAIM here", True),
-    (ConditionConfig(regex=r"^ok\b"), "OK then", True),
-    (ConditionConfig(json="risk", op=">", value=0.8), '{"risk": 0.9}', True),
-    (ConditionConfig(json="risk", op=">", value=0.8), 'Here you go:\n```json\n{"risk": 0.2}\n```', False),
-    (ConditionConfig(json="verdict", value="Approved"), '{"verdict": "approved "}', True),
-    (ConditionConfig(json="tags", op="contains", value="urgent"), '{"tags": ["urgent", "x"]}', True),
-    (ConditionConfig(json="items.0.id", op="exists"), '{"items": [{"id": 1}]}', True),
-    (ConditionConfig(json="risk", op=">", value=0.8), "not json at all", False),
-    (ConditionConfig(contains="error", negate=True), "all fine", True),
-    (ConditionConfig(contains="a", regex="b"), "a only", False),
-])
-def test_conditions(condition, output, holds):
-    assert condition_holds(condition, output) is holds
+def test_conditions():
+    for condition, output, holds in [
+        (ConditionConfig(contains="claim"), "One CLAIM here", True),
+        (ConditionConfig(regex=r"^ok\b"), "OK then", True),
+        (ConditionConfig(json="risk", op=">", value=0.8), '{"risk": 0.9}', True),
+        (ConditionConfig(json="risk", op=">", value=0.8), 'Here you go:\n```json\n{"risk": 0.2}\n```', False),
+        (ConditionConfig(json="verdict", value="Approved"), '{"verdict": "approved "}', True),
+        (ConditionConfig(json="tags", op="contains", value="urgent"), '{"tags": ["urgent", "x"]}', True),
+        (ConditionConfig(json="items.0.id", op="exists"), '{"items": [{"id": 1}]}', True),
+        (ConditionConfig(json="risk", op=">", value=0.8), "not json at all", False),
+        (ConditionConfig(contains="error", negate=True), "all fine", True),
+        (ConditionConfig(contains="a", regex="b"), "a only", False),
+        # Without an op or a value: whether it's there
+        (ConditionConfig(json="a"), '{"a": 0}', True),
+        (ConditionConfig(json="missing"), '{"a": 0}', False),
+        (ConditionConfig(json="a"), "not json", False),
+        (ConditionConfig(json="a", negate=True), '{"a": 1}', False),
+        (ConditionConfig(json="missing", negate=True), '{"a": 1}', True),
+        (ConditionConfig(json="a", op="bogus", value=1), '{"a": 1}', False),
+    ]:
+        assert condition_holds(condition, output) is holds, (condition, output)
+    # A field `x` of the answer, compared with a value
+    for x, op, value, holds in [
+        ('"3.0"', "==", 3, True), ('"abc"', "==", 3, False), ("4", "!=", 3, True), ("3", "!=", 3, False),
+        ('"  yes  "', "==", "Yes", True), ('"no"', "!=", "Yes", True),
+        ("true", "==", True, True), ("1", "==", True, True), ("true", "==", False, False),
+        ("6", ">", 5, True), ("5", ">", 5, False), ("5", ">=", 5, True), ("4", ">=", 5, False),
+        ("4", "<", 5, True), ("5", "<", 5, False), ("5", "<=", 5, True), ("6", "<=", 5, False),
+        ('"nan-text"', ">", 5, False),
+        ('["bug", "ui"]', "contains", "bug", True), ('["bug", "ui"]', "contains", "sec", False),
+        ('"fatal error"', "contains", "Err", True), ('"fatal error"', "contains", "ok", False),
+        ('"prod"', "in", ["prod", "staging"], True), ('"dev"', "in", ["prod", "staging"], False),
+        ('"prod"', "in", "prod", False),
+    ]:
+        assert condition_holds(ConditionConfig(json="x", op=op, value=value), f'{{"x": {x}}}') is holds, (x, op, value)
 
 
 def triage(output):
@@ -163,6 +184,8 @@ next = [
 ''').steps["a"]
     assert parsed.next == [EdgeConfig("b"), EdgeConfig("c", ConditionConfig(json="risk", op=">=", value=0.8, negate=True)),
                            EdgeConfig("d", otherwise=True)]
+    alone = TomlParser().parse_flow_text("f", '[node.a]\nagent = "a"\nnext = "b"\n').steps["a"]
+    assert alone.next == [EdgeConfig("b")]
 
 
 @pytest.mark.parametrize("text, message", [

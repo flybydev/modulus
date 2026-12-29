@@ -207,6 +207,7 @@ def test_vllm_llm_message_translation_with_tool_results_and_images():
     # A tool message takes only text in Chat Completions: the images follow in a user turn
     assert sent_msgs[2]["content"] == "ok"
     assert sent_msgs[3]["role"] == "user"
+    assert "c1" in sent_msgs[3]["content"][0]["text"]        # which call they came from
     assert sent_msgs[3]["content"][1]["type"] == "image_url"
     assert sent_msgs[3]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
 
@@ -307,56 +308,31 @@ def test_vllm_embedding_single_and_batch():
     assert client.embedding_calls[1] == {"model": "BAAI/bge-small-en-v1.5", "input": ["a", "b"]}
 
 
-@pytest.mark.parametrize("effort", ["low", "none"])
-def test_vllm_llm_effort_low_or_none_disables_thinking(effort):
+def test_vllm_llm_thinking_is_as_set_else_as_the_effort_says():
+    def thinking(on):
+        return {"chat_template_kwargs": {"enable_thinking": on}}
+    penalty = {"repetition_penalty": 1.1}
     response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None), finish_reason="stop")],
         usage=None,
     )
-    client = _FakeClient(chat_response=response)
-    llm = VLLMLLM(
-        _provider_with(client),
-        model="Qwen/Qwen3-8B",
-        params={"effort": effort, "extra_body": {"repetition_penalty": 1.1}},
-    )
-    llm.chat([Message(role="user", content="Hi")])
-
-    assert client.chat_calls[0]["extra_body"] == {
-        "repetition_penalty": 1.1,
-        "chat_template_kwargs": {"enable_thinking": False},
-    }
-
-
-@pytest.mark.parametrize("effort", ["medium", "high"])
-def test_vllm_llm_effort_medium_or_high_leaves_thinking_on(effort):
-    response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None), finish_reason="stop")],
-        usage=None,
-    )
-    client = _FakeClient(chat_response=response)
-    llm = VLLMLLM(_provider_with(client), model="Qwen/Qwen3-8B", params={"effort": effort})
-    llm.chat([Message(role="user", content="Hi")])
-
-    assert "extra_body" not in client.chat_calls[0]
-
-
-@pytest.mark.parametrize(
-    ("params", "expected"),
-    [
-        ({"thinking": True, "effort": "low"}, True),
-        ({"thinking": False, "effort": "high"}, False),
-    ],
-)
-def test_vllm_llm_explicit_thinking_overrides_effort(params, expected):
-    response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None), finish_reason="stop")],
-        usage=None,
-    )
-    client = _FakeClient(chat_response=response)
-    llm = VLLMLLM(_provider_with(client), model="Qwen/Qwen3-8B", params=params)
-    llm.chat([Message(role="user", content="Hi")])
-
-    assert client.chat_calls[0]["extra_body"] == {"chat_template_kwargs": {"enable_thinking": expected}}
+    for params, sent in [
+        ({"effort": "low", "extra_body": penalty}, {**penalty, **thinking(False)}),
+        ({"effort": "none", "extra_body": penalty}, {**penalty, **thinking(False)}),
+        ({"effort": "medium"}, None),
+        ({"effort": "high"}, None),
+        ({"thinking": True, "effort": "low"}, thinking(True)),
+        ({"thinking": False, "effort": "high"}, thinking(False)),
+        # As a [vars] entry gives it
+        ({"thinking": "false"}, thinking(False)),
+        ({"thinking": "off"}, thinking(False)),
+        ({"thinking": "0"}, thinking(False)),
+        ({"thinking": "true"}, thinking(True)),
+    ]:
+        client = _FakeClient(chat_response=response)
+        VLLMLLM(_provider_with(client), model="Qwen/Qwen3-8B", params=params).chat([Message(role="user", content="Hi")])
+        [request] = client.chat_calls
+        assert request.get("extra_body") == sent and ("extra_body" in request) == (sent is not None), params
 
 
 def _tool_delta(index, name=None, arguments=None, call_id=None):
@@ -438,19 +414,6 @@ def test_vllm_llm_never_replays_invalid_json_arguments():
     assert sent == ['{"path": "a.py"}', "{}", '{"path": "b.py"}']
     for arguments in sent:
         json.loads(arguments)
-
-
-@pytest.mark.parametrize(("value", "expected"), [("false", False), ("off", False), ("0", False), ("true", True)])
-def test_vllm_llm_thinking_from_vars_string(value, expected):
-    response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None), finish_reason="stop")],
-        usage=None,
-    )
-    client = _FakeClient(chat_response=response)
-    llm = VLLMLLM(_provider_with(client), model="Qwen/Qwen3-8B", params={"thinking": value})
-    llm.chat([Message(role="user", content="Hi")])
-
-    assert client.chat_calls[0]["extra_body"] == {"chat_template_kwargs": {"enable_thinking": expected}}
 
 
 def test_vllm_llm_accepts_raw_newlines_in_arguments_and_replays_them_escaped():
