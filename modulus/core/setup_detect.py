@@ -8,8 +8,9 @@ import os
 import shutil
 import stat
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import tomlkit
 
@@ -41,50 +42,66 @@ PROVIDERS: dict[str, dict] = {
 }
 
 
-def local_models(provider: str, url: str, timeout: float = 2.0) -> list[str]:
-    """The models a local server offers (Ollama's /api/tags, an OpenAI-compatible /models), [] when it doesn't answer."""
-    import json
-    import urllib.request
-
-    endpoint = url.rstrip("/") + ("/api/tags" if provider == "ollama" else "/models")
-    try:
-        with urllib.request.urlopen(endpoint, timeout=timeout) as response:  # noqa: S310 (an address the person gave)
-            data = json.loads(response.read().decode("utf-8"))
-    except (OSError, ValueError):
-        return []
-    rows = data.get("models") if provider == "ollama" else data.get("data")
-    names = [str(row.get("name") or row.get("id") or "") for row in rows or [] if isinstance(row, dict)]
-    return [n for n in names if n]
 SECRETS_DIR = ".secrets"
+
+# Provider types that can't be asked for their models, and why
+UNLISTED = {"anthropic-vertex": "Vertex AI has no list of Claude models to ask for",
+            "claude_code": "Claude Code has no command that lists them"}
+
+
+def list_models(kind: str, provider: Any, timeout: float) -> Iterator[str]:
+    """
+    The models a provider (a new one, of a type that isn't in UNLISTED) lists, page by page as they're read. It costs
+    nothing: no model runs. Gemini's and Vertex AI's clients take their timeout from the provider's own settings.
+    """
+    if kind == "ollama":
+        yield from (m.model for m in provider.get_client(timeout=timeout).list().models if m.model)
+        return
+    # Not shared_client(): every provider's waits for its lock, so a sign-in that hangs here would stop the agents' calls
+    provider.connect()
+    client = provider._client
+    if kind in ("gemini", "vertex"):
+        # "models/gemini-x", "publishers/google/models/gemini-x"
+        yield from (m.name.rsplit("/", 1)[-1] for m in client.models.list() if m.name)
+    else:
+        yield from (m.id for m in client.with_options(timeout=timeout, max_retries=0).models.list())
+
+
+def local_models(provider: str, url: str, timeout: float = 2.0) -> list[str]:
+    """The models a local server offers, [] when it doesn't answer."""
+    from modulus.core.resources.registry import get_backend
+
+    try:
+        return list(list_models(provider, get_backend(provider).provider(None, {"base_url": url}), timeout))  # type: ignore[call-arg]  # backend.provider factory
+    except Exception:
+        return []
 
 
 # ---------------------------------------------------------------------------
 # Checks: does a key or sign-in work? (Listing models costs nothing.)
 # ---------------------------------------------------------------------------
 
-def _safe_error(error: Exception, key: str | None) -> str:
-    """An error's message in one line, with the key taken out if a library put it in."""
+def _safe_error(error: Exception, *secrets: str | None) -> str:
+    """An error's message in one line, with the key (or another secret) taken out if a library put it in."""
+    from modulus.core.crash import scrub_secrets
+
     text = " ".join(f"{type(error).__name__}: {error}".split())
-    return (text.replace(key, "[key]") if key else text)[:240]
+    for secret in secrets:
+        text = text.replace(secret, "[key]") if secret else text
+    # Cut last: half a key is no longer recognized as one
+    return scrub_secrets(text)[:240]
 
 
 def check_provider(provider: str, key: str | None, project: str | None = None,
                    location: str | None = None) -> str | None:
     """None when the provider answers with this key or sign-in, else what went wrong (without the key)."""
+    from modulus.core.resources.registry import get_backend
+
     try:
-        if provider == "anthropic":
-            import anthropic
-            anthropic.Anthropic(api_key=key or None, max_retries=0, timeout=20).models.list(limit=1)
-        elif provider == "openai":
-            from openai import OpenAI
-            next(iter(OpenAI(api_key=key, max_retries=0, timeout=20).models.list()), None)
-        elif provider in ("gemini", "vertex"):
-            from google import genai
-            client = genai.Client(api_key=key) if provider == "gemini" else \
-                genai.Client(vertexai=True, project=project or None, location=location or None)
-            next(iter(client.models.list(config={"page_size": 1})), None)
-        elif provider == "claude_code":
+        if provider == "claude_code":
             return _check_claude_code()
+        settings = {"project": project, "location": location, "timeout": 20, "max_retries": 0}
+        next(list_models(provider, get_backend(provider).provider(key, settings), 20), None)  # type: ignore[call-arg]  # backend.provider factory
         return None
     except Exception as e:
         return _safe_error(e, key)

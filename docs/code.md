@@ -301,6 +301,7 @@ The state of the files (branch, uncommitted changes, recent commits, the todo li
 | `withdraw_question` | Takes back a question of its own task that no longer needs an answer, with a reason: one that [waits for you](running.md#questions-that-wait-for-you), or one a helper or another tool call is asking. |
 | `web_search` | Search the public web (documentation, error messages, changelogs) and return titles, URLs and snippets. |
 | `web_fetch` | A page on the public web (documentation, a changelog, an issue) as text, under its title. |
+| `models` | The models that the project's providers list now, those of its profiles included, with the prices Modulus and `[prices]` know. `only` narrows it to a provider type or part of a name. It uses each provider's own list, which costs nothing, and gives them 8 seconds. For a provider that can't be asked (Claude on Vertex AI and Claude Code have no list) it says why, and gives the models Modulus knows of. |
 | `load_skill` | A skill's instructions, when a request matches one: see below. |
 
 **Skills.**

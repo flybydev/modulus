@@ -229,7 +229,7 @@ def test_tool_calls_are_shown_by_what_theyre_about():
 
 FLOWS_FILES = ("modulus.toml", "agents/flow.toml", "agents/flow_review.toml", "flows/flow.toml", "flows/building.toml",
                "prompts/flow.prompt", "prompts/flow_review.prompt", "functions/flow.py", "functions/web.py",
-               "functions/documents.py")
+               "functions/documents.py", "functions/code_tools/models.py")
 
 
 @pytest.fixture

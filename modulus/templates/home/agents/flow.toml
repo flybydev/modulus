@@ -5,7 +5,7 @@ description = "Writes agents and flows into this project from a description, and
 prompt = "@file:prompts/flow.prompt"
 llm = "strong"
 tools = ["list_project", "read_file", "search", "create_agent", "create_flow", "write_file",
-         "edit_file", "try_tool", "try_flow", "check_project"]
+         "edit_file", "try_tool", "try_flow", "check_project", "models"]
 memory = ["session"]
 # Reading what exists, then writing several files, trying them and fixing them, takes many tool calls
 max_tool_iterations = 60
@@ -60,6 +60,10 @@ function = "functions/flow.read_file"
 [tool.search]
 type = "function"
 function = "functions/flow.search"
+
+[tool.models]
+type = "function"
+function = "functions/code_tools/models.models"
 
 [tool.create_agent]
 type = "function"
