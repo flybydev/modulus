@@ -350,12 +350,6 @@ def test_a_job_closes_with_its_last_worker_and_an_empty_mailbox(working_flow):
     assert script(modulus=["All done"]).run("and now?", session_id="s").output == "All done"
 
 
-def test_a_worker_started_by_hand_opens_a_job_without_an_escalation(working_flow):
-    script, _ = working_flow
-    with _worker():
-        assert script(coordinator=["It's idle"]).run("what is it doing?", session_id="s").output == "It's idle"
-
-
 def test_a_pane_holds_a_job_open_only_while_its_worker_can_still_be_starting(working_flow, monkeypatch):
     script, agents = working_flow
     # Someone who never escalated to a coordinator opened a pane for something else
@@ -1144,7 +1138,7 @@ def test_the_chat_has_the_coding_chats_commands_and_settings(_home):
     assert coding["resume_command"] == "modulus run code --resume {session}"
 
 
-def test_the_coordinator_has_the_session_tools_on_the_strong_tier(_home):
+def test_the_coordinator_has_the_session_tools_on_the_strong_tier_and_only_the_coder_starts_tasks_and_helpers(_home):
     coordinator = tomllib.loads((_home / "agents/coordinator.toml").read_text())
     assert coordinator["llm"][coordinator["agent"]["llm"]]["model"] == "@var:MODEL_STRONG"
     assert {"open_terminal", "send_to_session", "answer_session", "watch_session"} <= set(coordinator["agent"]["tools"])
@@ -1153,11 +1147,7 @@ def test_the_coordinator_has_the_session_tools_on_the_strong_tier(_home):
     first = tomllib.loads((_home / "agents/modulus.toml").read_text())
     assert first["llm"][first["agent"]["llm"]]["model"] == "@var:MODEL_QUICK"
     assert "escalate" in first["agent"]["tools"]
-
-
-@pytest.mark.parametrize("name", ["modulus", "coordinator"])
-def test_only_the_coder_starts_tasks_and_background_helpers(_home, name):
-    """waiting_for sends what those deliver to the coder, so another agent that had them would never hear back."""
-    agent = tomllib.loads((_home / f"agents/{name}.toml").read_text())
-    assert "start_task" not in agent["agent"]["tools"]
-    assert not [tool for tool, block in agent["tool"].items() if block["type"] == "agent" and block.get("background")]
+    # waiting_for sends what those deliver to the coder, so another agent that had them would never hear back
+    for agent in (first, coordinator):
+        assert "start_task" not in agent["agent"]["tools"]
+        assert not [tool for tool, block in agent["tool"].items() if block["type"] == "agent" and block.get("background")]

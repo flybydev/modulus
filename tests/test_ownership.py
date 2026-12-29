@@ -342,31 +342,6 @@ def test_the_reply_names_files_another_worker_has_too(shared):
     asyncio.run(_run())
 
 
-def test_files_that_cant_be_used_are_refused(shared):
-    two = Editor(shared)
-
-    async def _run():
-        async with running(two.boss), running(two.chat):
-            for bad in ("/etc/hosts", "../x.py", "~/x"):
-                said = await tool("send_to_session", WORKER, "edit docs.md", files=[bad])
-                assert said.startswith("Error") and "Nothing was sent" in said
-            assert two.said == ""
-    asyncio.run(_run())
-
-
-def test_an_older_session_gets_the_files_as_text(live, monkeypatch):  # noqa: F811
-    seen = []
-    monkeypatch.setattr(protocol, "CAPABILITIES", tuple(c for c in protocol.CAPABILITIES if c != protocol.MESSAGE_BRIEF))
-
-    async def _run():
-        async with running(boss_chat()[0]), running(worker_chat(lambda text, _event, _on_event: seen.append(text) or "ok")):
-            said = await tool("send_to_session", WORKER, "build it", files=["core/x.py"])
-            assert "Its files are only in the text" in said and "nor asks other workers" in said and "older Modulus" in said
-            assert await soon(lambda: seen)
-    asyncio.run(_run())
-    assert seen[0].startswith("build it\n\nFiles that are yours in this job: core/x.py")
-
-
 def test_files_changed_outside_the_brief_are_told_with_their_owner(worker, monkeypatch):  # noqa: F811
     """Through the whole flow in a worktree. What writes past the file tools is what a shell command does."""
     posted: list[Any] = []

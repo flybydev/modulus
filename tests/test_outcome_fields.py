@@ -48,12 +48,6 @@ def report_of(answer, request="add g", hooks=None):
 
 # ---------- the result and the evidence ----------
 
-def test_the_result_is_there_as_fields(live):
-    result = report_of(lambda *_: "Added g.").data["result"]
-    assert result["answer"] == "Added g." and result["questions"] == 0 and "cost" in result
-    assert "error" not in result and "risks" not in result
-
-
 def test_an_error_is_there_as_a_field(live):
     def fail(_text, event, _on_event):
         event.error = {"message": "the model refused"}
@@ -68,11 +62,16 @@ def test_a_long_answer_is_cut_in_the_field_where_the_text_cuts_it(live):
     assert len(json.dumps(answer)) < outcomes.MAX_RESULT_BYTES + 200
 
 
-def test_the_evidence_of_the_flow_is_passed_on_and_said_in_one_line(live):
-    def answer(_text, _event, on_event):
+def test_the_result_its_tokens_and_the_evidence_of_the_flow_are_there_as_fields_and_in_the_text(live):
+    def answer(_text, event, on_event):
+        event.trace = [{"step": "a", "agent": "a", "output": "x", "turns": [_turn(1500, 0, 20)]}]
         on_event({"event": "merge", "merged": True, "branch": "main", "commit": "abcdef1234567890", "tests": TESTS, "files": FILES})
-        return "done"
+        return "Added g."
     report = report_of(answer)
+    result = report.data["result"]
+    assert result["answer"] == "Added g." and result["questions"] == 0 and "cost" in result
+    assert "error" not in result and "risks" not in result
+    assert result["tokens"] == {"input": 1500, "cached_input": 0, "output": 20} and "2k tokens read, 20 written" in report.text
     assert report.data["merge"]["tests"] == TESTS and report.data["merge"]["files"] == FILES
     assert ("Merged into main as commit abcdef1234.\n"
             "Tests (related): passed (12 passed, 0 failed, 1 skipped). 5 files changed: a.py, b.py, c.py, 2 more.\n") in report.text
@@ -91,11 +90,15 @@ def test_the_line_says_only_what_is_known(facts, line):
     assert outcomes.evidence_line(facts) == line
 
 
-def test_a_queued_merge_has_its_evidence_too(live):
+def test_a_queued_merge_has_its_evidence_too_and_no_secrets(live):
     assert push_merge(BOSS, "modulus/coding-1", {"merged": True, "branch": "main", "tests": TESTS, "files": FILES}, "",
                       session_id=WORKER, task_id=1) is None
     [report] = reports.pending(BOSS)
     assert report.data["merge"]["tests"] == TESTS and "Tests (related): passed" in report.text
+    reports.close(BOSS, report.id)
+    push_merge(BOSS, "b", {"merged": False, "why_not_merged": f"refused {KEY}"}, f"git said {KEY}", session_id=WORKER, task_id=1)
+    [report] = reports.pending(BOSS)
+    assert "git said" in report.text and KEY not in json.dumps(asdict(report))
 
 
 QUEUED = {"merged": False, "queued": True, "why_not_merged": "it's queued to merge", "branch": "modulus/coding-1", "worktree": "/w"}
@@ -135,15 +138,6 @@ def test_tokens_are_given_where_dollars_say_nothing(cost, covered, line):
                                    tokens=tokens, covered=covered)
     assert line in text and "1m 5s" in text and data["result"]["tokens"] == tokens
     assert ("tokens read" in text) is not bool(cost)
-
-
-def test_an_outcome_has_the_tokens_of_its_run(live):
-    def answer(_text, event, _on_event):
-        event.trace = [{"step": "a", "agent": "a", "output": "x", "turns": [_turn(1500, 0, 20)]}]
-        return "done"
-    report = report_of(answer)
-    assert report.data["result"]["tokens"] == {"input": 1500, "cached_input": 0, "output": 20}
-    assert "2k tokens read, 20 written" in report.text
 
 
 # ---------- what was left open ----------
@@ -205,11 +199,6 @@ def test_a_key_where_the_answer_is_cut_leaves_no_half_of_it(live):
         report = report_of(lambda *_, n=room: "a" * (outcomes.MAX_RESULT_BYTES - n) + f" {KEY}")
         reports.close(BOSS, report.id)
         assert "sk-ant" not in json.dumps(asdict(report))
-
-
-def test_a_queued_merge_has_no_secrets(live):
-    push_merge(BOSS, "b", {"merged": False, "why_not_merged": f"refused {KEY}"}, f"git said {KEY}", session_id=WORKER, task_id=1)
-    assert KEY not in json.dumps(asdict(reports.pending(BOSS)[0]))
 
 
 # ---------- what a manager only states ----------

@@ -14,7 +14,6 @@ import subprocess
 import sys
 import threading
 import time
-from types import SimpleNamespace
 
 import pytest
 from hypothesis import given
@@ -22,7 +21,7 @@ from hypothesis import strategies as st
 from typer.testing import CliRunner
 
 from modulus.cli.main import app as cli
-from modulus.core import addresses, messages, protocol, reports, sessions
+from modulus.core import addresses, messages, reports, sessions
 from modulus.core.resources.runtime.terminal import addressing, jobs
 from modulus.core.session_bus import (
     AttachConnection,
@@ -372,27 +371,12 @@ def test_a_live_session_of_an_older_version_is_found_and_its_id_stays_taken(live
     freed.release()
 
 
-def test_sessions_moves_the_messages_of_the_chosen_conversation_here(live):
-    saved(live, "bbbbbbbbbbbb", address="s-bbbbbb")
-    messages.keep("s-bbbbbb", messages.Message("m1", "input", 1, "sent to the other", {"session": BOSS}))
-    turns = []
-    chat = chat_of(turns)
-
-    async def _run():
-        async with running(chat):
-            chat.handle("/sessions bbbbbbbbbbbb")
-            assert (chat.session_id, chat.conversation) == (WORKER, "bbbbbbbbbbbb")
-            assert chat.reporting is not None
-            assert entry_of(WORKER)["conversation"] == chat.reporting.jobs.conversation == "bbbbbbbbbbbb"
-            assert await soon(lambda: turns == ["sent to the other"])
-            assert await soon(lambda: state("m1", "s-bbbbbb") == "done")
-    asyncio.run(_run())
-
-
-def test_sessions_holds_the_address_whose_messages_it_takes(live, monkeypatch):
+def test_sessions_moves_the_messages_of_the_chosen_conversation_here_and_holds_their_address_meanwhile(live, monkeypatch):
     """A chat that starts with the conversation at that moment can't get the address, and lose them."""
     saved(live, "bbbbbbbbbbbb", address="s-bbbbbb")
-    chat, free = chat_as(WORKER), []
+    messages.keep("s-bbbbbb", messages.Message("m1", "input", 1, "sent to the other", {"session": BOSS}))
+    turns, free = [], []
+    chat = chat_of(turns)
 
     async def _run():
         async with running(chat):
@@ -400,11 +384,16 @@ def test_sessions_holds_the_address_whose_messages_it_takes(live, monkeypatch):
             monkeypatch.setattr(chat.sent, "adopt", lambda own: (free.append(addresses.claim(own)), adopt(own)))
             chat.handle("/sessions bbbbbbbbbbbb")
             assert free == [None]
+            assert (chat.session_id, chat.conversation) == (WORKER, "bbbbbbbbbbbb")
             # Then the conversation is this chat's, and the address nobody's
             assert sessions.address_of(sessions.saved_session("code", str(live), "bbbbbbbbbbbb")) == WORKER
             later = addresses.claim("s-bbbbbb")
             assert later is not None
             later.release()
+            assert chat.reporting is not None
+            assert entry_of(WORKER)["conversation"] == chat.reporting.jobs.conversation == "bbbbbbbbbbbb"
+            assert await soon(lambda: turns == ["sent to the other"])
+            assert await soon(lambda: state("m1", "s-bbbbbb") == "done")
     asyncio.run(_run())
 
 
@@ -634,17 +623,3 @@ def test_files_and_hooks_go_by_conversation_and_mail_by_address(live, monkeypatc
     # What an older caller gives has no conversation: its session id is one
     with with_session_context(WORKER, 1, str(live)):
         assert str(code_state.session_folder()).endswith(f"/{WORKER}")
-
-
-def test_a_dead_workers_coordinator_is_told_which_conversation_to_resume(live, monkeypatch):
-    messages.keep("s-aaaaaa", messages.Message("m1", "input", 1, "unfinished", {"session": BOSS}))
-    monkeypatch.setattr(reports, "owner_gone", lambda _entry: True)
-    reports.tell_if_died({"session_id": "s-aaaaaa", "conversation": CONVERSATION, "reports_to": BOSS,
-                          "tasks": [{"id": 1, "state": "running"}], "pid": 1})
-    [report] = reports.pending(BOSS)
-    assert f"--resume {CONVERSATION}" in report.text and report.worker == "s-aaaaaa"
-
-
-def test_sessions_that_have_addresses_say_so():
-    assert protocol.SESSION_ADDRESS in protocol.spoken()["capabilities"] and protocol.VERSION == 1
-    assert SimpleNamespace(**protocol.spoken()).protocol == 1

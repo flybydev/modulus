@@ -201,23 +201,20 @@ def test_an_unknown_request_is_refused_with_the_reason_and_not_taken_as_a_messag
         assert session.got == []
 
 
-def test_unknown_fields_of_a_request_are_ignored(short_home):
+def test_unknown_fields_of_a_request_are_ignored_and_requests_of_the_last_release_are_taken(short_home):
+    """Those of 0.59 are written as it writes them: without a type."""
     with serving(short_home) as session:
         assert session.ask({"type": "message", "text": "hi", "priority": "now"}) == {"ok": True, "task": 1}
         reply = attached_reply(short_home, {"type": "input", "task": 1, "text": "go", "ack": "a", "priority": "now"})
         assert reply["type"] == "input_result" and session.got == ["hi", "go"]
-
-
-# ---------- the last release (0.59): its messages as it writes them ----------
-
-def test_requests_of_the_last_release_are_taken(short_home):
-    with serving(short_home) as session:
-        assert session.ask({"to_task": None, "from": {"session": BOSS, "task": 1, "folder": "/w"}, "text": "hi"}) \
+        assert session.ask({"to_task": None, "from": {"session": BOSS, "task": 1, "folder": "/w"}, "text": "old"}) \
             == {"ok": True, "task": 1}
         assert session.ask({"output": {"task": 1, "shell": "p1", "lines": 5}}) == {"ok": True, "output": "printed"}
         assert session.ask({"attach": True, "interactive": False})["type"] == "snapshot"
-        assert session.got == ["hi"]
+        assert session.got == ["hi", "go", "old"]
 
+
+# ---------- the last release (0.59): its messages as it writes them ----------
 
 def test_a_session_of_the_last_release_can_be_written_to(short_home):
     """Its entry names no version, and it tells requests apart by these fields alone."""

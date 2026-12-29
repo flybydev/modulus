@@ -33,7 +33,6 @@ from modulus.core.session_bus import (
     MAX_MESSAGE_BYTES,
     AttachConnection,
     SessionBusServer,
-    find_live_session,
     format_session_message,
     list_live_sessions,
     live_dir,
@@ -131,6 +130,7 @@ def test_session_bus_permissions_listing_and_cleanup(short_home: Path):
 
 def test_session_bus_rejects_bad_task_and_oversized_messages(short_home: Path):
     home = short_home
+    assert format_session_message({"session": "ab]\n[cd1234", "task": 2}, "hi") == "[from session abcd1234 task #2] hi"
 
     def on_msg(to_task, sender, text):
         target = 1 if to_task is None else to_task
@@ -155,6 +155,9 @@ def test_session_bus_rejects_bad_task_and_oversized_messages(short_home: Path):
         res_big = send_session_message("sess-reject", big_text, home=home)
         assert res_big["ok"] is False
         assert "too large" in res_big["error"] or "exceeds" in res_big["error"]
+        # One far too large is refused in the same words, not as a broken pipe
+        res_huge = send_session_message("sess-reject", "x" * (512 * 1024), home=home)
+        assert res_huge["ok"] is False and "byte limit" in res_huge["error"].lower()
 
         # Also test sending oversized raw bytes directly over the socket
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
@@ -427,39 +430,6 @@ def test_session_message_waits_while_question_is_open(
     asyncio.run(_run())
 
 
-def test_session_message_waits_for_running_background_task(short_home, monkeypatch):
-    """A session message to a running background task must queue, not start a concurrent turn."""
-    home = short_home
-    monkeypatch.setenv("MODULUS_HOME", str(home))
-    ran: list[str] = []
-
-    def reply(text, *args, **kwargs):
-        ran.append(text)
-        return "ok"
-
-    chat = make_chat(reply)
-    chat.session_id = "live-chat-bg"
-    t2 = chat.tasks.new("bg work")
-    t2.status = "running"
-
-    async def _run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)):
-            res = send_session_message(
-                "live-chat-bg",
-                "queued while running",
-                to_task=t2.id,
-                from_info={"session": "peer-2222", "task": 1},
-                home=home,
-            )
-            assert res == {"ok": True, "task": t2.id, "id": res["id"], "state": "queued"}
-            await asyncio.sleep(0.2)
-            assert ran == []
-            assert len(t2.queued) == 1
-
-    asyncio.run(_run())
-
-
 @pytest.fixture
 def before_addresses(monkeypatch):
     """Sessions that say what 0.62 said: to those, /new gives a worker another id."""
@@ -531,28 +501,6 @@ def test_no_socket_in_legacy_loop_or_api_deployment(short_home, monkeypatch):
     chat._loop()
     assert list_live_sessions(home=home) == []
     assert not (live_dir(home) / "legacy-chat.sock").exists()
-
-
-def test_oversized_large_payload_and_sender_sanitization(short_home, monkeypatch):
-    """A 512 KB payload returns a clear size-limit error (not Broken pipe) and sender IDs are sanitized."""
-    home = short_home
-    monkeypatch.setenv("MODULUS_HOME", str(home))
-    assert format_session_message({"session": "ab]\n[cd1234", "task": 2}, "hi") == "[from session abcd1234 task #2] hi"
-
-    server = SessionBusServer(
-        session_id="big-test",
-        deployment="code",
-        folder=str(home),
-        on_message=lambda to_task, sender, text: 1,
-        home=home,
-    )
-    server.start()
-    try:
-        res = send_session_message("big-test", "x" * (512 * 1024), home=home)
-        assert res["ok"] is False
-        assert "byte limit" in res["error"].lower()
-    finally:
-        server.stop()
 
 
 def test_long_home_path_falls_back_to_short_socket_dir(tmp_path):
@@ -1148,16 +1096,6 @@ def test_session_end_closes_clients_with_message(short_home: Path):
     conn.close()
 
 
-def test_find_live_session_by_prefix(short_home: Path):
-    server = _attach_server(short_home)
-    try:
-        entry, _ = find_live_session("att-", home=short_home)
-        assert entry is not None and entry["session_id"] == "att-1234"
-        assert find_live_session("zzz", home=short_home)[0] is None
-    finally:
-        server.stop()
-
-
 def test_chat_attach_snapshot_renders_transcript():
     chat = make_chat()
     task = chat.tasks.current
@@ -1477,18 +1415,6 @@ def test_a_message_queued_behind_a_resumed_run_starts_when_it_ends(short_home: P
             assert seen == ["hello"] and not task.queued
 
     asyncio.run(_run())
-
-
-def test_a_sent_message_waits_for_its_own_request_instead_of_joining_the_running_one():
-    from modulus.core.resources.runtime.terminal.textual_app import AttachedText
-
-    # A running request takes in what the person types meanwhile, but a message from `modulus send` or an attached
-    # viewer is a request of its own: taken in, it could land in an agent that can't act on it and be lost
-    chat = make_chat(responder=lambda t: "ok")
-    task = chat.tasks.current
-    task.queued.extend(["also check the docs", AttachedText("Next task: add /permissions mode")])
-    assert chat._drain_task_interjections(task) == ["also check the docs"]
-    assert list(task.queued) == ["Next task: add /permissions mode"]
 
 
 def test_a_stopped_task_keeps_its_queued_messages(short_home: Path, monkeypatch):

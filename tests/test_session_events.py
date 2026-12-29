@@ -168,10 +168,12 @@ def test_events_with_no_live_session_fails():
     assert "No live session" in result.output
 
 
-def test_answer_by_number_picks_the_choice():
+def test_a_pending_question_is_listed_and_answered_by_number():
     with FakeSession() as session:
+        listed = _invoke(["answer", "sess-abc"])
         result = _invoke(["answer", "sess-abc", "q1", "1"])
         answers = list(session.answers)
+    assert listed.exit_code == 0 and _lines(listed.output) == [APPROVAL], listed.output
     assert result.exit_code == 0, result.output
     assert answers == [("q1", "Yes")]
     assert _lines(result.output) == [{"id": "q1", "answer": "Yes", "accepted": True}]
@@ -185,30 +187,15 @@ def test_answer_with_free_text_is_passed_as_typed():
     assert answers == [("q1", "no, run the tests first")]
 
 
-def test_answering_a_question_that_is_not_pending_fails():
+def test_answering_a_question_that_isnt_pending_or_was_answered_already_fails():
     with FakeSession() as session:
         result = _invoke(["answer", "sess-abc", "q9", "yes"])
-        answers = list(session.answers)
-    assert result.exit_code == 1
-    assert answers == []
-    [line] = _lines(result.output)
-    assert line["accepted"] is False and "q9" in line["error"]
-
-
-def test_answer_without_a_question_lists_pending_questions():
-    with FakeSession():
-        result = _invoke(["answer", "sess-abc"])
-    assert result.exit_code == 0, result.output
-    assert _lines(result.output) == [APPROVAL]
-
-
-def test_a_second_answer_to_the_same_question_is_refused():
-    with FakeSession() as session:
+        assert result.exit_code == 1 and list(session.answers) == []
+        [line] = _lines(result.output)
+        assert line["accepted"] is False and "q9" in line["error"]
         assert _invoke(["answer", "sess-abc", "q1", "yes"]).exit_code == 0
-        result = _invoke(["answer", "sess-abc", "q1", "no"])
-        answers = list(session.answers)
-    assert result.exit_code == 1
-    assert answers == [("q1", "Yes")]
+        assert _invoke(["answer", "sess-abc", "q1", "no"]).exit_code == 1
+        assert list(session.answers) == [("q1", "Yes")]
 
 
 def test_a_live_chat_streams_the_question_kind_and_task_done(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -425,7 +412,7 @@ def test_with_several_live_sessions_the_one_in_this_folder_is_picked(tmp_path, m
     assert entry is None and code == 2
 
 
-def test_task_done_says_what_each_agent_cost_and_how_long_it_took():
+def test_task_done_says_what_each_agent_cost_how_long_it_took_and_how_many_questions_it_asked():
     from tests.tui_helpers import _chat
 
     chat, _ = _chat()
@@ -433,9 +420,11 @@ def test_task_done_says_what_each_agent_cost_and_how_long_it_took():
     chat.publish_attach = sent.append
     task = chat.tasks.current
     task.status, task.result, task.elapsed = "done", "ok", 12.34
-    chat._publish_task_done(task, cost=0.5, by_agent={"code": 0.41234567, "code_review": 0.0876})
+    chat._publish_task_done(task, cost=0.5, by_agent={"code": 0.41234567, "code_review": 0.0876}, questions=3)
     assert sent[0]["cost_by_agent"] == {"code": 0.412346, "code_review": 0.0876}
-    assert sent[0]["elapsed"] == 12.3 and sent[0]["cost"] == 0.5
+    assert sent[0]["elapsed"] == 12.3 and sent[0]["cost"] == 0.5 and sent[0]["questions"] == 3
+    chat._publish_task_done(task, cost=0.1, questions=0)
+    assert sent[1]["questions"] == 0
 
 
 def _attach_module():
@@ -512,16 +501,3 @@ def test_notify_person_also_reaches_programs_following_the_session(monkeypatch):
     ok, _ = notifier.notify_from_tool("The build finished: 2 tests fail", urgency="high")
     assert ok and sent == [{"type": "notification", "text": "The build finished: 2 tests fail", "urgency": "high"}]
 
-
-def test_task_done_counts_the_questions_a_request_asked():
-    from tests.tui_helpers import _chat
-
-    chat, _ = _chat()
-    sent: list[dict] = []
-    chat.publish_attach = sent.append
-    task = chat.tasks.current
-    task.status, task.result = "done", "ok"
-    chat._publish_task_done(task, cost=0.1, questions=3)
-    assert sent[0]["questions"] == 3
-    chat._publish_task_done(task, cost=0.1, questions=0)
-    assert sent[1]["questions"] == 0

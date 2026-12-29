@@ -345,15 +345,12 @@ def test_renamed_deleted_and_binary_files_are_listed_for_what_they_are(repo):
     assert "- c.bin (new, binary)" in listed and "rename from a.txt" in show(branch, file="ä b.txt")
 
 
-@pytest.mark.parametrize("wanted", ["nothing-here", "--output=x", "a;b", ""])
-def test_a_name_that_means_nothing_is_refused(repo, wanted):
-    with pytest.raises(ValueError):
-        show(wanted)
-
-
-def test_a_file_it_doesnt_change_is_answered_with_those_it_does(repo):
+def test_a_name_that_means_nothing_is_refused_and_a_file_it_doesnt_change_is_answered_with_those_it_does(repo):
     folder, branch = _worktree(repo, "11112222")
     _edit(folder)
+    for wanted in ("nothing-here", "--output=x", "a;b", ""):
+        with pytest.raises(ValueError):
+            show(wanted)
     with pytest.raises(ValueError, match=r"doesn't change b.txt. It changes:\n- a.txt"):
         show(branch, file="b.txt")
 

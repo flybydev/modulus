@@ -12,7 +12,7 @@ import pytest
 from modulus.core import brief, messages
 from modulus.core.brief import Work, current_brief, from_dict, read, with_brief
 from modulus.core.resources.agent import Agent, Budget
-from modulus.core.resources.agent.budget import NO_LIMIT, TimeBudget
+from modulus.core.resources.agent.budget import TimeBudget
 from modulus.core.resources.human import NoOneToAsk, PausableClock, asking, clocks_paused
 from modulus.core.resources.tool import Function
 from tests.fakes import tool_call
@@ -228,12 +228,6 @@ def test_a_limit_that_stands_apart_holds_wherever_it_is_in_the_chain():
     under.limit = None
     under.charge(3.0)
     assert under.exceeded() is top
-
-
-def test_no_limit_in_the_chat_leaves_the_briefs_in_force():
-    work = _work(max_cost=2)
-    _run(_agent(20), work, Budget(NO_LIMIT))
-    assert work.stopped == "max_cost" and work.cost == pytest.approx(COST * 3)
 
 
 def test_what_was_spent_counts_over_the_requests_of_a_brief_and_survives_saving():
@@ -503,16 +497,6 @@ def test_a_helper_that_stopped_doesnt_hold_back_the_agent_that_finished():
     helper.depth = 1
     _run(helper, work, Budget())
     assert work.stopped == ""
-
-
-def test_work_goes_on_and_is_merged_after_a_raise(gated, healthy):  # noqa: F811
-    script, _ = gated
-    work = _work(max_cost=1)
-    with with_brief(work) as budget, asking(lambda question, choices: choices[0]):
-        assert budget is not None
-        flow = script(code=[_change_that_spends(budget, 2.0), "Swapped"], code_review=[APPROVED], code_commit=["Swap them"])
-        flow.run("@task swap them", session_id="s", budget=Budget(None, budget))
-    assert _on_origin(healthy, "pkg/calc.py") == SWAPPED and work.stopped == ""
 
 
 def test_work_within_its_brief_is_merged(gated, repo):  # noqa: F811

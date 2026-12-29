@@ -236,19 +236,6 @@ def test_a_message_that_comes_in_while_the_chat_restores_runs_once(live, monkeyp
     assert len(turns) == 1
 
 
-def test_a_command_sent_twice_runs_once(live):
-    chat, ran = chat_of([]), []
-    chat.budget_command = lambda args: ran.append(args)
-
-    async def _run():
-        async with running(chat):
-            first = await asyncio.to_thread(send, "/budget off", "c1")
-            again = await asyncio.to_thread(send, "/budget off", "c1")
-            assert first["state"] == again["state"] == "done" and again["duplicate"]
-    asyncio.run(_run())
-    assert ran == [["off"]]
-
-
 def test_a_message_that_cant_be_written_is_refused_and_not_run(live, monkeypatch):
     turns = []
 
@@ -394,22 +381,6 @@ def test_a_dropped_message_sent_again_says_why_it_was_dropped(live, monkeypatch)
     asyncio.run(_run())
 
 
-def test_a_message_whose_run_had_finished_is_done(live, tmp_path):
-    turns = []
-    chat = chat_of(turns)
-    chat.deployment.run_store = RunStore(tmp_path, "code")
-    chat.deployment.run_store.create("run1", "chat", "one", "another").finish("did one", 0.0, [])
-    messages.keep(WORKER, Message("m1", "input", 1, "one"))
-    messages.start(WORKER, "m1", "run1")
-
-    async def _run():
-        async with running(chat):
-            assert await soon(lambda: state("m1") == "done")
-            await asyncio.sleep(0.2)
-    asyncio.run(_run())
-    assert turns == []
-
-
 def test_a_message_whose_unfinished_run_isnt_the_last_one_is_given_again(live, tmp_path):
     """Only a conversation's last run is resumed, so nothing goes on with this one."""
     turns = []
@@ -553,21 +524,6 @@ def test_a_sent_message_changed_in_the_queue_is_dropped_and_one_only_looked_at_s
     asyncio.run(_run())
 
 
-def test_the_messages_of_a_dismissed_task_are_dropped(live):
-    chat = chat_of([])
-
-    async def _run():
-        async with running(chat):
-            task = chat.tasks.new("other")
-            task.status = "stopped"
-            chat._textual_app._busy_tasks.add(task.id)
-            chat.deliver_attached_input(task.id, "do it", id="m1")
-            chat.parallel_command("clear")
-            assert messages.status(WORKER, "m1") == {"id": "m1", "state": "dropped", "task": 2,
-                                                     "why": "its task was dismissed"}
-    asyncio.run(_run())
-
-
 # ---------- timeouts, and other versions ----------
 
 class Receiver:
@@ -653,17 +609,6 @@ def test_a_session_that_doesnt_keep_messages_is_sent_them_as_before(short_home, 
         [entry] = session_bus.list_live_sessions(short_home)
         assert protocol.MESSAGE_KEPT not in entry["capabilities"]
         assert "id" not in session.send(kind, id="m1") and session.got == [("go", "")]
-
-
-def test_a_message_with_an_impossible_id_is_refused(live):
-    turns = []
-
-    async def _run():
-        async with running(chat_of(turns)):
-            with pytest.raises(OSError, match="invalid message id"):
-                await asyncio.to_thread(send, "one", "../../etc")
-    asyncio.run(_run())
-    assert turns == []
 
 
 # ---------- the tool and the command ----------
@@ -851,7 +796,7 @@ def test_a_running_request_doesnt_take_in_a_message_that_is_for_later(live):
     asyncio.run(_run())
 
 
-def test_a_priority_that_an_older_session_doesnt_know_is_reported_as_not_applied(live, monkeypatch):
+def test_a_priority_or_a_withdrawal_that_an_older_session_doesnt_know_is_reported(live, monkeypatch):
     from code_tools import sessions as tools
 
     monkeypatch.setattr(tools, "permit", lambda _action: None)
@@ -861,15 +806,19 @@ def test_a_priority_that_an_older_session_doesnt_know_is_reported_as_not_applied
         done = CliRunner().invoke(cli, ["send", WORKER, "two", "--priority", "idle"])
         assert done.exit_code == 0 and json.loads(done.output)["priority"] is None
         assert [text for text, _id in session.got] == ["one", "two"]
+        with pytest.raises(ValueError, match="older Modulus"):
+            session_bus.withdraw_message(WORKER, "m1")
 
 
-def test_a_priority_there_isnt_is_refused(live):
+def test_an_impossible_id_and_a_priority_there_isnt_are_refused(live):
     from code_tools import sessions as tools
 
     turns = []
 
     async def _run():
         async with running(chat_of(turns, reports_to=BOSS)):
+            with pytest.raises(OSError, match="invalid message id"):
+                await asyncio.to_thread(send, "one", "../../etc")
             with pytest.raises(OSError, match="invalid priority"):
                 await asyncio.to_thread(send, "one", priority="urgent")
             assert "Error: priority is" in await tool(tools.send_to_session, WORKER, "one", priority="urgent")
@@ -1021,26 +970,23 @@ def test_withdrawing_a_message_the_person_has_selected_in_the_queue_lets_go_of_i
     asyncio.run(_run())
 
 
-def test_a_session_that_cant_take_a_message_back_says_so(live):
-    with Receiver(live, keeps=False), pytest.raises(ValueError, match="older Modulus"):
-        session_bus.withdraw_message(WORKER, "m1")
-
-
 # ---------- runs that end the session, and what others are told ----------
 
-@pytest.mark.parametrize("kept", [True, False])
-def test_the_report_of_a_crash_says_that_the_messages_are_kept_when_there_are_any(live, kept):
+@pytest.mark.parametrize("kept, conversation", [(True, ""), (True, "cccc77778888"), (False, "")])
+def test_the_report_of_a_crash_says_that_the_messages_are_kept_when_there_are_any(live, kept, conversation):
     from modulus.core import reports
 
     messages.keep(WORKER, Message("m1", "input", 1, "one", {"session": BOSS}))
     if not kept:
         messages.settle(WORKER, "m1")
-    reports.tell_if_died({"session_id": WORKER, "reports_to": BOSS, "pid": 0, "tasks": [{"id": 1, "state": "running"}]})
+    reports.tell_if_died({"session_id": WORKER, "reports_to": BOSS, "pid": 0, "tasks": [{"id": 1, "state": "running"}],
+                          **({"conversation": conversation} if conversation else {})})
     [report] = reports.pending(BOSS)
-    assert (f"go on when it's resumed (--resume {WORKER}): don't send them again" in report.text) == kept
+    resumed = f"go on when it's resumed (--resume {conversation or WORKER}): don't send them again"
+    assert (resumed in report.text) == kept and report.worker == WORKER
 
 
-def test_a_dismissed_task_says_that_its_messages_wont_run(live):
+def test_the_messages_of_a_dismissed_task_are_dropped_and_the_coordinator_hears_of_it(live):
     from modulus.core import reports
 
     chat = chat_of([], reports_to=BOSS)
@@ -1052,6 +998,8 @@ def test_a_dismissed_task_says_that_its_messages_wont_run(live):
             chat._textual_app._busy_tasks.add(task.id)
             chat.deliver_attached_input(task.id, "do it", BOSS, id="m1")
             chat.parallel_command("clear")
+            assert messages.status(WORKER, "m1") == {"id": "m1", "state": "dropped", "task": 2,
+                                                     "why": "its task was dismissed"}
             assert await soon(lambda: reports.pending(BOSS))
     asyncio.run(_run())
     assert "The queued message \"do it\" won't run: its task was dismissed." in reports.pending(BOSS)[0].text

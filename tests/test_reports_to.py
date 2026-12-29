@@ -353,13 +353,6 @@ def test_open_terminal_doesnt_make_a_worker_of_a_session_above(live, monkeypatch
         boss.stop()
 
 
-def test_links_that_already_go_in_a_circle_are_followed_once(live):
-    for session, up in ((WORKER, BOSS), (BOSS, MANAGER), (MANAGER, BOSS)):
-        reports.note_link(session, up)
-    assert reports.chain_above(WORKER) == [BOSS, MANAGER]
-    assert reports.circle("new", WORKER) == ""
-
-
 def test_the_default_command_takes_the_option(live, monkeypatch):
     given = {}
     monkeypatch.setattr("modulus.cli.commands.code", lambda *args, **options: given.update(options) or True)

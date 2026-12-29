@@ -227,7 +227,7 @@ def test_a_brief_grants_nothing_and_unknown_fields_are_named(live, tmp_path):
     assert granted == [(None, "no")]
 
 
-def test_an_older_session_gets_the_limits_as_text_and_the_sender_is_told(live, monkeypatch):
+def test_an_older_session_gets_the_limits_and_the_files_as_text_and_the_sender_is_told(live, monkeypatch):
     seen = []
     monkeypatch.setattr(protocol, "CAPABILITIES", tuple(c for c in protocol.CAPABILITIES if c != protocol.MESSAGE_BRIEF))
 
@@ -242,9 +242,13 @@ def test_an_older_session_gets_the_limits_as_text_and_the_sender_is_told(live, m
             assert await soon(lambda: seen)
             with pytest.raises(OSError, match="can't take a brief"):
                 await asyncio.to_thread(deliver, "build it", {"max_cost": 3})
+            said = await tool("send_to_session", WORKER, "build it", files=["core/x.py"])
+            assert "Its files are only in the text" in said and "nor asks other workers" in said and "older Modulus" in said
+            assert await soon(lambda: len(seen) == 2)
     asyncio.run(_run())
-    [text] = seen
-    assert text.startswith("build it\n\nLimits, over all requests of this brief: $3.00")
+    limits, files = seen
+    assert limits.startswith("build it\n\nLimits, over all requests of this brief: $3.00")
+    assert files.startswith("build it\n\nFiles that are yours in this job: core/x.py")
 
 
 def test_limits_and_files_are_refused_where_they_mean_nothing(live, tmp_path, monkeypatch):
@@ -258,6 +262,7 @@ def test_limits_and_files_are_refused_where_they_mean_nothing(live, tmp_path, mo
                     (WORKER, "/new", {"max_cost": 3}, "not with a note or a command"),
                     (WORKER, "build it", {"max_minutes": -1}, "max_minutes"),
                     (WORKER, "build it", {"brief_files": ["missing.md"]}, "doesn't exist"),
+                    *((WORKER, "build it", {"files": [bad]}, "files") for bad in ("/etc/hosts", "../x.py", "~/x")),
                     (WORKER, "x" * 25_000, {"max_cost": 3}, "more than the 24,576")):
                 said = await tool("send_to_session", target, text, **options)
                 assert said.startswith("Error") and why in said and "Nothing was sent" in said, said
