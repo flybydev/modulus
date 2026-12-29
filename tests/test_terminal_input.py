@@ -8,6 +8,7 @@ import threading
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from rich.console import Console
 
 from modulus.core.resources.runtime.terminal import Activity
@@ -282,6 +283,57 @@ def test_agent_interjects_queued_messages_naturally_and_on_ctrl_o():
     assert reply == "reply-2"
     assert seen_messages == [["start task"], ["start task", "also check edge cases"]]
     assert any(e.get("event") == "interject" and "also check edge cases" in e.get("text", "") for e in events)
+
+
+@pytest.mark.parametrize("why", ["goes on whole", "starts over", "the flag stays"])
+def test_an_interruption_with_nothing_to_take_in_asks_the_model_again(why):
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.human import answering, steering
+    from modulus.core.resources.llm.messages import LLMResponse
+    from modulus.core.resources.tool import Function
+    from tests.fakes import tool_call
+
+    chat, _ = _chat()
+    task, saw, shown = chat.tasks.current, [], []
+
+    class Interrupted:
+        def get_model(self):
+            return "fake"
+
+        def takes_whole(self, results):
+            # Claude Code ends its process when a reply is interrupted, and the next one gets the results cut
+            return why != "starts over" or len(saw) < 2
+
+        def chat(self, messages, system=None, tools=None, on_delta: Any = None):
+            saw.append([m.content or m.tool_results[0].content for m in messages if m.role != "assistant"])
+            assert len(saw) < 5, "it's asked again without end"
+            if len(saw) == 1:
+                return tool_call("work")
+            if len(saw) == 2:
+                chat._feed_key("be quick\x0f")
+                chat._feed_key("\x1b[A")      # selected, to edit it, before the next piece of the reply
+                assert task.steer_now.is_set() and task.selected_queued == 0
+            on_delta("text", "do")
+            return LLMResponse(text="done")
+
+    def drain():
+        said = chat._drain_task_interjections(task)
+        if why == "the flag stays" and len(saw) > 1:
+            task.steer_now.set()
+        return said
+
+    llm: Any = Interrupted()
+    agent = Agent("coder", llm, tools={"work": Function("work", lambda: "worked"),
+                                       "answer_session": Function("answer_session", lambda: "")})
+    agent.on_event = lambda event: None
+    with steering(drain, task.steer_now), \
+            answering("answer_session", lambda: None if shown else ("the question", lambda: shown.append(True))):
+        assert agent.message("go", save=False) == "done"
+    # The same again, with nothing from the person. The question is there once, or waits until it's sure to come whole
+    asked = ["go", "worked\n\nthe question"]
+    assert saw == [["go"], asked, ["go", "worked"] if why == "starts over" else asked]
+    assert shown == ([] if why == "starts over" else [True])
+    assert list(task.queued) == ["be quick"]
 
 
 def test_paste_store_collapses_and_expands():

@@ -7,6 +7,7 @@ import http.client
 import threading
 import time
 
+import pytest
 from fastapi.testclient import TestClient
 
 from modulus.core.live import TOKEN_HEADER
@@ -48,7 +49,8 @@ def test_budget_charge_is_thread_safe():
     assert child.exceeded() is None
 
 
-def test_steer_now_handled_on_final_forced_answer_turn():
+@pytest.mark.parametrize("said", [["actually say done"], []])     # nothing when the queued message is being edited
+def test_steer_now_handled_on_final_forced_answer_turn(said):
     class _SteerOnFinalLLM:
         def __init__(self, interjections: list, steer_event: threading.Event):
             self.interjections = interjections
@@ -60,7 +62,7 @@ def test_steer_now_handled_on_final_forced_answer_turn():
             if self.calls == 1:
                 return LLMResponse(text="", tool_calls=[ToolCall(id="c1", name="noop", arguments={})])
             if self.calls == 2:
-                self.interjections.append("actually say done")
+                self.interjections.extend(said)
                 self.steer_event.set()
                 if on_delta:
                     on_delta("text", "partial")

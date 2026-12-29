@@ -31,6 +31,7 @@ import os
 import sys
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -132,6 +133,18 @@ def answering_workers(chat: Any, task: Any) -> AbstractContextManager[None]:
     return answering("answer_session",
                      lambda: chat.reporting.on_the_way(task) if chat.reporting is not None else None,
                      lambda questions: chat.sent.notes(task, ON_THE_WAY_CHARS - questions))
+
+
+def workers_behind(chat: Any, asked: dict[str, Any]) -> list[Text]:
+    """
+    The line under a question to the person that says how many workers wait behind it, if any do. A kept question and the
+    one about quitting, which is no task's, hold up no turn. An attached viewer doesn't know (it has no reporting).
+    """
+    task = chat.tasks.current
+    if chat.reporting is None or "kept" in asked or not any(one is asked for one in list(task.questions)):
+        return []
+    count = chat.reporting.asking.get(task.id, 0)
+    return [Text(f"{count} worker{' waits' if count == 1 else 's wait'} for this answer", style="yellow")] if count else []
 
 
 def _who(info: dict[str, Any]) -> str:
@@ -257,6 +270,8 @@ class Reporting:
         self._reading: dict[int, list[Report]] = {}
         # The questions among them that were shown on the way
         self._on_the_way: set[str] = set()
+        # By task, how many workers wait for an answer of its agent, as of the last look at the mailbox
+        self.asking: dict[int, int] = {}
         self._wake = threading.Event()
         self._stopped = threading.Event()
         self._warned = False
@@ -402,8 +417,11 @@ class Reporting:
 
     def _waiting(self) -> list[Report]:
         now = time.monotonic()
-        waiting = [r for r in reports.pending(self.session, skipped=self._skip)
-                   if not r.left and self._told.get(r.id, 0.0) <= now]
+        here = [r for r in reports.pending(self.session, skipped=self._skip) if not r.left]
+        # Also those whose question the agent was shown already: it hasn't answered
+        self.asking = Counter(tid for tid, _ in {(self._task_of(r), r.worker) for r in here
+                                                 if r.kind == protocol.QUESTION})
+        waiting = [r for r in here if self._told.get(r.id, 0.0) <= now]
         held = {tid for tid in list(self._failures) if self._held(tid, [r for r in waiting if self._task_of(r) == tid])}
         return [r for r in waiting if self._task_of(r) not in held] if held else waiting
 

@@ -48,7 +48,7 @@ from modulus.core.resources.runtime.terminal.formatting import (
     chat_theme,
     inline_markdown,
 )
-from modulus.core.resources.runtime.terminal.reporting import Reporting, next_queued
+from modulus.core.resources.runtime.terminal.reporting import Reporting, next_queued, workers_behind
 from modulus.core.resources.runtime.terminal.sent import AttachedText
 from modulus.core.resources.runtime.terminal.task import REQUEST_STOPPED, TRANSCRIPT_MAX_ITEMS, cancel_asked
 from modulus.core.resources.runtime.terminal.views import View, trim, whole
@@ -1241,7 +1241,7 @@ class ModulusTerminalApp(App[bool]):
             hint += " · ctrl+o shows each in full"
         tail_lines.append(Text(""))
         tail_lines.append(Text.assemble(("> ", "bold"), self._question_buf, ("█", "dim")))
-        tail_lines.append(Text(hint, style="dim"))
+        tail_lines += [Text(hint, style="dim"), *workers_behind(self.chat, asked)]
         who = asked.get("from") or {}
         approval = who.get("approval")
         if approval:

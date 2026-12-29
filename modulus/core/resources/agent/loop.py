@@ -1435,7 +1435,7 @@ class Agent:
 
         questions = Questions()
 
-        def chat() -> LLMResponse:
+        def chat(interruptible: bool = True) -> LLMResponse:
             nonlocal manages_context
             check()
             # `at` (when the call started) and `prompt` (a key of the tools and system prompt it was sent with) let
@@ -1462,7 +1462,7 @@ class Agent:
                     if kind == "text":
                         written.append(text)
                     check()
-                    if steer_requested():
+                    if interruptible and steer_requested():
                         raise _SteerNow()
                     if deadline is not None and time.monotonic() > deadline:
                         raise TimeoutError(f"timed out after {self._timeout:g}s")
@@ -1615,6 +1615,24 @@ class Agent:
                      f"({response.input_tokens} of num_ctx = {context} tokens): it may lose track of the start")
             return response
 
+        def reply_to(results: list[ToolResult]) -> LLMResponse | None:
+            """
+            The model's reply to the messages, the newest of which are these results (if any). None when the person cut it
+            off with a message, which is the newest one then. Cut off for nothing (they selected that message, to edit it),
+            it's asked the same again.
+            """
+            interruptible = True
+            while True:
+                # Each time: a provider that was cut off can start over, and gets the results cut
+                questions.add(results, self.llm, self.tools if self.depth == 0 and not self._restate else ())
+                try:
+                    return chat(interruptible)
+                except _SteerNow:
+                    if interject():
+                        return None
+                    # Taking in clears the request to interrupt. One that's still there mustn't cut off every reply
+                    interruptible = not steer_requested()
+
         def chat_raw(history: list[Message]) -> LLMResponse:
             check()
             touch("compaction")
@@ -1688,25 +1706,20 @@ class Agent:
                     near.add((budget.id, budget.limit))
                     tell(LIMIT_NOTE.format(spent=budget.amount(budget.spent), limit=budget.amount(budget.limit),
                                            what=budget.what, owner=budget.owner))
-            # Last, because the end of a long result is never cut. The person's own message goes first, and so does the
-            # request when it's given again
-            questions.add(unsent if messages[-1].role == "tool" else [], self.llm,
-                          self.tools if self.depth == 0 and not self._restate else ())
+            # Other sessions' questions go last (reply_to), because the end of a long result is never cut. The person's own
+            # message goes first, and so does the request when it's given again
+            newest, unsent = unsent if messages[-1].role == "tool" else [], []
             used += 1
-            unsent = []
-            try:
-                response = chat()
-                if response.compacted is not None:      # it replied to a summary of them
-                    questions.take_back()
-                elif response.replied and (notes := questions.read()):
-                    emit({"event": "interject", "text": notes})
-            except _SteerNow:
-                if interject():
-                    # Told with results that the interrupted call got (after a person's message, it goes on whole)
-                    if self._restate == "told" and messages[-2].role == "tool":
-                        give_again(messages, start)
-                    continue
-                raise
+            response = reply_to(newest)
+            if response is None:
+                # Told with results that the interrupted call got (after a person's message, it goes on whole)
+                if self._restate == "told" and messages[-2].role == "tool":
+                    give_again(messages, start)
+                continue
+            if response.compacted is not None:      # it replied to a summary of them
+                questions.take_back()
+            elif response.replied and (notes := questions.read()):
+                emit({"event": "interject", "text": notes})
             messages.append(response.to_message())
             if response.compacted is not None:
                 self._restate = "due"
@@ -1950,15 +1963,9 @@ class Agent:
             "You have reached the tool call limit. Do not call any more tools; "
             "answer now using the information you have, and say what is still open or wasn't checked."
         )))
-        while True:
-            try:
-                response = chat()
-                self.last_turns[-1]["text"] = ""    # it's the answer, also when it came with tool calls
-                break
-            except _SteerNow:
-                if not interject():
-                    response = LLMResponse(text="")
-                    break
+        while (response := reply_to([])) is None:
+            pass        # the person's message is in: once more
+        self.last_turns[-1]["text"] = ""    # it's the answer, also when it came with tool calls
         text = response.text or (f"[{self.name} stopped: it kept making the same {stuck} call]" if stuck else
                                  f"[{self.name} stopped: its {broke.what} of {broke.amount(broke.limit)} is used up "
                                  f"({broke.amount(broke.spent)} spent)]" if broke is not None else

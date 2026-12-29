@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import shlex
 import subprocess
@@ -17,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from rich.console import Console
 
 from modulus.core import reports
 from modulus.core.reports import Report
@@ -493,6 +495,60 @@ def test_a_question_comes_with_the_next_tool_results_and_is_answered_in_that_tur
         assert "the other part is done" in turns[1][0] and "Which plan?" not in turns[1][0]
         # What the approvals and a hand-over take for the request is still the person's
         assert requests == ["work", "and be quick"]
+
+    asyncio.run(_run())
+
+
+def test_a_question_to_the_person_says_how_many_workers_wait_behind_it(live):
+    turns, given, answers = [], [], []
+    boss = coordinator(turns, lambda text: given.append(ask_user("Push it?", ["yes", "no"])) if text == "work" else None)
+    workers = [chat_as(WORKER, BOSS, asker(answers, "Go on?")), chat_as(OTHER, BOSS, asker(answers, "Which one?"))]
+
+    def screen():
+        app = boss._textual_app
+        console = Console(width=app.size.width, height=app.size.height, record=True, file=io.StringIO())
+        console.print(app.screen._compositor)
+        return console.export_text()
+
+    def drawn():
+        """The question's last line on the screen, in its box."""
+        rows = [line.strip("│ ") for line in screen().splitlines() if line.startswith("│")]
+        return rows[-1] if rows else ""
+
+    async def _run():
+        async with running(boss), running(workers[0]), running(workers[1]):
+            second = boss.tasks.new("second")
+            reports.remember_pane(BOSS, "pane-2", second.id)
+            asked = {"kind": "question", "coordinator": BOSS, "standing": True}
+            reports.post(Report("of-the-second", worker="third", text="Another task's", pane="pane-2", **asked))
+            ask(boss, "work")
+            assert await _wait_for(lambda: "enter submits" in drawn())
+            ask(workers[0])
+            assert await _wait_for(lambda: drawn() == "1 worker waits for this answer")
+            # A worker that asks two things is one that waits, and news isn't a question
+            reports.post(Report("also", worker=WORKER, text="And this?", **asked))
+            reports.post(Report("news", "outcome", BOSS, "fourth", "the other part is done"))
+            ask(workers[1])
+            assert await _wait_for(lambda: drawn() == "2 workers wait for this answer")
+            # With the person already, so it doesn't wait for the coordinator
+            reports.leave(BOSS, the_question(workers[1])["id"])
+            assert await _wait_for(lambda: drawn() == "1 worker waits for this answer")
+            # A kept question holds up nothing, nor does the one about quitting
+            app, held = boss._textual_app, the_question(boss)
+            held["kept"] = True
+            assert reporting.workers_behind(boss, held) == []
+            del held["kept"]
+            assert len(reporting.workers_behind(boss, held)) == 1
+            app._quit_confirm = {"question": "Quit?", "choices": ["yes", "no"], "done": threading.Event()}
+            assert await _wait_for(lambda: "enter submits" in drawn())
+            app._quit_confirm = None
+            reports.close(BOSS, "also")
+            answer_here(workers[0], "yes")
+            assert await _wait_for(lambda: "enter submits" in drawn())
+            assert given == [] and [text for text, _ in turns if text == "work"] == ["work"]
+            answer_here(boss, "yes")
+            answer_here(workers[1], "that")
+            assert await _wait_for(lambda: given == ["yes"] and len(answers) == 2)
 
     asyncio.run(_run())
 
