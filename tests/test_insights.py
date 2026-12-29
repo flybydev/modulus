@@ -134,6 +134,72 @@ def test_where_the_cost_went_is_split_over_the_tools_each_model_call_made(tmp_pa
     assert "Where the model calls' cost went (1 runs, $0.17" in text and "navigation" in text
 
 
+def _run_with(*turns: dict) -> dict:
+    """A run whose first model call searches and edits, and whose others answer."""
+    calls = [{"name": "search", "arguments": {}}, {"name": "edit_file", "arguments": {}}]
+    return {"trace": [{"step": "lead", "tool_calls": calls,
+                       "turns": [{"calls": [] if k else [0, 1], **turn} for k, turn in enumerate(turns)]}]}
+
+
+def _used(prompt, cached, output, cost) -> dict:
+    return {"input_tokens": prompt, "cached_input_tokens": cached, "output_tokens": output, "cost": cost}
+
+
+PRICED = _run_with(_used(1000, 600, 100, 0.30), _used(2000, None, 50, 0.10))      # a backend that says nothing of a cache
+# A subscription's calls cost 0.0, a model without a price None; a call's later turns through Claude Code have no usage
+UNPRICED = _run_with(_used(10_000, 9000, 200, 0.0), _used(0, 0, 0, 0.0), _used(12_000, 9000, 300, None))
+
+
+def _spend_of(*runs: dict) -> tuple[dict, dict, str]:
+    report = Report()
+    report.add_runs(list(runs))
+    data = report.to_dict()
+    kinds = ("new_input_tokens", "cached_input_tokens", "output_tokens")
+    return {k: tuple(v[n] for n in kinds) for k, v in data["spend"].items()}, data["spend_calls"], report.summary()
+
+
+def _row(text: str, kind: str) -> list[str]:
+    [line] = [line for line in text.splitlines() if line.startswith(f"  {kind} ")]
+    return line.split()[1:]
+
+
+def test_tokens_are_shown_beside_the_cost_of_calls_with_a_price():
+    tokens, calls, text = _spend_of(PRICED)
+    assert tokens == {"navigation": (200, 300, 50), "edits": (200, 300, 50), "answers": (2000, 0, 50)}
+    assert calls == {"priced": 2, "unpriced": 0, "without_tokens": 0, "carried_on": 0}
+    assert "cost went (1 runs, $0.40;" in text
+    # The share is of the cost: by tokens, the answer would have the most
+    assert _row(text, "edits") == ["37.5%", "$0.15", "200", "300", "50", "0"]
+
+
+def test_without_prices_the_shares_go_by_new_tokens_and_no_dollars_are_shown():
+    tokens, calls, text = _spend_of(UNPRICED)
+    assert tokens == {"answers": (3000, 9000, 300), "navigation": (500, 4500, 100), "edits": (500, 4500, 100)}
+    assert calls == {"priced": 0, "unpriced": 2, "without_tokens": 0, "carried_on": 1}
+    assert "no call had a price" in text and "$" not in text
+    assert _row(text, "answers") == ["73.3%", "3.0k", "9.0k", "300", "2"]
+    assert "1 of the turns under calls only carry on a call" in text
+
+
+def test_a_mix_shows_dollars_for_the_priced_calls_and_shares_by_tokens_for_all():
+    # Runs from before usage was recorded, and calls that failed, are left out of the tokens and said to be
+    old = _run_with({}, {"input_tokens": None, "output_tokens": None, "cost": None})
+    tokens, calls, text = _spend_of(PRICED, UNPRICED, old)
+    assert tokens == {"answers": (5000, 9000, 350), "navigation": (700, 4800, 150), "edits": (700, 4800, 150)}
+    assert calls == {"priced": 2, "unpriced": 2, "without_tokens": 2, "carried_on": 1}
+    assert "$0.40 for the 2 calls with a price, 2 calls had none" in text
+    assert _row(text, "answers") == ["75.9%", "$0.10", "5.0k", "9.0k", "350", "4"]
+    assert "2 calls have no token counts" in text
+    assert "without prices or token counts" in _spend_of(old)[2]
+
+
+def test_a_reply_whose_usage_was_repeated_on_each_turn_counts_its_tokens_once():
+    # As runs through Claude Code from before 0.63 recorded it
+    tokens, calls, _ = _spend_of(_run_with(_used(1000, 600, 100, 0.0), _used(1000, 600, 100, 0.0)))
+    assert tokens == {"navigation": (200, 300, 50), "edits": (200, 300, 50), "answers": (0, 0, 0)}
+    assert calls["unpriced"] == calls["carried_on"] == 1
+
+
 def test_cache_misses_are_explained_by_a_gap_a_changed_prompt_a_fallback_or_compaction():
     def turn(prompt, cached, at, key="k1", **more):
         return {"input_tokens": prompt, "cached_input_tokens": cached, "at": at, "elapsed": 5, "prompt": key, **more}

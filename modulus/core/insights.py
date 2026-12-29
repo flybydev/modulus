@@ -147,6 +147,11 @@ class Report:
     reruns: int = 0
     # Where model calls' cost went, from run traces: kind -> [turns, dollars] (see add_runs)
     spend: dict[str, list[float]] = field(default_factory=dict)
+    # Their tokens, split the same way: kind -> [new input, input read from the provider's cache, output]
+    tokens: dict[str, list[float]] = field(default_factory=dict)
+    # Model calls that were priced, unpriced (tokens but no cost, as on a subscription), without_tokens (failed,
+    # stopped, or from an older run), and turns that carried_on a call (see _count_call)
+    calls: Counter = field(default_factory=Counter)
     runs: int = 0
     # The provider's prompt cache by model: [prompt tokens, read from the cache], and its misses by cause
     # (see add_runs): cause -> [misses, prompt tokens sent again]
@@ -311,8 +316,8 @@ class Report:
 
     def add_runs(self, records: list[dict[str, Any]]) -> None:
         """
-        Where the cost went: each model call's cost from the runs' traces, split evenly over the kinds of the tool
-        calls it made (a call that made none wrote an answer).
+        Where the usage went: each model call's cost and tokens from the runs' traces, split evenly over the kinds of
+        the tool calls it made (a call that made none wrote an answer).
         """
         for record in records:
             self.runs += 1
@@ -322,10 +327,14 @@ class Report:
                 self._count_cache(step)
                 self._count_time(step)
                 calls = step.get("tool_calls") or []
+                own = {id(t) for t in _with_prompt(step)}
                 for turn in step.get("turns") or []:
                     if not isinstance(turn, dict):
                         continue
                     dollars = float(turn.get("cost") or 0)
+                    repeated = bool(turn.get("input_tokens")) and id(turn) not in own
+                    used = [0, 0, 0] if repeated else _tokens(turn)
+                    self._count_call(turn, repeated)
                     picked = [calls[i] for i in turn.get("calls") or [] if isinstance(i, int) and 0 <= i < len(calls)]
                     kinds = [tool_kind(str(c.get("name") or ""), _arguments(c)) for c in picked if isinstance(c, dict)]
                     kinds = kinds or ["answers"]
@@ -333,6 +342,22 @@ class Report:
                         entry = self.spend.setdefault(kind, [0.0, 0.0])
                         entry[0] += 1 / len(kinds)
                         entry[1] += dollars / len(kinds)
+                        split = self.tokens.setdefault(kind, [0.0, 0.0, 0.0])
+                        for k, n in enumerate(used):
+                            split[k] += n / len(kinds)
+
+    def _count_call(self, turn: dict[str, Any], repeated: bool) -> None:
+        # A turn that only carries on a call, through Claude Code, has no prompt of its own, or repeats the call's
+        if repeated or turn.get("input_tokens") == 0:
+            self.calls["carried_on"] += 1
+            return
+        counted = turn.get("input_tokens") is not None or turn.get("output_tokens") is not None
+        if not counted:
+            self.calls["without_tokens"] += 1
+        if turn.get("cost"):
+            self.calls["priced"] += 1
+        elif counted:
+            self.calls["unpriced"] += 1
 
     def to_dict(self) -> dict[str, Any]:
         per = {name: round(100 * n / self.commands, 1) for name, n in self.patterns.items()} if self.commands else {}
@@ -342,7 +367,10 @@ class Report:
                 "cache_misses": {k: {"calls": n, "tokens": t} for k, (n, t) in self.cache_misses.items()},
                 "seconds": {k: round(v, 1) for k, v in self.seconds.items()},
                 "startup": {route: {"runs": len(runs), **_medians(runs)} for route, runs in self.startup.items()},
-                "spend": {kind: {"turns": round(t, 1), "cost": round(c, 4)} for kind, (t, c) in self._spend_order()},
+                "spend": {kind: {"turns": round(t, 1), "cost": round(c, 4),
+                                 **{name: round(n) for name, n in zip(TOKEN_KINDS, self.tokens[kind])}}
+                          for kind, (t, c) in self._spend_order()},
+                "spend_calls": {name: self.calls[name] for name in ("priced", "unpriced", "without_tokens", "carried_on")},
                 "denied": self.denied, "images_read": self.images_read, "tools": dict(self.tools.most_common()),
                 "patterns": dict(self.patterns.most_common()), "per_100_commands": per,
                 "examples": self.examples, "approvals": self._approvals()}
@@ -381,14 +409,8 @@ class Report:
             lines.append("Why tool calls failed:")
             for cause, n in self.error_causes.most_common():
                 lines.append(f"  {cause:<36} {n:>5}   e.g. {self.error_examples.get(cause, '')}")
-        total = sum(c for _, c in self.spend.values())
         if self.spend:
-            lines.append("")
-            lines.append(f"Where the model calls' cost went ({self.runs} runs, ${total:.2f}; a call's cost is split "
-                         "over the tools it called):")
-            for kind, (turns, dollars) in self._spend_order():
-                share = 100 * dollars / total if total else 0
-                lines.append(f"  {kind:<26} {share:5.1f}%  ${dollars:8.2f}  {turns:7.0f} calls")
+            lines += ["", *self._spend_lines()]
         if approvals := self.approvals_summary():
             lines += ["", approvals]
         if self.tools:
@@ -431,10 +453,7 @@ class Report:
         Turns that only carry on a call are too: they have no prompt of their own, or repeat the call's usage (runs
         through Claude Code from before 0.63).
         """
-        turns = [t for t in step.get("turns") or [] if isinstance(t, dict) and t.get("input_tokens")]
-        usage = [[t.get(k) for k in ("input_tokens", "cached_input_tokens", "cache_write_tokens", "output_tokens")]
-                 for t in turns]
-        turns = [t for k, t in enumerate(turns) if k == 0 or usage[k] != usage[k - 1]]
+        turns = _with_prompt(step)
         if not any(t.get("cached_input_tokens") for t in turns):
             return
         model = str(step.get("model") or "?")
@@ -453,8 +472,69 @@ class Report:
             entry[0] += 1
             entry[1] += prompt - cached
 
+    def _share_of(self, kind: str) -> float:
+        """What a kind's share is measured in: dollars, or new tokens (all but cached input) once a call had no price."""
+        new, _, output = self.tokens[kind]
+        return new + output if self.calls["unpriced"] else self.spend[kind][1]
+
     def _spend_order(self) -> list[tuple[str, list[float]]]:
-        return sorted(self.spend.items(), key=lambda item: -item[1][1])
+        return sorted(self.spend.items(), key=lambda item: (-self._share_of(item[0]), -item[1][1]))
+
+    def _spend_lines(self) -> list[str]:
+        priced, unpriced = self.calls["priced"], self.calls["unpriced"]
+        dollars = f"${sum(c for _, c in self.spend.values()):.2f}"
+        split = "is split over the tools it called"
+        by_tokens = "shares are of new input and output, as cached input costs far less"
+        if priced and unpriced:
+            lines = [f"Where the model calls' usage went ({self.runs} runs, {dollars} for the {priced} calls with a price, "
+                     f"{unpriced} calls had none; {by_tokens}; a call's usage {split}):"]
+        elif unpriced:
+            lines = [f"Where the model calls' tokens went ({self.runs} runs, no call had a price; {by_tokens}; a call's "
+                     f"usage {split}):"]
+        elif priced:
+            lines = [f"Where the model calls' cost went ({self.runs} runs, {dollars}; a call's cost {split}):"]
+        else:
+            lines = [f"What the model calls were for ({self.runs} runs, without prices or token counts):"]
+        cost = f" {'cost':>10}" if priced else ""
+        lines.append(f"  {'':<26} {'share':>6}{cost} {'new input':>10} {'cached':>8} {'output':>8} {'calls':>7}")
+        total = sum(self._share_of(kind) for kind in self.spend)
+        for kind, (turns, spent) in self._spend_order():
+            share = f"{100 * self._share_of(kind) / total:.1f}%" if total else "-"
+            cost = f" {f'${spent:.2f}' if spent else '-':>10}" if priced else ""
+            new, cached, output = (_short(n) for n in self.tokens[kind])
+            lines.append(f"  {kind:<26} {share:>6}{cost} {new:>10} {cached:>8} {output:>8} {turns:>7.0f}")
+        if more := self.calls["carried_on"]:
+            lines.append(f"  {more} of the turns under calls only carry on a call (through Claude Code): its tokens are counted "
+                         "once, most of its output under answers")
+        if missing := self.calls["without_tokens"]:
+            lines.append(f"  {missing} calls have no token counts (failed, stopped, or from an older run) and aren't in the "
+                         "tokens")
+        return lines
+
+
+# A call's tokens as Report.tokens keeps them apart
+TOKEN_KINDS = ("new_input_tokens", "cached_input_tokens", "output_tokens")
+
+
+def _tokens(turn: dict[str, Any]) -> list[int]:
+    """A turn's TOKEN_KINDS: its `input_tokens` are the whole prompt, on every backend. 0 for what wasn't recorded."""
+    prompt, cached, output = (int(turn.get(k) or 0) for k in ("input_tokens", "cached_input_tokens", "output_tokens"))
+    return [max(0, prompt - cached), cached, output]
+
+
+def _with_prompt(step: dict[str, Any]) -> list[dict[str, Any]]:
+    """A step's turns with a prompt of their own, without those that repeat the usage of the one before."""
+    turns = [t for t in step.get("turns") or [] if isinstance(t, dict) and t.get("input_tokens")]
+    usage = [[t.get(k) for k in ("input_tokens", "cached_input_tokens", "cache_write_tokens", "output_tokens")]
+             for t in turns]
+    return [t for k, t in enumerate(turns) if k == 0 or usage[k] != usage[k - 1]]
+
+
+def _short(n: float) -> str:
+    """A token count in a few characters: 950, 12.3k, 4.5M."""
+    if n < 999.5:
+        return f"{n:.0f}"
+    return f"{n / 1e3:.1f}k" if n < 999_950 else f"{n / 1e6:.1f}M"
 
 
 # How long a provider keeps a prompt cache entry without use (Anthropic's default; Gemini's implicit cache is similar)
