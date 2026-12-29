@@ -540,6 +540,11 @@ class Deployment:
                 print(f"[modulus] {self.name}: {origin} failed:", file=sys.stderr)
                 traceback.print_exc()
                 event.error = {"message": f"{type(e).__name__}: {e}", "flow": None, "step": None}
+            except BaseException:
+                # Ctrl+C where no chat turns it into a stop (-p, replay, evals): it goes on up, and the run is paused
+                event.cancel.set()
+                event.error = {"message": "Interrupted", "flow": None, "step": event.step, "stopped": True}
+                raise
             finally:
                 lock.release()
                 if _preacquired_leases:

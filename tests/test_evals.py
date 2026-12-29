@@ -14,7 +14,15 @@ from pathlib import Path
 
 import pytest
 
-from modulus.core.evals import EvalError, compare, deployment_runner, last_results, load_eval, run_eval, save_results
+from modulus.core.evals import (
+    EvalError,
+    compare,
+    deployment_runner,
+    last_results,
+    load_eval,
+    run_eval,
+    save_results,
+)
 
 
 def write(path: Path, text: str) -> Path:
@@ -226,6 +234,109 @@ def test_the_eval_command_prints_json_and_saves_results(tmp_path, monkeypatch, c
     assert eval_command("echo.toml", output_format="json")
     assert json.loads(capsys.readouterr().out)["compared"][0]["before"]["passed"] == 1
     assert not eval_command("missing.toml")
+
+
+THREE = 'flow = "d"\n' + "".join(f'[[case]]\nname = "{n}"\ninput = "{n}"\nexpect_contains = ["yes"]\n' for n in "abc")
+
+
+def interrupted_at(call: int, answer: str = "yes"):
+    """A runner that answers `answer` until its `call`th request, where the person presses Ctrl+C."""
+    asked = []
+
+    def runner(_flow, text, _max_cost):
+        asked.append(text)
+        if len(asked) == call:
+            raise KeyboardInterrupt
+        return {"response": answer, "error": None, "cost": 0.25, "trace": []}
+    return runner
+
+
+@pytest.mark.parametrize("output_format", ["text", "json"])
+@pytest.mark.parametrize("call, finished, left", [(2, ["a"], ["b", "c"]), (1, [], ["a", "b", "c"])])
+def test_ctrl_c_saves_the_finished_cases_and_names_the_others(tmp_path, monkeypatch, output_format, call, finished, left):
+    from typer.testing import CliRunner
+
+    from modulus.cli.commands import eval as command
+    from modulus.cli.main import app
+
+    write(tmp_path / "modulus.toml", "")
+    write(tmp_path / "e.toml", THREE)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(command, "deployment_runner", lambda *a, **k: interrupted_at(call))
+    done = CliRunner().invoke(app, ["eval", "e.toml", "--output-format", output_format])
+    assert done.exit_code == 130, done.output
+    files = list((tmp_path / ".modulus" / "evals" / "e").glob("*.json"))
+    assert len(files) == bool(finished)
+    for file in files:
+        saved = json.loads(file.read_text())
+        assert saved["interrupted"] is True and saved["not_run"] == left
+        assert [r["case"] for r in saved["results"]] == finished and saved["summary"]["cost"] == 0.25
+    if output_format == "json":
+        out = json.loads(done.stdout)
+        assert out["not_run"] == left and bool(out["saved"]) == bool(finished)
+    else:
+        assert f"Not finished: {', '.join(left)}" in done.output
+        assert ("1/1 passed" in done.output) == bool(finished) == ("nothing is saved" not in done.output)
+
+
+def test_a_comparison_takes_only_the_finished_cases_of_an_interrupted_run(tmp_path):
+    from modulus.core.evals import EvalInterrupted
+
+    spec = load_eval(write(tmp_path / "e.toml", THREE))
+
+    def save(ago, runner, runs=1):
+        try:
+            result = run_eval(spec, runner, runs=runs)
+        except EvalInterrupted as e:
+            result = e.result
+        result["started"] -= ago
+        save_results(result, tmp_path)
+
+    def last() -> dict:
+        gathered = last_results("e", tmp_path)
+        assert gathered is not None
+        return gathered
+
+    def passed():
+        gathered = last()
+        assert "interrupted" not in gathered and "not_run" not in gathered
+        return {name: [r["passed"] for r in gathered["results"] if r["case"] == name] for name in "abc"}
+
+    save(90, interrupted_at(0), runs=2)
+    # a finished before the Ctrl+C; b and c keep their results from the whole run
+    save(60, interrupted_at(2, "no"))
+    assert passed() == {"a": [False], "b": [True, True], "c": [True, True]}
+    # One run of two isn't a case's result: only a and b had both
+    save(30, interrupted_at(6, "no"), runs=2)
+    assert passed() == {"a": [False, False], "b": [False, False], "c": [True, True]}
+    # Nothing in it counts, so the newest run is still the one before
+    before = last()["started"]
+    save(0, interrupted_at(2), runs=2)
+    assert last()["started"] == before
+
+
+def test_an_interrupted_baseline_compares_only_the_cases_that_had_all_their_runs(tmp_path, monkeypatch, capsys):
+    from modulus.cli.commands import eval as command
+
+    write(tmp_path / "e.toml", THREE)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+    # Both runs of a, one of b and c: the Ctrl+C comes in b's second
+    monkeypatch.setattr(command, "deployment_runner", lambda *a, **k: interrupted_at(5))
+    with pytest.raises(KeyboardInterrupt):
+        command.eval_command("e.toml", runs=2, output_format="json")
+    # Under a name of its own: a run in the same second would replace the file
+    Path(json.loads(capsys.readouterr().out)["saved"]).rename("before.json")
+
+    monkeypatch.setattr(command, "deployment_runner", lambda *a, **k: interrupted_at(0, "no"))
+    command.eval_command("e.toml", baseline="before.json", output_format="json")
+    before = {row["case"]: row["before"] for row in json.loads(capsys.readouterr().out)["compared"]}
+    assert before["a"]["passed"] == 1 and before["b"] is None and before["c"] is None
+    command.eval_command("e.toml", baseline="before.json")
+    out = capsys.readouterr().out
+    assert out.count("not finished then") == 2 and out.count("worse") == 1
+    # Totals of only some cases say nothing next to those of all
+    assert "How: " in out and "(last run:" not in out
 
 
 @pytest.mark.parametrize("name", ["café.py", "my notes.md"])

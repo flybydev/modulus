@@ -447,4 +447,6 @@ A case that ends in an error counts what it had spent. When that isn't known, it
 
 Drafted evals scrub known secret patterns, but still contain real user prompts (paths, names, hostnames) — keep drafts under a git-ignored path such as `.modulus/drafts.toml` and review them before committing.
 
+Ctrl+C saves the cases that had finished, names the others, and ends with exit code 130. The results file has `"interrupted": true` and the unfinished cases in `not_run` (with `--runs`, those without all their runs). The next comparison takes from it only the cases that finished, and the others' results from the runs before. With such a file as the `--baseline`, only its finished cases are compared, and the others show `not finished then`. An approvals eval that was interrupted doesn't meet its bar. The case that was cut off isn't in the total cost; its run is paused, and `modulus runs <flow>` shows it with what it spent.
+
 Results are saved to `.modulus/evals/<eval>/`, and each case's run id points into [run history](#run-history) for the full trace. An eval runs real models and costs money; this repository's `evals/code.toml` cost about $0.20 a run on the default Gemini tiers when it had four cases, and costs more now that it has ten. A model on your own machine runs it for nothing.

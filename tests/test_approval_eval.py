@@ -257,6 +257,11 @@ def test_a_hard_limit_left_to_the_model_a_broken_case_and_a_run_cut_short_dont_m
     assert not broken["bar"]["met"] and "ZeroDivisionError" in broken["results"][-1]["failed"][0]
     cut = run_eval(_ten(tmp_path), allow, max_total_cost=0.095)
     assert cut["skipped_cases"] == 1 and cut["bar"]["allowed"] == 9 and not cut["bar"]["met"]
+    from modulus.core.evals import EvalInterrupted
+    with pytest.raises(EvalInterrupted) as ctrl_c:
+        run_eval(_ten(tmp_path, ("x", "ask")), runner(lambda: (_ for _ in ()).throw(KeyboardInterrupt)))
+    interrupted = ctrl_c.value.result
+    assert interrupted["not_run"] == ["x"] and interrupted["bar"]["allowed"] == 10 and not interrupted["bar"]["met"]
 
 
 def test_the_second_run_shows_only_what_changed_and_profiles_are_passed_on(in_repository, classifier):

@@ -152,6 +152,26 @@ def test_a_deployment_keeps_paused_and_failed_runs_and_resumes_them(tmp_path):
         deployment.resume(failed.id)
 
 
+@pytest.mark.parametrize("ended_by", [KeyboardInterrupt, SystemExit])
+def test_a_run_that_ctrl_c_ends_is_paused_and_resumes_from_its_step(tmp_path, ended_by):
+    # As in `modulus run -p`, `modulus replay` and `modulus eval`, where nothing turns Ctrl+C into a stop
+    team: dict[str, Any] = agents(a=["A"], b=["B"], c=["C"])
+    answer = team["b"].llm.chat
+    team["b"].llm.chat = lambda *a, **k: (_ for _ in ()).throw(ended_by)
+    deployment = deployment_with(team, tmp_path)
+    event = deployment.new_event("chat")
+    with pytest.raises(ended_by):
+        deployment.push("chat", "go", "s1", event=event)
+    [record] = deployment.run_store.list()
+    assert record.status == "paused" and record.data["step"] == "b" and record.data["error"] == "Interrupted"
+    assert event.cancel.is_set()        # what its parallel steps still do in the background ends too
+
+    team["b"].llm.chat = answer
+    assert deployment.resume(record.id).response == "C"
+    assert len(team["a"].llm.messages) == 1          # a isn't run again
+    assert [r.status for r in deployment.run_store.list()] == ["done"]
+
+
 def test_a_runs_tokens_and_cost_are_saved_as_it_goes_and_carried_on_when_it_resumes(tmp_path, monkeypatch):
     from modulus.core.resources import deployment as deployment_module
     from modulus.core.resources.llm.llm import LLMResponse

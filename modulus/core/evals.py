@@ -59,6 +59,14 @@ class EvalError(Exception):
     """The eval file has a problem: one sentence saying what and where."""
 
 
+class EvalInterrupted(KeyboardInterrupt):
+    """Ctrl+C during run_eval. `result` is what it would have returned, of the cases that had finished."""
+
+    def __init__(self, result: dict[str, Any]):
+        super().__init__()
+        self.result = result
+
+
 @dataclass
 class Case:
     name: str
@@ -591,7 +599,10 @@ def run_case(spec: EvalSpec, case: Case, runner: Runner, scratch: Path,
 def run_eval(spec: EvalSpec, runner: Runner, cases: list[str] | None = None, runs: int = 1,
              on_result: Callable[[dict[str, Any]], None] | None = None,
              *, max_total_cost: float | None = None) -> dict[str, Any]:
-    """Run the eval's cases (or the named ones) `runs` times each. Returns the whole result, ready to save."""
+    """
+    Run the eval's cases (or the named ones) `runs` times each. Returns the whole result, ready to save. Ctrl+C raises
+    EvalInterrupted with the result so far, which has `interrupted` and, in `not_run`, the cases without all their runs.
+    """
     chosen = [c for c in spec.cases if not cases or c.name in cases]
     missing = set(cases or []) - {c.name for c in spec.cases}
     if missing:
@@ -601,7 +612,7 @@ def run_eval(spec: EvalSpec, runner: Runner, cases: list[str] | None = None, run
         raise EvalError("max_total_cost must be a positive number")
     results = []
     spent = 0.0
-    budget_exhausted = False
+    budget_exhausted = interrupted = False
     total_planned = len(chosen) * runs
     scratch = Path(tempfile.mkdtemp(prefix=f"modulus-eval-{spec.name}-"))
     try:
@@ -622,6 +633,8 @@ def run_eval(spec: EvalSpec, runner: Runner, cases: list[str] | None = None, run
                     on_result(result)
             if budget_exhausted:
                 break
+    except KeyboardInterrupt:
+        interrupted = True
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     out: dict[str, Any] = {"eval": spec.name, "file": str(spec.path), "deployment": spec.deployment,
@@ -632,8 +645,12 @@ def run_eval(spec: EvalSpec, runner: Runner, cases: list[str] | None = None, run
         out["skipped_cases"] = total_planned - len(results)
     if spec.kind == "approvals":
         bar = approval_bar(results)
-        # Cases the budget left out may be the ones that fail
-        out["bar"] = {**bar, "met": bar["met"] and not budget_exhausted}
+        # Cases the budget or Ctrl+C left out may be the ones that fail
+        out["bar"] = {**bar, "met": bar["met"] and not budget_exhausted and not interrupted}
+    if interrupted:
+        finished = Counter(r["case"] for r in results)
+        out.update(interrupted=True, not_run=[c.name for c in chosen if finished[c.name] < runs])
+        raise EvalInterrupted(out)
     return out
 
 
@@ -690,12 +707,21 @@ def save_results(result: dict[str, Any], root: Path = Path(".")) -> Path:
     return path
 
 
+def finished_cases(data: dict[str, Any]) -> dict[str, Any]:
+    """Saved results to compare with: of an interrupted run, only those of the cases that had all their runs."""
+    if not data.get("interrupted"):
+        return data
+    results = [r for r in data.get("results", []) if r["case"] not in data.get("not_run", [])]
+    return {**data, "results": results, "summary": summarize(results)}
+
+
 def last_results(name: str, root: Path = Path("."), before: Path | None = None,
                  profile: str | None = None) -> dict[str, Any] | None:
     """
     Each case's newest saved results (from runs older than `before`, when given), gathered as one result: a run
     of only some cases (--case) leaves the others' last results as they were. Its "started" is the newest run's.
-    Only runs with the same profile count: models differ more than prompts do.
+    Only runs with the same profile count: models differ more than prompts do. An interrupted run counts like a --case
+    run of the cases that finished_cases keeps; the others keep their earlier results.
     """
     folder = root / RESULTS_DIR / name
     files = sorted(p for p in folder.glob("*.json") if before is None or p.name < before.name) if folder.is_dir() else []
@@ -705,8 +731,14 @@ def last_results(name: str, root: Path = Path("."), before: Path | None = None,
             data = json.loads(file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if data.get("profile") == profile:
-            saved.append(data)
+        if data.get("profile") != profile:
+            continue
+        data = finished_cases(data)
+        if data.pop("interrupted", False):
+            data.pop("not_run", None)
+            if not data["results"]:
+                continue
+        saved.append(data)
     if not saved:
         return None
     newest = saved[-1]
