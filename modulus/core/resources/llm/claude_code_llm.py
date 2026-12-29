@@ -540,12 +540,13 @@ class ClaudeCodeLLM(LLM):
                 call_id, name, arguments = request.calls.get(timeout=0.05)
                 calls.append(ToolCall(call_id, name, arguments if isinstance(arguments, dict) else None))
                 gather_until = time.monotonic() + GATHER
-                while time.monotonic() < gather_until:
+                while True:
                     try:
-                        call_id, name, arguments = request.calls.get(timeout=0.05)
-                        calls.append(ToolCall(call_id, name, arguments if isinstance(arguments, dict) else None))
+                        # Those that are there already come along, however late this thread gets to look
+                        call_id, name, arguments = request.calls.get(timeout=max(0, gather_until - time.monotonic()))
                     except queue.Empty:
-                        pass
+                        break
+                    calls.append(ToolCall(call_id, name, arguments if isinstance(arguments, dict) else None))
                 self._drain(request, on_delta)
                 return self._response(request, calls, "tool_use")
             except queue.Empty:

@@ -5,6 +5,7 @@
 """Claude Code as a provider (`type = "claude_code"`): a stand-in `claude` that speaks its stream and calls the MCP tools."""
 import io
 import json
+import queue
 import sys
 import tempfile
 import threading
@@ -408,14 +409,55 @@ def test_claude_code_gets_a_valid_schema_whatever_the_tools_own(fake_claude, kin
     assert json.loads(calls[0]["arguments"]) == arguments
 
 
-def test_tool_calls_made_together_come_back_together(fake_claude):
-    llm, runs = fake_claude([{"call": [{"name": "add", "arguments": {"a": 1, "b": 1}},
-                                       {"name": "add", "arguments": {"a": 2, "b": 2}}]}, {"answer": "2 and 4"}])
+class _Arriving(queue.Queue):
+    """
+    The calls of a request whose stand-in makes two at once. The adapter sees none until both are there, however slow the
+    machine is. With `late`, the second then stays away until the first was handed over.
+    """
+    late = False
+
+    def __init__(self):
+        super().__init__()
+        self.both = threading.Event()
+        self.taken = 0
+
+    def put(self, *args, **kwargs):
+        super().put(*args, **kwargs)
+        if self.taken + self.qsize() == 2:
+            self.both.set()
+
+    def get(self, block=True, timeout=None):
+        assert self.both.wait(30), "the stand-in didn't make both calls"
+        if self.late and self.taken == 1:
+            self.taken = 2          # the adapter's look for another call finds none, once
+            raise queue.Empty
+        item = super().get(block, timeout)
+        self.taken = max(self.taken, 1)
+        return item
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_tool_calls_made_together_come_back_together(fake_claude, monkeypatch, late):
+    """One that comes too late for the first one's turn gets one of its own: no result, order or usage is lost."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    llm, runs = fake_claude([{"call": _adds(1, 2)}, {"answer": "2 and 4"}])
+    llm.price = PRICE
+    monkeypatch.setattr(_Arriving, "late", late)
+    monkeypatch.setattr(claude_code_llm, "GATHER", 0)       # what is there already comes along without a wait
+    real = claude_code_llm._Request.__init__
+
+    def init(self, *args):
+        real(self, *args)
+        self.calls = _Arriving()
+    monkeypatch.setattr(claude_code_llm._Request, "__init__", init)
     tool, ran = adder()
     agent = Agent("a", llm, tools={"add": tool})
     assert agent.message("two sums") == "2 and 4"
-    assert sorted(ran) == [(1, 1), (2, 2)] and len(agent.last_turns) == 2
-    assert sorted(runs()[0]["results"][0]) == ["2", "4"]
+    assert sorted(ran) == [(1, 1), (2, 2)] and len(agent.last_turns) == (3 if late else 2)
+    assert runs()[0]["results"] == [["2", "4"]]             # each call its own, in the order they were made
+    # Which turn has a reply's usage depends on when its events are read; the sum doesn't
+    assert [sum(used or 0 for used in _used(agent, key)) for key in ("input_tokens", "output_tokens")] == [2220, 40]
+    assert agent.last_cost == pytest.approx(2 * CALL_COST)
 
 
 def test_an_expired_sign_in_asks_to_log_in_again_and_carries_on(fake_claude):
