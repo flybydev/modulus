@@ -31,6 +31,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from modulus.core.branches import commit_tree, git, is_ancestor, merge_trees, work_start
 from modulus.core.machine_lock import machine_store
 from modulus.core.process import hold_file, is_held
 from modulus.core.state import Conflict
@@ -39,6 +40,8 @@ from modulus.core.state import Conflict
 POLL = 0.5
 # How long a session that closes waits for its merges to stop: they end their tests, and put the checkout back
 CLOSING_SECONDS = 20.0
+# How many of the merges ahead a new one is compared with: the nearest
+MAX_COMPARED = 5
 
 # What became of a merge: its facts as the `merge` event has them (`merged`, `commit`, `why_not_merged`, ...), and more
 # to say about it
@@ -104,11 +107,12 @@ _lock = threading.Lock()
 class QueuedMerge:
     """
     A merge that waits its turn and then runs `land(stopped)`, which returns what became of it. `tell(outcome)` is
-    called once, however it ends.
+    called once, however it ends. `into` is the branch it merges into, and `base` the snapshot of the person's
+    uncommitted files that `branch` started from, which doesn't merge: conflicts_ahead needs them.
     """
 
     def __init__(self, repo: str, branch: str, worktree: str, land: Callable[[Callable[[], bool]], Outcome],
-                 tell: Callable[[Outcome], None]):
+                 tell: Callable[[Outcome], None], into: str = "", base: str | None = None):
         self.id = uuid.uuid4().hex
         self.branch, self.worktree = branch, worktree
         self._land, self._tell = land, tell
@@ -119,7 +123,8 @@ class QueuedMerge:
         self.lock = _folder() / f"{self.id}.lock"
         self._held = hold_file(self.lock)
         self._entry = {"id": self.id, "branch": branch, "worktree": worktree, "lock": str(self.lock),
-                       "pid": os.getpid(), "pane": os.environ.get("REX_BLOCK", ""), "since": time.time()}
+                       "pid": os.getpid(), "pane": os.environ.get("REX_BLOCK", ""), "since": time.time(),
+                       "into": into, "base": base}
         try:
             # How many are ahead of it
             self.ahead = self._place()
@@ -134,6 +139,32 @@ class QueuedMerge:
         """Its place in the list, 0 when it's its turn. It joins at the end when it isn't there."""
         entries = _change(self._key, lambda es: es if any(e["id"] == self.id for e in es) else [*es, self._entry])
         return next(i for i, e in enumerate(entries) if e["id"] == self.id)
+
+    def conflicts_ahead(self, repo: str) -> dict[str, list[str]]:
+        """
+        The branches ahead of it that it conflicts with once they land, nearest last, and the files. Only what can be
+        told without a checkout: a branch that's gone, or that conflicts with the origin branch itself, is left out.
+        """
+        entries, into = queued(repo), self._entry["into"]
+        place = next((i for i, e in enumerate(entries) if e["id"] == self.id), 0)
+        near = [e for e in entries[:place] if into and e.get("into") == into][-MAX_COMPARED:]
+        head = git(repo, "rev-parse", "--verify", "-q", f"refs/heads/{into}^{{commit}}").stdout.strip()
+        if not near or not head:
+            return {}
+        start = work_start(repo, head, self._entry["base"], self.branch)
+        now = merge_trees(repo, head, self.branch, base=start)
+        if now is None:
+            return {}
+        found = {}
+        for other in near:
+            branch = other["branch"]
+            landed = merge_trees(repo, head, branch, base=work_start(repo, head, other.get("base"), branch))
+            if landed is None or landed.conflicts or is_ancestor(repo, branch, self.branch):
+                continue
+            after = merge_trees(repo, commit_tree(repo, landed.tree, [head], f"modulus: {branch} landed"), self.branch, base=start)
+            if after is not None and (files := [f for f in after.conflicts if f not in now.conflicts]):
+                found[branch] = files
+        return found
 
     def _let_go(self) -> None:
         self.lock.unlink(missing_ok=True)

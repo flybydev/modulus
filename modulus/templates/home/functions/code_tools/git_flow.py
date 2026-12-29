@@ -370,6 +370,20 @@ def _conflicting_files(change: _Change) -> list[str]:
         return []
 
 
+def _conflicts_ahead(queued, change: _Change) -> str:
+    """A sentence on the merges ahead of a queued one that it conflicts with, "" when there are none or it can't be told."""
+    try:
+        found = queued.conflicts_ahead(change.orig_ws)
+    except Exception as exc:
+        print(f"[modulus] warning: couldn't tell whether {change.branch} conflicts with the merges ahead of it: "
+              f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return ""
+    named = [f"{branch} ({', '.join(files[:5])}{f', {len(files) - 5} more' if len(files) > 5 else ''})"
+             for branch, files in found.items()]
+    return (f" It conflicts with work ahead of it, and will probably be refused if that lands first: {', '.join(named)}."
+            if named else "")
+
+
 def _queue_merge(change: _Change, ctx) -> str | None:
     """
     For a session that reports to a coordinator: queue the merge of a committed change (modulus/core/merge_queue.py),
@@ -410,7 +424,8 @@ def _queue_merge(change: _Change, ctx) -> str | None:
     try:
         # On a context of its own, with nothing of the request's: its stop flag, its clocks, its agent
         queued = merge_queue.QueuedMerge(change.orig_ws, change.branch, str(change.root),
-                                         lambda stopped: contextvars.Context().run(work, stopped), teller.ended)
+                                         lambda stopped: contextvars.Context().run(work, stopped), teller.ended,
+                                         change.orig_br, change.base)
     except OSError:
         return None
     try:
@@ -424,7 +439,7 @@ def _queue_merge(change: _Change, ctx) -> str | None:
     queued.start(tree.released)
     after = f", after {queued.ahead} other merge{'' if queued.ahead == 1 else 's'}" if queued.ahead else ""
     note = (f"Queued to merge: branch {change.branch} merges into {change.orig_br}{after}. How it went comes in a "
-            f"report of its own.")
+            f"report of its own.{_conflicts_ahead(queued, change)}")
     answer = change.answer
     if change.left_out:
         copied = "copied to your working tree uncommitted"

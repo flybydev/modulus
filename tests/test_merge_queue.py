@@ -317,6 +317,53 @@ def test_a_conflict_that_is_there_already_goes_back_to_the_lead_instead_of_into_
     assert _on_origin(healthy, "pkg/mine.py") is None
 
 
+@pytest.mark.parametrize("snapshot", [False, True])
+def test_a_conflict_with_a_merge_ahead_is_named_and_the_change_is_queued_all_the_same(gated, healthy, worker, snapshot):
+    script, _ = gated
+    if snapshot:
+        (healthy / "pkg/mine.py").write_text("x = 1\n")
+    ahead = Ahead(healthy)
+    first = worker(_change(script, {"pkg/calc.py": SWAPPED}), "r1", "@task swap")
+    [branch] = _flow_branches(healthy)
+    second = worker(_change(script, {"pkg/calc.py": SUMMED, "pkg/n.py": "n = 1\n"}), "r2", "@task sum")
+    assert "conflicts with" not in first.output
+    assert (f"after 2 other merges. How it went comes in a report of its own. It conflicts with work ahead of it, and will "
+            f"probably be refused if that lands first: {branch} (pkg/calc.py).") in second.output
+    assert len(merge_queue.queued(str(healthy))) == 3
+    ahead.go.set()
+    texts = told(2)
+    assert "Merged into" in texts[0] and "Not merged: Merge conflict" in texts[1], texts
+
+
+@pytest.mark.parametrize("mine", [(), (SWAPPED, SWAPPED), (SWAPPED, SUMMED)])
+def test_a_merge_ahead_without_a_conflict_is_not_mentioned(gated, healthy, worker, mine):
+    """Nor are the person's uncommitted files, which both branches start from: the same, or changed in between."""
+    script, _ = gated
+    if mine:
+        (healthy / "pkg/calc.py").write_text(mine[0])
+    ahead = Ahead(healthy)
+    worker(_change(script, {"pkg/a.py": "a = 1\n"}), "r1", "@task add a")
+    if mine:
+        (healthy / "pkg/calc.py").write_text(mine[1])
+    second = worker(_change(script, {"pkg/b.py": "b = 1\n"}), "r2", "@task add b")
+    assert "after 2 other merges" in second.output and "conflicts with" not in second.output
+    ahead.go.set()
+    assert all("Merged into" in text for text in told(2))
+
+
+def test_a_branch_ahead_that_is_gone_is_not_mentioned_and_stops_nothing(gated, healthy, worker, capsys):
+    script, _ = gated
+    into = _git(healthy, "branch", "--show-current")
+    gone = [QueuedMerge(str(healthy), f"modulus/gone-{base}", "/nowhere", lambda _stopped: ({}, ""), lambda _outcome: None,
+                        into=into, base=base) for base in (None, "0" * 40)]
+    result = worker(_change(script, {"pkg/calc.py": SWAPPED}), "r1", "@task swap")
+    assert "after 2 other merges" in result.output and "conflicts with" not in result.output
+    assert "couldn't tell" not in capsys.readouterr().err
+    for merge in gone:
+        merge.withdraw()
+    assert "Merged into" in told()[0]
+
+
 def test_a_conflict_the_lead_never_settles_ends_with_its_rounds(gated, healthy, worker):
     script, agents = gated
     result = worker(_change(script, {"pkg/calc.py": SWAPPED}, lambda: move_origin(healthy, "pkg/calc.py", SUMMED)),

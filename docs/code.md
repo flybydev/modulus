@@ -644,6 +644,7 @@ A change that conflicts with the origin branch at that moment isn't queued: it g
 - **The order.**
   Merges into one repository land one at a time, in the order they were queued, whichever session on the machine queued them.
   The whole suite runs once per change here too, when it's that merge's turn.
+  When a change conflicts with one of the five nearest merges ahead of it, the answer names that branch and the files; it's queued all the same, since the one ahead may not land.
 - **How it went** comes to the coordinator as a report of its own: merged, with the commit, or why not and where the work is (branch and folder), with the failing tests or the conflict and the command that brings the change into a new request.
   A failure of a queued merge, such as a conflict with commits made while it waited, doesn't go back to the worker's lead agent: the coordinator sends the fix to a worker.
   When your checkout is in the way (it's on another branch, or has uncommitted files that conflict), the report says that nothing is wrong with the change.
