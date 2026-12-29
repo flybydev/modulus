@@ -329,7 +329,7 @@ def no_cheap_model(monkeypatch):
 def no_panes_remembered(no_cheap_model):
     """What the terminal tools remember of the panes a test typed in or opened is forgotten after it."""
     rex = sys.modules["code_tools.rex"]
-    remembered = (rex._typed, rex._allowed_in, rex._worker_panes)    # a test may put others in their place
+    remembered = (rex._typed, rex._allowed_in, rex._worker_panes, rex._rex_labels)    # a test may put others in their place
     yield
     for panes in remembered:
         panes.clear()

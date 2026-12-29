@@ -48,7 +48,10 @@ _WATCH_POLL_INTERVAL = 0.5
 _worker_panes: list[str] = []
 # What send_terminal typed in each pane since the last Enter, and whether a key or code in it may have changed that text
 _typed: dict[str, tuple[str, bool]] = {}
-# Panes the agent didn't open that it was allowed to type in: their screens may be read first the next time
+# The labels open_terminal gave. _rex_panes has the IDs, which decide: a label can be another pane's by now, and one can
+# read like an ID
+_rex_labels: set[str] = set()
+# Panes the agent didn't open that it was allowed to type in (IDs): their screens may be read first the next time
 _allowed_in: set[str] = set()
 # How much of the end of a pane's text counts as what it shows now
 _SCREEN_LINES = 100
@@ -174,11 +177,34 @@ def _other_pane_action(verb: str, doing: str, needs: str, target: str, question:
                         command=command, summary=summary, other=True, beyond=beyond)
 
 
-def _other_pane(verb: str, doing: str, needs: str, target: str, question: str, command: str = "") -> None:
-    """Raise unless the agent may do something with a pane it didn't open."""
-    refused = permit(_other_pane_action(verb, doing, needs, target, question, command))
-    if refused:
-        raise ValueError(refused)
+def _ours(target: str, pane: str) -> bool:
+    """
+    Whether `target` names a pane this session opened: the ID it got, or a label it gave that still leads to one (`pane`,
+    from _pane_id). Another name of such a pane isn't enough, and neither is a label that no pane was found for.
+    """
+    return target in _rex_panes or (target in _rex_labels and pane != target and _opened(pane))
+
+
+def _pane_id(target: str, look: Callable[[], dict]) -> str:
+    """One name for a pane, whether it's called by its ID or its label: that text itself when `look` finds no pane."""
+    found = "" if target.startswith("block:") else look().get("block_id")
+    return f"block:{_tail(found)}" if found else target
+
+
+def _usable_pane(rex: str, target: str, verb: str, asks: str, doing: str, needs: str) -> str:
+    """
+    What to call the pane `target` names from here on: its ID, as the label may be another pane's by the time a question is
+    answered. Raises unless this session opened it, or the agent may do this with it.
+    """
+    if target in _rex_panes:
+        return target
+    pane = _pane_id(target, lambda: _inspect(rex, target)[1])
+    if not _ours(target, pane):
+        which = "" if pane == target else f" ({pane}, {'' if _opened(pane) else 'not '}opened by this session)"
+        action = _other_pane_action(verb, doing, needs, target, f"{asks} Rex terminal pane `{target}`{which}?")
+        if refused := permit(replace(action, pane=lambda: pane)):
+            raise ValueError(refused)
+    return pane
 
 
 def send_action(target: str, text: str, beyond: str | None = None, pane: str = "") -> Action:
@@ -590,7 +616,7 @@ def _opened_pane(code: int, output: str, where: str, label: str, command: str, w
     if block_id:
         _rex_panes.add(block_id)
         if label:
-            _rex_panes.add(label)
+            _rex_labels.add(label)
         if worker:
             _worker_panes.append(block_id)
         _remember_pane(block_id, worker)
@@ -607,10 +633,8 @@ def read_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
     target = block.strip()
     if not target:
         raise ValueError("block is required")
-    if target not in _rex_panes:
-        _other_pane("read", "read this Rex terminal pane", "reading another Rex terminal pane", target,
-                    f"Read Rex terminal pane `{target}`?")
-    code, output = _run([rex, "capture", "-b", target, "--trim"], timeout=15)
+    pane = _usable_pane(rex, target, "read", "Read", "read this Rex terminal pane", "reading another Rex terminal pane")
+    code, output = _run([rex, "capture", "-b", pane, "--trim"], timeout=15)
     if code != 0:
         raise ValueError(f"rex capture failed (exit {code}): {output.strip() or 'no output'}")
     text = output.rstrip()
@@ -625,15 +649,13 @@ def close_terminal(block: Annotated[str, "The block ID or label of the Rex pane 
     target = block.strip()
     if not target:
         raise ValueError("block is required")
-    if target not in _rex_panes:
-        _other_pane("close", "close this Rex terminal pane", "closing another Rex terminal pane", target,
-                    f"Close Rex terminal pane `{target}`?")
+    pane = _usable_pane(rex, target, "close", "Close", "close this Rex terminal pane", "closing another Rex terminal pane")
     from modulus.core import merge_queue
-    merges = [str(e["branch"]) for e in merge_queue.queued() if e.get("pane") and _tail(e["pane"]) == _tail(target)]
-    code, output = _run([rex, "block", "close", target], timeout=15)
+    merges = [str(e["branch"]) for e in merge_queue.queued() if e.get("pane") and _tail(e["pane"]) == _tail(pane)]
+    code, output = _run([rex, "block", "close", pane], timeout=15)
     if code != 0:
         raise ValueError(f"rex block close failed (exit {code}): {output.strip() or 'no output'}")
-    _rex_panes.discard(target)
+    _rex_panes.difference_update([known for known in _rex_panes if _tail(str(known)) == _tail(pane)])
     return f"closed Rex pane {target}" + (
         f". Its session still had work queued to merge ({', '.join(merges)}), which stops with it: a report says whether "
         f"it landed, and where the work is" if merges else "")
@@ -710,9 +732,7 @@ def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
         return _inspect(rex, target)[1]
 
     def pane_id() -> str:
-        """One name for the pane, whether it's called by its ID or its label: that text itself when no pane is found."""
-        found = target if target.startswith("block:") else block_of().get("block_id")
-        return f"block:{_tail(found)}" if found else target
+        return _pane_id(target, block_of)
 
     # Nothing runs before the approval, but for finding the pane of a label, when there's a line it may go on with or a yes
     # to compare it with, and the pane's label for the question
@@ -737,22 +757,22 @@ def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
         if secrets:
             approve(lambda pane: _typed_secrets_action(secrets, stripped, pane))
 
-    opened = target in _rex_panes
+    # From here on the pane goes by its ID: a label may be another pane's by the time a question is answered
+    pane = pane_id()
+    opened = _ours(target, pane)
     look = sends and not connects
-    # From here on the pane goes by its ID: a label may be another pane's by the time a question is answered.
     # Before the question, so there's one. Not for a pane that may not be used yet, whose screen isn't the agent's to
     # read, nor for a command that's asked about each time anyway: there the screen can lead to a second question
-    if look and (opened or target in _allowed_in) and not (stripped and reaches_beyond(stripped)):
-        connects, look = _shows_connect(rex, pane_id()), False
+    if look and (opened or pane in _allowed_in) and not (stripped and reaches_beyond(stripped)):
+        connects, look = _shows_connect(rex, pane), False
     if connects or not opened:
         allowed(connects)
-        if not opened:
-            _allowed_in.add(target)
+        if not opened and pane.startswith("block:"):
+            _allowed_in.add(pane)
     elif stripped and not command_is_safe(stripped):
         approve(lambda pane: command_action(stripped, pane=pane))
-    if look and (shown := _shows_connect(rex, pane_id())):
+    if look and (shown := _shows_connect(rex, pane)):
         allowed(shown)
-    pane = pane_id()
     _typed[pane] = typed
 
     if text:
@@ -786,12 +806,11 @@ def wait_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
     if not target:
         raise ValueError("block is required")
     timeout = max(1, min(int(timeout), 600))
-    if target not in _rex_panes:
-        _other_pane("wait", "wait on this Rex terminal pane", "waiting on another Rex terminal pane", target,
-                    f"Wait for Rex terminal pane `{target}`?")
-    code, output, timed_out = _run_cancellable([rex, "wait", "-b", target, "--for", f"{timeout + 5}s"],
+    pane = _usable_pane(rex, target, "wait", "Wait for", "wait on this Rex terminal pane",
+                        "waiting on another Rex terminal pane")
+    code, output, timed_out = _run_cancellable([rex, "wait", "-b", pane, "--for", f"{timeout + 5}s"],
                                                timeout=timeout)
-    cap_code, cap_out = _run([rex, "capture", "-b", target, "--trim"], timeout=15)
+    cap_code, cap_out = _run([rex, "capture", "-b", pane, "--trim"], timeout=15)
     screen = _clip_middle(cap_out.rstrip()) if (cap_code == 0 and cap_out.rstrip()) else "(no output)"
     if timed_out:
         return f"timed out after {timeout}s waiting for Rex pane {target}\n\n{screen}"
@@ -824,9 +843,7 @@ def watch_terminal(block: Annotated[str, "The block ID or label of the Rex pane"
         except re.error as e:
             raise ValueError(f"invalid regex {until_pattern!r}: {e}") from None
     timeout = max(1, min(int(timeout), 600))
-    if target not in _rex_panes:
-        _other_pane("watch", "watch this Rex terminal pane", "watching another Rex terminal pane", target,
-                    f"Watch Rex terminal pane `{target}`?")
+    pane = _usable_pane(rex, target, "watch", "Watch", "watch this Rex terminal pane", "watching another Rex terminal pane")
 
     stopped = _stop_flag()
     deadline = time.monotonic() + timeout
@@ -836,7 +853,7 @@ def watch_terminal(block: Annotated[str, "The block ID or label of the Rex pane"
     while True:
         if stopped is not None and stopped():
             raise Stopped()
-        code, output = _run([rex, "capture", "-b", target, "--trim"], timeout=15)
+        code, output = _run([rex, "capture", "-b", pane, "--trim"], timeout=15)
         if code != 0:
             raise ValueError(f"rex capture failed (exit {code}): {output.strip() or 'no output'}")
         text = output.rstrip()

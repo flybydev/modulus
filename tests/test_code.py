@@ -1574,6 +1574,8 @@ def test_rex_terminal_panes_require_permission_and_run_rex_cli(repo, monkeypatch
             return 0, ""
         if args[1] == "block" and args[2] == "close":
             return 0, ""
+        if args[1:3] == ["block", "inspect"] and args[-1] == "demo":
+            return 0, '{"session_id": "s", "block": {"block_id": "block:new-1", "label": "demo"}}'
         return 1, "unexpected"
 
     monkeypatch.setitem(g, "_run", fake_run)
