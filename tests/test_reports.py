@@ -323,6 +323,39 @@ def test_only_the_person_says_yes_to_a_hard_limit(live, monkeypatch):
     asyncio.run(_run())
 
 
+def test_only_the_person_lets_a_worker_type_a_connect_line(live, monkeypatch):
+    from code_tools import rex
+    from code_tools.sessions import answer_session
+
+    monkeypatch.setenv("MODULUS_CWD", str(live))
+    typed, got = [], []
+    monkeypatch.setattr(rex, "_rex_available", lambda: "rex")
+    monkeypatch.setattr(rex, "_run", lambda args, timeout=30: typed.append(args) or (0, ""))
+    monkeypatch.setattr(rex, "_rex_panes", {"block:9"})
+    monkeypatch.setattr(rex, "_typed", {})
+
+    def respond(text):
+        try:
+            got.append(rex.send_terminal("block:9", "/connect add desk npx server"))
+        except ValueError as e:
+            got.append(str(e))
+        return "done"
+    worker = chat_as(WORKER, BOSS, respond)
+
+    async def _run():
+        async with running(chat_as(BOSS)), running(worker):
+            ask(worker)
+            assert await _wait_for(ids)
+            with with_session_context(BOSS, 1, str(live)):
+                assert "only the person can say yes" in answer_session("wwww", ids()[0], "yes")
+                assert worker.tasks.current.questions and got == typed == []
+                assert "Answered" in answer_session("wwww", ids()[0], "no")
+            assert await _wait_for(lambda: got)
+        assert "declined" in got[0] and typed == []
+
+    asyncio.run(_run())
+
+
 def test_modulus_answer_from_the_coordinators_commands_cant_say_yes_to_a_hard_limit(live, monkeypatch):
     """What answer_session refuses isn't open to the agent through its shell: run for real, as run_command runs it."""
     from code_tools.shell import _approve

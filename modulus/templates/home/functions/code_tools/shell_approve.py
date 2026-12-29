@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from code_tools.permissions import LEAVE_SETTINGS, ONLY_THIS, SETTINGS, Action, _rules, _tilde, permit, secrets_action
-from code_tools.shell_calls import _changes_stash, _in_flow_worktree, reaches_beyond
+from code_tools.shell_calls import CONNECTS, _changes_stash, _in_flow_worktree, reaches_beyond
 from code_tools.shell_danger import dangerous_reason, destructive_reason
 from code_tools.shell_read import (
     SHELLS,
@@ -346,11 +346,12 @@ def command_action(command: str, contained: bool = False) -> Action:
         # What runs without asking by itself isn't something the person allowed: its tool lets it through before this
         allowed=command_is_safe(command) and not command_is_safe(command, saved=False), contained=contained,
         otherwise=("Allowed without asking: " + ", ".join(sorted(SAFE_COMMANDS)) + " (read-only git, tests and checks)"),
-        details=details)
+        person_only=beyond == CONNECTS, details=details)
     if settings is None:
         return action if beyond is None else replace(
             action, contained=False, person_decides=True,
-            otherwise="From a worktree, a rule for git counts for such a command only when it names it exactly, without a *")
+            otherwise="" if beyond == CONNECTS else
+            "From a worktree, a rule for git counts for such a command only when it names it exactly, without a *")
     return replace(action, contained=False, person_decides=True, otherwise=LEAVE_SETTINGS,
                    needs=f"this command may change {settings}, {SETTINGS}, which needs a person's approval, and no one can "
                          f"approve it here")

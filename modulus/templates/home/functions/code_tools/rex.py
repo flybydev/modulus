@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable
 from typing import Annotated
 
-from code_tools.permissions import ONLY_THIS, SETTINGS, Action, permit
+from code_tools.permissions import ONLY_THIS, SETTINGS, Action, _deny_rule, _one_line, permit
 from code_tools.shell import (
     _approve,
     _refuse_denied,
@@ -27,6 +27,7 @@ from code_tools.shell import (
     reaches_beyond,
     settings_changed,
 )
+from code_tools.shell_calls import CONNECT, CONNECTS
 from code_tools.state import (
     _approved,
     _clip_middle,
@@ -43,6 +44,12 @@ _WATCH_POLL_INTERVAL = 0.5
 # The panes this session opened a worker in, oldest first, and one placement at a time: workers opened in the same
 # turn each go below the one before
 _worker_panes: list[str] = []
+# What send_terminal typed in each pane since the last Enter, and whether a key or code in it may have changed that text
+_typed: dict[str, tuple[str, bool]] = {}
+# Panes the agent didn't open that it was allowed to type in: their screens may be read first the next time
+_allowed_in: set[str] = set()
+# How much of the end of a pane's text counts as what it shows now
+_SCREEN_LINES = 100
 _placing = threading.Lock()
 
 
@@ -119,10 +126,11 @@ def _rex_available() -> str | None:
 
 
 def _pane_action(question: str, key: str, covers: str, doing: str, needs: str, command: str = "",
-                 summary: str = "", other: bool = False) -> Action:
+                 summary: str = "", other: bool = False, beyond: str | None = None) -> Action:
     """
     Doing something with a pane, for `permit`, and running `command` in it. Not asking again covers `key` (what
-    `covers` says) and each part of the command that needs approval. `other`: a pane the agent didn't open.
+    `covers` says) and each part of the command that needs approval. `other`: a pane the agent didn't open. `beyond`:
+    why only the person decides, when the command alone doesn't show it.
     """
     danger = dangerous_reason(command) if command else None
     destroys = destructive_reason(command) if command else None
@@ -132,7 +140,7 @@ def _pane_action(question: str, key: str, covers: str, doing: str, needs: str, c
     as_it_is = bool(needed and (destroys or secrets))
     parts = [ONLY_THIS + command] if as_it_is else [grant.key for grant in needed]
     settings = settings_changed(command) if command else None
-    beyond = reaches_beyond(command) if command else None
+    beyond = beyond or (reaches_beyond(command) if command else None)
     # A dangerous command, or one that can't be split into parts, is only ever approved this once
     once = settings is not None or beyond is not None or (not safe and not parts)
     if danger:
@@ -146,18 +154,22 @@ def _pane_action(question: str, key: str, covers: str, doing: str, needs: str, c
     if not once:
         named = ["only this exact command"] if as_it_is else [f"`{part}`" for part in parts]
         question += "\n\nNeeds your approval: " + ", ".join(named if key in _approved else [covers, *named])
+    denied = denied_by(command) if command else None
+    if once and not denied:     # without its key, a rule that denies the pane wouldn't be seen
+        denied = _deny_rule(Action("terminal", question, keys=(key,)))
     return Action(
         "terminal", question, summary=summary, command=command, keys=() if once else (key, *parts), danger=danger,
-        destructive=destroys, secrets=secrets, denied=denied_by(command) if command else None,
+        destructive=destroys, secrets=secrets, denied=denied,
         in_workspace=not other, lasting=not other and not as_it_is and all(grant.lasting for grant in needed), doing=doing,
-        person_decides=settings is not None or beyond is not None,
+        person_decides=settings is not None or beyond is not None, person_only=beyond is not None and CONNECTS in beyond,
         needs=f"{needs} needs a person's approval, and no one can approve it here")
 
 
-def _other_pane_action(verb: str, doing: str, needs: str, target: str, question: str, command: str = "") -> Action:
+def _other_pane_action(verb: str, doing: str, needs: str, target: str, question: str, command: str = "",
+                       beyond: str | None = None) -> Action:
     summary = f"{doing}: {target}" + (f", with the text: {command}" if command else "")
     return _pane_action(question, f"rex:{verb} {target}", f"{needs} `{target}`", doing, needs,
-                        command=command, summary=summary, other=True)
+                        command=command, summary=summary, other=True, beyond=beyond)
 
 
 def _other_pane(verb: str, doing: str, needs: str, target: str, question: str, command: str = "") -> None:
@@ -167,11 +179,57 @@ def _other_pane(verb: str, doing: str, needs: str, target: str, question: str, c
         raise ValueError(refused)
 
 
-def send_action(target: str, text: str) -> Action:
-    """The action of typing `text` into a pane the agent didn't open, for `permit`."""
+def send_action(target: str, text: str, beyond: str | None = None) -> Action:
+    """The action of typing `text` into a pane the agent didn't open, or any pane when there's a `beyond`, for `permit`."""
     return _other_pane_action("send", "send text to this Rex terminal pane", "sending to another Rex terminal pane",
                               target, f"Send text to Rex terminal pane `{target}`?\n\n  {text.strip() or text}",
-                              command=text.strip())
+                              command=text.strip(), beyond=beyond)
+
+
+def _key_action(target: str, key: str, beyond: str | None = None) -> Action:
+    return _other_pane_action(f"key {key}", f"send the key {key} to this Rex terminal pane",
+                              f"sending `{key}` to another Rex terminal pane", target,
+                              f"Send key `{key}` to Rex terminal pane `{target}`?", beyond=beyond)
+
+
+def _pane_id(rex: str, target: str) -> str:
+    """One name for a pane, whether it's called by its ID or its label."""
+    return _tail(target if target.startswith("block:") else _inspect(rex, target)[1].get("block_id", target))
+
+
+def _line_after(pane: str, text: str, key: str) -> tuple[str, bool]:
+    """What the tool will have typed in a pane since the last Enter, and whether it can't be sure of that text."""
+    line, unsure = _typed.get(pane, ("", False))
+    if text:
+        return line + text, unsure or bool(re.search(r"[\x00-\x09\x0b-\x1f\x7f]", text))
+    if len(key) == 1:
+        return line + key, unsure
+    if _is_enter(key):
+        return line, unsure
+    line += "/" * bool(re.search("slash|divide", key.lower()))
+    # With nothing typed there's nothing to change: what a key brings back (Up) is on the screen
+    return line, unsure or bool(line)
+
+
+def _is_enter(key: str) -> bool:
+    return re.search(r"enter|return|ctrl[+-]\[?(key)?[mj]\b", key.lower()) is not None
+
+
+def _connects(line: str, unsure: bool) -> str | None:
+    """Why only the person decides about what was typed: it has a /connect line, or can't be told not to have one."""
+    if CONNECT.search(line):
+        return f"{CONNECTS}. The whole line: {_one_line(line, 300)}"
+    if unsure and "/" in line:
+        return f"This may be a `/connect` line: keys changed the text, so the tool can't tell. {CONNECTS}"
+    return None
+
+
+def _shows_connect(rex: str, target: str) -> str | None:
+    """The same for what the pane shows: a line brought back or completed there, or the questions that follow it."""
+    code, output = _run([rex, "capture", "-b", target, "--trim"], timeout=15)
+    if code == 0 and CONNECT.search("\n".join(output.splitlines()[-_SCREEN_LINES:])):
+        return f"The pane shows a `/connect` line, which this could send or answer. {CONNECTS}"
+    return None
 
 
 def open_action(command: str, where: str) -> Action:
@@ -621,21 +679,40 @@ def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
     if text and key:
         raise ValueError("pass either text or key, not both")
 
+    # Nothing runs before the approval, but for finding the pane of a label when there's a line it may go on with
+    typed = _line_after(_pane_id(rex, target) if _typed else target, text, key)
+    # A key that edits the line sends nothing by itself: the Enter or the text after it is asked about
+    sends = bool(text) or len(key) == 1 or _is_enter(key)
+    connects = _connects(*typed) if sends else None
+    stripped = text.strip()
+    if stripped:
+        _refuse_denied(stripped)
+        secrets = _secrets_in(stripped)
+        if secrets:
+            _secrets_allowed(secrets)
+
+    def allowed(why: str | None) -> None:
+        if refused := permit(send_action(target, text, why) if text else _key_action(target, key, why)):
+            raise ValueError(refused)
+    opened = target in _rex_panes
+    look = sends and not connects
+    # Before the question, so there's one. Not for a pane that may not be used yet, whose screen isn't the agent's to
+    # read, nor for a command that's asked about each time anyway: there the screen can lead to a second question
+    if look and (opened or target in _allowed_in) and not (stripped and reaches_beyond(stripped)):
+        connects, look = _shows_connect(rex, target), False
+    if connects or not opened:
+        allowed(connects)
+        if not opened:
+            _allowed_in.add(target)
+    elif stripped and not command_is_safe(stripped):
+        if refused := _approve(stripped):
+            raise ValueError(refused)
+    if look and (shown := _shows_connect(rex, target)):
+        allowed(shown)
+    pane = _pane_id(rex, target)
+    _typed[pane] = typed
+
     if text:
-        stripped = text.strip()
-        if stripped:
-            _refuse_denied(stripped)
-            secrets = _secrets_in(stripped)
-            if secrets:
-                _secrets_allowed(secrets)
-        if target not in _rex_panes:
-            refused = permit(send_action(target, text))
-            if refused:
-                raise ValueError(refused)
-        elif stripped and not command_is_safe(stripped):
-            refused = _approve(stripped)
-            if refused:
-                raise ValueError(refused)
         code, output = _run([rex, "send", "-b", target, "--", text], timeout=15)
         if code != 0:
             raise ValueError(f"rex send failed (exit {code}): {output.strip() or 'no output'}")
@@ -643,15 +720,14 @@ def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
             code, output = _run([rex, "send-key", "-b", target, "enter"], timeout=15)
             if code != 0:
                 raise ValueError(f"rex send-key failed (exit {code}): {output.strip() or 'no output'}")
+            _typed.pop(pane, None)
         return f"sent text to Rex pane {target}"
 
-    if target not in _rex_panes:
-        _other_pane(f"key {key}", f"send the key {key} to this Rex terminal pane",
-                    f"sending `{key}` to another Rex terminal pane", target,
-                    f"Send key `{key}` to Rex terminal pane `{target}`?")
     code, output = _run([rex, "send-key", "-b", target, key], timeout=15)
     if code != 0:
         raise ValueError(f"rex send-key failed (exit {code}): {output.strip() or 'no output'}")
+    if _is_enter(key):
+        _typed.pop(pane, None)
     return f"sent key {key} to Rex pane {target}"
 
 

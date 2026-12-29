@@ -153,12 +153,37 @@ def _in_flow_worktree() -> bool:
     return bool(ORIGIN_WORKSPACE.get() and ORIGIN_BRANCH.get())
 
 
+# /connect as a chat's command, and not the end of a path or an address
+CONNECT = re.compile(r"(?<![\w./~-])/connect\b", re.IGNORECASE)
+CONNECTS = ("`/connect` in a Modulus chat adds a server that runs as the person and can be given their keys, so only they "
+            "decide to type it")
+# Programs that can type into a terminal, or start a chat with a message
+_TYPES = {"rex", "tmux", "screen", "zellij", "wezterm", "kitty", "osascript", "expect", "modulus"}
+
+
+def types_connect(command: str, depth: int = 0) -> bool:
+    """Whether a command has a /connect line and a program that could type it. A script it runs isn't looked into."""
+    if not CONNECT.search(command):
+        return False
+    for part in _split_for_danger(command):
+        words = _unwrapped(part)
+        program = os.path.basename(words[0]) if words else ""
+        inner = " ".join(itertools.dropwhile(lambda word: word.startswith("-"), words[1:]))
+        if program in _TYPES or (program.startswith("python") and _TYPES & set(re.findall(r"\w+", inner))):
+            return True
+        if (program in SHELLS or program == "eval") and depth < 4 and types_connect(inner, depth + 1):
+            return True
+    return False
+
+
 def reaches_beyond(command: str) -> str | None:
     """
-    What a command in a flow's worktree does with git that reaches beyond that worktree, or None: it's asked about each
-    time, whatever is allowed. Only a saved rule that names the git command exactly, with no *, still counts. What a
-    script or another program does with git isn't seen here.
+    What a command does that reaches beyond where it runs, or None: it's asked about each time, whatever is allowed. It
+    types a /connect line, or in a flow's worktree changes more with git than that worktree. For git, a saved rule that
+    names the command exactly, with no *, still counts. What a script or another program does isn't seen here.
     """
+    if types_connect(command):
+        return CONNECTS
     if not _in_flow_worktree():
         return None
     for call in _git_calls(command):

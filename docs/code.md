@@ -543,6 +543,10 @@ Beyond that:
   A pattern without `*` covers the command and the command with more arguments.
   `web: example.com` is a site, `rex:open` opening Rex panes, and `message: session <id>` messages to a session; those, and folders outside the workspace, are only allowed by the home project's file, never by one that came with a repository.
   A deny rule wins over everything, including the commands that would run without asking.
+- **Typing `/connect` into a chat is always yours to decide.**
+  `/connect` adds a server that runs as you and can be given your keys. So when the coder types such a line into a Rex pane with `send_terminal`, you're asked each time, with only `yes` and `no`: also with `CODE_APPROVALS = "allow"`, with a saved rule, and in a pane it opened itself. In an automatic turn the question waits for you, and a worker's coordinator can't say yes to it.
+  A line typed in pieces counts as one until Enter. While the pane shows a `/connect` line, you're asked about any text or Enter sent to it, since those could send the line or answer its questions. The coder reads the screen of a pane it didn't open only once you've let it type there, so the first time you may get two questions. A shell command that has a `/connect` line and runs a program that can type it (`rex`, `tmux`, `modulus` and the like) is asked about too.
+  This isn't watertight. The coder's tools can't see a line that a script file types, that is encoded or put together inside a command, or that several shell commands (`rex send`) type in pieces. Those are approved like any other command, so with `"allow"` or a broad rule such as `rex *` they run without a question.
 - **Dangerous commands always ask.**
   Built-in checks catch destructive commands (`rm -rf /`, deleting `.git` or the workspace, `git push --force`, `git reset --hard`, `git clean -f`, `git checkout .`, `find . -delete`, `dd` to `/dev/`, `mkfs`, `curl ... | sh`, fork bombs, and similar).
   These always force a one-time `yes`/`no` confirmation with a warning, even when the command is allowed in `permissions.toml` or for the session.
@@ -698,7 +702,7 @@ A worker that no longer needs an answer takes its question back (`withdraw_quest
 
 **What a coordinator can't approve.**
 The worker's deny rules refuse before anything is asked.
-A yes to a dangerous command, or to reading what may hold secrets, has to be yours: `answer_session` refuses it, and so does `modulus answer` in a command that the agent of its coordinator, or of one further up, runs.
+A yes to a dangerous command, to reading what may hold secrets, or to typing a `/connect` line has to be yours: `answer_session` refuses it, and so does `modulus answer` in a command that the agent of its coordinator, or of one further up, runs.
 Anywhere else, `modulus answer` counts as your own answer, as `modulus attach` does.
 The agent's commands are recognized by `MODULUS_SESSION` in their environment, which a command can remove and a Rex pane doesn't have.
 It stops a mistake, not an agent set on getting around it, so don't add an allow rule for `modulus answer` to a coordinator.

@@ -127,6 +127,7 @@ class Action:
     yes_lasts: bool = False
     # Only the person's own answer or rule allows it, not a mode or the classifier (a message to another session)
     person_decides: bool = False
+    person_only: bool = False    # nor may another session's agent say yes for them (typing a /connect line)
     # For messages: "the person declined to <doing>", what needs approval, and what else to know when no one can give it
     doing: str = "run this command"
     needs: str = "this command needs a person's approval, and no one can approve it here"
@@ -704,7 +705,7 @@ def _ask(action: Action, verdict: Verdict | None = None, hard: bool = False) -> 
         return _no_one_to_ask(action, verdict, hard)
     shown = action if hard else _with_hint(action)
     try:
-        with only_the_person() if hard else nullcontext():
+        with only_the_person() if hard or action.person_only else nullcontext():
             answer = ask_person(shown.question, _choices(action, hard), danger=action.danger or action.destructive,
                                 details=shown.details, batch=None if hard else _batch_item(action))
     except QuestionWithdrawn as e:
@@ -717,8 +718,7 @@ def _ask(action: Action, verdict: Verdict | None = None, hard: bool = False) -> 
         raise
     inbox = current_inbox()
     if inbox is not None:
-        # Asked while they were away too: this answer settles it
-        inbox.drop_question(_same_action(action))
+        inbox.drop_question(_same_action(action))    # asked while they were away too: this answer settles it
     return _answered(action, answer, verdict, hard)
 
 
@@ -790,8 +790,7 @@ def _answered(action: Action, answer: str, verdict: Verdict | None = None, hard:
         for key in action.keys:
             try:
                 save_rule(key, everywhere=everywhere)
-            except Exception as e:
-                # They said yes: it goes ahead, and is remembered for this session at least
+            except Exception as e:    # they said yes: it goes ahead, and is remembered for this session at least
                 print(f"[modulus] warning: {key!r} couldn't be saved in {PERMISSIONS}: {e}", file=sys.stderr)
     return None
 
@@ -845,8 +844,9 @@ def _ask_when_back(action: Action, verdict: Verdict | None) -> str | None:
                 f"yet. Do it now, exactly as it is here, if it's still needed")
 
     shown = _with_hint(action)
-    kept = ask_later(shown.question, _choices(action), on_answer, key=_same_action(action),
-                     danger=action.destructive, details=shown.details, batch=_batch_item(action))
+    with only_the_person() if action.person_only else nullcontext():
+        kept = ask_later(shown.question, _choices(action), on_answer, key=_same_action(action),
+                         danger=action.destructive, details=shown.details, batch=_batch_item(action))
     if kept is None:
         return None
     _log(action, verdict, None, "pending", question=kept.id)
