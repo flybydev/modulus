@@ -32,7 +32,7 @@ from typing import Any
 from modulus.core.invariants import invariant
 from modulus.core.process import is_pid_alive as _alive
 from modulus.core.scope import persons_words
-from modulus.core.state import Conflict, LocalStateStore, StateStore
+from modulus.core.state import ANY, Conflict, LocalStateStore, StateStore
 
 RUNS_DIR = Path(".modulus") / "runs"
 # Statuses: "running" (in this or another process), "waiting" (asked a question via a sink),
@@ -90,12 +90,12 @@ class RunRecord:
             return "interrupted"
         return status
 
-    def save(self) -> None:
+    def save(self, if_generation: Any = ANY) -> None:
         with self._lock:
             self.data["updated"] = time.time()
             self.data["format"] = self.format
             payload = json.dumps(self.data, ensure_ascii=False, default=str)
-            self.store.put(self.name, payload.encode("utf-8"))
+            self.store.put(self.name, payload.encode("utf-8"), if_generation=if_generation)
 
     def set(self, **values) -> None:
         with self._lock:
@@ -204,7 +204,8 @@ class RunStore:
         self.keep_finished = KEEP_FINISHED if keep_finished is None else keep_finished
 
     def create(self, run_id: str, node: str, text: str, session_id: str | None,
-               reply_to: Any = None) -> RunRecord:
+               reply_to: Any = None, once: bool = False) -> RunRecord:
+        """A new run's record, saved. With `once`, raises Conflict when there's a run with this id already."""
         now = time.time()
         self.prune(now)
         data: dict[str, Any] = {
@@ -217,7 +218,7 @@ class RunStore:
         if address := (current_session_context() or {}).get("session_id"):
             data["address"] = address
         record = RunRecord(f"{self.prefix}{run_id}.json", data, self.store)
-        record.save()
+        record.save(if_generation=None if once else ANY)
         return record
 
     def carry_worktree(self, record: RunRecord) -> None:

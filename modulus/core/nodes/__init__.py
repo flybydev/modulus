@@ -9,8 +9,9 @@ Node types: the building blocks of flows besides agents and subflows. Each node 
 - `"step"` (default): runs on the value that reaches it, picked with `type = "<name>"` in a flow's
   `[node.<name>]` block. Its entry point is `run(input, config, ctx)`.
 - `"trigger"`: where work comes into a flow. It serves HTTP routes under `/hooks/<node_name><path>`
-  (`routes(config, ctx) -> list[(method, path, handler)]`) and starts runs in the background, or
-  takes over the terminal (`run(config, ctx)`). It owns the conversation with whoever started a
+  (`routes(config, ctx) -> list[(method, path, handler)]`) and starts runs in the background,
+  takes over the terminal (`run(config, ctx)`), or is asked at intervals what is new
+  (`poll(config, ctx) -> list[PollEvent]`, see modulus.core.polling). It owns the conversation with whoever started a
   run: optional `ask`, `progress`, `failed` and `notify` get that run's questions and news.
 - `"reply"`: where a result goes, reached by a flow's edges and routes like any node. Its entry
   point is `send(reply_to, message, config, ctx)`.
@@ -24,6 +25,7 @@ A node type is a folder with two files:
     node.py     step:   def run(input: str, config: dict, ctx: NodeContext) -> str | JSON
                 trigger: def routes(config: dict, ctx: SourceContext) -> list[(method, path, handler)]
                          def run(config: dict, ctx: SourceContext)        (takes over the terminal)
+                         def poll(config: dict, ctx: SourceContext) -> list[PollEvent]  (asked at intervals)
                          def ask(reply_to, question, choices, wait_key, config, ctx: SinkContext)  (optional)
                          def progress(reply_to, event: dict, config: dict, ctx: SinkContext)  (optional)
                          def failed(reply_to, error: str, config: dict, ctx: SinkContext)     (optional)
@@ -68,6 +70,8 @@ OLD_KINDS = {"source": "trigger", "sink": "reply"}
 FIELD_KINDS = ("string", "text", "number", "bool", "enum", "list", "dict")
 # Step settings every type shares, which a node type's fields can't reuse
 STEP_KEYS = {"type", "agent", "next", "routes", "retries", "retry_delay", "timeout", "on_error"}
+# Settings every polled trigger takes, whether or not its type lists them (see modulus.core.polling)
+POLL_SETTINGS = {"every", "at_start", "max_minutes"}
 NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
@@ -167,22 +171,42 @@ def _safe_path(root: Path, relative: str) -> Path:
 
 
 @dataclass
+class PollEvent:
+    """
+    Something a trigger's poll() found. The first time its key is seen, a run starts with `message` as its input; the
+    same key never starts another. `reply_to` is as for SourceContext.start_run, {"key": key} by default.
+    """
+    key: str
+    message: str
+    reply_to: Any = None
+    max_cost: float | None = None
+
+
+@dataclass
 class SourceContext:
-    """What a trigger node's routes(), run() and handlers can see and do."""
+    """What a trigger node's routes(), run(), poll() and handlers can see and do."""
     root: Path
     vars: dict[str, Any] = field(default_factory=dict)
-    _start_run: Callable[..., str] = field(default=lambda text, reply_to, session_id, max_cost=None: "")
+    _start_run: Callable[..., str] = field(default=lambda text, reply_to, session_id, max_cost=None, run_id=None: "")
     _resume_waiting: Callable[[str, str], str] = field(
         default=lambda wait_key, answer: (_ for _ in ()).throw(KeyError(wait_key))
     )
     _runs: Callable[[], list[dict[str, Any]]] = field(default=list)
     _stop: Callable[[str], Any] = field(default=lambda run_id: None)
     _log: Callable[[str], None] = field(default=lambda text: None)
+    _next_poll: Callable[[float], None] = field(default=lambda seconds: None)
 
     def start_run(self, text: str, reply_to: Any = None, session_id: str | None = None,
-                  max_cost: float | None = None) -> str:
-        """Create a run record with reply_to and run it in the background, returning its run_id at once."""
-        return self._start_run(text, reply_to, session_id, max_cost)
+                  max_cost: float | None = None, run_id: str | None = None) -> str:
+        """
+        Create a run record with reply_to and run it in the background, returning its run_id at once. With a
+        `run_id` of your own it starts once: when there's a run with that id already, nothing happens.
+        """
+        return self._start_run(text, reply_to, session_id, max_cost, run_id)
+
+    def next_poll(self, seconds: float) -> None:
+        """In poll(): don't ask again for this long (a rate limit), when that's later than `every`; a day at most."""
+        self._next_poll(seconds)
 
     def resume_waiting(self, wait_key: str, answer: str) -> str:
         """Deliver `answer` to the run waiting on `wait_key`, resume it in the background, and return its run_id."""
@@ -301,6 +325,12 @@ class NodeType:
             if port is not None and (isinstance(port, bool) or not isinstance(port, int)) \
                     and not (isinstance(port, str) and port.startswith(("@var:", "@env:"))):
                 yield "'port' should be a number"
+        try:
+            polled = self.kind == "trigger" and self.has_callable("poll")
+        except Exception:
+            polled = True   # its code can't be loaded, which verify reports; its settings may be fine
+        if polled:
+            known |= POLL_SETTINGS
         for key in config:
             if key not in known:
                 yield f"'{key}' isn't a setting of {self.name} nodes ({', '.join(sorted(known)) or 'it has none'})"

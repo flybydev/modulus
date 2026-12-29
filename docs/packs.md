@@ -98,7 +98,8 @@ Each node type in `nodes/<type>/` has a `node.toml` with a `kind`:
 - `"step"` (the default): runs on what reaches it, with `run(input, config, ctx)` in `node.py`. See
   [Flows: your own node types](flows.md#your-own-node-types).
 - `"trigger"`: where work comes into a flow. It serves HTTP routes (`routes(config, ctx)`) on its
-  node's `port`, or takes over the terminal (`run(config, ctx)`), starts runs, and holds the
+  node's `port`, takes over the terminal (`run(config, ctx)`), or is asked at intervals what is new
+  (`poll(config, ctx)`, see [Polling](triggers.md#polling)). It starts runs, and holds the
   conversation with whoever started one (optional `ask`, `progress`, `failed`, `notify`).
 - `"reply"`: where an answer goes out, with `send(reply_to, message, config, ctx)`.
 

@@ -35,7 +35,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -262,7 +262,8 @@ def ask_user(question: str, choices: list[str] | None = None, danger: str | None
     comes back as typed. When no live asker is set but a durable waiter is (a deployment run with
     a sink that defines ask()), sends the question and raises Waiting so the run checkpoints and
     stops until the answer arrives. Raises NoOneToAsk when no one is there (or Unattended in
-    automatic turns, or QuestionWithdrawn when the question is taken back). `danger` says why the action it approves
+    automatic turns, or QuestionWithdrawn when the question is taken back); a question refused for want of a person
+    goes to the active reporter first (unattended_reporter), if there is one. `danger` says why the action it approves
     is destructive, which marks the question. `details` describes what an approval is for (`command`, `where`,
     `needs`), for a chat to lay it out; the question's text still says it all, for askers that only show text. With
     `batch`, a chat may put it in one question with others that wait at the same moment; the answer is then a
@@ -298,6 +299,8 @@ def ask_user(question: str, choices: list[str] | None = None, danger: str | None
         else:
             wait_key = waiter(question, norm_choices)
         raise Waiting(wait_key, question, norm_choices)
+    with suppress(Exception):   # a reporter that fails doesn't change the answer
+        report_unattended(question)
     raise NoOneToAsk()
 
 

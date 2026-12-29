@@ -18,17 +18,20 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from modulus.core import budget, leases, locks
+from modulus.core.crash import scrub_secrets
 from modulus.core.models.deployment import REPLY_NODES, SERVER_NODES, DeploymentConfig, NodeConfig
 from modulus.core.nodes import NodeType, NodeTypes, SinkContext, SourceContext, load_node_types
+from modulus.core.polling import Poller
 from modulus.core.reply import with_answer, with_reply_to
 from modulus.core.resources.agent import Budget
 from modulus.core.resources.flow import Flow, FlowError, plain_text
-from modulus.core.resources.human import Waiting, waiting
+from modulus.core.resources.human import Waiting, unattended_reporter, waiting, worker_info
 from modulus.core.resources.memory import Memory
 from modulus.core.state import Conflict, LocalStateStore, StateStore
 
@@ -39,6 +42,8 @@ CONVERSATION_HOOKS = ("ask", "progress", "failed", "notify")
 # How often a running run's file is rewritten just to keep its token and cost totals current (seconds): a
 # crash loses at most this much of the count, and a large run file isn't rewritten after every model call
 USAGE_SAVE_INTERVAL = 5.0
+# How much of a question nobody could answer is kept in the run's record
+REFUSED_LENGTH = 1000
 
 
 def carried_usage(data: dict[str, Any]) -> dict[str, Any]:
@@ -93,6 +98,8 @@ class Event:
     waiting: bool = True            # queued behind another request
     record: Any = None              # its run file, to pause and resume it (modulus.core.runs)
     reply_to: Any = None            # where a source node's answers go (JSON-serializable, or None)
+    began: float | None = None      # when it got its turn (`started` counts waiting for the runs ahead)
+    stop_reason: str | None = None  # why it's being stopped, when that wasn't a person
     output: str | None = None       # what the last flow it ran answered (printed by -p when no reply was reached)
 
     def describe(self) -> dict[str, Any]:
@@ -178,6 +185,7 @@ class Deployment:
         self._sweeper_lock = threading.Lock()
         self._sweeper_stop: threading.Event | None = None
         self._sweeper_thread: threading.Thread | None = None
+        self.poller = Poller(self)
 
     def nodes_of(self, *types: str) -> list[NodeConfig]:
         return [n for n in self.config.nodes.values() if n.type in types]
@@ -191,8 +199,17 @@ class Deployment:
         return [n for n in self.nodes_of("node") if (nt := self._node_type(n)) is not None and nt.kind == "trigger"]
 
     def scheduled_nodes(self) -> list[NodeConfig]:
-        """Triggers that fire on their own (a schedule's due()), which the sweeper looks after."""
-        return [n for n in self.source_nodes() if (nt := self._node_type(n)) is not None and nt.has_callable("due")]
+        """Triggers that fire on their own (a schedule's due(), or poll()), which the sweeper looks after."""
+        return [n for n in self.source_nodes() if (nt := self._node_type(n)) is not None
+                and (nt.has_callable("due") or nt.has_callable("poll"))]
+
+    def _is_polled(self, origin: str) -> bool:
+        node = self.config.nodes.get(origin)
+        nt = self._node_type(node) if node is not None else None
+        try:
+            return nt is not None and nt.kind == "trigger" and nt.has_callable("poll")
+        except Exception:
+            return False   # its node.py can't be loaded, which is reported where that matters
 
     @property
     def serves_http(self) -> bool:
@@ -210,11 +227,17 @@ class Deployment:
 
     def _source_context(self, node: NodeConfig) -> SourceContext:
         def start_run(text: str, reply_to: Any = None, session_id: str | None = None,
-                      max_cost: float | None = None) -> str:
+                      max_cost: float | None = None, run_id: str | None = None) -> str:
             event = Event(node.name, reply_to=reply_to, max_cost=max_cost)
+            event.id = run_id or event.id
             try:
-                event.record = self.run_store.create(event.id, node.name, text, session_id, reply_to=reply_to)
+                event.record = self.run_store.create(event.id, node.name, text, session_id, reply_to=reply_to,
+                                                     once=run_id is not None)
+            except Conflict:
+                return event.id   # started before, by this process or another
             except OSError as e:
+                if run_id is not None:
+                    raise   # unsaved, it could start twice
                 print(f"[modulus] {self.name}: runs can't be saved, so they can't be resumed: {e}",
                       file=sys.stderr)
             threading.Thread(
@@ -335,6 +358,16 @@ class Deployment:
             if nt is not None and callable(getattr(nt.module(), "ask", None)):
                 return sink
         return None
+
+    def _record_refused(self, event: Event, question: str) -> None:
+        """Keep a question that nobody could answer in the run's record: a tool may hide that it was refused."""
+        if event.record is None:
+            return
+        with event.record._lock:
+            event.record.data.setdefault("refused", []).append({
+                "question": scrub_secrets(question)[:REFUSED_LENGTH],
+                "step": worker_info().get("role") or event.step, "when": time.time()})
+        event.record.save()
 
     def _call_sink(self, node: NodeConfig, method_name: str, *args: Any) -> None:
         nt = self._node_type(node)
@@ -460,13 +493,15 @@ class Deployment:
                     def _waiter(question: str, choices: list[str] | None) -> str:
                         return secrets.token_urlsafe(24)
                     waiter = _waiter
+            polled = self._is_polled(origin)
             waiting_info: Waiting | None = None
             try:
-                event.waiting = False
+                event.waiting, event.began = False, time.time()
                 with (
                     with_reply_to(event.reply_to),
                     with_answer(lambda text: _answer(event, text), CHAT_PACKS.get(self._origin_type(origin))),
                     waiting(waiter),
+                    unattended_reporter(lambda q: self._record_refused(event, q)) if polled else nullcontext(),
                     locks.lock_context(on_release=self._on_lock_release, preacquired=_preacquired_leases),
                     budget.budget_context(
                         self.root,
@@ -480,7 +515,8 @@ class Deployment:
                 waiting_info = w
             except FlowError as e:
                 print(f"[modulus] {self.name}: {e}", file=sys.stderr)
-                event.error = {"message": str(e), "flow": e.flow, "step": e.step, "stopped": e.stopped}
+                event.error = {"message": (e.stopped and event.stop_reason) or str(e), "flow": e.flow, "step": e.step,
+                               "stopped": e.stopped}
             except Exception as e:
                 print(f"[modulus] {self.name}: {origin} failed:", file=sys.stderr)
                 traceback.print_exc()
@@ -612,6 +648,8 @@ class Deployment:
         for node in self.scheduled_nodes():
             nt = self._node_type(node)
             assert nt is not None
+            if not nt.has_callable("due"):
+                continue
             config = self._node_config(node, nt)
             key = f"schedules/{self.name}/{node.name}.json"
             entry = self.state.get(key)
@@ -721,7 +759,7 @@ class Deployment:
         return resumed
 
     def start_sweeper(self) -> None:
-        """Run sweep() once now, then every `sweep_every` seconds on a daemon thread."""
+        """Run sweep(), schedules and polls once now, then every `sweep_every` seconds on a daemon thread."""
         with self._sweeper_lock:
             if self._sweeper_thread is not None and self._sweeper_thread.is_alive():
                 return
@@ -730,6 +768,7 @@ class Deployment:
             try:
                 self.sweep()
                 self.fire_schedules()
+                self.poller.tick()
             except Exception as e:
                 print(f"[modulus] warning: initial sweep failed: {e}", file=sys.stderr)
 
@@ -740,6 +779,7 @@ class Deployment:
                     try:
                         self.sweep()
                         self.fire_schedules()
+                        self.poller.tick()
                     except Exception as e:
                         print(f"[modulus] warning: sweep failed: {e}", file=sys.stderr)
 

@@ -158,8 +158,9 @@ A project can define its own triggers and replies under `nodes/<type>/`, with `k
 - `routes(config, ctx)`, returning `(method, path, handler)` tuples served at `/hooks/<node name><path>` on the node's `port`. Each handler receives an `HttpRequest` (`method`, `path`, `headers`, `query`, `body`, `json()`) and returns an `HttpResponse(status, body, headers)`, or a dict, string or bytes.
 - `run(config, ctx)`, which takes over the terminal. A flow can have only one such trigger.
 - `due(config, last, now)`, for a trigger that fires on its own: Modulus asks it about every 30 seconds, with the timestamps of when it last fired and of now, and starts a run with its `message` setting when it returns true (and `session` as the run's conversation, if set). `schedule.cron` is one.
+- `poll(config, ctx)`, for a trigger that looks elsewhere for something new: Modulus asks it at intervals, and starts one run for each event it returns. See [Polling](#polling). Such a trigger defines none of the three above.
 
-`ctx.start_run(text, reply_to=..., session_id=..., max_cost=...)` starts a run in the background and returns its id at once. `reply_to` is any small JSON value saying where the run came from (a channel, a thread); it's saved with the run, so a resumed run keeps it, and nodes see it as `ctx.reply_to` and in templates as `{reply_to.<key>}`. `ctx.runs()` lists recent runs (`id`, `status`, `step`, `reply_to`, `cost`, `wait` and more), `ctx.stop(run_id)` stops one, and `ctx.resume_waiting(wait_key, answer)` answers a run waiting on a question (below).
+`ctx.start_run(text, reply_to=..., session_id=..., max_cost=...)` starts a run in the background and returns its id at once. With a `run_id` of your own, it does nothing when there's a run with that id already. `reply_to` is any small JSON value saying where the run came from (a channel, a thread); it's saved with the run, so a resumed run keeps it, and nodes see it as `ctx.reply_to` and in templates as `{reply_to.<key>}`. `ctx.runs()` lists recent runs (`id`, `status`, `step`, `reply_to`, `cost`, `wait` and more), `ctx.stop(run_id)` stops one, and `ctx.resume_waiting(wait_key, answer)` answers a run waiting on a question (below).
 
 The trigger also holds the conversation with whoever started a run. These are optional:
 
@@ -221,6 +222,44 @@ next = ["reply"]
 [node.reply]
 type = "outbox"
 ```
+
+### Polling
+
+A trigger that defines `poll(config, ctx)` needs no port and no public address. It returns a list of `PollEvent(key, message, reply_to=None, max_cost=None)`. The first time a key is seen, a run starts with `message` as its input, and the same key never starts another. `reply_to` is `{"key": key}` when it isn't given.
+
+```python
+# nodes/tickets/node.py
+import json
+import urllib.error
+import urllib.request
+
+from modulus.core.nodes import PollEvent
+
+def poll(config, ctx):
+    try:
+        with urllib.request.urlopen(config["url"], timeout=20) as response:
+            tickets = json.load(response)
+    except urllib.error.HTTPError as e:
+        if e.code == 429:
+            ctx.next_poll(float(e.headers.get("Retry-After", 60)))
+        raise
+    return [PollEvent(key=f"{t['id']}/opened", message=t["title"], reply_to={"ticket": t["id"]}) for t in tickets]
+```
+
+Return everything that is there now, not only what's new, and make each key from the thing itself (an id, a version), not from when you looked. Give network calls a timeout: a trigger is asked again only once its last `poll()` has returned.
+
+Every polled trigger takes these settings, whether or not its `node.toml` lists them. List one there to give it a default of its own.
+
+| Setting | |
+| --- | --- |
+| `every` | How often it's asked, like `"5m"` (`s`, `m`, `h`, `d` or `w`; one minute at least). `"2m"` by default, exact to about 30 seconds. |
+| `at_start` | `true` starts runs for what the very first look finds. By default that look only remembers what is there. |
+| `max_minutes` | Stops a run that has been working longer than this, at its next step or model token. It can be resumed by hand (`modulus resume <flow>`), and then has the full time again. |
+
+- **Once only.** What was seen is kept in the project's state (`.modulus/polls/`). A key is claimed there before its run starts, so a restart or a second process on the same machine doesn't start it twice, and only one process asks at a time. When Modulus dies between the claim and the run, the run is started at the first look 10 minutes or more after the claim, also when `poll()` no longer returns the event. A run that had already started and was cut off isn't started again: resume it with `modulus resume <flow>`.
+- **Forgetting.** A key is remembered for as long as `poll()` returns it, and for 30 days after it last did. An event that comes back later than that starts a run again.
+- **Errors.** When `poll()` raises, Modulus says so once, without secrets, and asks again after `every`. Call `ctx.next_poll(seconds)` before returning or raising to be asked later than that, after a rate limit for example (a day at most).
+- **Questions.** Nobody is there to answer. Without an `ask()` in the trigger, a question or an approval is refused at once: an agent sees a tool error and goes on, and a node that asks fails. The run's record lists what was refused under `refused` (`question`, `step`, `when`).
 
 ### Asking and waiting
 

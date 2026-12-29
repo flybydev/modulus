@@ -11,6 +11,7 @@ from modulus.core.models.flow import EXIT
 from modulus.core.nodes import load_node_types
 from modulus.core.nodes.text import check_template
 from modulus.core.parser import NAME_PATTERN
+from modulus.core.polling import problems as polling_problems
 from modulus.core.project import CHAT_REPLIES, Project, relative_path
 from modulus.core.resources.agent.structured import load_schema
 from modulus.core.resources.flow import edge_targets, starts_of
@@ -112,6 +113,17 @@ def _serves_http(step, node_types) -> bool:
         return False
 
 
+def _verify_polled(step, project: Project, node_types) -> Iterator[str]:
+    """The settings every polled trigger takes, with its type's defaults and references filled in."""
+    nt = node_types.get(step.type)
+    try:
+        if nt is None or not nt.has_callable("poll"):
+            return
+    except Exception:
+        return   # reported with the node type's own problems
+    yield from polling_problems({key: project.resolve(value) for key, value in {**nt.defaults(), **step.params}.items()})
+
+
 def verify_flow_step(flow, step, project: Project, node_types=None) -> Iterator[str]:
     if step.flow not in project.flows:
         yield (f"runs flow '{step.flow}', which doesn't exist yet (flows/{step.flow}.toml): create it"
@@ -207,6 +219,8 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
             yield f"{where} has both 'next' and 'routes': use routes alone to choose between paths"
         if kind == "trigger" and not step.next and not step.routes:
             yield f"{where} is a trigger with nowhere to go: set next"
+        if kind == "trigger":
+            yield from (f"{where} ({step.type}) {p}" for p in _verify_polled(step, project, node_types))
         if kind == "trigger" and step.params.get("port") is None and _serves_http(step, node_types):
             yield f"{where} serves HTTP: set port, the port its server listens on (triggers with the same port share one)"
         if kind == "reply" and (step.next or step.routes):
@@ -379,9 +393,14 @@ def verify_project(project: Project) -> list[str]:
     problems += [f"{path}: {error}" for path, error in node_types.errors.items()]
     for nt in node_types.types.values():
         try:
-            if nt.kind == "trigger" and not any(nt.has_callable(n) for n in ("routes", "run", "due")):
-                problems.append(f"nodes/{nt.name}/node.py: trigger node type '{nt.name}' has none of routes(), run() "
-                                f"or due()")
+            if nt.kind == "trigger" and not any(nt.has_callable(n) for n in ("routes", "run", "due", "poll")):
+                problems.append(f"nodes/{nt.name}/node.py: trigger node type '{nt.name}' has none of routes(), run(), "
+                                f"due() or poll()")
+            elif nt.kind == "trigger" and nt.has_callable("poll") and (
+                    others := [n for n in ("routes", "run", "due") if nt.has_callable(n)]):
+                problems.append(f"nodes/{nt.name}/node.py: trigger node type '{nt.name}' defines poll() and "
+                                f"{', '.join(f'{n}()' for n in others)}: a polled trigger has only poll(), so make them "
+                                f"two node types")
             elif nt.kind == "reply" and not nt.has_callable("send"):
                 problems.append(f"nodes/{nt.name}/node.py: reply node type '{nt.name}' has no send() function")
             elif nt.kind == "reply" and not nt.builtin:
