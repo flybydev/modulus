@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-What a commit message is made from and checked against: text in, text out (git_flow.py runs git and the flow steps).
+What a commit message is made from and checked against: text in, text out (commit_step.py runs git and the flow steps).
 
 - `read_diff` splits a git diff into changed files, and `digest` fits them into the commit agent's input with a share
   for every file, so a large change isn't described by its first and last files.

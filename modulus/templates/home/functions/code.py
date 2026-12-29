@@ -10,8 +10,68 @@ Thin re-export facade over `code_tools`.
 from code_tools.approval_eval import (
     judge_approval as judge_approval,
 )
+from code_tools.asks import (
+    judge_commit as judge_commit,
+)
+from code_tools.change_since import (
+    DOC_NAMES as DOC_NAMES,
+)
+from code_tools.change_since import (
+    DOC_SUFFIXES as DOC_SUFFIXES,
+)
+from code_tools.change_since import (
+    REVIEW_DIFF_CHARS as REVIEW_DIFF_CHARS,
+)
+from code_tools.change_since import (
+    _review_diff as _review_diff,
+)
+from code_tools.change_since import (
+    _snapshot as _snapshot,
+)
+from code_tools.change_since import (
+    _untracked as _untracked,
+)
+from code_tools.change_since import (
+    changed_files_since_baseline as changed_files_since_baseline,
+)
+from code_tools.change_since import (
+    changes as changes,
+)
+from code_tools.change_since import (
+    changes_since_baseline as changes_since_baseline,
+)
+from code_tools.change_since import (
+    code_lines_since_baseline as code_lines_since_baseline,
+)
+from code_tools.change_since import (
+    is_doc_file as is_doc_file,
+)
+from code_tools.change_since import (
+    is_test_file as is_test_file,
+)
+from code_tools.change_since import (
+    revert as revert,
+)
+from code_tools.change_since import (
+    undo as undo,
+)
 from code_tools.changes import (
     show_change as show_change,
+)
+from code_tools.checking import (
+    REVIEW_LINES as REVIEW_LINES,
+)
+from code_tools.checking import (
+    REVIEW_ROUNDS as REVIEW_ROUNDS,
+)
+from code_tools.checking import (
+    _quick_check as _quick_check,
+)
+from code_tools.checking import (
+    check as check,
+)
+from code_tools.choosing_tests import (
+    related_tests as related_tests,
 )
 from code_tools.claude import (
     list_claude_sessions as list_claude_sessions,
@@ -24,6 +84,12 @@ from code_tools.claude import (
 )
 from code_tools.claude import (
     stop_listening_for_claude as stop_listening_for_claude,
+)
+from code_tools.commit_step import (
+    check_message as check_message,
+)
+from code_tools.commit_step import (
+    prepare_commit as prepare_commit,
 )
 from code_tools.escalate import (
     escalate as escalate,
@@ -104,145 +170,13 @@ from code_tools.files import (
     write_file as write_file,
 )
 from code_tools.git_flow import (
-    _ASK_RE as _ASK_RE,
-)
-from code_tools.git_flow import (
-    _QUICK_RE as _QUICK_RE,
-)
-from code_tools.git_flow import (
-    APPROVALS as APPROVALS,
-)
-from code_tools.git_flow import (
-    DOC_NAMES as DOC_NAMES,
-)
-from code_tools.git_flow import (
-    DOC_SUFFIXES as DOC_SUFFIXES,
-)
-from code_tools.git_flow import (
-    MIN_CONFIDENCE as MIN_CONFIDENCE,
-)
-from code_tools.git_flow import (
-    OTHER_FAILED as OTHER_FAILED,
-)
-from code_tools.git_flow import (
-    PREFIXES as PREFIXES,
-)
-from code_tools.git_flow import (
-    PYTEST_FAILED as PYTEST_FAILED,
-)
-from code_tools.git_flow import (
-    PYTEST_SUMMARY as PYTEST_SUMMARY,
-)
-from code_tools.git_flow import (
-    REVIEW_DIFF_CHARS as REVIEW_DIFF_CHARS,
-)
-from code_tools.git_flow import (
-    REVIEW_LINES as REVIEW_LINES,
-)
-from code_tools.git_flow import (
-    REVIEW_ROUNDS as REVIEW_ROUNDS,
-)
-from code_tools.git_flow import (
-    ROUTES as ROUTES,
-)
-from code_tools.git_flow import (
-    _before as _before,
-)
-from code_tools.git_flow import (
-    _quick_check as _quick_check,
-)
-from code_tools.git_flow import (
-    _review_diff as _review_diff,
-)
-from code_tools.git_flow import (
-    _route_from as _route_from,
-)
-from code_tools.git_flow import (
-    _run_tests_in as _run_tests_in,
-)
-from code_tools.git_flow import (
-    _snapshot as _snapshot,
-)
-from code_tools.git_flow import (
-    _step_stopped as _step_stopped,
-)
-from code_tools.git_flow import (
-    _targeted_tests as _targeted_tests,
-)
-from code_tools.git_flow import (
-    _test_run as _test_run,
-)
-from code_tools.git_flow import (
-    _untracked as _untracked,
-)
-from code_tools.git_flow import (
-    baseline as baseline,
-)
-from code_tools.git_flow import (
-    changed_files_since_baseline as changed_files_since_baseline,
-)
-from code_tools.git_flow import (
-    changes as changes,
-)
-from code_tools.git_flow import (
-    changes_since_baseline as changes_since_baseline,
-)
-from code_tools.git_flow import (
-    check as check,
-)
-from code_tools.git_flow import (
-    check_message as check_message,
-)
-from code_tools.git_flow import (
-    code_lines_since_baseline as code_lines_since_baseline,
-)
-from code_tools.git_flow import (
-    failures as failures,
-)
-from code_tools.git_flow import (
     give_up as give_up,
-)
-from code_tools.git_flow import (
-    is_doc_file as is_doc_file,
-)
-from code_tools.git_flow import (
-    is_test_file as is_test_file,
-)
-from code_tools.git_flow import (
-    judge_commit as judge_commit,
 )
 from code_tools.git_flow import (
     merge as merge,
 )
 from code_tools.git_flow import (
     merge_to_origin as merge_to_origin,
-)
-from code_tools.git_flow import (
-    prepare_commit as prepare_commit,
-)
-from code_tools.git_flow import (
-    related_tests as related_tests,
-)
-from code_tools.git_flow import (
-    revert as revert,
-)
-from code_tools.git_flow import (
-    rounds as rounds,
-)
-from code_tools.git_flow import (
-    route as route,
-)
-from code_tools.git_flow import (
-    route_rules as route_rules,
-)
-from code_tools.git_flow import (
-    run_tests as run_tests,
-)
-from code_tools.git_flow import (
-    test_command as test_command,
-)
-from code_tools.git_flow import (
-    undo as undo,
 )
 from code_tools.helpers import (
     helper_result as helper_result,
@@ -314,6 +248,12 @@ from code_tools.permissions import (
     PERMISSIONS as PERMISSIONS,
 )
 from code_tools.permissions import (
+    _permission_workspace as _permission_workspace,
+)
+from code_tools.permissions import (
+    _rules as _rules,
+)
+from code_tools.permissions import (
     allow_suggested as allow_suggested,
 )
 from code_tools.permissions import (
@@ -382,6 +322,66 @@ from code_tools.rex import (
 from code_tools.risks import (
     risks as risks,
 )
+from code_tools.routing import (
+    _ASK_RE as _ASK_RE,
+)
+from code_tools.routing import (
+    _QUICK_RE as _QUICK_RE,
+)
+from code_tools.routing import (
+    APPROVALS as APPROVALS,
+)
+from code_tools.routing import (
+    MIN_CONFIDENCE as MIN_CONFIDENCE,
+)
+from code_tools.routing import (
+    PREFIXES as PREFIXES,
+)
+from code_tools.routing import (
+    ROUTES as ROUTES,
+)
+from code_tools.routing import (
+    _route_from as _route_from,
+)
+from code_tools.routing import (
+    baseline as baseline,
+)
+from code_tools.routing import (
+    route as route,
+)
+from code_tools.routing import (
+    route_rules as route_rules,
+)
+from code_tools.running_tests import (
+    OTHER_FAILED as OTHER_FAILED,
+)
+from code_tools.running_tests import (
+    PYTEST_FAILED as PYTEST_FAILED,
+)
+from code_tools.running_tests import (
+    PYTEST_SUMMARY as PYTEST_SUMMARY,
+)
+from code_tools.running_tests import (
+    _before as _before,
+)
+from code_tools.running_tests import (
+    _run_tests_in as _run_tests_in,
+)
+from code_tools.running_tests import (
+    _targeted_tests as _targeted_tests,
+)
+from code_tools.running_tests import (
+    _test_run as _test_run,
+)
+from code_tools.running_tests import (
+    failures as failures,
+)
+from code_tools.running_tests import (
+    run_tests as run_tests,
+)
+from code_tools.running_tests import (
+    test_command as test_command,
+)
 from code_tools.sessions import (
     answer_session as answer_session,
 )
@@ -398,58 +398,10 @@ from code_tools.sessions import (
     withdraw_message as withdraw_message,
 )
 from code_tools.shell import (
-    _FORK_BOMB as _FORK_BOMB,
-)
-from code_tools.shell import (
-    _PIPE_TO_SHELL as _PIPE_TO_SHELL,
-)
-from code_tools.shell import (
-    _RAW_DEVICE_WRITE as _RAW_DEVICE_WRITE,
-)
-from code_tools.shell import (
-    _REDIRECT_OPS as _REDIRECT_OPS,
-)
-from code_tools.shell import (
-    _SUBSHELL_CMD as _SUBSHELL_CMD,
-)
-from code_tools.shell import (
-    ASSIGNMENT as ASSIGNMENT,
-)
-from code_tools.shell import (
     BACKGROUND_OUTPUT as BACKGROUND_OUTPUT,
 )
 from code_tools.shell import (
     READING as READING,
-)
-from code_tools.shell import (
-    SAFE_COMMANDS as SAFE_COMMANDS,
-)
-from code_tools.shell import (
-    SAFE_ENV as SAFE_ENV,
-)
-from code_tools.shell import (
-    SEPARATORS as SEPARATORS,
-)
-from code_tools.shell import (
-    SHELLS as SHELLS,
-)
-from code_tools.shell import (
-    SYSTEM_DIRS as SYSTEM_DIRS,
-)
-from code_tools.shell import (
-    _approval_key as _approval_key,
-)
-from code_tools.shell import (
-    _approve as _approve,
-)
-from code_tools.shell import (
-    _dangerous_delete_target as _dangerous_delete_target,
-)
-from code_tools.shell import (
-    _git_safe as _git_safe,
-)
-from code_tools.shell import (
-    _has_short_flag as _has_short_flag,
 )
 from code_tools.shell import (
     _matches as _matches,
@@ -461,52 +413,13 @@ from code_tools.shell import (
     _note_reads as _note_reads,
 )
 from code_tools.shell import (
-    _permission_workspace as _permission_workspace,
-)
-from code_tools.shell import (
     _process as _process,
-)
-from code_tools.shell import (
-    _program as _program,
-)
-from code_tools.shell import (
-    _python_safe as _python_safe,
-)
-from code_tools.shell import (
-    _rules as _rules,
-)
-from code_tools.shell import (
-    _segment_dangerous_reason as _segment_dangerous_reason,
-)
-from code_tools.shell import (
-    _segment_safe as _segment_safe,
-)
-from code_tools.shell import (
-    _segments as _segments,
-)
-from code_tools.shell import (
-    _split_for_danger as _split_for_danger,
 )
 from code_tools.shell import (
     _start_background as _start_background,
 )
 from code_tools.shell import (
     _stop as _stop,
-)
-from code_tools.shell import (
-    _unapproved_keys as _unapproved_keys,
-)
-from code_tools.shell import (
-    command_is_safe as command_is_safe,
-)
-from code_tools.shell import (
-    dangerous_reason as dangerous_reason,
-)
-from code_tools.shell import (
-    denied_by as denied_by,
-)
-from code_tools.shell import (
-    destructive_reason as destructive_reason,
 )
 from code_tools.shell import (
     list_processes as list_processes,
@@ -532,11 +445,92 @@ from code_tools.shell import (
 from code_tools.shell import (
     stop_process as stop_process,
 )
-from code_tools.shell import (
+from code_tools.shell_approve import (
+    _approve as _approve,
+)
+from code_tools.shell_approve import (
+    _unapproved_keys as _unapproved_keys,
+)
+from code_tools.shell_danger import (
+    _FORK_BOMB as _FORK_BOMB,
+)
+from code_tools.shell_danger import (
+    _PIPE_TO_SHELL as _PIPE_TO_SHELL,
+)
+from code_tools.shell_danger import (
+    _RAW_DEVICE_WRITE as _RAW_DEVICE_WRITE,
+)
+from code_tools.shell_danger import (
+    SYSTEM_DIRS as SYSTEM_DIRS,
+)
+from code_tools.shell_danger import (
+    _dangerous_delete_target as _dangerous_delete_target,
+)
+from code_tools.shell_danger import (
+    _segment_dangerous_reason as _segment_dangerous_reason,
+)
+from code_tools.shell_danger import (
+    dangerous_reason as dangerous_reason,
+)
+from code_tools.shell_danger import (
+    destructive_reason as destructive_reason,
+)
+from code_tools.shell_danger import (
     trap_reason as trap_reason,
 )
-from code_tools.shell import (
+from code_tools.shell_danger import (
     workaround_reason as workaround_reason,
+)
+from code_tools.shell_read import (
+    _REDIRECT_OPS as _REDIRECT_OPS,
+)
+from code_tools.shell_read import (
+    _SUBSHELL_CMD as _SUBSHELL_CMD,
+)
+from code_tools.shell_read import (
+    ASSIGNMENT as ASSIGNMENT,
+)
+from code_tools.shell_read import (
+    SAFE_ENV as SAFE_ENV,
+)
+from code_tools.shell_read import (
+    SEPARATORS as SEPARATORS,
+)
+from code_tools.shell_read import (
+    SHELLS as SHELLS,
+)
+from code_tools.shell_read import (
+    _has_short_flag as _has_short_flag,
+)
+from code_tools.shell_read import (
+    _segments as _segments,
+)
+from code_tools.shell_read import (
+    _split_for_danger as _split_for_danger,
+)
+from code_tools.shell_rules import (
+    SAFE_COMMANDS as SAFE_COMMANDS,
+)
+from code_tools.shell_rules import (
+    _approval_key as _approval_key,
+)
+from code_tools.shell_rules import (
+    _git_safe as _git_safe,
+)
+from code_tools.shell_rules import (
+    _program as _program,
+)
+from code_tools.shell_rules import (
+    _python_safe as _python_safe,
+)
+from code_tools.shell_rules import (
+    _segment_safe as _segment_safe,
+)
+from code_tools.shell_rules import (
+    command_is_safe as command_is_safe,
+)
+from code_tools.shell_rules import (
+    denied_by as denied_by,
 )
 from code_tools.state import (
     COMMAND_TIMEOUT as COMMAND_TIMEOUT,
@@ -666,6 +660,12 @@ from code_tools.state import (
 )
 from code_tools.state import (
     workspace as workspace,
+)
+from code_tools.stopping import (
+    _step_stopped as _step_stopped,
+)
+from code_tools.told import (
+    rounds as rounds,
 )
 from code_tools.update import (
     update_branch as update_branch,
