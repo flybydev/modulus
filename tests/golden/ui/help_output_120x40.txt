@@ -1,5 +1,3 @@
-  /btw       ask a quick side question in the background without interrupting or adding to this conversation
-  /thinking  show the models' thinking in full, or just how long they thought
   /budget    what a reply may cost: /budget 5 (per reply), /budget session 20 (this chat), /budget off, /budget default
   /cost      what this chat has cost so far, by agent and by task
   /usage     how much of your plan's limits is used and when they reset, and this chat's tokens and cost
@@ -13,6 +11,8 @@ or both
   /context   what fills each agent's context: system prompt, tool definitions, conversation (estimated)
   /undo      take back the focused task's last request: agents forget it, and files it changed are put back (when the
 deployment can)
+  /connect   MCP servers you added for the agents: list them, or /connect add <name> <command or https://...>, test
+<name>, remove <name>
   /image     attach the clipboard image or /image <path>; Ctrl+V pastes it
   /help      this list
   /update    update Modulus and start this chat again on the new version, keeping the conversation

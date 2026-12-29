@@ -83,8 +83,8 @@ WITHDRAWN = "not done: the question about it was withdrawn"
 # The key of a command that's only remembered as it is, for the session: one that can't be split into parts, destroys
 # something, or names files that may hold secrets
 ONLY_THIS = "only this command: "
-# How keys that aren't about a command or a folder start: a site, a Rex pane, another session, another worker's file
-OTHER_KEYS = ("web:", "rex:", "message:", "listen:", "file:")
+# How keys that aren't about a command or a folder start: a site, a pane, a session, a worker's file, a /connect tool
+OTHER_KEYS = ("web:", "rex:", "message:", "listen:", "file:", "mcp:")
 
 
 @dataclass(frozen=True)
@@ -159,8 +159,7 @@ def _setting(name: str) -> str:
 
 def approval_mode() -> Literal["ask", "auto", "allow"]:
     """How actions get approved (CODE_APPROVALS): "auto" unless it's set; "classifier" is auto's old name."""
-    raw = _setting("CODE_APPROVALS")
-    if raw in ("", "auto", "classifier"):
+    if (raw := _setting("CODE_APPROVALS")) in ("", "auto", "classifier"):
         return "auto"
     # A value that isn't one of these (a typo) gets the mode that lets the least through
     return "allow" if raw == "allow" else "ask"
@@ -570,15 +569,16 @@ LEAVE_SETTINGS = "Leave the file as it is, and say in your answer which change i
 
 def settings_files() -> list[Path]:
     """
-    The settings and hooks of the project this session was loaded from, which decide what is asked about and which
-    commands run by themselves, and their copy in the worktree the agent works in: the merge makes that one the project's.
+    The settings and hooks of the project this session was loaded from, which decide what is asked about and which commands
+    run by themselves, their copy in the worktree the agent works in (merged into the project), and the person's connections.
     """
     project = Path.cwd().resolve()    # modulus runs in the folder of the project it loaded
     folders = [project]
     its, here = _checkout(project), _checkout(_folder())
     if its and here and its[1] == here[1]:
         folders.append(here[0] / project.relative_to(its[0]))
-    return [folder / name for folder in dict.fromkeys(folders) for name in ("modulus.toml", "hooks.toml")]
+    return [folder / name for folder in dict.fromkeys(folders) for name in ("modulus.toml", "hooks.toml")] + [
+        _user_file().with_name("connections.toml")]
 
 
 def _checkout(folder: Path) -> tuple[Path, Path] | None:

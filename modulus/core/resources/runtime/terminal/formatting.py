@@ -85,6 +85,7 @@ HELP = [
     ("/pr", "push the branch the focused task's work is on and open its GitHub pull request, or update the open one (asks first, never merges)"),
     ("/context", "what fills each agent's context: system prompt, tool definitions, conversation (estimated)"),
     ("/undo", "take back the focused task's last request: agents forget it, and files it changed are put back (when the deployment can)"),
+    ("/connect", "MCP servers you added for the agents: list them, or /connect add <name> <command or https://...>, test <name>, remove <name>"),
     ("/image", "attach the clipboard image or /image <path>; Ctrl+V pastes it"),
     ("/help", "this list"),
     ("/update", "update Modulus and start this chat again on the new version, keeping the conversation"),

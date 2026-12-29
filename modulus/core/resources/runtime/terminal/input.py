@@ -579,7 +579,8 @@ class InputMixin(ChatHost):
     def _record_history(self, msg: str, *, persist: bool = True) -> None:
         if msg and (not self._history or self._history[-1] != msg):
             self._history.append(msg)
-            if persist:
+            # Someone may paste a key in a /connect line, however plainly it asks for it elsewhere
+            if persist and not msg.lower().startswith("/connect"):
                 self._append_history(msg)
         self._history_idx = None
         self._history_saved = ""

@@ -57,6 +57,7 @@ In the chat:
 | `/task` | Work on several identical tasks in one chat, each with its own conversation, transcript, approvals, and follow-ups. Start one with `/task new [title]` or `/parallel <prompt>`, and switch with `Alt+Left`/`Alt+Right`, `Down` then `Enter`, or `/task <n>`. |
 | `/parallel` | List all tasks (`/parallel`), start a new task immediately (`/parallel <prompt>`), focus one (`/parallel #id`), stop one (`/parallel stop #id`), or dismiss finished ones (`/parallel clear`). |
 | `/hooks` | List lifecycle hooks (`hooks.toml`, `.modulus/hooks.toml`), their source and whether they are approved; see [docs/agents.md](agents.md#lifecycle-hooks). |
+| `/connect` | Add, test and remove MCP servers for the coder. It asks you before the first use of each of their tools, also with `CODE_APPROVALS = "allow"`; the agents it hands work to don't get them. See [Connections](agents.md#connections-mcp-servers-added-from-the-chat). |
 | `/watchers` | List background notify watchers, scheduled wake-ups, and agent-started monitor tasks (`/watchers stop <id>` or `/watchers stop all`), and the questions automatic turns left for you (`/watchers ask` to answer them). |
 | `/btw` | Ask a quick side question without disturbing the main conversation. |
 | `/image` | Attach the clipboard image to your next message, or `/image <path>` to attach a file. Ctrl+V does the same in the prompt; `@image.png` or a pasted image path also attach. |
@@ -541,7 +542,7 @@ Beyond that:
   ```
 
   A pattern without `*` covers the command and the command with more arguments.
-  `web: example.com` is a site, `rex:open` opening Rex panes, and `message: session <id>` messages to a session; those, and folders outside the workspace, are only allowed by the home project's file, never by one that came with a repository.
+  `web: example.com` is a site, `rex:open` opening Rex panes, `message: session <id>` messages to a session, and `mcp:<connection>:<server>:<tool>` a tool of a [connection](agents.md#connections-mcp-servers-added-from-the-chat), where `<server>` is a code for its command or address (`mcp:tracker:*:delete_issue` is that tool whatever the server); those, and folders outside the workspace, are only allowed by the home project's file, never by one that came with a repository.
   A deny rule wins over everything, including the commands that would run without asking.
 - **Typing `/connect` into a chat is always yours to decide.**
   `/connect` adds a server that runs as you and can be given your keys. So when the coder types such a line into a Rex pane with `send_terminal`, you're asked each time, with only `yes` and `no`: also with `CODE_APPROVALS = "allow"`, with a saved rule, and in a pane it opened itself. In an automatic turn the question waits for you, and a worker's coordinator can't say yes to it.

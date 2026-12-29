@@ -68,6 +68,8 @@ TOML_WRITE_ALLOWLIST: dict[str, str] = {
     "modulus/cli/commands/code.py": "scaffolds a new home modulus.toml on first run",
     "modulus/cli/commands/flow.py": "scaffolds a new home modulus.toml on first run",
     "modulus/cli/commands/init.py": "scaffolds a new project modulus.toml",
+    "modulus/core/connections.py": "core can't import the editor; reads the file with tomlkit and changes one block, "
+                                   "so comments and formatting stay (tests/test_connections.py)",
     "modulus/core/setup_detect.py": "legacy setup writer; should move to editor/document.py",
     "modulus/templates/home/functions/code_tools/permissions.py": "writes coder config; should move to editor/document.py",
 }

@@ -462,9 +462,15 @@ def build_agent(name: str, config_data: dict[str, Any], reuse_memories: dict[str
     llm = llms.get(agent_config.llm)
     if llm is None:
         raise ValueError(f"Agent '{name}' uses LLM '{agent_config.llm}', which isn't defined in its file")
+    chosen, deferred = _agent_tools(agent_config.tools, tools), agent_config.params.get("deferred_tools")
+    if approve := agent_config.params.get("connections"):
+        # The MCP servers the person added with /connect. Loaded when needed: there can be many tools
+        from modulus.core.connections import connection_tools
+        connected = connection_tools(load_function(approve), chosen, config_data)
+        chosen, deferred = {**chosen, **connected}, [*(deferred or []), *connected]
     agent = Agent(
         name, llm, load_prompt(agent_config.prompt, model=llm.get_model() if hasattr(llm, "get_model") else None),
-        tools=_agent_tools(agent_config.tools, tools),
+        tools=chosen,
         max_iter=agent_config.params.get("max_tool_iterations", DEFAULT_MAX_ITER),
         rounds_function=(load_function(agent_config.params["max_tool_iterations_function"])
                          if agent_config.params.get("max_tool_iterations_function") else None),
@@ -482,7 +488,7 @@ def build_agent(name: str, config_data: dict[str, Any], reuse_memories: dict[str
         skills=_skill_set(agent_config.params),
         stall_timeout=agent_config.params.get("stall_timeout"),
         tool_timeout=agent_config.params.get("tool_timeout"),
-        deferred_tools=agent_config.params.get("deferred_tools"),
+        deferred_tools=deferred,
         output_schema=load_schema(agent_config.params.get("output_schema")),
         hooks=_hook_set() if agent_config.params.get("hooks") else None,
         title=clean_title(agent_config.params.get("title")),

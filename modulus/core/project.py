@@ -321,7 +321,7 @@ def _scope_pack_agent(blocks: dict[str, Any], pack_name: str, pack_root: Path, w
     agent = blocks["agent"]
     if isinstance(agent.prompt, str) and agent.prompt.startswith("@file:"):
         agent.prompt = _scope_pack_file_ref(agent.prompt, pack_name, pack_root, where, errors)
-    for key in ("context", "turn_context", "max_tool_iterations_function"):
+    for key in ("context", "turn_context", "max_tool_iterations_function", "connections"):
         if isinstance(agent.params.get(key), str):
             agent.params[key] = _scope_pack_function(agent.params[key], pack_name, pack_root, where, errors)
     if isinstance(agent.params.get("skill_dirs"), list):

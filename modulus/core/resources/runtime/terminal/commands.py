@@ -19,7 +19,7 @@ from modulus.core.models.flow import clean_title
 from modulus.core.resources.agent.budget import NO_LIMIT
 from modulus.core.resources.llm.prices import money
 from modulus.core.resources.memory import NotesMemory
-from modulus.core.resources.runtime.terminal import addressing, settings_commands
+from modulus.core.resources.runtime.terminal import addressing, connect, settings_commands
 from modulus.core.resources.runtime.terminal.formatting import (
     ACCENT,
     HELP,
@@ -183,13 +183,13 @@ class CommandsMixin(ChatHost):
                 self.resume(text.split()[1] if len(text.split()) > 1 else None, task=target)
                 return True
             elif command == "/parallel":
-                arg = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
-                self.parallel_command(arg)
+                self.parallel_command("".join(text.split(None, 1)[1:]))
             elif command == "/watchers":
-                arg = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
-                self.watchers_command(arg)
+                self.watchers_command("".join(text.split(None, 1)[1:]))
             elif command == "/hooks":
                 self.hooks_command()
+            elif command == "/connect":
+                connect.run(self, text, target)
             elif command == "/task":
                 arg = text.split(None, 1)[1].strip() if len(text.split(None, 1)) > 1 else ""
                 parts = arg.split(None, 1) if arg else []

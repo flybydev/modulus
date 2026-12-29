@@ -61,7 +61,7 @@ def verify_agent(resource, config, root: Path | None = None) -> Iterator[str]:
     if conversations > 1:
         yield "Agent has more than one conversation memory; use one"
 
-    for key in ("context", "turn_context", "max_tool_iterations_function"):
+    for key in ("context", "turn_context", "max_tool_iterations_function", "connections"):
         context = resource.params.get(key)
         if context is not None:
             problem = "it should be \"functions/<file>.<function>\"" if not isinstance(context, str) or "." not in context \

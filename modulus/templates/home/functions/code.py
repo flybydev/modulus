@@ -91,6 +91,9 @@ from code_tools.commit_step import (
 from code_tools.commit_step import (
     prepare_commit as prepare_commit,
 )
+from code_tools.connections import (
+    permit_connection as permit_connection,
+)
 from code_tools.escalate import (
     escalate as escalate,
 )

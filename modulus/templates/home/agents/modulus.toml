@@ -8,6 +8,8 @@ llm = "quick"
 context = "functions/code.environment_brief"
 turn_context = "functions/code.now"
 tools = ["read_file", "outline", "definition", "references", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_python", "run_tests", "ask_user", "withdraw_question", "escalate", "web_search", "web_fetch", "models", "notes", "read_process", "stop_process", "list_processes", "checkpoint", "undo_to_checkpoint"]
+# The MCP servers you added with /connect; this asks you before the first use of each tool
+connections = "functions/code.permit_connection"
 skills = "all"
 skill_dirs = ["~/.agents/skills", "~/.claude/skills", "@cwd/.modulus/skills", "@cwd/.claude/skills"]
 memory = ["session", "notes"]

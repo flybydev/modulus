@@ -43,13 +43,27 @@ _SECRET_PATTERNS = [
 _SECRET_ENV_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 
 
+# Keys this process uses whose shape says nothing (a connection's, see core/connections.py): value -> name
+_registered: dict[str, str] = {}
+# A shorter one is more likely a setting (`eu`, `true`), and taking it out would hit other words
+SHORTEST_SECRET = 8
+
+
+def register_secret(name: str, value: str) -> None:
+    """Have scrub_secrets take out this value from now on, wherever it stands, unless it's short."""
+    if len(value.strip()) >= SHORTEST_SECRET:
+        _registered[value.strip()] = name
+
+
 def scrub_secrets(text: str) -> str:
     """Redact API keys, tokens, and secret env values from crash text."""
     if not text:
         return text
     out = text
+    for value, name in list(_registered.items()):
+        out = out.replace(value, f"<redacted:{name}>")
     for name, value in os.environ.items():
-        if len(value) >= 8 and any(m in name.upper() for m in _SECRET_ENV_MARKERS):
+        if len(value) >= SHORTEST_SECRET and any(m in name.upper() for m in _SECRET_ENV_MARKERS):
             if value in out:
                 out = out.replace(value, f"<redacted:{name}>")
     for pattern in _SECRET_PATTERNS[:6]:

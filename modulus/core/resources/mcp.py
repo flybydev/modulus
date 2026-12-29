@@ -47,11 +47,15 @@ class MCPError(Exception):
 class _Stdio:
     """A server started as a process: one JSON-RPC message per line on its standard input and output."""
 
-    def __init__(self, command: str, args: list[str], env: dict[str, str]):
+    def __init__(self, command: str, args: list[str], env: dict[str, str], inherited: dict[str, str] | None = None,
+                 cwd: str | None = None):
+        """It gets `env` over the `inherited` variables: all of Modulus's own, unless they're given."""
+        self.deaf = False       # it closed its input, so nothing can be sent to it any more
         try:
             self.process = subprocess.Popen([command, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                             stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-                                            bufsize=1, env={**os.environ, **env})
+                                            bufsize=1, cwd=cwd,
+                                            env={**(os.environ if inherited is None else inherited), **env})
         except OSError as e:
             raise MCPError(f"can't start {command}: {e}") from None
         self.waiting: dict[int, dict[str, Any]] = {}
@@ -60,6 +64,11 @@ class _Stdio:
         self.errors: list[str] = []
         threading.Thread(target=self._read, daemon=True).start()
         threading.Thread(target=self._read_errors, daemon=True).start()
+
+    @property
+    def dead(self) -> bool:
+        """Whether no further call can work: a connection then starts the server again (see core/connections.py)."""
+        return self.deaf or self.process.poll() is not None
 
     def _read(self) -> None:
         assert self.process.stdout is not None
@@ -90,6 +99,7 @@ class _Stdio:
                 self.process.stdin.write(json.dumps(message) + "\n")
                 self.process.stdin.flush()
             except OSError:
+                self.deaf = True
                 raise MCPError(f"the server closed its input: {' '.join(self.errors[-3:])}") from None
         if "id" not in message:
             return None
@@ -145,6 +155,8 @@ class _Http:
         self.url = url
         self.headers = headers
         self.session: str | None = None
+        self.opener = _opener
+        self.dead = False       # the server forgot the session, so a new one is needed
 
     def send(self, message: dict[str, Any], timeout: float) -> dict[str, Any] | None:
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
@@ -155,7 +167,7 @@ class _Http:
         # A tool call may stream its progress for longer; nothing else may keep the chat waiting that way
         deadline = None if message["method"] == "tools/call" else time.monotonic() + timeout
         try:
-            with _opener.open(request, timeout=timeout) as response:
+            with self.opener.open(request, timeout=timeout) as response:
                 self.session = response.headers.get("Mcp-Session-Id") or self.session
                 kind = response.headers.get_content_type()
                 if "id" not in message:
@@ -187,6 +199,7 @@ class _Http:
         except urllib.error.HTTPError as e:
             if e.code in (301, 302, 303, 307, 308):
                 raise _redirect_error(self.url, e.headers.get("Location")) from None
+            self.dead = e.code == 404 and self.session is not None
             # The status says what's wrong; the body might echo credentials, so it isn't shown
             raise MCPError(f"{self.url} answered {e.code} {e.reason}") from None
         except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
@@ -206,7 +219,7 @@ class MCPServer:
         self.command, self.args, self.env = command, list(args or []), dict(env or {})
         self.url, self.headers = url, dict(headers or {})
         self.timeout = timeout
-        self.transport = None
+        self.transport: _Http | _Stdio | None = None
         self.lock = threading.Lock()
         self.ids = itertools.count(1)
         self.info: dict[str, Any] = {}
@@ -226,9 +239,23 @@ class MCPServer:
             text = f"it failed with {type(e).__name__}: {e}"
         else:
             return
-        pattern, names = self._configured
         # From None: a traceback would show the first error too, with the values still in it
-        raise MCPError(pattern.sub(lambda found: f"<redacted:{names[found[0]]}>", text) if names else text) from None
+        raise MCPError(self._error_text(text)) from None
+
+    def _error_text(self, text: str) -> str:
+        return self.clean(text)
+
+    def clean(self, text: str, shortest: int = 1) -> str:
+        """A text of the server's without the configured headers and env values of at least `shortest` characters."""
+        pattern, names = self._configured
+        return pattern.sub(lambda found: f"<redacted:{names[found[0]]}>" if len(found[0]) >= shortest else found[0],
+                           text) if names else text
+
+    def _connect(self) -> "_Http | _Stdio":
+        if self.url:
+            return _Http(self.url, self.headers)
+        assert self.command is not None
+        return _Stdio(self.command, self.args, self.env)
 
     def _request(self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None) -> Any:
         assert self.transport is not None
@@ -248,11 +275,7 @@ class MCPServer:
         with self._errors(), self.lock:
             if self.transport is not None:
                 return
-            if self.url:
-                self.transport = _Http(self.url, self.headers)
-            else:
-                assert self.command is not None
-                self.transport = _Stdio(self.command, self.args, self.env)
+            self.transport = self._connect()
             try:
                 self.info = self._request("initialize", {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
                                                          "clientInfo": CLIENT}, START_TIMEOUT)
@@ -273,7 +296,7 @@ class MCPServer:
                 if not isinstance(listed, list):
                     raise MCPError("its list of tools isn't a list")
                 for tool in listed:
-                    if problem := _tool_problem(tool):
+                    if problem := tool_problem(tool):
                         raise MCPError(f"its list of tools has {problem}")
                 tools += listed
                 cursor = page.get("nextCursor")
@@ -319,7 +342,7 @@ def _values_pattern(values: dict[str, str]) -> tuple[re.Pattern[str], dict[str, 
                                for form in longest_first)), names
 
 
-def _tool_problem(tool: Any) -> str | None:
+def tool_problem(tool: Any) -> str | None:
     """What makes a listed tool one that can't be offered to a model (None when nothing does)."""
     if not isinstance(tool, dict) or not isinstance(tool.get("name"), str) or not tool["name"]:
         return "a tool without a name"

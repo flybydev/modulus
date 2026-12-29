@@ -56,6 +56,7 @@ An agent that had to answer before it was finished with its tools was cut short:
 | `stall_timeout` | Seconds without progress (streamed tokens, tool calls, or sub-agent events) before the agent aborts with a `StallError`. Pauses automatically while waiting on `ask_user`. A command a tool runs counts as progress for as long as it's alive, so a long quiet build isn't a stall: the code agent moves a silent one to the background and carries on, and otherwise the command's own timeout ends it. |
 | `hooks` | `true` runs the lifecycle hooks (see Lifecycle hooks below) around this agent's requests and tool calls. |
 | `deferred_tools` | Names of tools (each must be in `tools`) that are not sent with every call. The agent gets a `load_tools(names)` tool instead, whose description lists each deferred tool with a one-line purpose. A loaded tool stays available for the rest of the request, and is sent after the always-sent tools so the cached prompt prefix holds until a load happens. Using a deferred tool before loading it returns an error naming `load_tools`. |
+| `connections` | A function (`"functions/<file>.<fn>"`) that decides on each call to the MCP servers you added in the chat. With it the agent gets their tools; see [Connections](#connections-mcp-servers-added-from-the-chat). |
 | `tool_timeout` | Maximum seconds a single tool call may run before returning a timeout error to the model. Pauses automatically while waiting on `ask_user`. |
 | `compact_at` | Once a model call's prompt has this many tokens, older work in the request is shortened: old tool results are cleared first, then the work so far is summarized, keeping the last few rounds as they were (up to three, and fewer when they alone would take more than half of `compact_at`: the newest is always kept). If the request is still over `compact_at` after a summary, the agent warns once and tries again only when the request has grown by another half of `compact_at`. Without it, or with 0, nothing is shortened. Through `claude_code`, Claude Code shortens its own session instead, and `compact_at` tells it when: at 200000 for any lower value, later for a higher one (`compact_at = 250000`), and never later than the model's context allows. With 0 or without it, Claude Code decides by itself. See [Claude Code](#providers) for settings of your own that win over it. |
 | `compact_llm` | An `[llm.<name>]` block in the file that writes those summaries, so a cheaper model does it. |
@@ -250,6 +251,39 @@ headers = { Authorization = "@env:DOCS_MCP_TOKEN" }
 ```
 
 Values in `env` and `headers` can come from `@env:`, `@var:` or `@file:`, so tokens stay out of the file. A server is started once, when the flow starts, and shared by every agent that uses the same settings. Tools the server marks read-only run in parallel without `read_only`. A server that can't be reached, or doesn't answer as an MCP server should, adds no tools and prints a warning, rather than stopping the flow. Redirects aren't followed, so that `headers` only go to the `url` you set: the warning says where the server has moved to. Modulus speaks the protocol itself, with no extra package.
+
+The tools of an `mcp` block run without approval: you put the server in the project's own files, and its agents call it as they call any other tool. For a server whose calls should be yours to approve, add a connection.
+
+### Connections: MCP servers added from the chat
+
+`/connect` in a terminal chat adds an MCP server for yourself, without editing a file:
+
+```
+/connect add tracker --header Authorization https://mcp.example.com/mcp
+/connect add db --env DATABASE_URL npx -y some-database-server
+/connect                     the ones you have, and their state
+/connect test tracker        start it, and see whether its tools have changed
+/connect remove tracker
+```
+
+`--header` (for an address) and `--env` (for a command) name a key, and the chat asks for it in a hidden field. To take it from somewhere else, write `--header Authorization=@env:TRACKER_TOKEN`, or `@file:path`. In an `Authorization` header a token alone is sent as `Bearer <token>`. `add` then shows the server's tools and what they cost in tokens, and asks whether to add it for this repository, for every repository, with only some of its tools, or not at all. The next request can use it; other open chats see it once they start again.
+
+| | A connection (`/connect`) | A `[tool.x] type = "mcp"` block |
+| --- | --- | --- |
+| Whose it is | Yours: `~/.modulus/connections.toml` | The project's: an agent's file |
+| Which agents | Those with a `connections` line, in the repositories you chose | The agent whose file has it |
+| Approval | The agent's `connections` function decides on each call. The code agent's asks you before the first use of each tool, in every mode | None |
+| When it starts | At the first call | When the flow starts |
+| Its environment | `PATH`, `HOME`, the language and the like, and what `--env` names; it runs in `~/.modulus` | All of Modulus's own |
+
+- **Keys:** a key you type is kept in `~/.modulus/.secrets/`, readable only by you, and `connections.toml` says only where it is. It's sent only over `https://`, or `http://` to this machine. Whatever you give with `--header` or `--env` is taken out of the server's results and errors before a model or the screen gets them. In results, a value of fewer than 8 characters stays: it's more likely a setting, like `eu` or `true`, than a key. Don't put a key in the address or the command itself: those are shown.
+- **What the server says:** its tools' descriptions are the ones you saw when you added it, until you take new ones with `/connect test`. Its results are marked as information from that server, not instructions.
+- **When it breaks:** a server that can't be reached fails that call only, and never holds up a chat's start. One that died starts again at the next call; the call it died in isn't repeated, since it may have done its work.
+- **What you allowed:** it counts for that server only. Another server added by the same name, or a changed command or address, is asked about again. The same server added again isn't.
+- **Names:** its tools are called `mcp_<connection>_<tool>`, at most 64 characters. Tools that would share a name are refused.
+- **Not yet:** servers that need a sign-in in the browser (OAuth), and servers named in a repository's own files such as `.mcp.json`, which are never started.
+
+For your own agent, `connections = "functions/tools.approve"` in `[agent]` gives it the connections. The function gets the connection's name, the tool's, the arguments, whether the server says the tool only reads, and a code that is another one when the connection's command, address or place of a key is. It returns `None` to let the call through, or why it may not. The tools are deferred, as `deferred_tools` are: listed by name until the agent loads them.
 
 ### Other agents
 

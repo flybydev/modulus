@@ -1789,6 +1789,10 @@
       "help": "take back the focused task's last request: agents forget it, and files it changed are put back (when the deployment can)"
     },
     {
+      "command": "/connect",
+      "help": "MCP servers you added for the agents: list them, or /connect add <name> <command or https://...>, test <name>, remove <name>"
+    },
+    {
       "command": "/image",
       "help": "attach the clipboard image or /image <path>; Ctrl+V pastes it"
     },
