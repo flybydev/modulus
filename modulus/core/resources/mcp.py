@@ -13,6 +13,8 @@ input and output, `url` (with `headers`) talks to one over streamable HTTP. A se
 and shared by every agent and every reload that uses the same settings, and stopped when Modulus exits.
 """
 import atexit
+import contextlib
+import http.client
 import itertools
 import json
 import os
@@ -20,8 +22,11 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 from typing import Any
 
 from modulus.core.resources.tool import Tool, ToolSpec
@@ -31,6 +36,8 @@ CLIENT = {"name": "modulus", "version": "1"}
 # Seconds a server may take to start, or a tool call to answer, unless the block says otherwise
 START_TIMEOUT = 30
 CALL_TIMEOUT = 120
+# Pages of tools read from one server: one that always names a next page would never end
+MAX_PAGES = 100
 
 
 class MCPError(Exception):
@@ -43,8 +50,8 @@ class _Stdio:
     def __init__(self, command: str, args: list[str], env: dict[str, str]):
         try:
             self.process = subprocess.Popen([command, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                            stderr=subprocess.PIPE, text=True, encoding="utf-8", bufsize=1,
-                                            env={**os.environ, **env})
+                                            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                                            bufsize=1, env={**os.environ, **env})
         except OSError as e:
             raise MCPError(f"can't start {command}: {e}") from None
         self.waiting: dict[int, dict[str, Any]] = {}
@@ -61,7 +68,8 @@ class _Stdio:
                 message = json.loads(line)
             except ValueError:
                 continue        # servers that print other things on stdout
-            if isinstance(message, dict) and "id" in message and ("result" in message or "error" in message):
+            if (isinstance(message, dict) and isinstance(message.get("id"), (int, float))
+                    and ("result" in message or "error" in message)):
                 with self.arrived:
                     self.waiting[message["id"]] = message
                     self.arrived.notify_all()
@@ -78,8 +86,11 @@ class _Stdio:
             if self.process.poll() is not None:
                 raise MCPError(f"the server exited (code {self.process.returncode}): {' '.join(self.errors[-3:])}")
             assert self.process.stdin is not None
-            self.process.stdin.write(json.dumps(message) + "\n")
-            self.process.stdin.flush()
+            try:
+                self.process.stdin.write(json.dumps(message) + "\n")
+                self.process.stdin.flush()
+            except OSError:
+                raise MCPError(f"the server closed its input: {' '.join(self.errors[-3:])}") from None
         if "id" not in message:
             return None
         with self.arrived:
@@ -97,12 +108,40 @@ class _Stdio:
                 self.process.wait(3)
             except subprocess.TimeoutExpired:
                 self.process.kill()
+        # What a server that closed its input never read is still to be written, and fails again here
+        with contextlib.suppress(OSError):
+            if self.process.stdin is not None:
+                self.process.stdin.close()
+
+
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    """
+    Follows no redirect: urllib would send the headers, keys included, on to wherever it leads. Nothing is lost, since
+    it only ever follows a POST's redirect with a GET, without the message.
+    """
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirects)
+
+
+def _redirect_error(url: str, location: str | None) -> MCPError:
+    """Says where the redirect leads, without a query or user name: they can hold credentials."""
+    target = urllib.parse.urlsplit(urllib.parse.urljoin(url, location or ""))
+    where = f"{target.scheme}://{target.netloc.rpartition('@')[2]}{target.path}"
+    return MCPError(f"{url} redirects to {where}, and redirects aren't followed, so that keys only go to the address "
+                    f"that was configured: set url to the new address if it's right")
 
 
 class _Http:
     """A server over streamable HTTP: each message is a POST, answered with JSON or a stream of events."""
 
     def __init__(self, url: str, headers: dict[str, str]):
+        for name, value in headers.items():
+            if "\n" in value or "\r" in value:
+                raise MCPError(f"the value of the header {name} has a line break in it")
         self.url = url
         self.headers = headers
         self.session: str | None = None
@@ -113,14 +152,18 @@ class _Http:
         if self.session:
             headers["Mcp-Session-Id"] = self.session
         request = urllib.request.Request(self.url, data=json.dumps(message).encode(), headers=headers, method="POST")
+        # A tool call may stream its progress for longer; nothing else may keep the chat waiting that way
+        deadline = None if message["method"] == "tools/call" else time.monotonic() + timeout
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with _opener.open(request, timeout=timeout) as response:
                 self.session = response.headers.get("Mcp-Session-Id") or self.session
                 kind = response.headers.get_content_type()
                 if "id" not in message:
                     return None
                 if kind == "text/event-stream":
                     for line in response:
+                        if deadline is not None and time.monotonic() > deadline:
+                            raise MCPError(f"no answer to {message['method']} within {timeout:g}s")
                         line = line.decode("utf-8", errors="replace").strip()
                         if line.startswith("data:"):
                             try:
@@ -131,11 +174,22 @@ class _Http:
                                 return reply
                     raise MCPError(f"the stream ended without an answer to {message['method']}")
                 body = response.read()
-                return json.loads(body) if body else None
+                if not body:
+                    return None
+                try:
+                    reply = json.loads(body)
+                except ValueError:
+                    raise MCPError(f"{self.url} answered with {kind} that isn't valid JSON: is it the address of an "
+                                   f"MCP server?") from None
+                if not isinstance(reply, dict):
+                    raise MCPError(f"{self.url} answered with JSON that isn't an object")
+                return reply
         except urllib.error.HTTPError as e:
+            if e.code in (301, 302, 303, 307, 308):
+                raise _redirect_error(self.url, e.headers.get("Location")) from None
             # The status says what's wrong; the body might echo credentials, so it isn't shown
             raise MCPError(f"{self.url} answered {e.code} {e.reason}") from None
-        except (urllib.error.URLError, OSError) as e:
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
             raise MCPError(f"can't reach {self.url}: {getattr(e, 'reason', e)}") from None
 
     def close(self) -> None:
@@ -156,6 +210,25 @@ class MCPServer:
         self.lock = threading.Lock()
         self.ids = itertools.count(1)
         self.info: dict[str, Any] = {}
+        self._configured = _values_pattern({**self.env, **self.headers})
+
+    @contextlib.contextmanager
+    def _errors(self) -> Iterator[None]:
+        """
+        Whatever goes wrong with the server is an MCPError, without the configured headers and env values: the server
+        can repeat them in what it says.
+        """
+        try:
+            yield
+        except MCPError as e:
+            text = str(e)
+        except Exception as e:
+            text = f"it failed with {type(e).__name__}: {e}"
+        else:
+            return
+        pattern, names = self._configured
+        # From None: a traceback would show the first error too, with the values still in it
+        raise MCPError(pattern.sub(lambda found: f"<redacted:{names[found[0]]}>", text) if names else text) from None
 
     def _request(self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None) -> Any:
         assert self.transport is not None
@@ -165,11 +238,14 @@ class MCPServer:
             raise MCPError(f"no answer to {method}")
         if "error" in reply:
             error = reply["error"] or {}
-            raise MCPError(f"{method} failed: {error.get('message', error)}")
-        return reply.get("result") or {}
+            raise MCPError(f"{method} failed: {error.get('message', error) if isinstance(error, dict) else error}")
+        result = reply.get("result") or {}
+        if not isinstance(result, dict):
+            raise MCPError(f"the result of {method} isn't an object")
+        return result
 
     def start(self) -> None:
-        with self.lock:
+        with self._errors(), self.lock:
             if self.transport is not None:
                 return
             if self.url:
@@ -188,29 +264,73 @@ class MCPServer:
 
     def list_tools(self) -> list[dict[str, Any]]:
         self.start()
-        tools, cursor = [], None
-        while True:
-            page = self._request("tools/list", {"cursor": cursor} if cursor else {}, START_TIMEOUT)
-            tools += page.get("tools") or []
-            cursor = page.get("nextCursor")
-            if not cursor:
-                return tools
+        tools: list[dict[str, Any]] = []
+        cursor = None
+        with self._errors():
+            for _ in range(MAX_PAGES):
+                page = self._request("tools/list", {"cursor": cursor} if cursor else {}, START_TIMEOUT)
+                listed = page.get("tools") or []
+                if not isinstance(listed, list):
+                    raise MCPError("its list of tools isn't a list")
+                for tool in listed:
+                    if problem := _tool_problem(tool):
+                        raise MCPError(f"its list of tools has {problem}")
+                tools += listed
+                cursor = page.get("nextCursor")
+                if not cursor:
+                    return tools
+            raise MCPError(f"its list of tools has no end after {MAX_PAGES} pages")
 
     def call(self, name: str, arguments: dict[str, Any]) -> str:
         self.start()
-        result = self._request("tools/call", {"name": name, "arguments": arguments})
-        text = content_text(result.get("content") or [])
-        if result.get("structuredContent") is not None and not text:
-            text = json.dumps(result["structuredContent"], ensure_ascii=False)
-        if result.get("isError"):
-            raise MCPError(text or f"{name} failed")
-        return text
+        with self._errors():
+            result = self._request("tools/call", {"name": name, "arguments": arguments})
+            text = content_text(result.get("content") or [])
+            if result.get("structuredContent") is not None and not text:
+                text = json.dumps(result["structuredContent"], ensure_ascii=False)
+            if result.get("isError"):
+                raise MCPError(text or f"{name} failed")
+            return text
 
     def close(self) -> None:
         with self.lock:
             if self.transport is not None:
                 self.transport.close()
                 self.transport = None
+
+
+def _values_pattern(values: dict[str, str]) -> tuple[re.Pattern[str], dict[str, str]]:
+    """
+    A pattern for the configured values in a text, and which header or variable each is. A short value (a port, a
+    level) only counts as a whole word. A server may also repeat a header's token without its `Bearer`, one line of a
+    longer value, or a value as JSON or Python quotes it.
+    """
+    names: dict[str, str] = {}
+    for name, value in values.items():
+        value = str(value).strip()
+        parts = [value, *(part for part in (value.partition(" ")[2].strip(), *map(str.strip, value.splitlines()))
+                          if len(part) >= 8)]
+        for part in parts:
+            for form in (part, json.dumps(part)[1:-1], repr(part)[1:-1]):
+                if form:
+                    names.setdefault(form, name)
+    longest_first = sorted(names, key=len, reverse=True)
+    return re.compile("|".join(re.escape(form) if len(form) >= 8 else rf"(?<!\w){re.escape(form)}(?!\w)"
+                               for form in longest_first)), names
+
+
+def _tool_problem(tool: Any) -> str | None:
+    """What makes a listed tool one that can't be offered to a model (None when nothing does)."""
+    if not isinstance(tool, dict) or not isinstance(tool.get("name"), str) or not tool["name"]:
+        return "a tool without a name"
+    schema = tool.get("inputSchema") or {}
+    if not isinstance(schema, dict) or not isinstance(schema.get("properties", {}), dict):
+        return f"a tool whose inputSchema isn't a JSON Schema object: {tool['name']}"
+    if not all(isinstance(tool.get(key) or "", str) for key in ("description", "title")):
+        return f"a tool whose description isn't text: {tool['name']}"
+    if not isinstance(tool.get("annotations") or {}, dict):
+        return f"a tool whose annotations aren't an object: {tool['name']}"
+    return None
 
 
 def content_text(content: list[dict[str, Any]]) -> str:

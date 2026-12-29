@@ -249,7 +249,7 @@ url = "https://mcp.example.com/mcp"      # a server over streamable HTTP
 headers = { Authorization = "@env:DOCS_MCP_TOKEN" }
 ```
 
-Values in `env` and `headers` can come from `@env:`, `@var:` or `@file:`, so tokens stay out of the file. A server is started once, when the flow starts, and shared by every agent that uses the same settings. Tools the server marks read-only run in parallel without `read_only`. A server that can't be reached adds no tools and prints a warning, rather than stopping the flow. Modulus speaks the protocol itself, with no extra package.
+Values in `env` and `headers` can come from `@env:`, `@var:` or `@file:`, so tokens stay out of the file. A server is started once, when the flow starts, and shared by every agent that uses the same settings. Tools the server marks read-only run in parallel without `read_only`. A server that can't be reached, or doesn't answer as an MCP server should, adds no tools and prints a warning, rather than stopping the flow. Redirects aren't followed, so that `headers` only go to the `url` you set: the warning says where the server has moved to. Modulus speaks the protocol itself, with no extra package.
 
 ### Other agents
 

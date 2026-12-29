@@ -127,6 +127,122 @@ def test_a_server_that_cant_start_adds_no_tools_and_warns(capsys):
         MCPServer("x", url="http://127.0.0.1:9/mcp", timeout=2).list_tools()
 
 
+@pytest.fixture
+def serve():
+    """Starts HTTP servers whose `reply(message)` gives (status, headers, body); returns the port and what each saw."""
+    running = []
+
+    def start(reply):
+        seen = []
+
+        class Server(BaseHTTPRequestHandler):
+            def handle_any(self):
+                message = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or "{}")
+                seen.append((message.get("method"), dict(self.headers)))
+                status, headers, body = reply(message)
+                self.send_response(status)
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(body if isinstance(body, bytes) else json.dumps(body).encode())
+
+            do_GET = do_POST = handle_any
+
+            def log_message(self, *args):
+                pass
+
+        httpd = HTTPServer(("127.0.0.1", 0), Server)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        running.append(httpd)
+        return httpd.server_port, seen
+
+    yield start
+    for httpd in running:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_a_redirect_never_carries_the_headers_or_the_session_on(serve):
+    elsewhere, seen_elsewhere = serve(lambda message: (200, {}, {}))
+
+    def reply(message):
+        if message["method"] == "tools/list":
+            return 302, {"Location": f"http://localhost:{elsewhere}/new?code=abc"}, b""
+        return 200, {"Mcp-Session-Id": "s-1"}, answer(message) or b""
+
+    port, _ = serve(reply)
+    server = MCPServer("x", url=f"http://127.0.0.1:{port}/mcp", headers={"Authorization": "Bearer standin-key"})
+    with pytest.raises(MCPError) as failed:
+        server.list_tools()
+    assert seen_elsewhere == []
+    assert f"redirects to http://localhost:{elsewhere}/new," in str(failed.value) and "abc" not in str(failed.value)
+
+
+def test_a_header_value_with_a_line_break_is_named_but_not_shown():
+    server = MCPServer("x", url="http://127.0.0.1:9/mcp", headers={"X-Key": "standin\nkey"})
+    with pytest.raises(MCPError, match="header X-Key has a line break") as failed:
+        server.list_tools()
+    assert "standin" not in str(failed.value)
+
+
+def test_errors_dont_repeat_configured_values_a_server_echoes(serve):
+    # The header as it is, its token alone, and a value that JSON writes with escapes
+    said = 'refused Bearer standin-key-1: standin-key-1 is unknown, {"other": "a\\"b\\\\c-standin"}'
+    port, _ = serve(lambda m: (200, {}, {"jsonrpc": "2.0", "id": m.get("id"), "error": {"message": said}}))
+    over_http = MCPServer("x", url=f"http://127.0.0.1:{port}/mcp",
+                          headers={"Authorization": "Bearer standin-key-1", "X-Other": 'a"b\\c-standin'})
+    with pytest.raises(MCPError, match="refused") as failed:
+        over_http.list_tools()
+    assert "standin" not in str(failed.value) and "<redacted:Authorization> is unknown" in str(failed.value)
+
+    # It exits a little after it spoke, so that what it said has been read by then
+    script = ("import os, sys, time; sys.stdin.readline(); print('bad key', os.environ['KEY'], 'pin', os.environ['PIN'],"
+              " file=sys.stderr, flush=True); time.sleep(0.3); sys.exit(1)")
+    over_stdio = MCPServer("x", command=sys.executable, args=["-c", script], env={"KEY": "standin-key-2", "PIN": "4711"})
+    with pytest.raises(MCPError, match="bad key <redacted:KEY> pin <redacted:PIN>") as failed:
+        over_stdio.list_tools()
+    assert "standin" not in str(failed.value)
+
+
+def listing(result):
+    """A server that starts well and answers tools/list with `result`."""
+    return lambda message: {"jsonrpc": "2.0", "id": message["id"], "result": result} \
+        if message["method"] == "tools/list" else answer(message) or b""
+
+
+@pytest.mark.parametrize("reply, why", [
+    (lambda message: b"<html>Sign in</html>", "isn't valid JSON"),
+    (lambda message: [1, 2], "isn't an object"),
+    (lambda message: {"id": message["id"], "error": "no"}, "initialize failed: no"),
+    (lambda message: {"id": message["id"], "result": "hello"}, "result of initialize isn't an object"),
+    (listing({"tools": {"add": {}}}), "isn't a list"),
+    (listing({"tools": ["add"]}), "a tool without a name"),
+    (listing({"tools": [{"name": "add", "inputSchema": "none"}]}), "inputSchema"),
+    (listing({"tools": TOOLS, "nextCursor": "again"}), "has no end"),
+])
+def test_a_server_that_answers_wrongly_adds_no_tools_and_warns(serve, capsys, monkeypatch, reply, why):
+    monkeypatch.setattr(mcp, "MAX_PAGES", 3, raising=False)
+    asked = []
+
+    def limited(message):
+        asked.append(message)
+        # Without a limit on the pages the client would ask for ever: this ends the test
+        return (500, {}, b"") if len(asked) > 20 else (200, {"Content-Type": "application/json"}, reply(message))
+
+    port, _ = serve(limited)
+    assert mcp_tools("odd", {"url": f"http://127.0.0.1:{port}/mcp"}) == {}
+    warning = capsys.readouterr().err
+    assert "MCP server odd isn't available" in warning and why in warning
+
+
+def test_a_server_that_closes_its_input_adds_no_tools_and_warns(capsys):
+    # It answers initialize with its input closed already, so the next message can't be written
+    script = ("import os, sys, time; sys.stdin.readline(); os.close(0);"
+              "print('{\"id\": 1, \"result\": {}}', flush=True); time.sleep(30)")
+    assert mcp_tools("deaf", {"command": sys.executable, "args": ["-c", script]}) == {}
+    assert "the server closed its input" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("settings, problem", [
     ({}, "needs either command"),
     ({"command": "npx", "url": "https://x"}, "not both"),
