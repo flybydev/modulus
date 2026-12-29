@@ -72,7 +72,7 @@ def test_paths_stay_inside_the_workspace(repo):
 def test_finding_files_and_text(repo):
     assert code("list_files")("**/*.py").splitlines() == ["pkg/__init__.py", "pkg/calc.py", "tests/test_calc.py"]
     assert code("list_files")("test_*.py") == "tests/test_calc.py"
-    assert "pkg/calc.py:1:" in code("search")("def add")
+    assert code("search")("def add").startswith("pkg/calc.py\n1:")
 
 
 @pytest.mark.parametrize("command, safe", [

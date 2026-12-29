@@ -6,15 +6,20 @@
 import importlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from unittest import mock
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
+from modulus.core.resources.llm.claude_code_llm import _fit
 
 FILES = {
     "app.py": "import os\n\ndef  after_edit(path):\n    return path  # foo.bar\n\nclass Edit:\n    after = 'the end'\n",
@@ -76,6 +81,20 @@ def found(*args, **options):
     return set() if out == "No matches." else set(out.splitlines())
 
 
+def lines_in(out):
+    """What a search's result says, by its format alone: (path, number, ":" for a match or "-" for context, text)."""
+    rows, name, above = [], "", ""
+    for line in out.split("\n"):
+        if above == "":
+            name = line
+        elif row := re.fullmatch(r"(\d+)([:-])(.*)", line, re.DOTALL):
+            rows.append((name, int(row[1]), row[2], row[3]))
+        else:
+            assert line in ("", "--") or line.startswith("["), f"{line!r} is no part of the format"
+        above = line
+    return rows
+
+
 PATTERNS = [
     (r"def\s+after_edit", {}, ["app.py:3"]),
     (r"def\s+after_\w+", {}, ["app.py:3", "pkg/deep/tool.py:1"]),
@@ -114,7 +133,7 @@ def test_a_pattern_means_the_same_in_every_way(way):
     for pattern, options, lines in PATTERNS:
         try:
             out = search(pattern, **options)
-            got = [] if out == "No matches." else [":".join(line.split(":")[:2]) for line in out.splitlines()]
+            got = [f"{name}:{n}" for name, n, _, _ in lines_in(out)]
         except Exception as e:
             got = repr(e)
         if got != lines:
@@ -228,9 +247,46 @@ def test_a_folder_name_in_brackets_that_isnt_a_set_is_taken_as_written(way):
 
 def test_context_and_counts_look_the_same_in_every_way(way):
     assert search("foo", path="pkg", context=1) == (
-        "pkg/agent.toml-1-name = \"after_edit\"\npkg/agent.toml:2:prompt = \"foo\"\n--\n"
-        "pkg/coder.prompt-1-Call after_edit when done.\npkg/coder.prompt:2:foo")
+        "pkg/agent.toml\n1-name = \"after_edit\"\n2:prompt = \"foo\"\n\n"
+        "pkg/coder.prompt\n1-Call after_edit when done.\n2:foo")
     assert search("e", path="win.txt", output_mode="count") == "win.txt:1"
+
+
+NAMES = st.lists(st.text("a3:- ", min_size=1, max_size=4), min_size=1, max_size=2).map("/".join)
+TEXTS = st.one_of(st.text("x3:-[ \f", max_size=6), st.sampled_from(["--", "3:a", "3-a", "[... 2 more"]))
+
+
+@given(files=st.dictionaries(NAMES, st.lists(st.tuples(st.booleans(), TEXTS), min_size=1, max_size=9), max_size=4),
+       context=st.integers(0, 2))
+def test_every_line_found_can_be_told_from_the_result(files, context):
+    load_function(f"{HOME_TEMPLATE}/functions/code.search")
+    tools = importlib.import_module("code_tools.files")
+    hits = {name: found for name, lines in files.items()
+            if (found := [(n, text) for n, (matches, text) in enumerate(lines, 1) if matches])}
+    with mock.patch.object(tools, "workspace", lambda: Path("/w")), \
+            mock.patch.object(tools, "_text_lines", lambda file: [text for _, text in files[file.as_posix()[3:]]]):
+        out = "\n".join(tools._by_file(hits, context))
+    rows = lines_in(out)
+    assert [(name, n, text) for name, n, mark, text in rows if mark == ":"] == [
+        (name, n, text) for name, found in hits.items() for n, text in found]
+    assert [(name, n, text) for name, n, mark, text in rows if mark == "-"] == [
+        (name, n, text) for name in hits for n, (matches, text) in enumerate(files[name], 1)
+        if not matches and any(abs(n - at) <= context for at, _ in hits[name])]
+    gaps = sum(a[0] == b[0] and a[1] + 1 != b[1] for a, b in zip(rows, rows[1:], strict=False))
+    # A file may be called -- too
+    assert out.split("\n").count("--") == (gaps if context else 0) + ("--" in hits)
+
+
+@pytest.mark.parametrize("files, lines, width", [(1, 250, 5), (250, 1, 5), (3, 60, 390)])
+def test_a_long_result_names_the_file_of_every_line_and_counts_the_rest(tools, repo, files, lines, width):
+    for n in range(files):
+        (repo / f"many{n:03}.txt").write_text(f"{'y' * width}\n" * lines)
+    out = search("yyy", glob="many*")
+    rows = lines_in(out)
+    assert all(re.fullmatch(r"many\d+\.txt", name) and text == "y" * width for name, _, _, text in rows)
+    left = re.search(r"\n\[\.\.\. (\d+) more line\(s\) in (\d+) file\(s\)", out)
+    assert left and len(rows) + int(left[1]) == files * lines and int(left[2]) >= files - len({row[0] for row in rows})
+    assert _fit(out) == out, "Claude Code would be shown it without its middle, and so lines without their file"
 
 
 def test_a_repository_in_the_workspace_is_searched_when_its_named(way, repo):
@@ -327,7 +383,7 @@ def test_long_lines_are_matched_as_short_ones_are(tools, repo, monkeypatch, patt
     started, real = [], matcher.subprocess.Popen
     monkeypatch.setattr(matcher.subprocess, "Popen", lambda *args, **options: started.append(real(*args, **options)) or started[-1])
     out = search(pattern, path="long.txt")
-    assert [line.split(":")[1] for line in out.splitlines()] == lines
+    assert [str(n) for _, n, _, _ in lines_in(out)] == lines
     assert len(started) == (0 if pattern.startswith("end") else 1)
     assert all(process.returncode is not None for process in started)
 
@@ -345,7 +401,7 @@ def test_ripgreps_output_is_read_without_the_program(tools, monkeypatch):
     monkeypatch.setattr(tools.shutil, "which", lambda name: f"/bin/{name}")
     monkeypatch.setattr(tools, "_run", lambda args, *rest, **options: (0, out) if args[0] == "rg" else
                         real(args, *rest, **options))
-    assert search("foo") == "win.txt:1:one foo"
+    assert search("foo") == "win.txt\n1:one foo"
 
 
 def test_a_file_that_cant_be_read_is_named(way, repo):

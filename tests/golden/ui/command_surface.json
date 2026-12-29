@@ -998,7 +998,7 @@
       }
     },
     {
-      "description": "Search the workspace's files, line by line, for a regular expression (Python's): for text, or a name you don't know (one you know: definition, and references for its uses). output_mode \"files\" lists only the files that match (cheapest, to find where something is), \"count\" how many matches each has, and \"content\" (the default) each matching line as path:line: text.",
+      "description": "Search the workspace's files, line by line, for a regular expression (Python's): for text, or a name you don't know (one you know: definition, and references for its uses). output_mode \"files\" lists only the files that match (cheapest, to find where something is), \"count\" how many matches each has, and \"content\" (the default) each file's path once, with its matching lines under it as number:text (with context, the lines around them as number-text, and -- between groups).",
       "name": "search",
       "parameters": {
         "additionalProperties": false,

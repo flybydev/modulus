@@ -237,7 +237,8 @@ def list_files(pattern: Annotated[str, "Glob pattern; ** matches any folders"] =
 @function("Search the workspace's files, line by line, for a regular expression (Python's): for text, or a name you "
           "don't know (one you know: definition, and references for its uses). output_mode \"files\" lists only the "
           "files that match (cheapest, to find where something is), \"count\" how many matches each has, and "
-          "\"content\" (the default) each matching line as path:line: text.", read_only=True)
+          "\"content\" (the default) each file's path once, with its matching lines under it as number:text (with "
+          "context, the lines around them as number-text, and -- between groups).", read_only=True)
 @diagnostics.tells_errors
 def search(pattern: Annotated[str, "Regular expression, e.g. def build_agent|class Agent"],
            path: Annotated[str, f"Folder or file to search, {FOLDER}"] = ".",
@@ -284,15 +285,20 @@ def search(pattern: Annotated[str, "Regular expression, e.g. def build_agent|cla
     elif output_mode == "count":
         lines = [f"{name}:{len(found)}" for name, found in chosen.items()]
     else:
-        lines = _with_context(chosen, context)
-    if len(lines) > 200:
-        lines = [*lines[:200], f"[... {len(lines) - 200} more lines: narrow the pattern, path or glob]"]
+        return "\n".join([*(_by_file(chosen, context) or ["No matches."]), *notes])
+    if len(lines) > MAX_SEARCH_LINES:
+        lines = [*lines[:MAX_SEARCH_LINES],
+                 f"[... {len(lines) - MAX_SEARCH_LINES} more lines: narrow the pattern, path or glob]"]
     return "\n".join([*(lines or ["No matches."]), *notes])
 
 
 # Every way of searching gives, by file as it's shown, the numbers and texts of the lines that match
 Hits = dict[str, list[tuple[int, str]]]
 SEARCH_SECONDS = 60
+MAX_SEARCH_LINES = 200
+# Less than Claude Code is shown whole (MAX_RESULT_CHARS in claude_code_llm.py): the middle of a longer result is cut
+# out, and the lines after it would be without their file's name
+MAX_SEARCH_CHARS = 30_000
 _POSIX_SETS = {"alpha": "a-zA-Z", "digit": "0-9", "alnum": "a-zA-Z0-9", "upper": "A-Z", "lower": "a-z", "space": r"\s",
                "blank": r" \t", "word": r"\w", "xdigit": "0-9a-fA-F", "punct": r"!-/:-@\[-`{-~"}
 
@@ -422,21 +428,36 @@ def _hits_in(out: str, regex: "re.Pattern") -> Hits | None:
     return hits
 
 
-def _with_context(hits: Hits, context: int) -> list[str]:
-    """The matching lines as path:line:text, with those around them as path-line-text and -- between groups."""
+def _by_file(hits: Hits, context: int) -> list[str]:
+    """
+    Each file's path, and under it its matching lines as number:text, with those around them as number-text and -- between
+    groups. Every path but the first has an empty line before it, which nothing else is: a path may look like a line
+    (`3:a.py`). At most MAX_SEARCH_LINES lines and MAX_SEARCH_CHARS characters, then how many were left out.
+    """
     out: list[str] = []
+    shown = size = left = 0
+    cut: set[str] = set()
     for name, found in hits.items():
-        if context <= 0:
-            out += [f"{name}:{n}:{text[:400]}" for n, text in found]
-            continue
-        lines, matching = _text_lines(workspace() / name), {n for n, _ in found}
-        last = None
-        for n in sorted({n for at in matching for n in range(max(1, at - context), min(len(lines), at + context) + 1)}):
-            if out and n - 1 != last:
-                out.append("--")
-            mark, text = ":" if n in matching else "-", lines[n - 1].removesuffix("\r")
-            out.append(f"{name}{mark}{n}{mark}{text[:400]}")
-            last = n
+        matching, last = {n for n, _ in found}, None
+        if context > 0:
+            lines = _text_lines(workspace() / name)
+            numbers = {n for at in matching for n in range(max(1, at - context), min(len(lines), at + context) + 1)}
+            found = [(n, lines[n - 1].removesuffix("\r")) for n in sorted(numbers)]
+        for n, text in found:
+            new = [f"{n}{':' if n in matching else '-'}{text[:400]}"]
+            if last is None:
+                new = [*([""] if out else []), name, *new]
+            elif context > 0 and n - 1 != last:
+                new = ["--", *new]
+            chars = sum(len(line) + 1 for line in new)
+            if left or shown == MAX_SEARCH_LINES or size + chars > MAX_SEARCH_CHARS:
+                left += 1
+                cut.add(name)
+                continue
+            out += new
+            shown, size, last = shown + 1, size + chars, n
+    if left:
+        out.append(f"[... {left} more line(s) in {len(cut)} file(s): narrow the pattern, path or glob]")
     return out
 
 

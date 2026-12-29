@@ -116,7 +116,7 @@ def test_the_file_tools_read_a_scoped_folder_without_asking(repo, notes, monkeyp
     with given(f"@scope read:{notes} Do it", repo), turn:
         assert "Ship the parser" in code("read_file")(str(notes / "brief.md"))
         found = code("search")("parser|TOKEN", path=str(notes))
-        assert "brief.md:1" in found and "next.md:1" in found and SECRET not in found
+        assert "brief.md\n1:" in found and "next.md\n1:" in found and SECRET not in found
         assert "plans/next.md" in code("list_files")("**/*.md", str(notes))
         code("outline")(str(notes / "brief.md"))
     lines = log()
@@ -313,7 +313,7 @@ def test_a_workspace_inside_a_folder_like_docker_is_searched_as_any_other(tmp_pa
             found = code("search")("TOKEN")
     finally:
         WORKSPACE_OVERRIDE.reset(token)
-    assert "a.py:1" in found and SECRET not in found
+    assert "a.py\n1:" in found and SECRET not in found
 
 
 @pytest.mark.parametrize("path, glob, answer", [(".", "", None), (".", ".env", None), ("pkg", "*.py", None), (".env", "", "yes")])
@@ -690,7 +690,7 @@ def test_ignored_files_are_read_searched_and_listed_without_asking(repo, design,
         with unattended(lambda message: pytest.fail(message)):
             assert "Parser first" in code("read_file")(str(design / "plan.txt"))
             found = code("search")("Parser|TOKEN", path=str(design))
-            assert "plan.txt:1" in found and "t1.md:1" in found and SECRET not in found
+            assert "plan.txt\n1:" in found and "t1.md\n1:" in found and SECRET not in found
             listed = code("list_files")("**/*", str(design))
             assert "design/plan.txt" in listed and "design/tasks/t1.md" in listed
             for command in (f"cat {design}/plan.txt", f"wc -l < {design}/plan.txt", f"cd {design} && ls tasks"):
