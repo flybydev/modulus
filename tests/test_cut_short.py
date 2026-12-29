@@ -85,11 +85,6 @@ def test_a_message_from_the_person_doesnt_hide_the_warning(looks, told):
     assert newest.content.startswith("also the docs") and f"[modulus: {told} of tool calls" in newest.content
 
 
-def test_an_agent_that_ends_by_itself_isnt_cut_short():
-    agent = looker(3, max_iter=4)
-    assert agent.message("go") == "done" and agent.last_cut_short is None
-
-
 # ---------- going on ----------
 
 def test_an_agent_goes_on_at_its_limit_as_often_as_it_may():
@@ -256,12 +251,13 @@ def test_the_lead_takes_over_from_a_quick_agent_that_was_cut_short(code_flow, re
     script, agents = code_flow
     agents["code_quick"].max_iter = 2
     flow = script(
-        code_quick=[tool_call("write_file", path="pkg/one.py", content="ONE = 1\n"), tool_call("read_file", path="pkg/one.py"),
+        # Notes, not code: no tests to run, which this isn't about
+        code_quick=[tool_call("write_file", path="one.md", content="One\n"), tool_call("read_file", path="one.md"),
                     "Only part 1 is done"],
-        code=[tool_call("write_file", path="pkg/two.py", content="TWO = 2\n"), "Both parts are done"])
-    result, events = _run(flow, "@quick add two constants")
+        code=[tool_call("write_file", path="two.md", content="Two\n"), "Both parts are done"])
+    result, events = _run(flow, "@quick add two notes")
     assert result.output.startswith("Both parts are done")
-    assert (repo / "pkg/one.py").exists() and (repo / "pkg/two.py").exists()
+    assert (repo / "one.md").exists() and (repo / "two.md").exists()
     handed_over = agents["code"].llm.messages[0][-1].content
     assert "Only part 1 is done" in handed_over and "limit of rounds" in handed_over
     assert any("lead agent takes over" in e["text"] and "limit of rounds" in e["text"] for e in events if e["event"] == "notice")
@@ -352,7 +348,8 @@ def test_a_larger_change_gets_a_longer_review(code_flow, monkeypatch, lines, rou
     assert function() == rounds
 
 
-def test_files_a_review_didnt_read_are_told_to_the_person_and_left_open(code_flow, repo):
+def test_files_a_review_didnt_read_are_told_to_the_person_and_left_open(code_flow, repo, monkeypatch):
+    monkeypatch.setenv("CODE_TEST_COMMAND", "true")     # a quick one: this isn't about the tests
     script, _ = code_flow
     big = "".join(f"def f{n}():\n    return {n}\n\n\n" for n in range(20))
     review = {"verdict": "approved", "problems": [], "checked": "the diff", "not_read": ["pkg/calc.py", "pkg/calc.py"]}

@@ -169,13 +169,6 @@ def test_a_deny_rule_and_a_hard_limit_come_before_a_session_grant(repo):
     assert [choices for _, choices in asked] == [["yes", "no"]]
 
 
-def test_the_classifier_never_allows_a_message_in_an_automatic_turn(repo, monkeypatch):
-    monkeypatch.setenv("UNATTENDED_APPROVAL_POLICY", "classifier")
-    monkeypatch.setattr(permissions, "classify", lambda action: pytest.fail("the classifier was asked"))
-    with with_inbox(TaskInbox(lambda text: None)), unattended():
-        assert "waiting" in (permissions.permit(message()) or "")
-
-
 def test_a_session_known_only_by_its_socket_cant_be_allowed_for_good(repo):
     from code_tools.sessions import message_action
     action = message_action("claude", "/tmp/1.sock", "Claude Code session pid 1", "/work", "hi", lasting=False)
@@ -222,7 +215,9 @@ def test_a_message_can_be_approved_from_a_folder_too_broad_to_work_in(monkeypatc
         assert permissions.permit(message()) is None
 
 
-def test_a_message_in_an_automatic_turn_waits_for_the_person(repo):
+def test_a_message_in_an_automatic_turn_waits_for_the_person_and_isnt_left_to_the_classifier(repo, monkeypatch):
+    monkeypatch.setenv("UNATTENDED_APPROVAL_POLICY", "classifier")
+    monkeypatch.setattr(permissions, "classify", lambda action: pytest.fail("the classifier was asked"))
     inbox = TaskInbox(lambda text: None)
     with with_inbox(inbox), with_session_context("s1", 1, str(repo)), unattended():
         assert "waiting" in (permissions.permit(message()) or "")

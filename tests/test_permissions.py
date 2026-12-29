@@ -186,19 +186,6 @@ def test_yes_always_is_saved_for_the_person_and_a_fresh_session_in_another_proje
         assert not code("command_is_safe")("make")      # a rule for one workspace stays there
 
 
-def test_the_longer_choices_from_before_still_count(repo, monkeypatch, tmp_path):
-    mode(monkeypatch, "ask")
-    monkeypatch.chdir(tmp_path)
-    with asking(Person("yes, and don't ask again for `touch`")):
-        assert shell._approve("touch a.txt") is None
-    assert "touch" in state._approved
-    with asking(Person("yes, and always allow `mkdir` in this workspace")):
-        assert shell._approve("mkdir a.d") is None
-    assert f'[workspace."{repo.resolve()}"]' in (tmp_path / "permissions.toml").read_text()
-    with asking(Person("yes, and also delete the old one")):       # the person's own words aren't a choice
-        assert "said: yes, and also" in (shell._approve("make x") or "")
-
-
 def test_a_python_snippet_follows_what_the_person_allowed(repo, monkeypatch):
     mode(monkeypatch, "ask")
     person = Person("yes, for this session")

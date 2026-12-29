@@ -92,14 +92,6 @@ def test_a_fallback_that_does_not_manage_its_context_is_compacted():
     assert any("cleared" in w for w in a.last_warnings)
 
 
-def test_compaction_that_does_not_help_is_not_repeated_on_every_call():
-    a = sized_agent([9000] * 16)
-    assert a.message("investigate") == "done"
-    assert len(a.compact_llm.messages) == 1
-    assert len([w for w in a.last_warnings if "didn't bring it under" in w]) == 1
-    assert len([w for w in a.last_warnings if "cleared" in w]) == 1
-
-
 def test_a_summary_that_comes_back_empty_is_asked_for_only_once_more():
     a = sized_agent([9000] * 16)
     a.compact_llm = ScriptedLLM(*[""] * 16)
@@ -107,7 +99,7 @@ def test_a_summary_that_comes_back_empty_is_asked_for_only_once_more():
     assert len(a.compact_llm.messages) == 2
 
 
-def test_compaction_is_tried_again_once_the_request_has_grown_or_was_short_again():
+def test_compaction_that_does_not_help_is_tried_again_only_once_the_request_has_grown_or_was_short_again():
     # Cleared, summarized and still 9000: held until 13000 (half of compact_at more), then tried again
     grown = sized_agent([9000] * 8 + [12_900] * 3 + [13_000] * 6)
     grown.message("investigate")
@@ -170,17 +162,20 @@ def test_a_shared_conversation_is_one_history_for_every_agent():
     assert contents[:2] == ["fix the typo\n\n(answered by quick)", "did the quick fix"]
 
 
-def test_a_step_sent_back_round_a_loop_carries_on_its_conversation():
+def test_a_step_sent_back_round_a_loop_carries_on_its_conversation_and_moves_to_the_stronger_model():
+    """keep_context and escalate_after on the node, escalate_llm on the agent: a stuck round moves up a tier."""
     from modulus.core.models import FlowConfig, StepConfig
     from modulus.core.models.flow import ConditionConfig, EdgeConfig
     from modulus.core.resources.flow import Flow
 
-    llm = ScriptedLLM(look(1), "first try", "fixed it")
-    versions = iter(["ctx v1", "ctx v2"])     # what the context function says changes each time it's asked
-    lead = Agent("lead", llm, tools={"look": Function("look", lambda n: f"contents of {n}")}, context=lambda: next(versions))
-    checks = iter(['{"passed": false, "why": "test_x fails"}', '{"passed": true}'])
-    config = FlowConfig("f", start=["lead"], max_rounds=3, steps={
-        "lead": StepConfig("lead", agent="lead", next=["check"], params={"keep_context": True}),
+    llm = ScriptedLLM(look(1), "first try", "second try")
+    strong = ScriptedLLM("try 3, by the strong model", "try 4, still the strong model")
+    versions = iter(["ctx v1", "ctx v2", "ctx v3", "ctx v4"])   # what the context function says changes each time it's asked
+    lead = Agent("lead", llm, tools={"look": Function("look", lambda n: f"contents of {n}")}, context=lambda: next(versions),
+                 escalate_llm=strong)
+    checks = iter(['{"passed": false, "why": "test_x fails"}', '{"passed": false}', '{"passed": false}', '{"passed": true}'])
+    config = FlowConfig("f", start=["lead"], max_rounds=5, steps={
+        "lead": StepConfig("lead", agent="lead", next=["check"], params={"keep_context": True, "escalate_after": 2}),
         "check": StepConfig("check", type="function", params={"function": "x"},
                             next=[EdgeConfig("lead", condition=ConditionConfig(json="passed", value=False)),
                                   EdgeConfig("@exit", condition=ConditionConfig(json="passed", value=True))]),
@@ -193,6 +188,10 @@ def test_a_step_sent_back_round_a_loop_carries_on_its_conversation():
     assert second[0].content == "fix the bug" and second[2].tool_results[0].content == "contents of 1"
     assert second[3].content == "first try" and second[4].content.startswith("## From check") and "test_x fails" in second[4].content
     assert llm.systems[-1] == llm.systems[0] and "ctx v1" in llm.systems[-1]   # same system prompt: the cache still matches
+    # Rounds 1 (two calls) and 2; from round 3, the strong one, with the same conversation
+    assert len(llm.messages) == 3 and len(strong.messages) == 2
+    contents = [m.content for m in strong.messages[0]]
+    assert contents[0] == "fix the bug" and "first try" in contents and "second try" in contents
 
 
 def test_a_cheaper_model_writes_the_summary_from_a_plain_transcript():
@@ -242,11 +241,7 @@ def test_a_conversation_is_replayed_up_to_its_history_budget():
 
 
 def test_an_agent_reports_what_fills_its_context():
-    from modulus.core.resources.agent import Agent
-    from modulus.core.resources.memory.conversation import LocalConversationMemory
     from modulus.core.resources.memory.memory import Turn
-    from modulus.core.resources.tool import Function
-    from tests.fakes import ScriptedLLM
 
     def look(path: str) -> str:
         """Read a file."""
@@ -273,26 +268,3 @@ def test_rounds_too_big_to_keep_whole_are_cleared_too():
     # Only the newest round's result is kept whole; the round before it, within the last three, was cleared
     assert results[-1].content.startswith("result 4") and results[-2].content == CLEARED
 
-
-def test_a_step_sent_back_enough_times_runs_its_next_round_on_the_stronger_model():
-    """escalate_after on the node, escalate_llm on the agent: the stuck round moves up a tier, same conversation."""
-    from modulus.core.models import FlowConfig, StepConfig
-    from modulus.core.models.flow import ConditionConfig, EdgeConfig
-    from modulus.core.resources.flow import Flow
-
-    usual = ScriptedLLM("try 1", "try 2")
-    strong = ScriptedLLM("try 3, by the strong model", "try 4, still the strong model")
-    lead = Agent("lead", usual, escalate_llm=strong)
-    checks = iter(['{"passed": false}', '{"passed": false}', '{"passed": false}', '{"passed": true}'])
-    config = FlowConfig("f", start=["lead"], max_rounds=5, steps={
-        "lead": StepConfig("lead", agent="lead", next=["check"], params={"keep_context": True, "escalate_after": 2}),
-        "check": StepConfig("check", type="function", params={"function": "x"},
-                            next=[EdgeConfig("lead", condition=ConditionConfig(json="passed", value=False)),
-                                  EdgeConfig("@exit", condition=ConditionConfig(json="passed", value=True))]),
-    })
-    flow = Flow(config, {"lead": lead})
-    flow._run_node = lambda step, *a, **k: next(checks)
-    flow.run("fix the bug")
-    assert len(usual.messages) == 2 and len(strong.messages) == 2     # rounds 1 and 2; from round 3, the strong one
-    contents = [m.content for m in strong.messages[0]]
-    assert contents[0] == "fix the bug" and "try 1" in contents and "try 2" in contents   # the same conversation

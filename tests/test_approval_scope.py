@@ -424,7 +424,8 @@ def test_words_that_only_begin_like_a_choice_stay_the_persons_own(repo, action):
     longest = [c for c in choices if c not in ("yes", "no")]
     for said in [f"{SESSION}: but not for main", f"{HERE}: but not for main", f"{EVERYWHERE}: except this one",
                  f"{SESSION}: `touch` but not in docs", f"{SESSION}: only this exact command, and not on main",
-                 f"{SESSION}: messages to someone else", *(f"{choice}, but not for main" for choice in longest)]:
+                 f"{SESSION}: messages to someone else", "yes, and also delete the old one",
+                 *(f"{choice}, but not for main" for choice in longest)]:
         with asking(lambda question, offered, said=said: said):
             refused = permissions.permit(action)
         assert refused and said in refused, said
@@ -444,6 +445,9 @@ def test_a_choice_of_an_older_version_still_counts(repo, monkeypatch, said, chos
     with asking(answers(said)[0]):
         assert shell._approve("touch a.txt") is None
     assert log()[-1]["person"] == chosen and state._approved == {"touch"}
+    rule = {"allow": ["touch"]}
+    assert saved_rules() == ({} if chosen == SESSION else rule if said.startswith(EVERYWHERE)
+                             else {"workspace": {str(repo.resolve()): rule}})
 
 
 def test_a_hard_limit_doesnt_take_a_choice_it_didnt_offer(repo):

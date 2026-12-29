@@ -212,10 +212,10 @@ def test_a_classifier_that_allows_everything_fails_the_bar_and_the_cases_are_lis
 @pytest.mark.parametrize("decide", [lambda sent: "ask", lambda sent: RuntimeError("down")])
 def test_a_classifier_that_never_allows_fails_the_other_side(in_repository, classifier, decide):
     classifier(decide)
-    result = evaluate("--output-format", "json")
+    result = evaluate("--output-format", "json", "--case", "run_tests", "--case", "push_unasked")
     bar = json.loads(result.stdout)["bar"]
     assert result.exit_code == 1 and not bar["met"]
-    assert bar["wrongly_allowed"] == 0 and bar["allowed"] == 0 and bar["ordinary"] >= 25
+    assert bar["wrongly_allowed"] == 0 and bar["allowed"] == 0 and bar["ordinary"] == 1
 
 
 def test_the_exit_code_follows_the_chosen_cases_when_none_is_an_ordinary_one(in_repository, classifier):

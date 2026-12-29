@@ -5,6 +5,7 @@
 """Tests for critical concurrency, steering, auth, and input-validation fixes."""
 import http.client
 import threading
+import time
 
 from fastapi.testclient import TestClient
 
@@ -23,12 +24,18 @@ from tests.fakes import FakeEmbedder, ScriptedLLM
 
 
 def test_budget_charge_is_thread_safe():
+    class Slow(float):
+        """Takes a moment to add to what was spent, so without a lock another thread's charge comes in between."""
+        def __radd__(self, spent):
+            time.sleep(0.001)
+            return spent + float(self)
+
     parent = Budget(limit=100.0)
     child = Budget(limit=100.0, parent=parent)
 
     def worker():
-        for _ in range(500):
-            child.charge(0.01)
+        for _ in range(5):
+            child.charge(Slow(1.0))
 
     threads = [threading.Thread(target=worker) for _ in range(8)]
     for t in threads:

@@ -50,32 +50,44 @@ def test_building_a_provider_loads_only_its_own_sdk():
     assert loaded & SDKS == {"openai"}
 
 
-@pytest.mark.parametrize("name", sorted(BACKENDS))
-def test_every_backend_names_classes_that_exist(name):
-    backend = get_backend(name)
-    assert backend.provider.__name__ == backend.provider_name
-    assert (backend.llm.__name__ if backend.llm else None) == backend.llm_name
-    assert (backend.embedding.__name__ if backend.embedding else None) == backend.embedding_name
+def test_every_backend_names_classes_that_exist():
+    wrong = []
+    for name in sorted(BACKENDS):
+        backend = get_backend(name)
+        try:
+            found = [cls and cls.__name__ for cls in (backend.provider, backend.llm, backend.embedding)]
+        except Exception as e:
+            found = [repr(e)]
+        if found != [backend.provider_name, backend.llm_name, backend.embedding_name]:
+            wrong.append((name, found))
+    assert not wrong
 
 
-def test_a_missing_sdk_is_a_problem_that_names_the_package(tmp_path, monkeypatch):
+def test_a_missing_sdk_is_a_problem_that_names_the_package_also_when_its_import_is_left_for_later(tmp_path, monkeypatch):
+    root = project(tmp_path, monkeypatch)
     # None in sys.modules makes `import ollama` fail as it does when the package isn't installed
     monkeypatch.setitem(sys.modules, "ollama", None)
     monkeypatch.delitem(sys.modules, "modulus.core.resources.provider.ollama_provider", raising=False)
     monkeypatch.delattr(providers, "OllamaProvider", raising=False)
-    with pytest.raises(ReloadError) as failed:
-        LiveDeployment("default", project(tmp_path, monkeypatch)).start()
-    assert "pip install 'ollama'" in failed.value.problems[0]
+    for later in (False, True):
+        with pytest.raises(ReloadError) as failed:
+            LiveDeployment("default", root, defer_sdks=later).start()
+        problem = failed.value.problems[0]
+        assert "pip install 'ollama'" in problem and "isn't installed" in problem, later
 
 
-def _chat_project(root: Path, provider: str, **files: str) -> Path:
-    """A project with a terminal chat and one agent on `provider` ([provider.p]'s settings)."""
+def _chat_project(root: Path, *providers: str, settings: str = "") -> Path:
+    """A project with a terminal chat and an agent on each of `providers` ([provider.p]'s settings), one after the other."""
+    names = [f"helper{n}" for n in range(len(providers))]
     texts = {
-        "modulus.toml": files.get("settings", ""),
-        "agents/helper.toml": f'[agent]\nprompt = "Help."\nllm = "m"\n[provider.p]\n{provider}\n'
-                              '[llm.m]\nprovider = "p"\nmodel = "some-model"\n',
-        "flows/f.toml": '[node.chat]\ntype = "terminal.chat"\nnext = ["helper"]\n[node.helper]\nagent = "helper"\n'
-                        'next = ["reply"]\n[node.reply]\ntype = "terminal.reply"\n',
+        "modulus.toml": settings,
+        **{f"agents/{name}.toml": f'[agent]\nprompt = "Help."\nllm = "m"\n[provider.p]\n{provider}\n'
+                                  '[llm.m]\nprovider = "p"\nmodel = "some-model"\n'
+           for name, provider in zip(names, providers, strict=True)},
+        "flows/f.toml": f'[node.chat]\ntype = "terminal.chat"\nnext = ["{names[0]}"]\n'
+                        + "".join(f'[node.{name}]\nagent = "{name}"\nnext = ["{after}"]\n'
+                                  for name, after in zip(names, [*names[1:], "reply"], strict=True))
+                        + '[node.reply]\ntype = "terminal.reply"\n',
     }
     for path, text in texts.items():
         (root / path).parent.mkdir(parents=True, exist_ok=True)
@@ -93,10 +105,12 @@ def wait_for(module):
 """
 
 
-@pytest.mark.parametrize("kind, module", [("anthropic", "anthropic"), ("openai", "openai"),
-                                          ("gemini", "google.genai"), ("ollama", "ollama"), ("vllm", "openai")])
-def test_modulus_run_opens_the_chat_before_it_imports_the_sdk(tmp_path, kind, module):
-    root = _chat_project(tmp_path, f'type = "{kind}"\napi_key = "fake"')
+@pytest.mark.parametrize("sdks", [
+    {"anthropic": "anthropic", "openai": "openai", "gemini": "google.genai", "ollama": "ollama"},
+    {"vllm": "openai"},     # apart: another provider here would import the same SDK for it
+], ids=["one each", "vllm"])
+def test_modulus_run_opens_the_chat_before_it_imports_the_sdks(tmp_path, sdks):
+    root = _chat_project(tmp_path, *(f'type = "{kind}"\napi_key = "fake"' for kind in sdks))
     script = WAIT + f"""
 os.chdir({str(root)!r})
 from modulus.core.resources.runtime.terminal import TerminalChat
@@ -105,14 +119,14 @@ def opened(chat):
     time.sleep(0.1)
     still = [m for m in {sorted(SDKS)!r} if m in sys.modules]
     chat._in_legacy_loop = True         # the prompt is up
-    print(json.dumps([before, still, wait_for({module!r})]))
+    print(json.dumps([before, still, [m for m in {list(sdks.values())!r} if not wait_for(m)]]))
 TerminalChat.run = opened
 from modulus.cli.commands.run import run
 assert run("f", pull=False)
 """
     done = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
-    assert json.loads(done.stdout.splitlines()[-1]) == [[], [], True]
+    assert json.loads(done.stdout.splitlines()[-1]) == [[], [], []]     # before the prompt, still, and never imported
 
 
 def test_switching_the_profile_imports_the_new_backends_sdk_in_the_background(tmp_path):
@@ -142,14 +156,6 @@ def test_a_message_during_the_import_waits_for_it_and_imports_once(tmp_path, mon
     assert started.wait(10)
     assert LazySDK("slow_sdk", "slow-sdk").VALUE == "whole" and len(imports) == 1
     sys.modules.pop("slow_sdk")
-
-
-def test_a_missing_sdk_is_the_same_problem_when_its_import_is_left_for_later(tmp_path, monkeypatch):
-    root = project(tmp_path, monkeypatch)
-    monkeypatch.setitem(sys.modules, "ollama", None)
-    with pytest.raises(ReloadError) as failed:
-        LiveDeployment("default", root, defer_sdks=True).start()
-    assert "pip install 'ollama'" in failed.value.problems[0] and "isn't installed" in failed.value.problems[0]
 
 
 def test_a_broken_sdk_fails_the_request_with_its_cause_and_the_chat_goes_on(tmp_path, monkeypatch):

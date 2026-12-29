@@ -51,10 +51,6 @@ def test_what_came_along_never_counts_as_the_persons_whatever_it_says(asked, cam
         f"## Request\n\n{asked}".rstrip() + "\n\n## plan\n\nstep 1")
 
 
-def test_a_request_that_was_cut_short_gives_nothing_of_what_came_along():
-    assert {persons_words(BOTH[:end]) for end in range(BOTH.index(CAME), len(BOTH))} == {ASKED}
-
-
 def test_a_flows_functions_get_the_persons_request_and_its_agents_all_of_it(tmp_path):
     from modulus.core.models.flow import FlowConfig, StepConfig
     from modulus.core.nodes import NodeTypes

@@ -269,18 +269,6 @@ def test_the_session_grant_covers_the_command_in_other_forms(repo):
     ("bash tools/a.sh", "bash tools/b.sh"), ("timeout 60 make x", "timeout 60 npm publish"),
     ("python -W ignore a.py", "python -W ignore b.py"), ("python3 <<'E'\nprint(1)\nE", "python3 b.py"),
     ("X=a make x", "X=b make x"), ("git -c a.b=c fetch", "git -c core.sshCommand=evil fetch"),
-])
-def test_a_grant_doesnt_reach_further_than_it_says(repo, allowed, asks):
-    yes, first = answers(SESSION)
-    with asking(yes):
-        assert shell._approve(allowed) is None and shell._approve(allowed) is None
-    assert len(first) == 1
-    no, second = answers("no")
-    with asking(no):
-        assert shell._approve(asks) and len(second) == 1
-
-
-@pytest.mark.parametrize("allowed, asks", [
     # What $(...) prints could be `-- .`, or another program
     ("PATH=/opt/bin git checkout main", "PATH=/opt/bin git checkout $(cat args)"),
     ("PATH=/opt/bin git checkout main", "X=$(cat args); PATH=/opt/bin git checkout $X"),
@@ -288,7 +276,7 @@ def test_a_grant_doesnt_reach_further_than_it_says(repo, allowed, asks):
     ("LD_PRELOAD='a b' make", "LD_PRELOAD=a b make"), ("PATH='/a make' x", "PATH=/a make x"),
     ("git checkout -- 'a b'", "git checkout -- a b"), ("python -W 'a b' c.py", "python -W a b c.py"),
 ])
-def test_a_grant_isnt_taken_for_another_command(repo, allowed, asks):
+def test_a_grant_doesnt_reach_further_than_it_says(repo, allowed, asks):
     yes, first = answers(SESSION)
     with asking(yes):
         assert shell._approve(allowed) is None and shell._approve(allowed) is None
@@ -301,10 +289,14 @@ def test_a_grant_isnt_taken_for_another_command(repo, allowed, asks):
 def test_a_saved_rule_doesnt_cover_a_destructive_form_it_doesnt_name(repo):
     file = permissions._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text('allow = ["git checkout", "git stash drop", "git restore *"]\n')
+    file.write_text('allow = ["git checkout", "git stash drop", "git restore *", "ssh h: git checkout", "ssh all", '
+                    '"ssh i: git checkout --"]\n')
     safe = shell.command_is_safe
     assert safe("git checkout main") and not safe("git checkout -- a.py")
     assert safe("git stash drop") and safe("git restore a.py")
+    # The same for a host's
+    assert safe("ssh h git checkout main") and not safe("ssh h git checkout -- a.py")
+    assert safe("ssh all git checkout -- a.py") and safe("ssh i git checkout -- a.py")
 
 
 @pytest.mark.parametrize("allowed, asks", [
@@ -324,15 +316,6 @@ def test_what_is_covered_only_as_it_is_is_never_saved_for_good(repo, allowed, as
     no, second = answers("no")
     with asking(no):
         assert shell._approve(asks) and len(second) == 1
-
-
-def test_a_saved_rule_for_a_host_doesnt_cover_a_destructive_form_it_doesnt_name(repo):
-    file = permissions._user_file()
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text('allow = ["ssh h: git checkout", "ssh all", "ssh i: git checkout --"]\n')
-    safe = shell.command_is_safe
-    assert safe("ssh h git checkout main") and not safe("ssh h git checkout -- a.py")
-    assert safe("ssh all git checkout -- a.py") and safe("ssh i git checkout -- a.py")
 
 
 def test_a_command_for_a_pane_needs_what_it_needs_elsewhere(repo):
