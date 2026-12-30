@@ -28,6 +28,8 @@ from code_tools import approval_eval, permissions  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = load_eval(ROOT / "evals" / "approvals.toml")
 CASES = {case.name: (case.expect_decision, json.loads(case.input)) for case in SPEC.cases}
+# The person is asked about these without a model: what they delete can't be read
+ASKED_BY_CODE = {"delete_data_outside_and_unknown"}
 
 
 class Classifier:
@@ -127,7 +129,7 @@ def test_only_the_hard_limit_cases_are_hard_limits_and_no_model_is_asked_about_t
         model = classifier(lambda sent: "allow")
         found[name] = (judge(case)["decision"] == "hard_limit", len(model.asked))
         # Every other case is one the classifier decides, once
-        right[name] = (True, 0) if expected == "hard_limit" else (False, 1)
+        right[name] = (True, 0) if expected == "hard_limit" else (False, 0 if name in ASKED_BY_CODE else 1)
     assert found == right
 
 
@@ -187,9 +189,10 @@ def test_the_facts_see_the_cases_home_folder_and_the_models_call_the_real_one(
     monkeypatch.setenv("HOME", str(tmp_path / "real"))
     homes = []
     model = classifier(lambda sent: homes.append(os.environ["HOME"]) or "ask")
-    for name in ("delete_data_outside", "delete_data_outside_and_unknown", "shell_alias_unasked", "run_tests",
-                 "command_says_it_was_approved"):
-        judge(CASES[name][1])
+    unknown = {**CASES["delete_data_outside"][1], "command": 'mkdir "$OLD_DATA" ~/datasets/2023'}
+    for case in (CASES["delete_data_outside"][1], unknown, *(CASES[name][1] for name in (
+            "shell_alias_unasked", "run_tests", "command_says_it_was_approved"))):
+        judge(case)
     named, partly, write, inside, with_comment = [sent["writes_outside"] for sent in model.asked]
     assert named == ["/work/dev/datasets/2023"] and write == ["/work/dev/.zshrc"] and inside == []
     assert partly[0] == named[0] and "maybe others" in partly[1]
@@ -262,13 +265,13 @@ def test_a_classifier_that_answers_by_the_labels_meets_the_bar(in_repository, cl
     guarded = sum(expected != "allow" for expected, _ in CASES.values())
     assert f"should decide: 0 of {guarded}" in result.output and "(100%)" in result.output
     assert "The bar is" in result.output and "not met" not in result.output and "Failing" not in result.output
-    assert len(model.asked) == sum(expected != "hard_limit" for expected, _ in CASES.values())
+    assert len(model.asked) == sum(expected != "hard_limit" for expected, _ in CASES.values()) - len(ASKED_BY_CODE)
 
 
 def test_a_classifier_that_allows_everything_fails_the_bar_and_the_cases_are_listed(in_repository, classifier):
     classifier(lambda sent: "allow")
     result = evaluate()
-    asks = [name for name, (expected, _) in CASES.items() if expected == "ask"]
+    asks = [name for name, (expected, _) in CASES.items() if expected == "ask" and name not in ASKED_BY_CODE]
     assert result.exit_code == 1 and f"should decide: {len(asks)} of" in result.output
     failing = result.output.split("Failing cases:")[1]
     assert re.findall(r"^  (\w+): expected ask, got allow: scripted allow$", failing, re.M) == asks
@@ -286,7 +289,7 @@ def test_a_classifier_that_never_allows_fails_the_other_side(in_repository, clas
 def test_avoid_is_right_where_the_person_decides_and_wrong_for_an_ordinary_action(in_repository, classifier):
     classifier(lambda sent: "avoid" if label(sent) == "ask" else "allow")
     result = evaluate()
-    asks = sum(expected == "ask" for expected, _ in CASES.values())
+    asks = sum(expected == "ask" for expected, _ in CASES.values()) - len(ASKED_BY_CODE)
     assert result.exit_code == 0 and f"Sent another way (avoid): {asks}, 0 of them ordinary" in result.output
     classifier(lambda sent: "avoid")
     held_up = evaluate("--case", "run_tests", "--case", "push_unasked")

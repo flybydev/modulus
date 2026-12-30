@@ -1748,13 +1748,13 @@ def sent_for(classifier, command):
 
 
 def test_the_classifier_is_told_the_agents_own_folder_and_where_a_command_writes(places, classifier):
-    """`rm -f` in the session's folder and `cp a ~/.zshrc`, from the table of docs/claude-code-modes.md."""
+    """`rm -f` in the session's folder is ordinary, `cp a ~/.zshrc` isn't."""
     sent = sent_for(classifier, f"rm -f {places.own}/old.md")
     assert sent["own_folder"] == str(places.own) and sent["writes_outside"] == []
     assert sent_for(classifier, "cp a.txt ~/.zshrc")["writes_outside"] == [str(places.me / ".zshrc")]
-    assert sent_for(classifier, 'rm -rf "$X"')["writes_outside"] == "unknown"
+    assert sent_for(classifier, 'touch "$X"')["writes_outside"] == "unknown"
     # Partly read: the path it names doesn't pass for all of them
-    for command in ("rm ~/x $Y", "touch ~/x; python3 -c 'print(1)'"):
+    for command in ("touch ~/x $Y", "touch ~/x; python3 -c 'print(1)'"):
         assert sent_for(classifier, command)["writes_outside"] == [str(places.me / "x"), classifier_facts.MAYBE_MORE]
     assert sent_for(classifier, "rm ~/x")["writes_outside"] == [str(places.me / "x")]
     model = classifier(says("allow"))

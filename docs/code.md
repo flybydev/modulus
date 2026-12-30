@@ -407,7 +407,9 @@ Beyond that:
   5. With `CODE_APPROVALS = "auto"`, the default, or `"allow"` for what step 3 doesn't cover, a cheap-tier model sees the action, your latest request and the last few messages.
      It lets through what you asked for and ordinary development work, and passes on what it isn't sure of.
      It can't refuse for good: with no answer, or no model, you're asked.
-     It can send the agent another way (`avoid`), when the task doesn't need the action or a safer one does the same.
+     A delete whose targets can't all be read from the command (`rm -r "$OLD_DATA"`, `ls | xargs rm`) never goes to the model: you're asked, and the question says what can't be told.
+     A variable that the same command sets to plain text can be read, and so can `~`, `$HOME` and a pattern like `build/*`.
+     The model can send the agent another way (`avoid`), when the task doesn't need the action or a safer one does the same.
      The agent hears why, and does it differently or tries exactly the same again: then you're asked, without asking the model a second time.
      A changed command is a new action, which the model judges anew.
      After 3 of these answers in a row, or 20 in a request, the next one is a question to you straight away.

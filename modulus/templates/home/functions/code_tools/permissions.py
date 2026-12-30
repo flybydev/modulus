@@ -17,7 +17,8 @@ Whatever the action (a command, a path, a terminal pane, the network), the first
 4. the sandbox contains it;
 5. CODE_APPROVALS = "auto", or "allow" for what 3 doesn't cover and isn't destructive: a cheap model answers allow,
    ask, or avoid (the agent looks for another way, and trying the same again asks the person: avoiding.py). It can't
-   refuse for good. In an automatic turn too, unless UNATTENDED_APPROVAL_POLICY = "deny";
+   refuse for good. In an automatic turn too, unless UNATTENDED_APPROVAL_POLICY = "deny". It isn't called for a delete
+   whose targets can't all be read (unclear_deletes.py): that goes on to 6;
 6. the person is asked, and can have the answer remembered for the session or for good;
 7. with the person away (an automatic turn of a chat), the question waits for them and the agent goes on with other
    work; with no one to ask at all, it's declined, with why and what would allow it (`_no_one_to_ask`).
@@ -424,13 +425,20 @@ def _hint(action: Action) -> str:
             f"{named}")
 
 
+def _unclear(action: Action) -> str:
+    """Why nobody can tell what the action deletes, or "": then no model decides on it."""
+    from code_tools.unclear_deletes import unclear_delete
+    return unclear_delete(action.command) if action.command else ""
+
+
 def _worded(action: Action) -> Action:
     """The action as a question shows it. What's remembered, and whether it's the same as another, goes by the action itself."""
     return action.asked() if action.asked else action
 
 
 def _with_hint(action: Action) -> Action:
-    hint = _hint(action)
+    hint = _unclear(action) if approval_mode() != "ask" else ""
+    hint = hint or _hint(action)
     if not hint:
         return action
     return replace(action, question=f"{action.question}\n\n{hint}",
@@ -1097,6 +1105,8 @@ def classify(action: Action, find: Callable[[Action], dict[str, Any]] | None = N
         return Verdict("ask", "it's too long to judge")
     request, earlier = _conversation()
     try:
+        if unclear := _unclear(action):
+            return Verdict("ask", unclear)
         asked = {
             "workspace": str(workspace()), **(find or facts)(action), **auto_settings.person_setup(),
             "action": {"kind": action.kind, "what": action.brief, **({"command": action.command} if action.command else {}),
