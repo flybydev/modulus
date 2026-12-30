@@ -26,11 +26,12 @@ from code_tools.shell_read import (
     SHELLS,
     SUBSTITUTED,
     TEMP_FOLDER,
+    _closed,
     _has_short_flag,
     _inner_commands,
     _split,
 )
-from code_tools.state import in_session_folder
+from code_tools.state import session_folder
 
 _DELETERS = {"rm", "rmdir", "unlink", "shred", "truncate"}
 # These change what a link leads to; the others delete the link
@@ -42,8 +43,9 @@ _RUNS_NOTHING = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "ls", "cat", 
 _READ_AS_PARTS = {"ssh", "eval", *SHELLS}
 _NESTED = re.compile(r"\beval\b|\b\w*sh\s+-\w*c\b")
 _MAY_DELETE = re.compile(r"\b(?:rm|rmdir|unlink|shred|truncate)\b|-delete\b|\bworktree\b|--del(?!ay)|--remove-s")
-# Options of env, sudo and git that make a program work in another folder
-_ELSEWHERE = re.compile(r"\b(?:env|sudo|git)\b[^;|&\n]*\s(?:-\w*[CDR]\b|--chdir\b|--chroot\b)")
+# Options of env, sudo and git that make a program work in another folder. Read from the last of these names before one, so
+# a text of many isn't read to its end from each
+_ELSEWHERE = re.compile(r"\b(?:env|sudo|git)\b(?:(?!\b(?:env|sudo|git)\b)[^;|&\n])*\s(?:-\w*[CDR]\b|--chdir\b|--chroot\b)")
 # A loop or a function can go through its `cd ..` more than once
 _AGAIN = re.compile(r"\b(?:for|while|until|function)\b|\(\s*\)")
 
@@ -62,10 +64,11 @@ class Deleted(NamedTuple):
 
 def is_outside(path: Path) -> bool:
     """Whether a resolved path is outside the workspace, the session's folder and the temporary folders."""
-    root = _folder()
-    if path == root or root in path.parents or in_session_folder(path):
+    if any(path.parts[:len(root.parts)] == root.parts for root in (_folder(), session_folder()) if root is not None):
         return False
-    return not any(Path(temp).resolve() in path.parents for temp in (tempfile.gettempdir(), "/tmp"))
+    # Not `in path.parents`, which writes each of them out
+    temps = [Path(temp).resolve() for temp in (tempfile.gettempdir(), "/tmp")]
+    return not any(path != temp and path.parts[:len(temp.parts)] == temp.parts for temp in temps)
 
 
 def deleted_outside(command: str, start: Collection[Path] | None = ()) -> list[Deleted]:
@@ -247,6 +250,8 @@ def _located(target: str, through: bool, places: Places) -> list[Deleted]:
     if not os.path.isabs(word) and None in places:
         return unread
     base, pattern = _before_pattern(word)
+    # What nothing closes is closed here, for glob: the same names are found
+    look = "/".join(map(_closed, word.split("/")))
     # `.?` finds `..` too, and so does what comes back up after a pattern
     if any(part == ".." or part.startswith(".") and _GLOB.search(part) for part in pattern.split("/")[:-1]) or (
             pattern.split("/")[-1] == ".."):
@@ -259,7 +264,7 @@ def _located(target: str, through: bool, places: Places) -> list[Deleted]:
             if pattern:
                 paths = [(place / base).resolve() / pattern,
                          *(_real(Path(name), through or name.endswith("/"))
-                           for name in glob.glob(f"{place}/{word}", include_hidden=True))]
+                           for name in glob.glob(f"{place}/{look}", include_hidden=True))]
             else:
                 paths = [_real(place / word, through or word.endswith(("/", "/.")))]
             found += [Deleted(target, path) for path in paths if is_outside(path)]

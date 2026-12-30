@@ -1633,7 +1633,7 @@ def test_a_test_run_stopped_at_its_limit_says_which_tests_finished(gated, tmp_pa
         "def test_stuck():\n    time.sleep(600)\n")
     command = f"{sys.executable} -m pytest -q -p no:cacheprovider test_some.py{git_flow.PYTEST_VERBOSE}{workers}"
 
-    def until_both_finished(command, folder, timeout, stopped=None, env=None):
+    def until_both_finished(command, folder, timeout, stopped=None, env=None, **options):
         # The limit passes once both are reported, however slow the machine is
         said = tmp_path / "output.txt"
         with said.open("w") as output:

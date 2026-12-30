@@ -393,10 +393,10 @@ def _note_reads(command: str) -> None:
             continue
         try:
             file = _resolve(token)
-        except ValueError:
-            continue
-        if file.is_file():
-            _read[file] = file.stat().st_mtime_ns
+            if file.is_file():
+                _read[file] = file.stat().st_mtime_ns
+        except (OSError, ValueError):
+            continue        # outside, or too long for a name: the command has run, and its output counts
 
 
 # ---------------------------------------------------------------------------

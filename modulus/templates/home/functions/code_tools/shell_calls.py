@@ -139,7 +139,8 @@ def _git_calls(command: str, depth: int = 0, start: Collection[Path] | None = ()
                     points_out = points_out or not _all_here(led)
                     places = led if option == "-C" else places
                 elif option in ("-c", "--config-env"):
-                    points_out = points_out or bool(_REACHING_SETTINGS.match(value) or _UNREAD.match(value))
+                    points_out = points_out or bool(_REACHING_SETTINGS.match(value) or _UNREAD.match(value)
+                                                    or re.match(r"\{[^}]*,", value))
             if args[:2] == ["bisect", "run"]:
                 inner.append(shlex.join(args[2:]))
             apart = pointed or any(set_in[:i] + set_in[i + 1:])

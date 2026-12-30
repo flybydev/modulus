@@ -155,6 +155,16 @@ def matches(command: str, pattern: str) -> bool:
     return command == pattern or command.startswith(pattern + " ")
 
 
+def matches_pane(key: str, written: str, pattern: str) -> bool:
+    """
+    Whether a rule covers a terminal pane's `key`, which has its ID, or `written`, the same with the label the agent used
+    ("": it used the ID). A pattern for labels (`rex:send b*`) isn't about the ID that a label leads to.
+    """
+    if not written:
+        return matches(key, pattern)
+    return matches(written, pattern) or ("block:" in pattern and matches(key, pattern))
+
+
 @dataclass
 class Suggestion:
     """A rule the person's answers suggest."""

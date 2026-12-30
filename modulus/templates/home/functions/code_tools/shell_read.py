@@ -746,12 +746,29 @@ _RUNS_FOLDERS_CODE = {"git", "pytest", "mypy", "python", "python3", "npm", "npx"
                       "modulus"}
 # A command that begins with a `cd` and goes on in that folder
 _BEGINS_WITH_CD = re.compile(r"\s*cd\s+[^\s;&|()<>]+\s*(?:&&|;|\n)")
-# Text whose value isn't there to read: a variable, a substitution, a brace list
-_UNREAD = re.compile(rf"\$[\w{{(@*]|`|\{{[^}}]*,|{SUBSTITUTED}")
+# Text whose value isn't there to read: a variable, a substitution, a brace list. For `search`: a list is found by its last {,
+# so that a word of many isn't read again to its end from each one
+_UNREAD = re.compile(rf"\$[\w{{(@*]|`|\{{[^{{}}]*,|{SUBSTITUTED}")
 # Links that lead back up give a folder ever more names
 _MOST_FOLDERS = 100
 _PWD = re.compile(r"\$PWD\b|\$\{PWD\}")
 _GLOB = re.compile(r"[*?\[]")
+
+
+def _closed(pattern: str) -> str:
+    """
+    A pattern with each [ that nothing closes written as [[], which matches the same: fnmatch reads on to the end of the
+    pattern from every one.
+    """
+    at = pattern.find("[")
+    while at >= 0:
+        first = at + 2 if pattern.startswith("!", at + 1) else at + 1
+        # A ] right at the start is one of the characters
+        end = pattern.find("]", first + 1 if pattern.startswith("]", first) else first)
+        if end < 0:
+            return pattern[:at] + pattern[at:].replace("[", "[[]")
+        at = pattern.find("[", end)
+    return pattern
 
 
 def _no_circle(path: Path) -> Path:
@@ -772,7 +789,8 @@ def _inside(path: Path) -> bool:
             return False    # resolve() can leave the links after a circle as they are: nowhere/../circle/../link
     except (OSError, RuntimeError, ValueError):
         return False    # links in a circle, or a name that's too long
-    return any(path == root or root in path.parents for root in {_folder(), _permission_workspace()})
+    # Not `root in path.parents`, which writes each of them out
+    return any(path.parts[:len(root.parts)] == root.parts for root in {_folder(), _permission_workspace()})
 
 
 def _folders(command: str, segments: list[list[str]], start: Collection[Path] | None = ()) -> set[Path] | None:

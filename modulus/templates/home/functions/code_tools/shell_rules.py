@@ -55,6 +55,7 @@ from code_tools.shell_read import (
     SUBSTITUTED,
     TEMP_FOLDER,
     Known,
+    _closed,
     _folders,
     _has_short_flag,
     _inside,
@@ -638,6 +639,14 @@ def _saved_rule_covers(tokens: list[str], grant: Grant, allow: list[str]) -> boo
                for form in forms for rule in allow)
 
 
+# A file's name has 255 characters at most, and macOS also finds it with each written as up to four (é as e and an accent)
+_LONGEST_NAME = 1020
+# A short option with its value joined to it that is longer, and has a path or a pattern in it, isn't read: it asks
+_LONGEST_JOINED = 500
+# A pattern through more folders than this isn't looked up, which glob does with a call in a call for each: it asks
+_DEEPEST_PATTERN = 100
+
+
 def _names_outside(word: str, folders: Collection[Path]) -> bool:
     """Whether an argument or setting names, or may name, a place outside the workspace: `/tmp/x.py`, `--rootdir=/tmp`."""
     word = _PWD.sub(".", word)
@@ -647,13 +656,19 @@ def _names_outside(word: str, folders: Collection[Path]) -> bool:
     pieces = {word, word.partition("=")[2], *re.split(r"[\s=:,]+", word)}
     if re.match(r"-[^-]", word):
         # A short option, or several, can have its value joined to it: -c/tmp/x.ini, -qclink.ini
-        pieces |= {word[i:] for i in range(2, len(word))}
+        places = _GLOB.search(word) or re.search(r"/|~|\.\.", word)
+        if places and len(word) > _LONGEST_JOINED:
+            return True
+        # Without any, only a name that is a link leads elsewhere
+        pieces |= {word[i:] for i in range(2 if places else max(2, len(word) - _LONGEST_NAME), len(word))}
     for piece in pieces:
         # `.?` finds `..` too, and any name a pattern finds can be a link
-        if _GLOB.search(piece) and (
-                any(part[:1] == "." and fnmatch.fnmatchcase("..", part) for part in piece.split("/")) or not all(
-                    _inside(Path(name)) for folder in folders for name in glob.glob(str(folder / piece)))):
-            return True
+        if _GLOB.search(piece):
+            parts = [_closed(part) for part in piece.split("/")]
+            if len(parts) > _DEEPEST_PATTERN or any(
+                    part[:1] == "." and fnmatch.fnmatchcase("..", part) for part in parts) or not all(
+                    _inside(Path(name)) for folder in folders for name in glob.glob(str(folder / "/".join(parts)))):
+                return True
         found = re.search(r"/|~|(?<![\w.])\.\.(?![\w.])", piece)
         if not found and not any(os.path.islink(folder / piece) for folder in folders):
             continue
@@ -773,8 +788,9 @@ _LEAVE_FILES = {"git": GIT_READ | {"add", "commit", "push", "reset", "tag"}, "gh
 _COPIES = {"cp", "rsync", "scp", "ditto", "install"}
 # What only running the command fills in: variables and substitutions
 _FILLED_IN = re.compile(rf"\$\{{[^}}]*\}}|\$\w*|`|{SUBSTITUTED}")
+_UNCLOSED = re.compile(rf"\$\w*|`|{SUBSTITUTED}")
 # {a,b}, which is written out before the command runs
-_BRACES = re.compile(r"(?<!\$)\{[^{}]*,[^{}]*\}")
+_BRACES = re.compile(r"(?<!\$)\{[^{},]*,[^{}]*\}")
 
 
 def settings_changed(command: str) -> Path | None:
@@ -812,7 +828,7 @@ def _changes(command: str, file: Path, mentioned: bool, folders: set[Path], dept
                 (written if ">" in word else read).append(next(rest, ""))
             else:
                 words.append(word)
-        if any(_may_name(word, file, mentioned, folders) for word in written):
+        if any(_may_name(word, file, mentioned, folders) for word in dict.fromkeys(written)):
             return True
         piped = any(os.path.basename(word) == "xargs" for word in words)
         words = _unwrapped(words)
@@ -893,11 +909,14 @@ def _may_name(word: str, file: Path, mentioned: bool, folders: Collection[Path])
                                    for piece in pieces - {"", "."} for place in places(piece)):
             folders = {*folders, file.parent}    # a program that names the folder may put the two together
         for piece in {_BRACES.sub("*", piece) for piece in pieces - {""}}:
-            loose = _FILLED_IN.sub("*", _PWD.sub(".", piece))
+            plain = _PWD.sub(".", piece)
+            # After the last } no ${ is closed, and each would be read to the end to see that
+            closed = plain.rfind("}") + 1
+            loose = _FILLED_IN.sub("*", plain[:closed]) + _UNCLOSED.sub("*", plain[closed:])
             if loose != piece and not mentioned:
                 continue
             if _GLOB.search(loose):
-                patterns = [loose] if loose != piece and loose.startswith("*") else places(loose)
+                patterns = [_closed(loose)] if loose != piece and loose.startswith("*") else map(_closed, places(loose))
                 if any(fnmatch.fnmatchcase(target, pattern.casefold()) for pattern in patterns for target in targets):
                     return True
             elif any(not targets.isdisjoint({place.casefold(), str(_no_circle(Path(place).resolve())).casefold()})

@@ -445,10 +445,16 @@ def project_env(folder: Path) -> dict[str, str]:
     return env
 
 
+# Starts "$@" beside a process that waits for the end of its standard input, which only this process holds open, and then
+# ends their process group. It's nobody's child, so a program that waits for all of its own doesn't wait for it,
+# and a signal the run sends its whole group doesn't end it
+_ENDS_WITH_US = '(exec 3<&0; (trap "" HUP INT QUIT TERM; read -r _ <&3; kill -9 0) >/dev/null 2>&1 &); exec "$@" </dev/null'
+
+
 def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[], bool] | None = None,
                 env: dict[str, str] | None = None, progress: Callable[[str], None] | None = None,
                 sandbox: bool | None = None, quiet: float | None = None,
-                expired: Callable[[float], bool] | None = None) -> tuple[int, str]:
+                expired: Callable[[float], bool] | None = None, leaves_nothing: bool = False) -> tuple[int, str]:
     """
     Run a shell command in its own process group, so it and everything it starts can be stopped at once:
     when `stopped()` turns true (the request was stopped) or it runs past `timeout` seconds. Returns the
@@ -457,6 +463,7 @@ def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[]
     While it runs, the agent isn't stalled: `timeout` bounds it. With `quiet`, a command that neither prints
     nor uses the CPU for that many seconds raises StillRunning and is left alone (it may wait on another host).
     `expired` decides instead of `timeout` when it's given: asked again and again, with the seconds since the start.
+    With `leaves_nothing`, what is left in its process group is killed however it ends, also when this process does.
     """
     import signal
     import threading
@@ -465,10 +472,21 @@ def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[]
     from modulus.core.session_bus import session_env
 
     agent = running_agent()
-    process = subprocess.Popen(sandboxed(command, folder, sandbox=sandbox), cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               stdin=subprocess.DEVNULL, text=True, errors="replace", start_new_session=True,
-                               env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "CI": "1",
-                                    **session_env(), **project_env(folder), **(env or {})})
+    args = sandboxed(command, folder, sandbox=sandbox)
+    stdin, held = os.pipe() if leaves_nothing else (subprocess.DEVNULL, None)
+    try:
+        process = subprocess.Popen(
+            ["/bin/sh", "-c", _ENDS_WITH_US, "sh", *args] if leaves_nothing else args, cwd=folder, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, stdin=stdin, text=True, errors="replace", start_new_session=True,
+            env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "CI": "1",
+                 **session_env(), **project_env(folder), **(env or {})})
+    except BaseException:
+        if held is not None:
+            os.close(held)
+        raise
+    finally:
+        if held is not None:
+            os.close(stdin)
     output: list[str] = []
     progress = progress if progress is not None else _progress()
 
@@ -505,27 +523,31 @@ def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[]
 
     began = active = beat = looked = time.monotonic()
     lines, cpu = 0, ""
-    while process.poll() is None:
-        if stopped is not None and stopped():
-            kill()
-            raise Stopped()
-        now = time.monotonic()
-        if expired(now - began) if expired is not None else now > began + timeout:
-            kill()
-            raise TimeoutError("".join(output))
-        if agent is not None and now - beat >= 0.5:
-            beat = now
-            report_progress("", agent=agent)
-        if quiet is not None:
-            if len(output) != lines:
-                lines, active = len(output), now
-            elif now - active >= quiet / 2 and now - looked >= min(5.0, quiet / 4):
-                looked, used = now, _cpu_time(process.pid)
-                if used != cpu:
-                    cpu, active = used, now
-                elif now - active >= quiet:
-                    raise StillRunning(process, output, reader, now - began, now - active)
-        time.sleep(0.1)
+    try:
+        while process.poll() is None:
+            if stopped is not None and stopped():
+                kill()
+                raise Stopped()
+            now = time.monotonic()
+            if expired(now - began) if expired is not None else now > began + timeout:
+                kill()
+                raise TimeoutError("".join(output))
+            if agent is not None and now - beat >= 0.5:
+                beat = now
+                report_progress("", agent=agent)
+            if quiet is not None:
+                if len(output) != lines:
+                    lines, active = len(output), now
+                elif now - active >= quiet / 2 and now - looked >= min(5.0, quiet / 4):
+                    looked, used = now, _cpu_time(process.pid)
+                    if used != cpu:
+                        cpu, active = used, now
+                    elif now - active >= quiet:
+                        raise StillRunning(process, output, reader, now - began, now - active)
+            time.sleep(0.1)
+    finally:
+        if held is not None:
+            os.close(held)      # the process beside it ends the group, and until then the group's number is no one else's
     reader.join(5)
     return process.returncode, "".join(output)
 

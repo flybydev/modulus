@@ -53,7 +53,7 @@ from code_tools.state import (
     session_folder,
     workspace,
 )
-from modulus.core.allow_rules import Suggestion, broad, suggestions
+from modulus.core.allow_rules import Suggestion, broad, matches_pane, suggestions
 from modulus.core.allow_rules import matches as _matches
 from modulus.core.resources.human import (
     BatchedAnswer,
@@ -104,9 +104,9 @@ class Action:
     path: Path | None = None
     # What a write puts in the file, for the person and the classifier: the path alone doesn't say what they'd allow
     change: str = ""
-    # What "don't ask again" remembers: still-unapproved command keys (`git push`), folders (`write: /etc`), ...
-    # Empty: only this once can be approved
+    # What "don't ask again" remembers: still-unapproved command keys (`git push`), folders, ... Empty: only this once
     keys: tuple[str, ...] = ()
+    written: str = ""    # a pane's key with the label the agent wrote, for rules: `keys` has the pane's ID
     # What that covers, in the choices for it (`git push` with any arguments)
     covers: str = ""
     # What a saved rule for them covers, when that's said another way
@@ -447,7 +447,7 @@ def _covers(rule: str, action: Action, key: str, denies: bool = False) -> bool:
     if action.path is None:
         # A broad allow ("*") was written for commands: a site, a pane or a session takes a rule about those
         prefix = next((p for p in OTHER_KEYS if key.startswith(p)), "")
-        return _matches(key, rule) and (denies or rule.startswith(prefix))
+        return matches_pane(key, action.written, rule) and (denies or rule.startswith(prefix))
     found = _folder_rule(rule)
     if found is None:
         return False

@@ -39,8 +39,9 @@ _READING_WORDS = {
     "submodule": {"", "status", "summary"},
     "worktree": {"list"},
 }
-# Text only running the command fills in, which can be an option: a variable, a substitution, a brace list
-_UNREAD = re.compile("\\$[\\w{(@*]|`|\\{[^}]*,|\ue000(?!\ue002)")
+# Text only running the command fills in, which can be an option: a variable, a substitution, a brace list. For `search`,
+# like the one in shell_read.py: a list is found by its last {
+_UNREAD = re.compile("\\$[\\w{(@*]|`|\\{[^{}]*,|\ue000(?!\ue002)")
 
 # Options of `branch` and `tag` that only say what to list and how. With one of the first, names are what to look for
 # and not what to make

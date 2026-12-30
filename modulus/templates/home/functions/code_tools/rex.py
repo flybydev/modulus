@@ -12,12 +12,22 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import replace
-from functools import cache
+from functools import cached_property
 from typing import Annotated
 
 from code_tools.broad_rules import rules_behind
 from code_tools.classifier_facts import stays_inside
-from code_tools.permissions import ONLY_THIS, SETTINGS, Action, _deny_rule, _one_line, permit, secrets_action
+from code_tools.permissions import (
+    ONLY_THIS,
+    SETTINGS,
+    Action,
+    _deny_rule,
+    _matches,
+    _one_line,
+    _rules,
+    permit,
+    secrets_action,
+)
 from code_tools.shell import (
     _refuse_denied,
     _secrets_allowed,
@@ -133,11 +143,11 @@ def _rex_available() -> str | None:
 
 
 def _pane_action(question: str, key: str, covers: str, doing: str, needs: str, command: str = "",
-                 summary: str = "", other: bool = False, beyond: str | None = None) -> Action:
+                 summary: str = "", other: bool = False, beyond: str | None = None, unsure: bool = False) -> Action:
     """
     Doing something with a pane, for `permit`, and running `command` in it. Not asking again covers `key` (what
     `covers` says) and each part of the command that needs approval. `other`: a pane the agent didn't open. `beyond`:
-    why only the person decides, when the command alone doesn't show it.
+    why only the person decides, when the command alone doesn't show it. `unsure`: which pane it is can't be told.
     """
     danger = dangerous_reason(command) if command else None
     destroys = destructive_reason(command) if command else None
@@ -150,7 +160,7 @@ def _pane_action(question: str, key: str, covers: str, doing: str, needs: str, c
     settings = settings_changed(command) if command else None
     beyond = beyond or (reaches_beyond(command) if command else None)
     # A dangerous command, or one that can't be split into parts, is only ever approved this once
-    once = settings is not None or beyond is not None or (not safe and not parts)
+    once = settings is not None or beyond is not None or unsure or (not safe and not parts)
     if danger:
         question += f"\n\nWarning: {danger}. This command always requires one-time approval."
     elif destroys:
@@ -159,6 +169,8 @@ def _pane_action(question: str, key: str, covers: str, doing: str, needs: str, c
         question += f"\n\nIt may change {settings}, {SETTINGS}, so it's asked about each time."
     if beyond:
         question += f"\n\n{beyond}. That's asked about each time."
+    if unsure:
+        question += "\n\nRex can't tell which pane that is, or what it's called, so it's asked about each time."
     if not once:
         named = ["only this exact command"] if as_it_is else [f"`{part}`" for part in parts]
         question += "\n\nNeeds your approval: " + ", ".join(named if key in _approved else [covers, *named])
@@ -170,15 +182,60 @@ def _pane_action(question: str, key: str, covers: str, doing: str, needs: str, c
         destructive=destroys, secrets=secrets, denied=denied,
         in_workspace=not other and (not command or stays_inside(command)),
         lasting=not other and not as_it_is and all(grant.lasting for grant in needed), doing=doing,
-        person_decides=settings is not None or beyond is not None, person_only=beyond is not None and CONNECTS in beyond,
+        person_decides=settings is not None or beyond is not None or unsure, person_only=beyond is not None and CONNECTS in beyond,
         needs=f"{needs} needs a person's approval, and no one can approve it here")
 
 
-def _other_pane_action(verb: str, doing: str, needs: str, target: str, question: str, command: str = "",
+class _Pane:
+    """
+    The pane that `name`, an ID or a label, leads to. It's looked up at most once, so what's checked, asked about and used
+    is the same pane. Without `rex` it can't be looked up, and goes by its name.
+    """
+    def __init__(self, name: str, rex: str = ""):
+        self.name = name
+        self._rex = rex
+
+    @cached_property
+    def block(self) -> dict:
+        """What Rex says of it: nothing when no pane has that name, or several do."""
+        return _inspect(self._rex, self.name)[1] if self._rex else {}
+
+    @cached_property
+    def id(self) -> str:
+        return _pane_id(self.name, lambda: self.block)
+
+    def denied(self, verb: str) -> tuple[str | None, bool]:
+        """
+        The deny rule about doing `verb` with it, whichever of its names the rule has, and whether that can't be told. Rex
+        finds a label in any case, so a rule for one counts in any case too.
+        """
+        doing = f"rex:{verb} ".casefold()
+        rules = {rule: " ".join(rule.split()).casefold() for rule in _rules()[1]}
+        starts = {rule: re.split(r"[*?\[]", plain)[0] for rule, plain in rules.items()}
+        about = [rule for rule, start in starts.items() if doing.startswith(start) or start.startswith(doing)]
+
+        def matching(*names: str) -> str | None:
+            also = [_tail(name) for name in names if name.startswith("block:")]
+            return next((rule for rule in about for name in (*names, *also)
+                         if _matches(doing + name.casefold(), rules[rule])), None)
+        if rule := matching(self.name, self.id):
+            return rule, False
+        # Looked up only for a rule that may have its other name
+        if about and self.block:
+            return matching(self.block["block_id"], str(self.block.get("label") or "")), False
+        return None, bool(self._rex and (about or not self.id.startswith("block:")))
+
+
+def _other_pane_action(verb: str, doing: str, needs: str, pane: _Pane, question: str, command: str = "",
                        beyond: str | None = None) -> Action:
-    summary = f"{doing}: {target}" + (f", with the text: {command}" if command else "")
-    return _pane_action(question, f"rex:{verb} {target}", f"{needs} `{target}`", doing, needs,
-                        command=command, summary=summary, other=True, beyond=beyond)
+    """Its key has the pane's ID, so a yes stays with that pane when its label moves to another."""
+    summary = f"{doing}: {pane.name}" + (f", with the text: {command}" if command else "")
+    labeled = pane.id != pane.name
+    denied, unsure = pane.denied(verb)
+    action = _pane_action(question, f"rex:{verb} {pane.id}", f"{needs} `{pane.name}`" + f" ({pane.id})" * labeled, doing,
+                          needs, command=command, summary=summary, other=True, beyond=beyond, unsure=unsure)
+    return replace(action, denied=action.denied or denied, written=f"rex:{verb} {pane.name}" if labeled else "",
+                   pane=lambda: pane.id)
 
 
 def _ours(target: str, pane: str) -> bool:
@@ -202,27 +259,28 @@ def _usable_pane(rex: str, target: str, verb: str, asks: str, doing: str, needs:
     """
     if target in _rex_panes:
         return target
-    pane = _pane_id(target, lambda: _inspect(rex, target)[1])
-    if not _ours(target, pane):
-        which = "" if pane == target else f" ({pane}, {'' if _opened(pane) else 'not '}opened by this session)"
-        action = _other_pane_action(verb, doing, needs, target, f"{asks} Rex terminal pane `{target}`{which}?")
-        if refused := permit(replace(action, pane=lambda: pane)):
+    pane = _Pane(target, rex)
+    if not _ours(target, pane.id):
+        which = "" if pane.id == target else f" ({pane.id}, {'' if _opened(pane.id) else 'not '}opened by this session)"
+        action = _other_pane_action(verb, doing, needs, pane, f"{asks} Rex terminal pane `{target}`{which}?")
+        if refused := permit(action):
             raise ValueError(refused)
-    return pane
+    return pane.id
 
 
-def send_action(target: str, text: str, beyond: str | None = None, pane: str = "") -> Action:
+def send_action(target: str | _Pane, text: str, beyond: str | None = None, name: str = "") -> Action:
     """The action of typing `text` into a pane the agent didn't open, or any pane when there's a `beyond`, for `permit`.
-    `pane`: what the question calls it."""
+    `name`: what the question calls it."""
+    pane = _Pane(target) if isinstance(target, str) else target
     action = _other_pane_action("send", "send text to this Rex terminal pane", "sending to another Rex terminal pane",
-                                target, _type_into(pane or _pane_name(target), text), command=text.strip(), beyond=beyond)
+                                pane, _type_into(name or _pane_name(pane.name), text), command=text.strip(), beyond=beyond)
     return replace(action, typed=True)
 
 
-def _key_action(target: str, key: str, beyond: str | None = None, pane: str = "") -> Action:
+def _key_action(pane: _Pane, key: str, beyond: str | None, name: str) -> Action:
     action = _other_pane_action(f"key {key}", f"send the key {key} to this Rex terminal pane",
-                                f"sending `{key}` to another Rex terminal pane", target,
-                                f"Type the key `{key}` into {pane or _pane_name(target)}?", beyond=beyond)
+                                f"sending `{key}` to another Rex terminal pane", pane,
+                                f"Type the key `{key}` into {name}?", beyond=beyond)
     return replace(action, typed=True)
 
 
@@ -731,38 +789,31 @@ def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
     if text and key:
         raise ValueError("pass either text or key, not both")
 
-    @cache
-    def block_of() -> dict:
-        return _inspect(rex, target)[1]
+    stripped = text.strip()
+    if stripped:
+        _refuse_denied(stripped)    # whatever pane it is
 
-    def pane_id() -> str:
-        return _pane_id(target, block_of)
-
-    # Nothing runs before the approval, but for finding the pane of a label, when there's a line it may go on with or a yes
-    # to compare it with, and the pane's label for the question
-    typed = _line_after(pane_id() if _typed else target, text, key)
+    # Nothing runs before the approval, but for finding the pane of a label, and the label of a pane for a rule or the
+    # question. From here on the pane goes by its ID: a label may be another pane's by the time a question is answered
+    found = _Pane(target, rex)
+    pane = found.id
+    typed = _line_after(pane, text, key)
     # A key that edits the line sends nothing by itself: the Enter or the text after it is asked about
     sends = bool(text) or len(key) == 1 or _is_enter(key)
     connects = _connects(*typed) if sends else None
-    stripped = text.strip()
 
     def approve(action: Callable[[str], Action]) -> None:
         # The label is looked up only for a question that is asked, and without it the question has the ID
-        if refused := permit(replace(action(_pane_name(target)), pane=pane_id,
-                                     asked=lambda: action(_pane_name(target, block_of())))):
+        if refused := permit(replace(action(_pane_name(target)), pane=lambda: pane,
+                                     asked=lambda: action(_pane_name(target, found.block)))):
             raise ValueError(refused)
 
     def allowed(why: str | None) -> None:
-        approve(lambda pane: send_action(target, text, why, pane) if text else _key_action(target, key, why, pane))
+        approve(lambda name: send_action(found, text, why, name) if text else _key_action(found, key, why, name))
 
-    if stripped:
-        _refuse_denied(stripped)
-        secrets = _secrets_in(stripped)
-        if secrets:
-            approve(lambda pane: _typed_secrets_action(secrets, stripped, pane))
+    if secrets := _secrets_in(stripped):
+        approve(lambda name: _typed_secrets_action(secrets, stripped, name))
 
-    # From here on the pane goes by its ID: a label may be another pane's by the time a question is answered
-    pane = pane_id()
     opened = _ours(target, pane)
     look = sends and not connects
     # Before the question, so there's one. Not for a pane that may not be used yet, whose screen isn't the agent's to
@@ -774,7 +825,7 @@ def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
         if not opened and pane.startswith("block:"):
             _allowed_in.add(pane)
     elif stripped and not command_is_safe(stripped, saved=False):
-        approve(lambda pane: command_action(stripped, pane=pane))
+        approve(lambda name: command_action(stripped, pane=name))
     if look and (shown := _shows_connect(rex, pane)):
         allowed(shown)
     _typed[pane] = typed

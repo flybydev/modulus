@@ -1329,6 +1329,95 @@ def test_a_label_that_reads_like_a_panes_id_doesnt_make_that_pane_this_sessions(
     assert not _opened_here({"rex_block": "block:8"}) and _opened_here({"rex_block": "block:9"})
 
 
+@pytest.fixture
+def named_panes(repo, panes, monkeypatch):
+    """Two panes this session didn't open, `chat` (block:9) and `logs` (block:8), found as rex does: a label in any case."""
+    mode(monkeypatch, "ask")
+    labels = {"block:9": "chat", "block:8": "logs"}
+
+    def run(args, timeout=30):
+        panes.append(args)
+        if args[1:3] != ["block", "inspect"]:
+            return 0, "done\n" if args[1] == "capture" else ""
+        found = [pane for pane, label in labels.items() if args[-1].casefold() in (pane, pane[6:], label.casefold())]
+        if len(found) != 1:
+            return 3, f'Error: block target "{args[-1]}" {"is ambiguous" if found else "not found"}'
+        return 0, json.dumps({"session_id": "s", "block": {"block_id": found[0], "label": labels[found[0]]}})
+    monkeypatch.setattr(rex, "_run", run)
+    return labels
+
+
+def questions_for(use, pane, answer="no"):
+    """The questions about using a pane, and whether a rule forbade it."""
+    person = Person(answer)
+    with asking(person):
+        try:
+            use(pane)
+        except ValueError as e:
+            return len(person.asked), "forbids" in str(e)
+    return len(person.asked), False
+
+
+VERBS = {"send text": "send", "send key": "key enter", "read": "read", "wait": "wait", "watch": "watch", "close": "close"}
+USES = {**PANE_TOOLS, "send key": lambda pane: rex.send_terminal(pane, key="enter")}
+ASKED, ALLOWED, FORBIDDEN = (1, False), (0, False), (0, True)
+
+
+@pytest.mark.parametrize("tool", VERBS)
+def test_a_yes_for_the_session_stays_with_the_pane_when_its_label_moves(named_panes, tool):
+    use = USES[tool]
+    assert questions_for(use, "chat", "yes, for this session") == ASKED
+    assert state._approved >= {f"rex:{VERBS[tool]} block:9"}
+    assert [questions_for(use, pane) for pane in ("chat", "block:9", "logs")] == [ALLOWED, ALLOWED, ASKED]
+    named_panes.update({"block:9": "old", "block:8": "chat"})
+    assert [questions_for(use, pane) for pane in ("chat", "old", "block:9")] == [ASKED, ALLOWED, ALLOWED]
+
+
+@pytest.mark.parametrize("tool", VERBS)
+def test_a_rule_for_a_pane_counts_by_its_id_and_its_label(named_panes, tool):
+    use, verb = USES[tool], VERBS[tool]
+    wrong = []
+    for rule, by_label, by_id, other in [
+            # An allow for a label covers the label only, and one for an ID each name that leads to that pane
+            ('allow = ["rex:{} chat"]', ALLOWED, ASKED, ASKED), ('allow = ["rex:{} block:9"]', ALLOWED, ALLOWED, ASKED),
+            ('allow = ["rex:{} c*"]', ALLOWED, ASKED, ASKED), ('allow = ["rex:{} b*"]', ASKED, ALLOWED, ASKED),
+            ('allow = ["rex:{}"]', ALLOWED, ALLOWED, ALLOWED),
+            ('deny = ["rex:{} chat"]', FORBIDDEN, FORBIDDEN, ASKED), ('deny = ["rex:{} block:9"]', FORBIDDEN, FORBIDDEN, ASKED),
+            ('deny = ["rex:{} CH*"]', FORBIDDEN, FORBIDDEN, ASKED), ('deny = ["rex:{} 9"]', FORBIDDEN, FORBIDDEN, ASKED),
+            ('deny = ["rex:* chat"]', FORBIDDEN, FORBIDDEN, ASKED), ('deny = ["rex:other chat"]', ASKED, ASKED, ASKED)]:
+        rules(rule.format(verb) + "\n")
+        got = [questions_for(use, pane) for pane in ("chat", "block:9", "logs")]
+        wrong += [(rule, got)] * (got != [by_label, by_id, other])
+    assert wrong == []
+
+
+@pytest.mark.parametrize("tool", VERBS)
+def test_a_deny_rule_for_a_label_wins_over_an_allow_for_the_id(named_panes, tool):
+    state._approved.add(f"rex:{VERBS[tool]} block:9")
+    rules(f'allow = ["rex:*"]\ndeny = ["rex:{VERBS[tool]} chat"]\n')
+    assert [questions_for(USES[tool], pane) for pane in ("block:9", "9", "BLOCK:9", "Chat")] == [FORBIDDEN] * 4
+
+
+@pytest.mark.parametrize("tool", VERBS)
+def test_a_pane_that_cant_be_told_is_asked_about_whatever_is_allowed(named_panes, monkeypatch, classifier, tool):
+    classifier(says("allow"))
+    verb = VERBS[tool]
+    state._approved.update({f"rex:{verb} chat", f"rex:{verb} block:9", f"rex:{verb} block:7"})
+    rules(f'allow = ["rex:*", "rex:{verb} chat"]\n')
+    named_panes["block:8"] = "chat"
+    person = Person("no")
+    for approvals in ("allow", "auto"):
+        mode(monkeypatch, approvals)
+        for pane in ("chat", "gone"):        # the label of two panes, and of none
+            with asking(person), pytest.raises(ValueError, match="declined"):
+                USES[tool](pane)
+    assert [choices for _, choices in person.asked] == [["yes", "no"]] * 4
+    # Nor does an ID count when there's a deny rule for a label, and the pane's label can't be found
+    assert questions_for(USES[tool], "block:7") == ALLOWED
+    rules(f'deny = ["rex:{verb} chat"]\n')
+    assert questions_for(USES[tool], "block:7") == ASKED
+
+
 @pytest.mark.parametrize("command, asked", [
     (f"rex send -b block:9 '{ADD}'", True), (f"printf '{ADD}' | rex send && rex send-key enter", True),
     (f"bash -c \"tmux send-keys -t 1 '{ADD}' Enter\"", True), (f"modulus run code -m '{ADD}'", True),

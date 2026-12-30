@@ -374,7 +374,8 @@ def _run_tests_now(folder: Path, command: str, label: str | None, limit: float |
                     test_env, watching = watch.env(py_paths), {"expired": watch.expired}
                 except OSError:
                     pass        # no room for its file: the run has the limit of any other command
-            code, output = run_process(command, folder, seconds, _stopping(), env=test_env, **watching)
+            code, output = run_process(command, folder, seconds, _stopping(), env=test_env, leaves_nothing=True,
+                                       **watching)
         if watch is not None and code != 0 and not watch.heard and suite_watch.PLUGIN in output:
             # The project's Python can't load the plugin (`python -I`, or tox, which passes on only some variables)
             return _run_tests_now(folder, command, label, TEST_TIMEOUT, so_far)

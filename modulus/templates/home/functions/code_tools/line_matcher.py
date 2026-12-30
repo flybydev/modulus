@@ -10,6 +10,7 @@ imports nothing but the standard library.
 """
 import json
 import re
+import resource
 import signal
 import subprocess
 import sys
@@ -90,9 +91,17 @@ class LineMatcher:
             answer = ""
         if answer:
             return json.loads(answer)
-        if process.wait() == -signal.SIGALRM:
+        if process.wait() in (-signal.SIGALRM, -signal.SIGXCPU):
             raise TooSlow
         raise RuntimeError(f"the process that matches long lines ended with exit code {process.returncode}")
+
+
+def _limit_cpu(seconds: float) -> None:
+    """End this process once it has used that much more of the CPU, should the timer not have ended it."""
+    signal.signal(signal.SIGXCPU, signal.SIG_DFL)
+    used = resource.getrusage(resource.RUSAGE_SELF)
+    limit, most = int(used.ru_utime + used.ru_stime + seconds) + 2, resource.getrlimit(resource.RLIMIT_CPU)[1]
+    resource.setrlimit(resource.RLIMIT_CPU, (limit if most == resource.RLIM_INFINITY else min(limit, most), most))
 
 
 def main() -> None:
@@ -101,6 +110,7 @@ def main() -> None:
     signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGALRM])
     for request in sys.stdin:
         pattern, flags, seconds, lines = json.loads(request)
+        _limit_cpu(seconds)
         signal.setitimer(signal.ITIMER_REAL, seconds)
         regex = re.compile(pattern, flags)
         found = [n for n, line in enumerate(lines) if matches(regex, line)]

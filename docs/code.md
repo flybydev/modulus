@@ -243,6 +243,7 @@ The check's related tests, `run_tests` on some tests, reruns of failing ones, an
 Each takes what is free, up to what it can use: the check's run and `run_tests` up to four (always leaving one) when there are more than three test files or 50 test functions and the project has pytest-xdist, a rerun of failing tests one per test (leaving one too), any other run one.
 For `run_tests` with only a `keyword`, all the project's test files count, and `before_change` always runs on one core.
 When `run_tests` had several, the tests that failed (up to 20) run once more without the others, and the result names the ones that pass then instead of counting them as failures: they failed only beside other tests, or by chance.
+However one of these runs of the check, the merge or `run_tests` ends, the processes it left in its process group are ended too. What `run_command` leaves running is left alone.
 A pytest command with its own `-n` counts for that many processes, `-n auto` for every core.
 A full run goes first: it starts without waiting for these, and while one goes or waits, runs of some tests have three tenths of the cores between them (at least one), and each at most half of those.
 On 10 cores, one check gets 4, three at once 4, 4 and 2, and two beside a merge's full run 2 and 1.
@@ -571,6 +572,7 @@ Beyond that:
   A pattern without `*` covers the command and the command with more arguments.
   `web: example.com` is a site, `rex:open` opening Rex panes, `message: session <id>` messages to a session, and `mcp:<connection>:<server>:<tool>` a tool of a [connection](agents.md#connections-mcp-servers-added-from-the-chat), where `<server>` is a code for its command or address (`mcp:tracker:*:delete_issue` is that tool whatever the server); those, and folders outside the workspace, are only allowed by the home project's file, never by one that came with a repository.
   A deny rule wins over everything, including the commands that would run without asking.
+  `rex:<what> <pane>` is something done in a Rex pane the coder didn't open: `send`, `key <key>`, `read`, `close`, `wait` or `watch`, and the pane's ID (`block:...`) or its label. What you allow from a question goes by the ID, so it stays with that pane when its label moves to another one. A rule you write with an ID also counts when the coder uses the pane's label. An allow rule with a label counts only when the coder uses that label; a deny rule with one counts when it uses the ID too. When a pane can't be found, or several have the label, you're asked each time, whatever is allowed.
 - **Broad rules don't count in auto mode.**
   A rule is broad when it names a program that can run or change anything, and not what: `python3`, `bash *`, `sudo`, `npx`, `npm run`, `make *`, `rm -rf`, `sed -i`, `git *`, or a pattern that starts with `*`.
   With `CODE_APPROVALS = "auto"`, what only such a rule covers goes on to the model, as if there were no rule, in automatic turns too.
