@@ -26,8 +26,6 @@ run_command = load_function(f"{HOME_TEMPLATE}/functions/code.run_command")    # 
 from code_tools import broad_rules, delete_targets, git_reach, permissions, shell_approve, shell_read, shell_rules  # noqa: E402
 
 LONG = 15_000
-# Each made some step of the check read the word again from every one of its characters
-REPEATED = ["a", "a-", "a/", "~/", "a=", "aGVsbG8+/w9", "[", "[]", "[a/", "{", "{,", "${", "${a", "$(", "://", ">", "*/", "-u"]
 
 
 def rules(text):
@@ -43,15 +41,21 @@ def texts(alphabet, longest):
 
 def test_a_very_long_word_is_checked_in_time(repo):
     slow = {}
-    for piece in REPEATED:
-        word = (piece * LONG)[:LONG]
-        for command in (f"npm x '{word}'", f"npm x -k{word}" if piece not in ("$(", ">") else f"npm x '-k{word}'",
-                        f"git push '{word}'", f"git bisect '{word}'", f"git bisect reset '{word}'"):
-            began = time.process_time()    # not the clock, which counts what else the machine does
-            shell_approve.command_action(command)
-            took = time.process_time() - began
-            if took > 6:
-                slow[command[:20]] = round(took, 1)
+    # One for each step that read the word again from every one of its characters, long enough to go well over the limit if it
+    # does. A busy machine can take several times the CPU time for the same work, and the limit leaves room for that
+    for command in (
+            f"npm x '{'[' * 36_000}'",       # _closed
+            f"npm x '{'a/' * 16_000}'",      # _inside
+            f"npm x '{'*/' * 2000}'",        # _DEEPEST_PATTERN: a RecursionError
+            f"npm x '{{{',' * 40_000}'",     # _BRACES
+            f"npm x -k{'[' * 4000}",         # _LONGEST_JOINED
+            f"npm x -k{'a' * 12_000}",       # _LONGEST_NAME
+            f"git push '{'>' * 45_000}'"):   # each file it writes to once, in _changes
+        began = time.process_time()    # not the clock, which counts what else the machine does
+        shell_approve.command_action(command)
+        took = time.process_time() - began
+        if took > 6:
+            slow[command[:20]] = round(took, 1)
     # Longer, as reading on from each { is quick enough at that length to pass
     for module in (shell_read, git_reach):
         began = time.process_time()
@@ -65,19 +69,14 @@ def test_a_very_long_word_is_checked_in_time(repo):
 def test_a_delete_of_a_very_long_word_is_checked_against_the_rules_in_time(repo):
     rules('allow = ["rm -rf /srv/old", "git push"]\n')
     slow = {}
-    for piece in [*REPEATED, "git ", "env ", "sudo "]:
-        word = (piece * 2 * LONG)[:2 * LONG]
-        for command in (f"rm -rf '{word}'", f"git push 'rm {word}'"):
-            began = time.process_time()
-            broad_rules.rules_behind(command)
-            took = time.process_time() - began
-            if took > 6:
-                slow[command[:20]] = round(took, 1)
-    # Longer, as reading on from each name is quick enough at that length to pass
-    began = time.process_time()
-    assert not delete_targets._ELSEWHERE.search("git " * 30_000)
-    took = time.process_time() - began
-    assert not slow and took < 6
+    # For _closed, is_outside and _ELSEWHERE
+    for word in ("[" * 36_000, "~/" * 55_000, "git " * 30_000):
+        began = time.process_time()
+        broad_rules.rules_behind(f"rm -rf '{word}'")
+        took = time.process_time() - began
+        if took > 6:
+            slow[word[:20]] = round(took, 1)
+    assert not slow
 
 
 def test_a_delete_is_found_to_be_outside_as_before(repo, tmp_path, monkeypatch):
