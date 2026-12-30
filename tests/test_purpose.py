@@ -137,7 +137,8 @@ def test_the_function_never_gets_the_purpose_and_the_event_carries_it(together):
     for n, record in enumerate(agent.last_tool_calls):
         assert record.arguments == {"path": f"{n}.py"} and record.purpose == f"{WHY} {n}"
         assert record.to_trace() == {"name": "look", "arguments": {"path": f"{n}.py"}, "is_error": False,
-                                     "result": f"looked at {n}.py", "purpose": f"{WHY} {n}"}
+                                     "result": f"looked at {n}.py", "purpose": f"{WHY} {n}",
+                                     "elapsed": record.elapsed, "waited": 0.0}
     # The conversation keeps the call as the model wrote it
     sent = agent.llm.messages[1][-2].tool_calls[0]  # type: ignore[attr-defined]
     assert sent.arguments == {"path": "0.py", "purpose": f"{WHY} 0"}
