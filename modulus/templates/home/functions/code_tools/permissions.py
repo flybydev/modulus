@@ -1026,25 +1026,25 @@ def _job() -> dict[str, Any]:
 
 def classify(action: Action) -> Verdict:
     """Ask the cheap-tier model whether an action may go ahead without the person. Any doubt or failure isn't a yes."""
+    from code_tools.classifier_facts import facts
     from modulus.core.resources.agent import running_agent
     from modulus.core.resources.llm.messages import Message
-
     what = action.command or action.summary or action.question
     if len(what) + len(action.change) > _CLASSIFIER_ACTION_CHARS:
         return Verdict("ask", "it's too long to judge")
     request, earlier = _conversation()
-    asked = {
-        "workspace": str(workspace()), **auto_settings.person_setup(),
-        "action": {"kind": action.kind, "what": action.brief, **({"command": action.command} if action.command else {}),
-                   **({"path": str(action.path)} if action.path else {}),
-                   **({"change": action.change} if action.change else {}),
-                   **({"destructive": action.destructive} if action.destructive else {})},
-        "person_request": request,
-        "earlier_messages": earlier,
-        "unattended": is_unattended(),
-        **({"job": _job()} if is_unattended() else {}),
-    }
     try:
+        asked = {
+            "workspace": str(workspace()), **facts(action), **auto_settings.person_setup(),
+            "action": {"kind": action.kind, "what": action.brief, **({"command": action.command} if action.command else {}),
+                       **({"path": str(action.path)} if action.path else {}),
+                       **({"change": action.change} if action.change else {}),
+                       **({"destructive": action.destructive} if action.destructive else {})},
+            "person_request": request,
+            "earlier_messages": earlier,
+            "unattended": is_unattended(),
+            **({"job": _job()} if is_unattended() else {}),
+        }
         llm = _get_classifier_llm()
         if llm is None:
             return Verdict("none", "classifier model unavailable")

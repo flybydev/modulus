@@ -403,6 +403,14 @@ Beyond that:
   5. With `CODE_APPROVALS = "auto"`, the default, a cheap-tier model sees the action, your latest request and the last few messages.
      It lets through what you asked for and ordinary development work, and passes on what it isn't sure of.
      It can't refuse: with no answer, or no model, you're asked.
+     Modulus also tells it what it can work out by itself:
+     - the session's own folder, where the agent keeps its notes, so writing and deleting there is ordinary;
+     - the paths outside the workspace, that folder and temporary folders that a command's words say it writes to or deletes, or that they don't tell, for all or a part of the command;
+     - the text of scripts a command runs from outside the workspace, as they were when it was asked. It gets up to 20,000 characters of scripts for one command. A script that doesn't fit whole, or that names or seems to hold secrets, isn't sent, and the model is told so;
+     - the websites and connections the agent has read from in this conversation. After that it's told to ask before anything that sends data out or runs downloaded code, unless you asked for exactly that.
+
+     A program can write anywhere without its command showing it (`python3 build.py`), and what `curl` or another command reads from the network isn't counted as a website read.
+     Which websites were read from is forgotten when a conversation goes on in a new process, after `/restart` or `--continue`.
   6. You're asked: `yes` (this once), `yes, for this session`, `yes, always in this workspace`, `no`, or `yes, always in every project`.
      The longer choices name what they cover, and `yes, always` typed on its own is for this workspace.
      You can also type what to do instead.

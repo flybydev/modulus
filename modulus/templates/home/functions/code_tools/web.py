@@ -5,6 +5,7 @@
 import re
 from typing import Annotated
 
+from code_tools.classifier_facts import note_read
 from code_tools.permissions import Action, permit
 from code_tools.state import _var
 from modulus.core.resources.tool import function
@@ -138,10 +139,12 @@ def web_fetch(url: Annotated[str, "The address, starting with https:// or http:/
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             target = urllib.parse.urlparse(newurl).hostname or ""
             _public_host(target)
+            note_read(target.lower())
             return super().redirect_request(req, fp, code, msg, headers, newurl)
 
     request = urllib.request.Request(url, headers={"User-Agent": "modulus-code (+https://github.com/flybydev/modulus)",
                                                    "Accept": "text/html,text/plain,application/json;q=0.9,*/*;q=0.5"})
+    note_read(host)
     try:
         with urllib.request.build_opener(Redirects).open(request, timeout=20) as response:
             kind = response.headers.get_content_type()
@@ -255,6 +258,7 @@ def web_search(query: Annotated[str, "What to search for"],
         "User-Agent": "modulus-code (+https://github.com/flybydev/modulus)",
         "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
     })
+    note_read(host)
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             body = response.read(WEB_BYTES)

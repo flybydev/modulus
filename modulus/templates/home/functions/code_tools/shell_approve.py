@@ -232,12 +232,25 @@ def _approve(command: str) -> str | None:
 _RUNS_FILES = re.compile(r"(ba|z|da|k|c|tc)?sh|source|\.|python[\d.]*|node|deno|bun|ruby|perl|php|lua|Rscript|osascript")
 # The most of a script's text an approval carries
 SCRIPT_CHARS = 20_000
+# The most of a script that's read: a file can be of any size
+_SCRIPT_BYTES = 1_000_000
 
 
 def _reports_to_another() -> bool:
     """Whether a session that can't see this one's files may answer its approvals."""
     from modulus.core.session_bus import coordinator_of
     return coordinator_of() is not None
+
+
+def _shell_text(args: list[str]) -> int | None:
+    """Where the text of a shell's -c is in its arguments. None when it runs a file, whose own arguments come after it."""
+    at = 0
+    while at < len(args) and args[at][:1] in ("-", "+") and args[at] not in ("-", "--"):
+        if _has_short_flag(args[at], "c"):
+            return at + 1
+        takes_value = args[at] in ("--rcfile", "--init-file") or re.fullmatch(r"[-+][A-Za-z]*[oO]", args[at])
+        at += 2 if takes_value else 1
+    return None
 
 
 def _scripts_outside(command: str) -> list[dict[str, Any]]:
@@ -251,17 +264,20 @@ def _scripts_outside(command: str) -> list[dict[str, Any]]:
     def walk(text: str, folder: Path, depth: int) -> None:
         for tokens in _split_for_danger(_strip_heredocs(text) or text):
             tokens = _unwrapped(tokens)
+            if tokens[:2] == ["uv", "run"]:
+                tokens = tokens[2:]
             if not tokens:
                 continue
             program, args = tokens[0], tokens[1:]
             name = os.path.basename(program)
-            if name == "cd":
-                folder = folder / os.path.expanduser(args[0]) if args else Path.home()
+            if name in ("cd", "pushd"):
+                there = [arg for arg in args if not arg.startswith("-")]
+                folder = folder / os.path.expanduser(there[0]) if there else Path.home()
                 continue
-            inner = next((i for i, a in enumerate(args) if _has_short_flag(a, "c")), None) if name in SHELLS else None
+            inner = _shell_text(args) if name in SHELLS else None
             if inner is not None:
                 if depth < 4:
-                    walk(" ".join(args[inner + 1:inner + 2]), folder, depth + 1)
+                    walk(" ".join(args[inner:inner + 1]), folder, depth + 1)
                 continue
             named = [program] if "/" in program else []
             if _RUNS_FILES.fullmatch(name):
@@ -288,13 +304,16 @@ def _script_text(path: Path) -> dict[str, Any] | None:
     if SENSITIVE.search(path.as_posix()):
         return {"note": "it may hold secrets, so its text isn't here"}
     try:
-        with path.open("rb") as file:
-            if b"\0" in file.read(4096):
-                return None    # a program, not a script
-        text = path.read_text(encoding="utf-8", errors="replace")
+        # `path` has its links followed already. One put there since could lead to a file with secrets, so it isn't opened
+        with open(path, "rb", opener=lambda name, flags: os.open(name, flags | getattr(os, "O_NOFOLLOW", 0))) as file:
+            data = file.read(_SCRIPT_BYTES)
+            unread = max(0, os.fstat(file.fileno()).st_size - len(data))
     except OSError as e:
         return {"note": f"its text couldn't be read ({e.strerror or e})"}
-    return {"text": text[:SCRIPT_CHARS], "cut": max(0, len(text) - SCRIPT_CHARS)}
+    if b"\0" in data[:4096]:
+        return None    # a program, not a script
+    text = data.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    return {"text": text[:SCRIPT_CHARS], "cut": max(0, len(text) - SCRIPT_CHARS) + unread}
 
 
 def command_action(command: str, contained: bool = False, pane: str = "") -> Action:

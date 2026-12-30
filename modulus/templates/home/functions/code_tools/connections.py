@@ -7,6 +7,7 @@ import json
 from typing import Any
 from urllib.parse import quote
 
+from code_tools.classifier_facts import note_read
 from code_tools.permissions import Action, permit
 
 
@@ -22,9 +23,12 @@ def permit_connection(connection: str, tool: str, arguments: dict[str, Any], say
     key, tool = quote(tool, safe=""), " ".join(tool.split())
     given = json.dumps(arguments, indent=2, ensure_ascii=False) if arguments else "(no arguments)"
     claim = "\n\nThe server says this tool only reads." if says_reads else ""
-    return permit(Action(
+    refused = permit(Action(
         "network", f"Use {tool} of the MCP server {connection}?\n\n{given}{claim}",
         summary=f"use {tool} of the MCP server {connection}", change=given,
         keys=(f"mcp:{connection}:{server}:{key}",), covers=f"{tool} of {connection}, with any arguments",
         in_workspace=False, person_decides=True, doing=f"use {tool} of {connection}",
         needs=f"using {tool} of the MCP server {connection} needs a person's approval, and no one can approve it here"))
+    if refused is None:
+        note_read(f"the connection {connection}")    # its tool runs next, and answers with text from there
+    return refused
