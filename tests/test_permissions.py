@@ -38,7 +38,7 @@ def code(name):
 
 code("permit")    # puts the code agent's functions folder on sys.path
 
-from code_tools import classifier_facts, permissions, rex, shell_approve, state, web  # noqa: E402
+from code_tools import classifier_facts, delete_targets, permissions, rex, shell_approve, state, web  # noqa: E402
 
 # The real one: tests find none (no_cheap_model in conftest.py)
 get_classifier_llm = permissions._get_classifier_llm
@@ -1730,6 +1730,7 @@ def places(repo, tmp_path, monkeypatch):
     """A chat's own folder, a temporary folder and one that's neither, beside the workspace."""
     monkeypatch.setattr(classifier_facts, "_reads", {})
     monkeypatch.setattr(classifier_facts, "_TEMPORARY", ())
+    monkeypatch.setattr(delete_targets, "_TEMPORARY", ())
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("HOME", str(tmp_path / "me"))
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))

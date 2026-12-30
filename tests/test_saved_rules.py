@@ -23,7 +23,7 @@ from tests.test_approvals import chat  # noqa: F401  (a fixture)
 from tests.test_permissions import Person, classifier, code, mode, rules, says  # noqa: F401
 from tests.tool_parts import shell
 
-from code_tools import decision_log, permissions, rex  # noqa: E402  # isort: skip
+from code_tools import decision_log, delete_targets, permissions, rex  # noqa: E402  # isort: skip
 
 OUTSIDE = "~/Documents/other"
 
@@ -214,12 +214,13 @@ def test_a_key_in_a_rule_isnt_logged(ran, monkeypatch):
 @pytest.fixture
 def places(repo, monkeypatch, tmp_path):
     """A workspace that isn't in a temporary folder as far as the checks know, with links that lead outside."""
-    # pytest's own folder is a temporary one, which would make everything beside the workspace fine to delete
+    # pytest's own folder is a temporary one (in /tmp on Linux), which would make everything beside the workspace fine to delete
     outside = tmp_path / "outside"
     (outside / "sub").mkdir(parents=True)
     temp = tmp_path / "temp"
     temp.mkdir()
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(temp))
+    monkeypatch.setattr(delete_targets, "_TEMPORARY", ())
     (repo / "link").symlink_to(outside)
     (repo / "build").mkdir()
     return outside, temp
@@ -262,13 +263,21 @@ def test_deletes_inside_and_in_temporary_folders_are_covered_as_before(places, m
     with with_session_context("abc123", 1, os.getcwd()):
         folder = permissions.session_folder(create=True)
         wrong = [command for command in (
-            "rm -rf build", "rm -f link", "cd build && rm -rf x", f"rm -rf {temp}/x", "rm -rf /tmp/some-x", f"rm -f {folder}/notes.md",
+            "rm -rf build", "rm -f link", "cd build && rm -rf x", f"rm -rf {temp}/x", f"rm -f {folder}/notes.md",
             "find build -name x -delete", "find build -exec rm {} +", "git rm -r build", "git commit -m 'Drop the rm call'",
             f"rsync -a --delete {outside}/ build/", "rsync -a --exclude x --delete src/ build", f"rsync -a build/ {outside}/",
             f"rsync -a --delay-updates build/ {outside}/", "rsync -a --remove-source-files build/ box:x",
             "npm install x && rm -rf build", "bash -c 'rm -rf build'", "bash x.sh && rm -rf build", "d=$(mktemp -d) && rm -rf $d", "rm -rf ./build/*", "X=build; rm -rf $X")
             if not shell.command_is_safe(command)]
     assert not wrong
+
+
+def test_deletes_in_tmp_are_covered_wherever_tmpdir_is(repo, monkeypatch, tmp_path):
+    """Without `places`, which takes /tmp off the temporary folders."""
+    mode(monkeypatch, "ask")
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "temp"))
+    rules('allow = ["rm *"]\n')
+    assert shell.command_is_safe("rm -rf /tmp/some-x") and not shell.command_is_safe("rm -rf /tmp")
 
 
 def test_a_rule_that_names_the_path_covers_the_delete(places, monkeypatch):
@@ -304,7 +313,6 @@ def test_no_rule_covers_a_delete_on_another_machine(repo, monkeypatch):
 
 
 def test_the_paths_a_command_deletes_outside_are_found_for_other_checks(places):
-    from code_tools import delete_targets
     outside, _ = places
     found = delete_targets.deleted_outside(f"cd build; rm -rf x {outside}/sub; rm $Y")
     assert (f"{outside}/sub", Path(outside).resolve() / "sub") in [item[:2] for item in found]

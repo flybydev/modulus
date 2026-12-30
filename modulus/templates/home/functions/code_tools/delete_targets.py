@@ -33,6 +33,8 @@ from code_tools.shell_read import (
 )
 from code_tools.state import session_folder
 
+# Where temporary files go besides $TMPDIR
+_TEMPORARY = ("/tmp",)
 _DELETERS = {"rm", "rmdir", "unlink", "shred", "truncate"}
 # These change what a link leads to; the others delete the link
 _THROUGH_LINKS = {"shred", "truncate", "rsync"}
@@ -67,7 +69,7 @@ def is_outside(path: Path) -> bool:
     if any(path.parts[:len(root.parts)] == root.parts for root in (_folder(), session_folder()) if root is not None):
         return False
     # Not `in path.parents`, which writes each of them out
-    temps = [Path(temp).resolve() for temp in (tempfile.gettempdir(), "/tmp")]
+    temps = [Path(temp).resolve() for temp in (tempfile.gettempdir(), *_TEMPORARY)]
     return not any(path != temp and path.parts[:len(temp.parts)] == temp.parts for temp in temps)
 
 
