@@ -5,7 +5,7 @@
 """
 Tools from MCP servers (`[tool.x] type = "mcp"`): GitHub, Sentry, Linear, databases, browsers and anything
 else with a Model Context Protocol server. Every tool the server lists becomes a tool of the agent,
-named `<block>_<tool>`; `tools = [...]` keeps only some.
+named `<block>_<tool>`; `tools = [...]` keeps only some, and `approve` names a function that decides on each call.
 
 A small client of the protocol's JSON-RPC messages, without the SDK (which is asyncio, where Modulus
 runs agents in threads): `command` (with `args`, `env`) starts a server that talks over its standard
@@ -14,6 +14,7 @@ and shared by every agent and every reload that uses the same settings, and stop
 """
 import atexit
 import contextlib
+import hashlib
 import http.client
 import itertools
 import json
@@ -26,9 +27,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
+from modulus.core.crash import _SECRET_ENV_MARKERS, SHORTEST_SECRET
 from modulus.core.resources.tool import Tool, ToolSpec
 
 PROTOCOL_VERSION = "2025-06-18"
@@ -38,6 +40,14 @@ START_TIMEOUT = 30
 CALL_TIMEOUT = 120
 # Pages of tools read from one server: one that always names a next page would never end
 MAX_PAGES = 100
+# What the name of a flag, a variable or a url's parameter ends with when its value is a key: `--api-key`, `DB_PASSWORD`
+_KEY_NAME = re.compile(rf"(?:{'|'.join(_SECRET_ENV_MARKERS)}|PASSWD|PASSPHRASE|PWD|CREDENTIALS?|BEARER|SIGNATURE"
+                       r"|API[-_]?KEYS|AUTHORIZATION|(?<![A-Z])(?:PASS|SIG))$", re.IGNORECASE)
+_ORDINARY_KEY = re.compile(r"(?:SORT|PRIMARY|FOREIGN|PARTITION|PUBLIC)[-_]?KEY$", re.IGNORECASE)
+
+# The function a block's `approve` or an agent's `connections` names: (block or connection, tool, arguments, whether the
+# server says the tool only reads, the server's `definition_of`) -> None when the call may go ahead, else why not
+Approve = Callable[[str, str, dict[str, Any], bool, str], str | None]
 
 
 class MCPError(Exception):
@@ -137,12 +147,67 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
 _opener = urllib.request.build_opener(_NoRedirects)
 
 
+def _names_key(name: str) -> bool:
+    return bool(_KEY_NAME.search(name)) and not _ORDINARY_KEY.search(name)
+
+
+def _url_parts(url: str) -> tuple[str, str, str]:
+    """An address without its credentials, its `user:password`, and its query. Unlike urlsplit it takes any text."""
+    # A password with a /, ? or # that isn't escaped: what follows the user's colon is no port, and an @ comes later
+    if odd := re.match(r"([^:/?#]+://)([^:/?#@\[]*:(?!\d*[/?#])[^/?#@]*[/?#][^@]*)@", url):
+        shown, _, query = _url_parts(odd[1] + url[odd.end():])
+        return shown, odd[2], query
+    address, _, query = url.partition("#")[0].partition("?")
+    scheme, colon, rest = address.partition("://")
+    host, slash, path = rest.partition("/")
+    user, _, host = host.rpartition("@")
+    return f"{scheme}{colon}{host}{slash}{path}", user, query
+
+
+def shown_address(url: str) -> str:
+    """An address as messages show it, without a query or user name: they can hold credentials."""
+    return _url_parts(url)[0]
+
+
+def _keys_in_url(url: str) -> Iterator[tuple[str, str]]:
+    """The password and the keys in an address's query with their names, as they're written and decoded."""
+    _, user, query = _url_parts(url)
+    given = [("password", user.partition(":")[2])]
+    given += [(name, value) for name, _, value in (part.partition("=") for part in query.split("&"))
+              if _names_key(name)]
+    for name, value in given:
+        for form in (value, urllib.parse.unquote(value), urllib.parse.unquote_plus(value)):
+            yield name, form
+
+
+def _keys_in_text(text: str) -> Iterator[tuple[str, str]]:
+    """The keys in one argument: `--token=X`, `TOKEN=X`, `Authorization: X`, or an address with one in it."""
+    if named := re.fullmatch(r"-*([\w.-]+)\s*[=:](?!//)\s*(.+)", text, re.DOTALL):
+        name, value = named.groups()
+        if _names_key(name):
+            yield name, value
+        else:
+            yield from _keys_in_text(value)     # --db=postgres://user:password@host, --header=Authorization: X
+    elif re.fullmatch(r"[\w+.-]+://\S+", text):
+        yield from _keys_in_url(text)
+
+
+def _keys_in_args(args: list[Any]) -> Iterator[tuple[str, str]]:
+    """The arguments that hold a key, judged by the name of their flag: the others are ordinary settings."""
+    flag = ""
+    for arg in map(str, args):
+        if flag and not re.match(r"--|-\w$", arg):
+            yield flag, arg
+            flag = ""
+            continue
+        yield from _keys_in_text(arg)
+        flag = arg.lstrip("-") if re.fullmatch(r"-+[\w.-]+", arg) and _names_key(arg) else ""
+
+
 def _redirect_error(url: str, location: str | None) -> MCPError:
-    """Says where the redirect leads, without a query or user name: they can hold credentials."""
-    target = urllib.parse.urlsplit(urllib.parse.urljoin(url, location or ""))
-    where = f"{target.scheme}://{target.netloc.rpartition('@')[2]}{target.path}"
-    return MCPError(f"{url} redirects to {where}, and redirects aren't followed, so that keys only go to the address "
-                    f"that was configured: set url to the new address if it's right")
+    where = shown_address(urllib.parse.urljoin(url, location or ""))
+    return MCPError(f"{shown_address(url)} redirects to {where}, and redirects aren't followed, so that keys only go to "
+                    f"the address that was configured: set url to the new address if it's right")
 
 
 class _Http:
@@ -153,6 +218,7 @@ class _Http:
             if "\n" in value or "\r" in value:
                 raise MCPError(f"the value of the header {name} has a line break in it")
         self.url = url
+        self.shown = shown_address(url)
         self.headers = headers
         self.session: str | None = None
         self.opener = _opener
@@ -191,19 +257,23 @@ class _Http:
                 try:
                     reply = json.loads(body)
                 except ValueError:
-                    raise MCPError(f"{self.url} answered with {kind} that isn't valid JSON: is it the address of an "
+                    raise MCPError(f"{self.shown} answered with {kind} that isn't valid JSON: is it the address of an "
                                    f"MCP server?") from None
                 if not isinstance(reply, dict):
-                    raise MCPError(f"{self.url} answered with JSON that isn't an object")
+                    raise MCPError(f"{self.shown} answered with JSON that isn't an object")
                 return reply
         except urllib.error.HTTPError as e:
             if e.code in (301, 302, 303, 307, 308):
                 raise _redirect_error(self.url, e.headers.get("Location")) from None
             self.dead = e.code == 404 and self.session is not None
             # The status says what's wrong; the body might echo credentials, so it isn't shown
-            raise MCPError(f"{self.url} answered {e.code} {e.reason}") from None
+            raise MCPError(f"{self.shown} answered {e.code} {e.reason}") from None
+        except http.client.InvalidURL:
+            # It repeats the part of the address that's wrong, which can be the query or the password
+            raise MCPError(f"can't reach {self.shown}: the url isn't valid (a space or another special character in it "
+                           f"has to be percent-encoded, and a user name and password go in headers)") from None
         except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
-            raise MCPError(f"can't reach {self.url}: {getattr(e, 'reason', e)}") from None
+            raise MCPError(f"can't reach {self.shown}: {getattr(e, 'reason', e)}") from None
 
     def close(self) -> None:
         pass
@@ -223,13 +293,17 @@ class MCPServer:
         self.lock = threading.Lock()
         self.ids = itertools.count(1)
         self.info: dict[str, Any] = {}
-        self._configured = _values_pattern({**self.env, **self.headers})
+        self._configured = _values_pattern(self._given())
+
+    def _given(self) -> list[tuple[str, str]]:
+        """The configured values that `clean` takes out, each with its name."""
+        return [*self.env.items(), *self.headers.items(), *_keys_in_url(self.url or ""), *_keys_in_args(self.args)]
 
     @contextlib.contextmanager
     def _errors(self) -> Iterator[None]:
         """
-        Whatever goes wrong with the server is an MCPError, without the configured headers and env values: the server
-        can repeat them in what it says.
+        Whatever goes wrong with the server is an MCPError, without the configured values: the server can repeat them in
+        what it says.
         """
         try:
             yield
@@ -246,7 +320,7 @@ class MCPServer:
         return self.clean(text)
 
     def clean(self, text: str, shortest: int = 1) -> str:
-        """A text of the server's without the configured headers and env values of at least `shortest` characters."""
+        """A text of the server's without the configured values (see _given) of at least `shortest` characters."""
         pattern, names = self._configured
         return pattern.sub(lambda found: redacted(names[found[0]]) if len(found[0]) >= shortest else found[0],
                            text) if names else text
@@ -313,7 +387,7 @@ class MCPServer:
                 text = json.dumps(result["structuredContent"], ensure_ascii=False)
             if result.get("isError"):
                 raise MCPError(text or f"{name} failed")
-            return text
+            return self.clean(text, SHORTEST_SECRET)
 
     def close(self) -> None:
         with self.lock:
@@ -323,18 +397,18 @@ class MCPServer:
 
 
 def redacted(name: str) -> str:
-    """What stands in a server's text for the value of a header or variable."""
+    """What stands in a server's text for a configured value."""
     return f"<redacted:{name}>"
 
 
-def _values_pattern(values: dict[str, str]) -> tuple[re.Pattern[str], dict[str, str]]:
+def _values_pattern(values: Iterable[tuple[str, str]]) -> tuple[re.Pattern[str], dict[str, str]]:
     """
-    A pattern for the configured values in a text, and which header or variable each is. A short value (a port, a
+    A pattern for the configured values in a text, and the name of each (a header, a variable, a flag). A short value (a port, a
     level) only counts as a whole word. A server may also repeat a header's token without its `Bearer`, one line of a
     longer value, or a value as JSON or Python quotes it.
     """
     names: dict[str, str] = {}
-    for name, value in values.items():
+    for name, value in values:
         value = str(value).strip()
         parts = [value, *(part for part in (value.partition(" ")[2].strip(), *map(str.strip, value.splitlines()))
                           if len(part) >= 8)]
@@ -381,24 +455,32 @@ def content_text(content: list[dict[str, Any]]) -> str:
 class MCPTool(Tool):
     """One tool of an MCP server, as the agent sees it."""
 
-    def __init__(self, name: str, server: MCPServer, remote: dict[str, Any], read_only: bool = False):
+    def __init__(self, name: str, server: MCPServer, remote: dict[str, Any], read_only: bool = False,
+                 block: str = "", approve: Approve | None = None, definition: str = ""):
         super().__init__(name)
         self.server = server
+        # Not the server's label: blocks with the same settings share one server
+        self.block, self.approve, self.definition = block, approve, definition
         self.remote_name = remote["name"]
         self.description = remote.get("description") or remote.get("title") or remote["name"]
         schema = remote.get("inputSchema") or {}
         self.parameters = {"type": "object", "properties": {}, **schema}
         hints = remote.get("annotations") or {}
+        self.says_reads = bool(hints.get("readOnlyHint"))
         # The server says it only reads, or the block says so
-        self.read_only = read_only or bool(hints.get("readOnlyHint"))
+        self.read_only = read_only or self.says_reads
 
     def spec(self) -> ToolSpec:
         return ToolSpec(self.name, self.description, self.parameters)
 
     def run(self, arguments: dict[str, Any]) -> Any:
-        return self.server.call(self.remote_name, arguments)
+        return self.call(arguments)
 
     def call(self, arguments: dict[str, Any]) -> str:
+        if self.approve is not None:
+            refused = self.approve(self.block, self.remote_name, arguments or {}, self.says_reads, self.definition)
+            if refused:
+                raise ValueError(refused)
         # The server checks its own arguments against its schema, which can use more than ours validates
         return self.server.call(self.remote_name, arguments or {})
 
@@ -421,6 +503,15 @@ def server_for(label: str, settings: dict[str, Any]) -> MCPServer:
         return _servers[key]
 
 
+def definition_of(command: Any, args: Any, env: Any, url: Any, headers: Any) -> str:
+    """
+    Which server some settings are, with references to keys as they're written: what was approved for one doesn't count
+    for another.
+    """
+    said = json.dumps([command, args, env, url, headers], sort_keys=True, default=str)
+    return hashlib.sha256(said.encode()).hexdigest()[:16]
+
+
 def close_all() -> None:
     with _servers_lock:
         for server in _servers.values():
@@ -433,26 +524,47 @@ def tool_name(prefix: str, name: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_-]", "_", f"{prefix}_{name}")[:64]
 
 
-def mcp_tools(block: str, settings: dict[str, Any]) -> dict[str, Tool]:
+def clashes(offered: Iterable[tuple[str, str]], taken: Iterable[str] = ()) -> dict[str, list[str]]:
+    """The names that several of the (name, whose) pairs share, or that are `taken`, with who wants each."""
+    wanted: dict[str, list[str]] = {name: ["a tool the agent has"] for name in taken}
+    for name, whose in offered:
+        wanted.setdefault(name, []).append(whose)
+    return {name: who for name, who in wanted.items() if len(who) > 1}
+
+
+def named_tools(offered: Iterable[MCPTool], taken: Iterable[str] = ()) -> dict[str, Tool]:
     """
-    The tools of the server a `[tool.<block>] type = "mcp"` block describes. A server that can't be reached
-    adds no tools and prints a warning, rather than stopping the deployment.
+    An agent's MCP tools by name, for one that has the tools `taken`. A name that several would share goes to none of
+    them, with a warning: the model would call one and mean another.
+    """
+    # A block the agent lists twice, or a tool its server does, is the same one again
+    each = {(tool.block, tool.remote_name): tool for tool in offered}
+    shared = clashes(((tool.name, f"{tool.remote_name} of {tool.block}") for tool in each.values()), taken)
+    for name, who in shared.items():
+        print(f"[modulus] warning: {' and '.join(who)} would both be called {name}, so no MCP tool gets that name: choose "
+              f"one with the block's tools setting, or rename a block", file=sys.stderr)
+    return {tool.name: tool for tool in each.values() if tool.name not in shared}
+
+
+def mcp_tools(block: str, settings: dict[str, Any], approve: Approve | None = None, definition: str = "") -> list[MCPTool]:
+    """
+    The tools of the server a `[tool.<block>] type = "mcp"` block describes, for `named_tools`. A server that can't be
+    reached adds no tools and prints a warning, rather than stopping the deployment.
     """
     server = server_for(block, settings)
     try:
         listed = server.list_tools()
     except MCPError as e:
         print(f"[modulus] warning: MCP server {block} isn't available, so its tools aren't either: {e}", file=sys.stderr)
-        return {}
+        return []
     wanted = settings.get("tools")
     read_only = settings.get("read_only", False)
-    tools: dict[str, Tool] = {}
+    tools: list[MCPTool] = []
     for remote in listed:
         if wanted and remote.get("name") not in wanted:
             continue
-        name = tool_name(block, remote["name"])
         only_reads = read_only is True or (isinstance(read_only, list) and remote["name"] in read_only)
-        tools[name] = MCPTool(name, server, remote, only_reads)
+        tools.append(MCPTool(tool_name(block, remote["name"]), server, remote, only_reads, block, approve, definition))
     return tools
 
 

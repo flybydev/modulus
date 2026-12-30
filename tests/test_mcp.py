@@ -15,7 +15,7 @@ import pytest
 
 from modulus.core.resources import mcp
 from modulus.core.resources.agent import Agent
-from modulus.core.resources.mcp import MCPError, MCPServer, check_settings, mcp_tools
+from modulus.core.resources.mcp import MCPError, MCPServer, check_settings, named_tools
 from tests.fakes import ScriptedLLM, tool_call
 
 TOOLS = [
@@ -45,6 +45,11 @@ def answer(message):
     else:
         return {"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32601, "message": "unknown method"}}
     return {"jsonrpc": "2.0", "id": message["id"], "result": result}
+
+
+def mcp_tools(block, settings):
+    """One block's tools, as an agent that has only them gets them."""
+    return named_tools(mcp.mcp_tools(block, settings))
 
 
 STDIO_SERVER = f'''
@@ -204,6 +209,65 @@ def test_errors_dont_repeat_configured_values_a_server_echoes(serve):
     assert "standin" not in str(failed.value)
 
 
+@pytest.mark.parametrize("status, body, why", [
+    (500, b"", "answered 500"), (200, b"<html>", "isn't valid JSON"), (200, [1], "isn't an object"),
+    (302, b"", "redirects to")])
+def test_errors_show_the_address_without_its_query(serve, status, body, why):
+    port, _ = serve(lambda message: (status, {"Location": "/new?code=abc"}, body))
+    server = MCPServer("x", url=f"http://127.0.0.1:{port}/mcp?version=2&k=standin")
+    with pytest.raises(MCPError, match=why) as failed:
+        server.list_tools()
+    said = str(failed.value)
+    assert f"http://127.0.0.1:{port}/mcp " in said and not any(part in said for part in ("standin", "version", "abc"))
+
+
+def test_errors_dont_show_credentials_in_an_address_that_isnt_valid():
+    # The port is read from what follows the user's colon, and http.client's error repeats it, or a query with a space
+    wrong = []
+    for address in ("someone:standin%2Fpw@127.0.0.1:9/mcp", "someone:stan/standin@127.0.0.1:9/mcp",
+                    "someone:stan#standin@127.0.0.1:9/mcp", "someone:stan?standin@127.0.0.1:9/mcp",
+                    "someone:stan din@127.0.0.1:9/mcp", "127.0.0.1:9/mcp?version=2&code=stan din"):
+        with pytest.raises(MCPError) as failed:
+            MCPServer("x", url=f"http://{address}", timeout=2).list_tools()
+        said = str(failed.value)
+        if "can't reach http://127.0.0.1:9/mcp: " not in said or "stan" in said or "someone" in said:
+            wrong.append((address, said))
+    assert not wrong
+    assert mcp.shown_address("https://x.example:81/@scope/mcp") == "https://x.example:81/@scope/mcp"
+
+
+def test_keys_in_the_address_and_the_arguments_are_taken_out_and_other_values_stay():
+    url = "https://u:pw%2Fstandin-0@x.example/mcp?version=2&region=us-east-1&api_key=standin%2B1&access_token=standin-2"
+    # What a server says -> what is left of it
+    of_the_url = {"standin%2B1 or standin+1": "<redacted:api_key> or <redacted:api_key>",
+                  "token standin-2": "token <redacted:access_token>",
+                  "pw%2Fstandin-0, pw/standin-0": "<redacted:password>, <redacted:password>",
+                  "version 2 in us-east-1": "version 2 in us-east-1"}
+    args = ["-y", "some-server", "--api-key", "standin-3", "--token=standin-4", "--header", "Authorization: Bearer standin-5",
+            "-e", "DB_PASSWORD=standin-6", "--db=postgres://u:standin-7@db.example/main", "--max-tokens", "4096",
+            "--sort-key", "created_at",
+            "--key-file", "/etc/desk.pem", "--region", "us-east-1", "--use-token", "--verbose", "-e", "DESK_TOKEN", "image-1"]
+    of_the_args = {"bad standin-3": "bad <redacted:api-key>", "bad standin-4": "bad <redacted:token>",
+                   "bad standin-5": "bad <redacted:Authorization>", "bad standin-6": "bad <redacted:DB_PASSWORD>",
+                   "bad standin-7": "bad <redacted:password>"}
+    ordinary = "-y some-server --max-tokens 4096 created_at /etc/desk.pem us-east-1 --verbose DESK_TOKEN image-1 db.example/main"
+    of_the_args[ordinary] = ordinary
+    wrong = [(said, left) for server, texts in ((MCPServer("x", url=url), of_the_url),
+                                                (MCPServer("x", command="npx", args=args), of_the_args))
+             for said, expected in texts.items() if (left := server.clean(said)) != expected]
+    assert not wrong
+
+
+def test_results_lose_the_configured_keys_and_nothing_else(serve):
+    said = "Found 1 issue on port 5432 with standin-key-1, standin-key-2 and sk-abcdefghijklmnopqrstuvwx in us-east-1"
+    port, _ = serve(lambda m: (200, {}, {"jsonrpc": "2.0", "id": m.get("id"),
+                                         "result": {"content": [{"type": "text", "text": said}]}}))
+    server = MCPServer("x", url=f"http://127.0.0.1:{port}/mcp?token=standin-key-2&region=us-east-1",
+                       headers={"Authorization": "Bearer standin-key-1", "X-Port": "5432", "X-Page": "1"})
+    assert server.call("find", {}) == said.replace("standin-key-1", "<redacted:Authorization>").replace(
+        "standin-key-2", "<redacted:token>")
+
+
 def listing(result):
     """A server that starts well and answers tools/list with `result`."""
     return lambda message: {"jsonrpc": "2.0", "id": message["id"], "result": result} \
@@ -255,6 +319,92 @@ def test_a_server_that_closes_its_input_adds_no_tools_and_warns(capsys):
 def test_mcp_settings_are_checked(settings, problem):
     found = check_settings(settings)
     assert (problem is None and found is None) or (problem and problem in found)
+
+
+def built_agent(root, tools, blocks, functions=""):
+    """The agent of a project whose file has these tool blocks, and what verify says of the project."""
+    from modulus.core.build import build_agent
+    from modulus.core.project import load_project
+    from tests.test_flow import project_problems
+
+    agent = (f'[agent]\nllm = "m"\ntools = {json.dumps(tools)}\n[provider.p]\ntype = "ollama"\n[llm.m]\nprovider = "p"\n'
+             f'model = "x"\n{blocks}')
+    problems = project_problems(root, {"agents/x.toml": agent, "flows/f.toml": '[node.a]\nagent = "x"',
+                                       "functions/own.py": functions})
+    return (lambda: build_agent("x", load_project(root).agent_resources("x"))[0]), problems
+
+
+def test_a_blocks_approve_function_decides_on_each_call(tmp_path, monkeypatch, serve):
+    from modulus.core.build import load_function
+    called = []
+
+    def reply(message):
+        if message["method"] == "tools/call":
+            called.append(message["params"]["name"])
+        return 200, {}, answer(message) or b""
+
+    port, _ = serve(reply)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CALC_TOKEN", "standin-key")
+    block = (f'type = "mcp"\nurl = "http://127.0.0.1:{port}/mcp"\nheaders = {{ Authorization = "@env:CALC_TOKEN" }}\n')
+    functions = ("asked = []\ndef approve(*given):\n    asked.append(given)\n"
+                 "    return 'not today' if given[2].get('a') == 13 else None\n")
+    build, problems = built_agent(tmp_path, ["calc", "free"], f'[tool.calc]\n{block}read_only = true\n'
+                                  f'approve = "functions/own.approve"\n[tool.free]\n{block}', functions)
+    assert not problems
+    tools = build().tools
+    assert tools["calc_add"].call({"a": 1, "b": 1}) == "2"
+    with pytest.raises(ValueError, match="not today"):
+        tools["calc_add"].call({"a": 13, "b": 1})
+    with pytest.raises(MCPError, match="it broke"):
+        tools["calc_fail"].call({})
+    assert called == ["add", "fail"]
+    asked = load_function("functions/own.asked")
+    # What the server says of the tool, not what the block does
+    assert [given[:4] for given in asked] == [("calc", "add", {"a": 1, "b": 1}, True),
+                                              ("calc", "add", {"a": 13, "b": 1}, True), ("calc", "fail", {}, False)]
+    assert len({given[4] for given in asked}) == 1 and asked[0][4]
+    # The block without the line shares the server, and runs unasked
+    assert tools["free_add"].call({"a": 13, "b": 1}) == "14" and len(asked) == 3
+
+
+@pytest.mark.parametrize("approve, problem", [
+    ('"functions/own.missing"', "has no function missing"), ('""', "functions/<file>.<function>"),
+    ("true", "functions/<file>.<function>")])
+def test_an_approve_line_that_names_no_function_is_a_problem_and_never_lets_calls_through(tmp_path, monkeypatch, approve,
+                                                                                          problem):
+    monkeypatch.chdir(tmp_path)
+    build, problems = built_agent(tmp_path, ["calc"], f'[tool.calc]\ntype = "mcp"\ncommand = "no-such-program"\n'
+                                                      f'approve = {approve}\n', "def approve(*given): pass\n")
+    assert any("MCP tool 'calc' has approve = " in p and problem in p for p in problems), problems
+    with pytest.raises((AttributeError, ValueError)):
+        build()
+
+
+def test_mcp_tools_that_would_share_a_name_are_both_left_out(tmp_path, monkeypatch, serve, capsys):
+    monkeypatch.chdir(tmp_path)
+    long = "n" * 70
+
+    def block(name, *tools):
+        port, _ = serve(listing_of({"tools": [{"name": tool} for tool in tools]}))
+        return f'[tool.{name}]\ntype = "mcp"\nurl = "http://127.0.0.1:{port}/mcp"\n'
+
+    def listing_of(result):
+        return lambda message: (200, {}, listing(result)(message))
+
+    # Within one block (a character replaced, a name cut), across two, and with a function's name, listed after or before
+    blocks = (block("a", "get.it", "get_it", f"{long}1", f"{long}2", "b_c", "own", "last", "fine") + block("a_b", "c", "fine")
+              + "".join(f'[tool.{name}]\ntype = "function"\nfunction = "functions/own.own"\n' for name in ("a_own", "a_last")))
+    build, problems = built_agent(tmp_path, ["a_own", "a", "a_b", "a", "a_last"], blocks, "def own(): return 'mine'\n")
+    assert not problems
+    tools = build().tools
+    assert list(tools) == ["a_own", "a_fine", "a_b_fine", "a_last"]
+    assert tools["a_own"].call({}) == tools["a_last"].call({}) == "mine"
+    warned = capsys.readouterr().err
+    assert "get.it of a and get_it of a would both be called a_get_it" in warned
+    assert "b_c of a and c of a_b would both be called a_b_c" in warned
+    assert f"{long}1 of a and {long}2 of a" in warned and "own of a would both be called a_own" in warned
+    assert warned.count("would both be called") == 5 and "a_fine" not in warned
 
 
 def test_an_agent_file_with_an_mcp_block_builds_its_tools(tmp_path, monkeypatch):

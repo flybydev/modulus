@@ -406,15 +406,19 @@ def build_tools(config_data: dict[str, Any], memories: dict[str, Memory]) -> dic
             tool_class = VectorLookupTool if tool_config.type == "vector_lookup" else MemoryWriteTool
             tools[name] = tool_class(name, memories[tool_config.params.get("memory")], description=description)  # type: ignore[arg-type]  # VectorMemory
         elif tool_config.type == "notes":
-            tools[name] = ToolSet(name, notes_tools(memories[tool_config.params.get("memory")]))  # type: ignore[arg-type,assignment]  # NotesMemory, ToolSet
+            tools[name] = ToolSet(name, notes_tools(memories[tool_config.params.get("memory")]).values())  # type: ignore[arg-type,assignment]  # NotesMemory, ToolSet
         elif tool_config.type == "mcp":
-            from modulus.core.resources.mcp import mcp_tools
+            from modulus.core.resources.mcp import definition_of, mcp_tools
+            approve = tool_config.params.get("approve")
+            # Which server it is, before the keys are read
+            definition = definition_of(*(tool_config.params.get(key) for key in ("command", "args", "env", "url", "headers")))
             # Keys and tokens in env and headers come from @env:, @var: or @file:, never the file itself
             settings = dict(tool_config.params)
             for key in ("env", "headers"):
                 settings[key] = {k: str(resolve_value(v, config_data) or "") for k, v in (settings.get(key) or {}).items()}
             # One block is a set of tools, used by naming the block
-            tools[name] = ToolSet(name, mcp_tools(name, settings))  # type: ignore[assignment]  # ToolSet
+            tools[name] = ToolSet(name, mcp_tools(  # type: ignore[assignment]  # ToolSet
+                name, settings, load_function(approve) if approve is not None else None, definition), mcp=True)
         else:
             raise NotImplementedError(f"Tool {name} of type {tool_config.type} is not supported")
     return tools
@@ -433,17 +437,24 @@ def _skill_set(params: dict[str, Any]):
 class ToolSet:
     """Several tools under one block's name (an MCP server's): an agent listing the block gets all of them."""
 
-    def __init__(self, name: str, tools: dict[str, Tool]):
+    def __init__(self, name: str, tools: Iterable[Tool], mcp: bool = False):
         self.name = name
-        self.tools = tools
+        self.tools = list(tools)
+        self.mcp = mcp
 
 
 def _agent_tools(names: list[str], tools: dict[str, Any]) -> dict[str, Tool]:
-    chosen: dict[str, Tool] = {}
+    """The agent's tools by name. One of an MCP server never takes the place of another tool (see named_tools)."""
+    given: list[tuple[Any, bool]] = []
     for name in names:
         tool = tools[name]
-        chosen.update(tool.tools if isinstance(tool, ToolSet) else {name: tool})
-    return chosen
+        given += [(one, tool.mcp) for one in tool.tools] if isinstance(tool, ToolSet) else [(tool, False)]
+    offered = [tool for tool, mcp in given if mcp]
+    kept: dict[str, Any] = {}
+    if offered:
+        from modulus.core.resources.mcp import named_tools
+        kept = named_tools(offered, [tool.name for tool, mcp in given if not mcp])
+    return {tool.name: tool for tool, mcp in given if not mcp or kept.get(tool.name) is tool}
 
 
 def build_agent(name: str, config_data: dict[str, Any], reuse_memories: dict[str, Memory] | None = None):

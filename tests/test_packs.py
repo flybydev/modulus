@@ -178,6 +178,17 @@ def test_remove_takes_a_pack_out(registry, project):
     assert _lock(project).get("pack", []) == []
 
 
+def test_a_packs_mcp_block_is_approved_by_the_packs_own_function(registry, project):
+    from modulus.core.project import load_project
+    _cli("install", "greet")
+    (project / "packs/greet/agents").mkdir(exist_ok=True)
+    (project / "packs/greet/agents/caller.toml").write_text(
+        '[agent]\nllm = "m"\ntools = ["desk"]\n[provider.p]\ntype = "ollama"\n[llm.m]\nprovider = "p"\nmodel = "x"\n'
+        '[tool.desk]\ntype = "mcp"\ncommand = "desk"\napprove = "functions/tools.wave"\n')
+    block = load_project(project).agents["greet.caller"]["tool"]["desk"]
+    assert block.params["approve"] == "packs/greet/functions/tools.wave"
+
+
 def test_pack_functions_work_as_agent_tools(registry, project):
     from modulus.core.build import load_function
     _cli("install", "greet")

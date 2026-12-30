@@ -341,6 +341,8 @@ def _scope_pack_agent(blocks: dict[str, Any], pack_name: str, pack_root: Path, w
     for tool in blocks.get("tool", {}).values():
         if tool.type == "function" and isinstance(tool.params.get("function"), str):
             tool.params["function"] = _scope_pack_function(tool.params["function"], pack_name, pack_root, where, errors)
+        elif tool.type == "mcp" and isinstance(tool.params.get("approve"), str):
+            tool.params["approve"] = _scope_pack_function(tool.params["approve"], pack_name, pack_root, where, errors)
         elif tool.type == "agent":
             target = tool.params.get("agent")
             if isinstance(target, str) and target and "." not in target:

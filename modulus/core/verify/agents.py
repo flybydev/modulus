@@ -13,9 +13,9 @@ from modulus.core.resources.agent import REMEMBER_MODES
 from modulus.core.resources.agent.structured import load_schema
 from modulus.core.skills import SKILL_FILE
 from modulus.core.verify.resources import (
-    function_problem,
     one_of,
     positive_number,
+    setting_problem,
     verify_embedding,
     verify_llm,
     verify_memory,
@@ -64,9 +64,7 @@ def verify_agent(resource, config, root: Path | None = None) -> Iterator[str]:
     for key in ("context", "turn_context", "max_tool_iterations_function", "connections"):
         context = resource.params.get(key)
         if context is not None:
-            problem = "it should be \"functions/<file>.<function>\"" if not isinstance(context, str) or "." not in context \
-                else function_problem(context)
-            if problem:
+            if problem := setting_problem(context):
                 yield f"Agent's {key} = {context!r} can't be used: {problem}"
 
     again = resource.params.get("continue_at_limit", 0)

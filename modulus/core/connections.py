@@ -8,7 +8,8 @@ Connections: MCP servers a person added from a running chat (`/connect`), for ev
 
 - they're the person's, not the project's: `connections.toml` in the home project has them, and nothing in a repository
   can add one;
-- each call goes to the agent's `connections` function first, which asks the person or refuses;
+- each call goes to the agent's `connections` function first, which asks the person or refuses (a block's calls run
+  unasked unless it has an `approve` line);
 - building an agent contacts no server: the tools are the ones the person saw when they added it, kept in
   `.modulus/connections/<name>.json`, and the server starts at the first call;
 - a server gets a few environment variables and the ones its connection names, not all of Modulus's own.
@@ -16,7 +17,6 @@ Connections: MCP servers a person added from a running chat (`/connect`), for ev
 The file only says where a key is (`@env:NAME`, `@file:path`, `@var:NAME`). One typed in the chat is in `.secrets/`.
 """
 import atexit
-import hashlib
 import json
 import os
 import re
@@ -26,7 +26,7 @@ import threading
 import tomllib
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -36,16 +36,20 @@ from modulus.core.crash import SHORTEST_SECRET, register_secret
 from modulus.core.project import home
 from modulus.core.resources.mcp import (
     CALL_TIMEOUT,
+    Approve,
     MCPError,
     MCPServer,
     _Http,
     _NoRedirects,
     _Stdio,
     check_settings,
+    definition_of,
     redacted,
+    shown_address,
     tool_name,
     tool_problem,
 )
+from modulus.core.resources.mcp import clashes as shared_names
 from modulus.core.resources.tool import Tool, ToolSpec
 from modulus.core.setup_detect import SECRETS_DIR
 
@@ -59,10 +63,6 @@ INHERITED = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TZ", "TMPDIR",
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,30}")
 _KEY_NAME = re.compile(r"[A-Za-z0-9_-]+")
 _KEPT = ("name", "title", "description", "inputSchema", "annotations")
-
-# The function an agent's `connections` line names: (connection, tool, arguments, whether the server says the tool only
-# reads, the connection's `definition`) -> None when the call may go ahead, else why not
-Approve = Callable[[str, str, dict[str, Any], bool, str], str | None]
 
 
 @dataclass(frozen=True)
@@ -85,8 +85,7 @@ class Connection:
     @property
     def definition(self) -> str:
         """Which server this is: tools listed by another one, or approved for it, don't count for this one."""
-        said = json.dumps([self.command, self.args, self.env, self.url, self.headers], sort_keys=True)
-        return hashlib.sha256(said.encode()).hexdigest()[:16]
+        return definition_of(self.command, self.args, self.env, self.url, self.headers)
 
     def is_for(self, folder: Path) -> bool:
         wanted = [Path(w).expanduser().resolve() for w in self.workspaces]
@@ -301,10 +300,8 @@ def name_for_model(connection: str, tool: str) -> str:
 
 def clashes(offered: Iterable[tuple[str, str]], taken: Iterable[str] = ()) -> dict[str, list[str]]:
     """The names several of the (connection, tool) pairs would share, or that are `taken`, with who wants each."""
-    wanted: dict[str, list[str]] = {name: ["a tool the agent has"] for name in taken}
-    for connection, tool in offered:
-        wanted.setdefault(name_for_model(connection, tool), []).append(f"{tool} of {connection}")
-    return {name: who for name, who in wanted.items() if len(who) > 1}
+    return shared_names(((name_for_model(connection, tool), f"{tool} of {connection}") for connection, tool in offered),
+                        taken)
 
 
 # ---------------------------------------------------------------------------
@@ -342,6 +339,10 @@ class ConnectionServer(MCPServer):
         # For each tool list_tools left out, the variables and headers whose values are in its names (see given_in)
         self.unusable: list[set[str]] = []
 
+    def _given(self) -> list[tuple[str, str]]:
+        """Not its address or arguments: a value given as an argument is one the model may see (see docs/agents.md)."""
+        return [*self.env.items(), *self.headers.items()]
+
     def _connect(self) -> _Http | _Stdio:
         if not self.url:
             assert self.command is not None
@@ -363,7 +364,7 @@ class ConnectionServer(MCPServer):
 
     def _error_text(self, text: str) -> str:
         text = super()._error_text(text)
-        if f"{self.url} answered 401" in text:
+        if self.url and f"{shown_address(self.url)} answered 401" in text:
             text += " (the key was refused, or the server needs a sign-in, OAuth, which Modulus can't do yet)"
         return text
 
@@ -379,9 +380,6 @@ class ConnectionServer(MCPServer):
         return {names[found[0]] for name in (tool["name"], *_keys(tool.get("inputSchema")))
                 if self._cleaned(name) != name
                 for found in pattern.finditer(name) if len(found[0]) >= SHORTEST_SECRET}
-
-    def call(self, name: str, arguments: dict[str, Any]) -> str:
-        return self.clean(super().call(name, arguments), SHORTEST_SECRET)
 
     def _cleaned(self, value: Any) -> Any:
         if isinstance(value, str):

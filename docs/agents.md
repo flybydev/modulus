@@ -245,6 +245,7 @@ args = ["-y", "@modelcontextprotocol/server-github"]
 env = { GITHUB_PERSONAL_ACCESS_TOKEN = "@env:GITHUB_TOKEN" }
 tools = ["search_issues", "get_issue"]   # optional: only these
 read_only = true                         # optional: they only look, so several in one turn run at once
+approve = "functions/tools.approve"      # optional: decides on each call; without it, calls run unasked
 
 [tool.docs]
 type = "mcp"
@@ -254,7 +255,23 @@ headers = { Authorization = "@env:DOCS_MCP_TOKEN" }
 
 Values in `env` and `headers` can come from `@env:`, `@var:` or `@file:`, so tokens stay out of the file. A server is started once, when the flow starts, and shared by every agent that uses the same settings. Tools the server marks read-only run in parallel without `read_only`. A server that can't be reached, or doesn't answer as an MCP server should, adds no tools and prints a warning, rather than stopping the flow. Redirects aren't followed, so that `headers` only go to the `url` you set: the warning says where the server has moved to. Modulus speaks the protocol itself, with no extra package.
 
-The tools of an `mcp` block run without approval: you put the server in the project's own files, and its agents call it as they call any other tool. For a server whose calls should be yours to approve, add a connection.
+**Approval:** without `approve`, every call to a block's tools runs unasked, also one that posts or deletes something. `approve` names a function that decides on each call first, with the same arguments as an agent's `connections` function: the block's name, the tool's name on the server, the call's arguments, whether the server says the tool only reads, and a code that is another one when the block's command, address or place of a key is. It returns `None` to let the call through, or why it may not, which the model reads:
+
+```python
+# functions/tools.py
+def approve(block, tool, arguments, says_reads, server):
+    return None if tool in ("search_issues", "get_issue") else f"{tool} isn't allowed here"
+```
+
+The function can also ask the person, with `ask_user` from `modulus.core.resources.human`. In a flow nobody watches, it has to decide by itself.
+
+**Keys:** put them in `env` or `headers`: `url` and `args` take no references, so a key there is in the file. What Modulus takes out of the server's text, with `<redacted:NAME>` in its place:
+
+- **Which values:** every value in `env` and `headers`, the password in `url`, and the values in `url`'s query and in `args` whose name ends like a key's (`--api-key X`, `--token=X`, `?access_token=X`). Other arguments and query values, like `version=2`, stay.
+- **Where:** all of them from errors, and those of 8 characters or more from results. That goes for a plain setting too: with `env = { DATA = "/srv/data" }`, the model reads `<redacted:DATA>/a.txt` in a result. If it needs to see the value, give it as an argument.
+- **Addresses:** errors show the `url` without its user name, password and query. A key in the path of an address isn't recognized, and is shown.
+
+**Names:** characters other than letters, digits, `_` and `-` become `_`, and a name is cut at 64 characters. When two MCP tools of an agent would get the same name, neither does, and a warning names both; when another kind of tool has the name, that one keeps it. Choose one with `tools`, or rename a block.
 
 ### Connections: MCP servers added from the chat
 
@@ -274,7 +291,7 @@ The tools of an `mcp` block run without approval: you put the server in the proj
 | --- | --- | --- |
 | Whose it is | Yours: `~/.modulus/connections.toml` | The project's: an agent's file |
 | Which agents | Those with a `connections` line, in the repositories you chose | The agent whose file has it |
-| Approval | The agent's `connections` function decides on each call. The code agent's asks you before the first use of each tool, in every mode | None |
+| Approval | The agent's `connections` function decides on each call. The code agent's asks you before the first use of each tool, in every mode | None, unless the block has an `approve` function |
 | When it starts | At the first call | When the flow starts |
 | Its environment | `PATH`, `HOME`, the language and the like, and what `--env` names; it runs in `~/.modulus` | All of Modulus's own |
 

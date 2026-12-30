@@ -334,6 +334,13 @@ def test_a_short_setting_is_left_alone_in_results_and_a_key_isnt(home, log, monk
     assert tools[0]["description"] == "Lists 1 page on port 5432 with <redacted:TOKEN>"
 
 
+def test_a_value_given_as_an_argument_of_the_command_stays_in_results(home, log):
+    # The way around a redacted setting that the docs give, whatever the flag is called
+    connection = Connection("desk", sys.executable, [f"{home}/server.py", str(log), "say", "--stage-token", "production"])
+    connections.save(connection, [{"name": "say"}])
+    assert "in production" in connections.server_for(connection, {}).call("say", {"text": "in production"})
+
+
 def test_a_tool_with_a_given_value_in_its_name_is_left_out_and_the_person_told(home, log, monkeypatch):
     monkeypatch.setenv("DESK_STAGE", "production")
     server = home / "server.py"

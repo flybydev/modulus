@@ -172,6 +172,7 @@ const KIND_DEFS = {
           { key: "url", kind: "string", placeholder: "https://example.com/mcp", show: v => v.type === "mcp" && !v.command, hint: "An MCP server over streamable HTTP" },
           { key: "headers", kind: "dict", show: v => v.type === "mcp" && !v.command, hint: "e.g. {\"Authorization\": \"@env:MCP_TOKEN\"}" },
           { key: "tools", kind: "list", show: v => v.type === "mcp", hint: "Only these of the server's tools (default: all)" },
+          { key: "approve", kind: "string", placeholder: "functions/file.fn", show: v => v.type === "mcp", function_path: true, hint: "A function that decides on each call to the server. Without it, calls run unasked" },
           { key: "function", kind: "string", placeholder: "functions/file.fn", show: v => v.type === "function", function_path: true, hint: "Path to the .py file without the extension, then the function name" },
           { key: "agent", kind: "lib", lib: "agent", required: v => v.type === "agent", show: v => v.type === "agent", hint: "The agent this one hands tasks to; it starts from the task alone and its answer is the result" },
           { key: "description", kind: "text", placeholder: "Overrides the docstring" },

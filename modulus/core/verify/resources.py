@@ -55,6 +55,13 @@ def function_problem(function: str) -> str | None:
     return None
 
 
+def setting_problem(value) -> str | None:
+    """What's wrong with a setting that names a function, whatever its type, if anything."""
+    if not isinstance(value, str) or "." not in value:
+        return "it should be \"functions/<file>.<function>\""
+    return function_problem(value)
+
+
 def positive_number(value) -> bool:
     """True for a number above 0, and for no value at all (the setting is optional)."""
     return value is None or (isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0)
@@ -245,6 +252,9 @@ def verify_tool(resources, config) -> Iterator[str]:
             problem = check_settings(resource.params)
             if problem:
                 yield f"MCP tool '{resource_name}' {problem}"
+            approve = resource.params.get("approve")
+            if approve is not None and (problem := setting_problem(approve)):
+                yield f"MCP tool '{resource_name}' has approve = {approve!r}, which can't be used: {problem}"
 
         if resource.type == "function":
             function = resource.params.get("function")
