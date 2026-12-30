@@ -124,6 +124,8 @@ Those marked (tested) are enforced by `tests/test_conventions.py`.
 - **Docs.** Plain, direct prose in full sentences, written for users; no emojis anywhere (tested). A change in behavior updates
   the page in `docs/` that describes it (`docs/code.md` for the code agent, one sentence per line), and `examples/` if they
   use it.
+  `docs/` is public and describes what exists. Plans, ideas, roadmaps and notes go in `design/`, which git ignores: never
+  commit them.
 - **Commits.** One subject line in the imperative ("Add Gemini and Vertex AI providers"), then a short body of what changed and
   why. No emojis, PR attribution lines included. Agents may commit finished, checked work without asking. Pushing always needs
   the owner's go-ahead.
