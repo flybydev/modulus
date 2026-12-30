@@ -1052,8 +1052,9 @@ def test_a_rule_that_denies_a_pane_wins_over_asking_about_a_connect_line(repo, c
     assert person.asked == [] and chat_pane.typed == []
 
 
-def test_other_text_in_a_pane_is_approved_as_before(repo, chat_pane, monkeypatch):
+def test_other_text_in_a_pane_is_no_question_for_the_person(repo, chat_pane, classifier, monkeypatch):
     mode(monkeypatch, "allow")
+    model = classifier(says("allow"))
     state._rex_panes.add("block:9")
     chat_pane.screen = "$ cat docs/connect.md\nhttps://example.com/connect\n"
     person = Person("no")
@@ -1064,6 +1065,8 @@ def test_other_text_in_a_pane_is_approved_as_before(repo, chat_pane, monkeypatch
             rex.send_terminal("block:9", key=key)
         rex.send_terminal("block:9", "python -m pytest tests/test_x.py")      # after the ctrl-c, with nothing typed
     assert person.asked == []
+    # What may write in a folder that isn't known is the model's to allow
+    assert [sent["action"]["command"] for sent in model.asked] == ["/cost", "dev\nls", "/conn", "ect add"]
 
 
 @pytest.fixture
@@ -1672,7 +1675,7 @@ def test_where_a_command_writes_is_read_from_its_words(places):
         "curl https://example.com -o ~/x": "unknown", "find . -exec sh -c 'rm ~/x' \\;": "unknown",
         "git -C ~/other commit": "unknown", "git config --global a.b c": "unknown", "ssh host rm x": "unknown",
         "PREFIX=~/x make install": "unknown", "env -C ~ touch x": "unknown", "rm {~,.}/x": "unknown",
-        "ln -s ~ y && touch y/x": "unknown", "rm */x": "unknown", "rm 'x": "unknown", "# it's fine\nrm ~/x": "unknown",
+        "ln -s ~ y && touch y/x": "unknown", "rm */x": "unknown", "rm 'x": "unknown", "# it's fine\nrm ~/x": [me / "x"],
         "cd ~ && make": "unknown", "touch ~+/x": "unknown", "eval \"$X\"": "unknown", "pip install x": "unknown",
         "ls | xargs -I{} sh -c 'rm -rf {}'": "unknown", "git diff --output=../x": "unknown",
         "rm -rf ${PWD}_backup": "unknown", "python3 -W ignore -c 'x()'": "unknown",

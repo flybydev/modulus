@@ -22,8 +22,10 @@ from modulus.core.project import load_project
 from tests.fakes import ScriptedLLM, tool_call
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-# A command that isn't on the code tools' safe list, so it needs approval
-MAKE_FILE = f"{sys.executable} -c \"open('made.txt', 'w').write('made')\""
+# A command that isn't on the code tools' safe list, so it needs approval, and that shows it writes in the workspace
+MAKE_FILE = "printf made > made.txt"
+# One that doesn't show where it writes
+MAKE_FILE_UNSEEN = f"{sys.executable} -c \"open('made.txt', 'w').write('made')\""
 
 
 def _git(cwd, *args) -> str:
@@ -89,6 +91,13 @@ def test_with_approvals_allowed_commands_run_without_anyone_to_ask(app_project, 
     _script(agents, **{"code.code": [tool_call("run_command", command=MAKE_FILE), "Ran it"]})
     flows["own"].run("@task make a file")
     assert _git(repo, "show", "HEAD:made.txt") == "made"
+
+
+def test_with_approvals_allowed_a_command_that_may_write_anywhere_is_refused_without_a_model_or_a_person(app_project, repo):
+    flows, agents, _ = build_flows(load_project(app_project), ["own"])
+    _script(agents, **{"code.code": [tool_call("run_command", command=MAKE_FILE_UNSEEN), "Could not run it"]})
+    flows["own"].run("@task make a file")
+    assert subprocess.run(["git", "show", "HEAD:made.txt"], cwd=repo, capture_output=True).returncode != 0
 
 
 def test_without_approvals_allowed_an_unknown_command_is_refused_when_no_one_can_answer(app_project, repo):

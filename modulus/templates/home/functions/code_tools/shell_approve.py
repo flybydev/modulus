@@ -325,8 +325,9 @@ def command_action(command: str, contained: bool = False, pane: str = "") -> Act
     asked about. One that can't be told apart into parts, destroys something or names files that may hold secrets can
     be allowed for the session as it is, and no further. Dangerous commands have none: they always need approval,
     each time. Nor do git commands that reach beyond a flow's worktree. `pane`: what to call the pane it's typed into,
-    which only changes how it's asked.
+    which changes how it's asked, and that a write without a whole path may be anywhere: the pane's folder isn't known.
     """
+    from code_tools.classifier_facts import stays_inside
     danger = dangerous_reason(command)
     settings = settings_changed(command)
     beyond = reaches_beyond(command)
@@ -370,6 +371,7 @@ def command_action(command: str, contained: bool = False, pane: str = "") -> Act
         danger=danger, destructive=destroys, denied=denied_by(command), secrets=secrets,
         # What runs without asking by itself isn't something the person allowed: its tool lets it through before this
         allowed=command_is_safe(command) and not command_is_safe(command, saved=False), contained=contained,
+        in_workspace=stays_inside(command, typed=bool(pane)),
         otherwise=("Allowed without asking: " + ", ".join(sorted(SAFE_COMMANDS)) + " (read-only git, tests and checks)"),
         person_only=beyond == CONNECTS, details=details)
     if settings is None:

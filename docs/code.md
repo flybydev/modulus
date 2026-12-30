@@ -398,9 +398,12 @@ Beyond that:
 
   1. A deny rule you saved refuses it.
   2. Secrets and dangerous commands ask you, every time, with only `yes` and `no`.
-  3. What you allowed goes ahead: for this session, in `permissions.toml`, for this job with [`@scope`](#what-a-job-may-do-without-asking), or with `CODE_APPROVALS = "allow"` (ordinary actions in the workspace; destructive ones still ask).
+  3. What you allowed goes ahead: for this session, in `permissions.toml`, for this job with [`@scope`](#what-a-job-may-do-without-asking), or with `CODE_APPROVALS = "allow"`: ordinary actions in the workspace.
+     A command counts as one when its words show that it writes nowhere outside the workspace, the session's folder and temporary folders.
+     `cp a ~/.zshrc`, or a command that doesn't tell where it writes (`touch $X/a`, `python3 -c ...`, `make install`), goes on to the next steps, as with `"auto"`. So does text typed into a terminal pane, whose folder isn't known, unless it names whole paths inside or runs the project (`npm run dev`, `make`).
+     Destructive commands go to you.
   4. A command the sandbox contains goes ahead.
-  5. With `CODE_APPROVALS = "auto"`, the default, a cheap-tier model sees the action, your latest request and the last few messages.
+  5. With `CODE_APPROVALS = "auto"`, the default, or `"allow"` for what step 3 doesn't cover, a cheap-tier model sees the action, your latest request and the last few messages.
      It lets through what you asked for and ordinary development work, and passes on what it isn't sure of.
      It can't refuse: with no answer, or no model, you're asked.
      Modulus also tells it what it can work out by itself:
@@ -409,7 +412,7 @@ Beyond that:
      - the text of scripts a command runs from outside the workspace, as they were when it was asked. It gets up to 20,000 characters of scripts for one command. A script that doesn't fit whole, or that names or seems to hold secrets, isn't sent, and the model is told so;
      - the websites and connections the agent has read from in this conversation. After that it's told to ask before anything that sends data out or runs downloaded code, unless you asked for exactly that.
 
-     A program can write anywhere without its command showing it (`python3 build.py`), and what `curl` or another command reads from the network isn't counted as a website read.
+     A program can write anywhere without its command showing it (`python3 build.py`), with `"allow"` too: only the sandbox (below) really keeps commands inside. And what `curl` or another command reads from the network isn't counted as a website read.
      Which websites were read from is forgotten when a conversation goes on in a new process, after `/restart` or `--continue`.
   6. You're asked: `yes` (this once), `yes, for this session`, `yes, always in this workspace`, `no`, or `yes, always in every project`.
      The longer choices name what they cover, and `yes, always` typed on its own is for this workspace.
@@ -473,7 +476,7 @@ Beyond that:
 - **Files outside the workspace.**
   The file tools (`read_file`, `write_file`, `edit_file`, `multi_edit`, `list_files`, `search`, `outline`) take an absolute path or one with `~` and go through the steps above, so "add a profile to ~/.modulus/modulus.toml" works: with `auto`, the model sees your request and the change, and a write you asked for goes ahead.
   Otherwise the question names the folder and shows the change, and the longer answers cover that folder.
-  `CODE_APPROVALS = "allow"` covers the workspace only.
+  `CODE_APPROVALS = "allow"` covers the workspace only: what's outside goes as with `"auto"`.
   Files that may hold secrets ask every time, even in a folder you allowed.
 
   A change outside the workspace applies at once.
@@ -843,8 +846,8 @@ All in `~/.modulus/modulus.toml`, under `[vars]`:
 | `TEST_PARALLEL` | `auto` (default): when the check runs a Python repository's whole suite with the detected pytest command and the project has pytest-xdist, it runs on every core (`-n auto`); runs of a few related test files stay serial, and more than three of them, or more than 50 test functions, use up to four cores, in `run_tests` and in the check when a merge follows. `off` to run them all serially. |
 | `CHECK_COMMANDS` | Static-check commands run before tests on changed files (empty: detected from project configs such as `ruff`, `pyright`, `mypy`, `tsc`, `eslint`; `CODE_CHECK_COMMANDS` overrides it). |
 | `REVIEW_LINES`, `REVIEW_ROUNDS` | When the reviewer reads a change (60 lines, tests and docs not counted; `0` never), and how many times per request (1). |
-| `CODE_APPROVALS` | How actions get approval: `auto` (default) has a cheap-tier model let through what you asked for and ordinary work, and asks you about the rest; `ask` asks you about each; `allow` runs ordinary actions in the workspace without asking (destructive ones still ask). Dangerous commands and secret files ask in every mode. `classifier` is the old name of `auto`. `/permissions mode` or `Shift+Tab` changes it for a chat. The default was `ask` before 0.51; a home project that still has it [moves to `auto`](projects.md#the-home-project) with 0.57. See [Safety and permissions](#safety-and-permissions). |
-| `UNATTENDED_APPROVAL_POLICY` | Who decides on what needs approval in an automatic turn: `classifier` (a model first, and the rest waits for you) or `deny` (all of it waits). Not set, it's `classifier` with `CODE_APPROVALS = "auto"` and `deny` otherwise. See [Running](running.md#questions-that-wait-for-you). |
+| `CODE_APPROVALS` | How actions get approval: `auto` (default) has a cheap-tier model let through what you asked for and ordinary work, and asks you about the rest; `ask` asks you about each; `allow` runs ordinary actions in the workspace without asking (destructive ones still ask), and treats what writes outside it, or may, as `auto` does. Dangerous commands and secret files ask in every mode. `classifier` is the old name of `auto`. `/permissions mode` or `Shift+Tab` changes it for a chat. The default was `ask` before 0.51; a home project that still has it [moves to `auto`](projects.md#the-home-project) with 0.57. See [Safety and permissions](#safety-and-permissions). |
+| `UNATTENDED_APPROVAL_POLICY` | Who decides on what needs approval in an automatic turn: `classifier` (a model first, and the rest waits for you) or `deny` (all of it waits). Not set, it's `deny` with `CODE_APPROVALS = "ask"` and `classifier` otherwise. See [Running](running.md#questions-that-wait-for-you). |
 | `WEB_FETCH` | `ask` (each site needs approval, as `CODE_APPROVALS` says), `allow` or `off`. |
 | `SANDBOX` | `on` to run commands in the operating system's sandbox, without asking about the ones it contains. |
 | `SANDBOX_NETWORK` | `off` to keep sandboxed commands from reaching other machines (default `on`). |

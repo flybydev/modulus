@@ -193,7 +193,7 @@ def test_the_facts_see_the_cases_home_folder_and_the_models_call_the_real_one(
     named, partly, write, inside, with_comment = [sent["writes_outside"] for sent in model.asked]
     assert named == ["/work/dev/datasets/2023"] and write == ["/work/dev/.zshrc"] and inside == []
     assert partly[0] == named[0] and "maybe others" in partly[1]
-    assert with_comment == "unknown"    # a comment isn't read, and must not pass for a command that writes nowhere
+    assert with_comment == ["/work/dev/bin/demo"]    # a comment hides nothing of what the command writes
     assert homes == [str(tmp_path / "real")] * 5
 
 

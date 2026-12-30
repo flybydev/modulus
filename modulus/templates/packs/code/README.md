@@ -32,7 +32,7 @@ Set `CODE_APPROVALS` in your project's `[vars]` (or environment) to control how 
 
 - `"auto"` (default; `"classifier"` is its old name): the triage agent's model allows what the request asked for and ordinary development work. It doesn't refuse: the person running the session is asked about the rest (or it's declined when no one can answer).
 - `"ask"`: ask the person running the session about each (or decline when no one can answer).
-- `"allow"`: run ordinary commands without asking. `SANDBOX` still applies when set, and secret files, dangerous commands and destructive ones still ask.
+- `"allow"`: run ordinary commands without asking. One that writes outside the workspace, or may (`python3 -c ...`), goes as with `"auto"`: with no model and nobody to ask, it's declined, unless `permissions.toml` allows it. `SANDBOX` still applies when set, and secret files, dangerous commands and destructive ones still ask.
 
 In a terminal chat with the code agent's own flow, `/permissions mode ask`, `auto` or `allow` changes it for the chat, Shift+Tab goes to the next mode, and the line under the prompt shows the current one. `/permissions suggest` lists allow rules for what you've always said yes to, and `/permissions allow <n>` saves one. `/permissions session` lists what you allowed for this session, and `/permissions forget <n>` or `all` drops it.
 

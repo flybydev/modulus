@@ -116,12 +116,13 @@ EFFORT_QUICK = "@var:EFFORT_CHEAP"
 # REVIEW_ROUNDS = "1"
 # Who decides on what needs approval in an automatic turn, while you're away: "classifier" (the cheap-tier model lets
 # through what's ordinary for the job, and the rest waits in the chat until you're back) or "deny" (all of it waits).
-# Not set, it follows CODE_APPROVALS: "classifier" with "auto", "deny" with "ask" or "allow"
+# Not set, it follows CODE_APPROVALS: "classifier" with "auto" or "allow", "deny" with "ask"
 # UNATTENDED_APPROVAL_POLICY = "classifier"
 # How the code agent's actions (commands, terminal panes, web pages) get approved: "auto" (the cheap-tier model lets
 # through what you asked for and ordinary work, and you're asked about the rest), "ask" (you're asked about each), or
-# "allow" (ordinary actions in the workspace run without asking). Dangerous commands and files that hold secrets ask
-# in every mode. "yes, always" saves a rule in permissions.toml
+# "allow" (ordinary actions in the workspace run without asking; what writes outside it, or may, goes as with "auto").
+# A program can write anywhere without its command showing it (python3 build.py): only SANDBOX keeps commands inside.
+# Dangerous commands and files that hold secrets ask in every mode. "yes, always" saves a rule in permissions.toml
 # CODE_APPROVALS = "auto"
 # Desktop/terminal notifications when a watcher or automatic turn needs you ("on" or "off")
 # NOTIFY_PERSON = "on"

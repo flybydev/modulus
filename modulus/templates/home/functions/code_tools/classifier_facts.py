@@ -5,9 +5,10 @@
 """
 What the code knows of an action and tells the model that decides on it (`classify` in permissions.py): the session's
 own folder, the scripts a command runs, where it writes, and what was read from the network. All of it is worked out
-here, and none of it is taken from what an agent says.
+here, and none of it is taken from what an agent says. Mode "allow" goes by where a command writes too (`stays_inside`).
 """
 
+import errno
 import glob
 import os
 import re
@@ -18,10 +19,12 @@ from pathlib import Path
 from typing import Any
 
 from code_tools.decision_log import _CREDENTIALS
+from code_tools.delete_targets import _DELETERS, _find_targets
 from code_tools.permissions import Action, _permission_workspace
 from code_tools.shell_approve import PYTHON_BETWEEN, _scripts_outside, _secrets_in, _shell_text, _without_attributes
 from code_tools.shell_danger import _LONE_AMPERSAND
 from code_tools.shell_read import (
+    _CHANGES_PROGRAMS,
     _EXPORTS,
     _FROM_TEXT,
     _GLOB,
@@ -31,6 +34,7 @@ from code_tools.shell_read import (
     _UNREAD,
     _WRAPPERS,
     ASSIGNMENT,
+    SAFE_ENV,
     SHELLS,
     _mark_quoted,
     _no_circle,
@@ -65,7 +69,7 @@ def facts(action: Action) -> dict[str, Any]:
     if folder := session_folder():
         found["own_folder"] = str(folder)
     if action.command:
-        paths, sure = writes_outside(action.command)
+        paths, sure = writes_outside(action.command, typed=bool(action.typed))
         shown = _first(paths, MOST_PATHS)
         if not sure or action.typed:    # the pane's folder can be any
             shown = [*shown, MAYBE_MORE] if shown else "unknown"
@@ -160,6 +164,11 @@ _WORKS_HERE: dict[str, set[str] | None] = {
             "revert", "stash", "branch", "fetch", "pull", "clone", "rm", "mv", "clean", "init", "apply", "am", "remote",
             "archive", "format-patch", *GIT_READ},
 }
+# Of those, what runs the project of a folder that isn't known: any subcommand (None), or these
+_RUNS_PROJECT: dict[str, set[str] | None] = {
+    **dict.fromkeys(("make", "ninja", "pytest")),
+    **dict.fromkeys(("npm", "pnpm", "yarn", "cargo", "go"), {"run", "test", "start", "build", "check"}),
+}
 # Subcommands whose other words can be a message, and write nowhere else
 _TAKE_MESSAGES = {"git": {"add", "commit", "reset", "tag"}, "gh": {"pr", "issue"}}
 # Options that make those change the person's settings or programs instead of the project's, or run another command. Most
@@ -168,6 +177,8 @@ _ELSEWHERE = re.compile(r"(?s)-[A-Za-z]*[gx].*|--(?:gl|sy|us|loc|pref|ex|upl|rec
 _CLONES_ELSEWHERE = re.compile(r"(?s)-[A-Za-z]*[cu].*|--c.*")
 # A makefile, or curl's options, from the input
 _FROM_INPUT = re.compile(r"(?:^| )(?:-\w*[fK] ?|--(?:f|m|con)\w*[= ])-(?: |$)")
+# What make and ninja are asked to do when they put files in the system's folders (`install/strip` is CMake's)
+_INSTALLS = re.compile(r"(?:un)?install(?:[-/](?:strip|local))?")
 # What `python -m` may run
 _MODULES = {"pytest", "unittest", "mypy", "ruff", "pyright", "black", "isort", "py_compile", "compileall", "build", "venv"}
 # Interpreters, with the options that change nothing about what they run
@@ -178,35 +189,62 @@ _THIS_FOLDER = re.compile(r"(?<![^\s=:,'\"])\$(?:PWD\b|\{PWD\})(?=/|$)")
 _ADDRESS = re.compile(r"\b(?:https?|wss?|ftp|ssh|git|git\+\w+|postgres(?:ql)?|mysql|redis|mongodb)://[^\s'\"]*")
 _BETWEEN = re.compile(r"[\s=:,;|&<>()\[\]{}'\"]+")
 _MOST_MATCHES = 1000
+# No system takes a longer path, and looking one up takes ever longer
+_LONGEST_PATH = 4096
+# Text where a # can't be told to start a comment by quotes and spaces alone: substitutions, $'...', arithmetic and
+# here-documents
+_NESTS = re.compile(r"`|\$[(\['\"{]|<<|\(\(")
+# Text in which a # starts no comment (a word from its backslash on, what's in quotes), or a comment
+_COMMENT = re.compile(r"""\\.[^\s;&|()<>'"\\]*|'[^']*'|"(?:[^"\\]|\\.)*"|(?:\A|(?<=[ \t\n;&|()]))(?P<comment>#[^\n]*)""",
+                      re.DOTALL)
 
 
 class _Unknown(Exception):
     """A part of a command whose targets its text doesn't tell."""
 
 
-def writes_outside(command: str) -> tuple[list[str], bool]:
+def writes_outside(command: str, typed: bool = False) -> tuple[list[str], bool]:
     """
     The paths a command writes to or deletes outside the workspace, the session's folder and temporary folders, as far
     as its own words say, and whether those are sure to be all of them. They aren't with a variable, a pattern that may
     lead elsewhere, code given to an interpreter, or a program that names an outside path or isn't known. None, for sure,
     is no promise about what the project's own code does (`python3 build.py`, `make`), which may write anywhere.
+    `typed`: it's typed into a pane, whose folder isn't known, so what it writes to without a whole path isn't either.
     """
     found: dict[str, None] = {}
     try:
-        reading = _Reading(found)
+        reading = _Reading(found, typed)
         reading.walk(command, {workspace()})
     except (_Unknown, OSError, RuntimeError, ValueError):    # a RecursionError is a RuntimeError
         return list(found), False
     return list(found), reading.sure
 
 
+def stays_inside(command: str, typed: bool = False) -> bool:
+    """Whether a command that starts in the workspace, or is `typed`, is sure to name no write or delete outside (see above)."""
+    paths, sure = writes_outside(command, typed)
+    return sure and not paths
+
+
+def _uncommented(command: str) -> str:
+    """A command without its comments, as a shell that runs a script reads it, or as it is where that isn't certain."""
+    if "#" not in command or _NESTS.search(command):
+        return command
+    return _COMMENT.sub(lambda m: "" if m["comment"] else m[0], command)
+
+
+def _temporary_folders() -> set[Path]:
+    return {folder.resolve() for folder in (Path(tempfile.gettempdir()), *map(Path, _TEMPORARY))}
+
+
 def _own_folders() -> set[Path]:
     """The folders where writing is ordinary: the workspace, the session's folder and temporary folders."""
-    folders = {workspace(), session_folder(), Path(tempfile.gettempdir()), *map(Path, _TEMPORARY)}
-    return {folder.resolve() for folder in folders if folder is not None}
+    return _temporary_folders() | {folder.resolve() for folder in (workspace(), session_folder()) if folder is not None}
 
 
 def _is_outside(path: Path, own: set[Path]) -> bool:
+    if len(str(path)) > _LONGEST_PATH:
+        raise OSError(errno.ENAMETOOLONG, "the path is too long")
     path = _no_circle(_no_circle(path).resolve())
     return path != Path("/dev/null") and not any(path == folder or folder in path.parents for folder in own)
 
@@ -214,14 +252,20 @@ def _is_outside(path: Path, own: set[Path]) -> bool:
 class _Reading:
     """One reading of a command: the outside paths found so far, in order, and whether all of it could be read."""
 
-    def __init__(self, found: dict[str, None]) -> None:
+    def __init__(self, found: dict[str, None], typed: bool = False) -> None:
+        self.typed = typed
         self.own = _own_folders()
+        # Writing in these is ordinary, deleting one of them whole isn't
+        self.shared = _temporary_folders() - {workspace().resolve()}
         self.found = found
         self.sure = True
+        self.links = False    # it has made a link, which a delete could go through
 
     def walk(self, command: str, folders: set[Path], depth: int = 0) -> None:
         """Read a command that runs in one of `folders`."""
-        text = None if depth > 4 or _PRIVATE.search(command) else _strip_heredocs(command)
+        # To a zsh that's typed in, a # starts no comment
+        plain = command if self.typed else _uncommented(command)
+        text = None if depth > 4 or _PRIVATE.search(command) else _strip_heredocs(plain)
         taken = _take_substitutions(text) if text is not None else None
         marked = _mark_quoted(taken[0]) if taken else None
         if taken is None or marked is None or re.search(r"\b(?:PWD|HOME|CDPATH)=", command) or "CDPATH" in os.environ:
@@ -280,6 +324,10 @@ class _Reading:
         before = words[:len(words) - len(run)] if run else words
         self._names_nothing_outside([word.partition("=")[2] for word in before if ASSIGNMENT.match(word)], folders,
                                     unread=bool(run))
+        settings = [*before, *(run[1:] if run and os.path.basename(run[0]) in _EXPORTS else [])]
+        if any((name := ASSIGNMENT.match(word)) and name[1] not in SAFE_ENV and _CHANGES_PROGRAMS.fullmatch(name[1])
+               for word in settings):
+            raise _Unknown    # npm_config_global=true
         started = {os.path.basename(word) for word in before}
         self._names_nothing_outside([word for word in before if not ASSIGNMENT.match(word) and os.path.basename(
             word) not in _WRAPPERS.keys() | _SHELL_KEYWORDS], folders)    # time -o ~/x
@@ -312,6 +360,8 @@ class _Reading:
             return
         if program in SHELLS and (at := _shell_text(args)) is not None:
             self._names_nothing_outside(args[:at], folders)    # --rcfile
+            if program not in ("sh", "bash") and any("#" in arg for arg in args[at:at + 1]):
+                raise _Unknown    # `zsh -ic` has no comments
             self.walk(" ".join(args[at:at + 1]), folders, depth + 1)
             return
         if program == "git":
@@ -320,6 +370,8 @@ class _Reading:
                 return
         if any(_is_outside(folder, self.own) for folder in folders) and program not in _WRITES_ALL | _WRITES_LAST:
             raise _Unknown    # it may write where it runs
+        if self.typed and program not in _WRITES_ALL | _WRITES_LAST and not (named and _runs_project(program, args)):
+            raise _Unknown
         if args and args[0] in _TAKE_MESSAGES.get(program, ()):
             return
         if _INTERPRETER.fullmatch(program) or program in SHELLS:
@@ -328,14 +380,20 @@ class _Reading:
         elif not named:
             args = run    # a script of the project's, if it's in here
         elif program in _WRITES_ALL:
-            self._writes_each([arg for arg in args if not arg.startswith("-")], folders)
+            self._writes_each([arg for arg in args if not arg.startswith("-")], folders, deletes=program in _DELETERS | {"trash"})
             args = [arg for arg in args if arg.startswith("-")]
         elif program in _WRITES_LAST:
             self._copies(args, folders)
+            if program == "ln":
+                self.links = True
+                if any(".." in Path(arg).parts for arg in args[:-1]):
+                    raise _Unknown    # it leads there from the link's folder, not from this one
             # A link to a place outside, which a later part of the command could write through
             args = [arg for arg in args if program == "ln" or arg.startswith("-")]
         elif not _works_here(program, args):
             raise _Unknown
+        elif program == "find" and (deleted := _find_targets(args)) is not None:
+            self._writes_each(deleted, folders, deletes=True)
         self._names_nothing_outside(args, folders)
 
     def _git(self, args: list[str], folders: set[Path]) -> tuple[set[Path], list[str]]:
@@ -365,24 +423,26 @@ class _Reading:
                     _matches(folder, source) if _GLOB.search(source) else [Path(source)])]
                 self._writes_each([str(into / path.name) for path in copied], {folder})
 
-    def _writes_each(self, names: Iterable[str], folders: set[Path]) -> None:
+    def _writes_each(self, names: Iterable[str], folders: set[Path], deletes: bool = False) -> None:
         unknown = False
         for name in names:
             try:
-                self._writes(name, folders)
+                self._writes(name, folders, deletes)
             except _Unknown:
                 unknown = True
         if unknown:
             raise _Unknown
 
-    def _writes(self, name: str, folders: set[Path]) -> None:
-        """Note a path that's written to when it's outside."""
+    def _writes(self, name: str, folders: set[Path], deletes: bool = False) -> None:
+        """Note a path that's written to, or `deletes`, when it's outside."""
         name = _THIS_FOLDER.sub(".", name)
-        if not name or _unread(name):
+        if not name or _unread(name) or deletes and self.links or self.typed and not _expanded(name).startswith("/"):
             raise _Unknown
         for folder in folders:
             path = folder / _expanded(name)
             matches = [path]
+            if deletes and path.resolve() in self.shared:
+                self.found[str(path)] = None
             if _GLOB.search(name):
                 if _GLOB.search(os.path.dirname(name)):
                     raise _Unknown    # it can go through a link
@@ -452,6 +512,13 @@ def _runs_a_file(program: str, args: list[str]) -> bool:
     return False
 
 
+def _runs_project(program: str, args: list[str]) -> bool:
+    if program not in _RUNS_PROJECT:
+        return False
+    subcommands = _RUNS_PROJECT[program]
+    return subcommands is None or args[:1] != [] and args[0] in subcommands
+
+
 def _works_here(program: str, args: list[str]) -> bool:
     """Whether a program is known to write only where it runs, or where its arguments say."""
     if program == "sed":
@@ -461,6 +528,8 @@ def _works_here(program: str, args: list[str]) -> bool:
     if program in ("source", "."):
         return len(args) == 1 and args[0].endswith("bin/activate")
     if program not in _WORKS_HERE or _FROM_INPUT.search(" ".join(args)):
+        return False
+    if program in ("make", "ninja") and any(map(_INSTALLS.fullmatch, args)):
         return False
     if program == "git" and args[:1] == ["clone"] and any(map(_CLONES_ELSEWHERE.fullmatch, args)):
         return False

@@ -914,8 +914,8 @@ def test_a_classifier_that_gives_no_clear_answer_leaves_the_question(inbox, monk
     assert (_log()[-1]["outcome"], _log()[-1]["classifier"]["answer"]) == ("pending", "none")
 
 
-@pytest.mark.parametrize("mode, policy", [("ask", ""), ("allow", ""), ("auto", "deny"), ("auto", "dney")])
-def test_the_classifier_is_only_asked_in_auto_mode_and_not_with_the_policy_deny(
+@pytest.mark.parametrize("mode, policy", [("ask", ""), ("allow", "deny"), ("auto", "deny"), ("auto", "dney")])
+def test_the_classifier_isnt_asked_in_ask_mode_or_with_the_policy_deny(
         inbox, monkeypatch, tmp_path, mode, policy):
     monkeypatch.setenv("CODE_APPROVALS", mode)
     if policy:
@@ -924,6 +924,14 @@ def test_the_classifier_is_only_asked_in_auto_mode_and_not_with_the_policy_deny(
     with unattended():
         assert "not done" in (permissions.permit(permissions.path_action("read", _outside(tmp_path))) or "")
     assert not asked and len(inbox.box.kept_questions()) == 1
+
+
+def test_in_allow_mode_the_classifier_decides_on_what_is_outside_the_workspace(inbox, monkeypatch, tmp_path):
+    monkeypatch.setenv("CODE_APPROVALS", "allow")
+    asked = _classifier(monkeypatch, "allow")
+    with unattended():
+        assert permissions.permit(permissions.path_action("read", _outside(tmp_path))) is None
+    assert len(asked) == 1 and inbox.box.kept_questions() == []
 
 
 def test_the_policy_classifier_in_ask_mode_is_still_about_commands_only(inbox, monkeypatch, tmp_path):

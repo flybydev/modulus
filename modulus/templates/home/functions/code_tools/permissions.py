@@ -13,10 +13,10 @@ Whatever the action (a command, a path, a terminal pane, the network), the first
 3. an allow rule the person saved (in auto mode not a broad one, see broad_rules.py; never for a delete outside the
    workspace that it doesn't name, see delete_targets.py), a folder they added (/add-dir), what their request's @scope
    names (reading a folder, messaging a Claude Code session), or CODE_APPROVALS = "allow" for ordinary actions in the
-   workspace;
+   workspace (`in_workspace`; for a command, as far as its words tell);
 4. the sandbox contains it;
-5. CODE_APPROVALS = "auto": a cheap model answers allow, or ask. It can't refuse. In an automatic turn too, unless
-   UNATTENDED_APPROVAL_POLICY = "deny";
+5. CODE_APPROVALS = "auto", or "allow" for what 3 doesn't cover and isn't destructive: a cheap model answers allow, or
+   ask. It can't refuse. In an automatic turn too, unless UNATTENDED_APPROVAL_POLICY = "deny";
 6. the person is asked, and can have the answer remembered for the session or for good;
 7. with the person away (an automatic turn of a chat), the question waits for them and the agent goes on with other
    work; with no one to ask at all, it's declined, with why and what would allow it (`_no_one_to_ask`).
@@ -124,7 +124,8 @@ class Action:
     contained: bool = False
     # What the request's @scope names that allows it, when only the tool can tell (a message to a Claude Code session)
     scoped: str = ""
-    # Whether it stays in the workspace, so CODE_APPROVALS = "allow" covers it. A path is checked, whatever this says
+    # Whether it stays in the workspace, so CODE_APPROVALS = "allow" covers it: for a command, whether it's sure to name
+    # nothing it writes outside (classifier_facts.stays_inside). A path is checked, whatever this says
     in_workspace: bool = True
     # Whether the answer can be saved for good (not for a pane, whose id means nothing tomorrow)
     lasting: bool = True
@@ -181,18 +182,29 @@ def _unattended_approval_policy() -> str:
     Who decides in an automatic turn: "classifier" or "deny" (nobody: the question waits). Unless it's set, that
     follows the mode: the classifier where it decides in the other turns too.
     """
-    raw = _setting("UNATTENDED_APPROVAL_POLICY") or ("classifier" if approval_mode() == "auto" else "deny")
+    raw = _setting("UNATTENDED_APPROVAL_POLICY") or ("deny" if approval_mode() == "ask" else "classifier")
     return "classifier" if raw == "classifier" else "deny"
+
+
+def _left_to_classifier(action: Action) -> bool:
+    """
+    Whether the mode has the classifier decide on an action that nothing before it settled. In "allow" a destructive
+    one is the person's, outside the workspace as in it.
+    """
+    if action.secrets or action.person_decides:
+        return False
+    mode = approval_mode()
+    return mode == "auto" or mode == "allow" and not action.destructive
 
 
 def _classifier_may_decide(action: Action) -> bool:
     """
-    Whether the classifier is asked about an action in an automatic turn: in auto mode about what it's asked in any
-    other turn, and where the policy is set in another mode, about commands only.
+    Whether the classifier is asked about an action in an automatic turn: about what it's asked in any other turn, and
+    where the policy is set, about every command.
     """
-    if hard_limit(action) or action.secrets or action.person_decides:
+    if hard_limit(action) or action.secrets or action.person_decides or _unattended_approval_policy() == "deny":
         return False
-    return _unattended_approval_policy() == "classifier" and (approval_mode() == "auto" or action.kind == "command")
+    return _left_to_classifier(action) or action.kind == "command" and bool(_setting("UNATTENDED_APPROVAL_POLICY"))
 
 
 # ---------------------------------------------------------------------------
@@ -721,7 +733,7 @@ def permit(action: Action) -> str | None:
     if is_unattended():
         return _no_one_to_ask(action)
     verdict = None
-    if mode == "auto" and not action.secrets and not action.person_decides:
+    if _left_to_classifier(action):
         verdict = classify(action)
         if verdict.answer == "allow":
             _log(action, verdict, None, "allowed")
@@ -955,7 +967,7 @@ def _what_would_allow(action: Action, hard: bool) -> str:
     mode = approval_mode()
     if is_unattended():
         if action.kind == "command" and not action.secrets and not action.person_decides and (
-                _unattended_approval_policy() == "deny"):
+                not _classifier_may_decide(action)):
             ways.append('UNATTENDED_APPROVAL_POLICY = "classifier"')
     elif mode == "ask" and not action.secrets and not action.person_decides:
         ways.append('CODE_APPROVALS = "auto" (`/permissions mode auto` in a chat)')

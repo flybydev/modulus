@@ -8,7 +8,9 @@ max_cost = 3
 
 [env]
 CODE_TEST_COMMAND = "PYTHONPATH=. {python} -m pytest -q -p no:cacheprovider"
-# Nobody answers approvals in an eval: let commands run (in a throwaway clone), so a denial doesn't hide behaviour
+# Nobody answers approvals in an eval: let commands that stay in the workspace (a throwaway clone) run, so a denial
+# doesn't hide behaviour. One that writes outside it, or may, goes to the cheap-tier model, and is declined unless that
+# allows it. Destructive ones are declined
 CODE_APPROVALS = "allow"
 
 [[case]]

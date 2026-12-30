@@ -16,6 +16,7 @@ from functools import cache
 from typing import Annotated
 
 from code_tools.broad_rules import rules_behind
+from code_tools.classifier_facts import stays_inside
 from code_tools.permissions import ONLY_THIS, SETTINGS, Action, _deny_rule, _one_line, permit, secrets_action
 from code_tools.shell import (
     _refuse_denied,
@@ -167,7 +168,8 @@ def _pane_action(question: str, key: str, covers: str, doing: str, needs: str, c
     return Action(
         "terminal", question, summary=summary, command=command, keys=() if once else (key, *parts), danger=danger,
         destructive=destroys, secrets=secrets, denied=denied,
-        in_workspace=not other, lasting=not other and not as_it_is and all(grant.lasting for grant in needed), doing=doing,
+        in_workspace=not other and (not command or stays_inside(command)),
+        lasting=not other and not as_it_is and all(grant.lasting for grant in needed), doing=doing,
         person_decides=settings is not None or beyond is not None, person_only=beyond is not None and CONNECTS in beyond,
         needs=f"{needs} needs a person's approval, and no one can approve it here")
 
