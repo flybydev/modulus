@@ -22,6 +22,7 @@ from code_tools.change_since import (
     changes_since_baseline,
     code_lines_since_baseline,
     is_doc_file,
+    is_test_file,
 )
 from code_tools.choosing_tests import (
     _changed_first,
@@ -191,6 +192,10 @@ def _quick_check(changed: list[str], trusted: bool = False, at_merge: bool = Fal
 # without a run of the whole suite unless the origin branch moved. Any other change gets one
 SMALL_CHANGE_LINES = 40
 SMALL_CHANGE_FILES = 3
+# A quick change of at least this many lines of code that no test came with goes back to its agent for one
+UNTESTED_LINES = 5
+# How often a quick change goes back to its agent, each time for something else
+QUICK_AGAIN = 2
 
 
 def _related_tests_settle(quick_route: bool) -> bool:
@@ -213,12 +218,48 @@ def check(text: str, ctx) -> str:
     The check step (see _check); what it found is kept for the answer's evidence (see _evidence), and the change so far
     for questions about it: a request that's stopped after this never gets to the merge.
     """
-    reported = _check(text, ctx)
+    reported = _back_to_quick(_check(text, ctx), ctx)
     _record_evidence(reported)
     changed = not str(_json(reported).get("summary") or "").startswith("no files changed")
     if changed and last_change.file_of(ctx) is not None:
         _keep_change(ctx, _not_merged("the request was still being checked when this was noted", _current_branch()), reported)
     return reported
+
+
+def _back_to_quick(reported: str, ctx) -> str:
+    """
+    The first time a quick change doesn't pass, its own agent gets it back ("again") rather than the lead: what's wrong is
+    mostly small (a forgotten header, an import), and a lead starts from nothing, on a model many times the price. The
+    same checks decide on the next try. What fails the same way again goes to the lead; something else comes back once
+    more, because a check hides what the ones after it would have found (no tests run while the linter complains).
+    """
+    report = _json(reported)
+    before = _baseline.setdefault(workspace(), {})
+    # A change that passes goes to the reviewer when it's large; one that also changes tests, once its agent has looked
+    failed = report.get("verdict") == "fix" and report.get("note") and not report.get("cut_short")
+    wrong_with = "fails" if failed else "test_changes" if report.get("test_changes") else "untested" if report.get("untested") else ""
+    problems = {wrong_with, *(report.get("new_failures") or [])} - {""}
+    again = before.setdefault("quick_again", [])        # what it was sent back for so far
+    if getattr(ctx, "step", "") != "check_quick" or not problems or len(again) >= QUICK_AGAIN \
+            or any((problems - {"fails"} or problems) & set(earlier) for earlier in again):
+        return reported
+    again.append(sorted(problems))
+    if report["verdict"] == "review":
+        before["reviews"] -= 1      # not yet
+        for told in ("what_the_code_said", "diff"):
+            report.pop(told, None)
+    if not failed and not report.get("test_changes"):
+        return json.dumps({**report, "verdict": "again", "note": (
+            "This is your change, still in the working tree. The tests pass, but none came with it. Add one that fails without "
+            "the change, for each place it had to be made, or say in your reply why none is possible. Look again whether every "
+            "edit is where it belongs. Then reply with what the whole change does and how you checked it: this reply is what "
+            "the person reads.")})
+    wrong = ("it weakened tests (test_changes): restore them, unless the request asks for that" if report.get("test_changes")
+             else "it doesn't pass (new_failures, output)")
+    return json.dumps({**report, "verdict": "again", "note": (
+        f"This is your change, still in the working tree, and {wrong}. Fix what's wrong with it, without starting over. When "
+        "that takes more than a small correction, reply starting with \"ESCALATE:\". Otherwise reply with what the whole "
+        "change does and how you checked it: this reply is what the person reads.")})
 
 
 def _record_evidence(reported: str) -> None:
@@ -445,7 +486,7 @@ def _check(text: str, ctx) -> str:
         _baseline.setdefault(root, {}).pop("checked_state", None)
         before.pop("first_look", None)
     report["verdict"] = "done" if passed else "fix"
-    if passed and ctx is not None and ctx.step == "check":
+    if passed and ctx is not None and ctx.step in ("check", "check_quick"):
         diff, new_files, lines = changes_since_baseline()
         threshold = int(_var("REVIEW_LINES") or REVIEW_LINES)
         reviews = _baseline.get(root, {}).get("reviews", 0)
@@ -458,33 +499,21 @@ def _check(text: str, ctx) -> str:
         )
         if test_changes:
             report["test_changes"] = test_changes
+        # A cheaper agent's change in many places is where one of them is wrong and no test says so
+        spread = ctx.step == "check_quick" and _code_change_size()[1] > SMALL_CHANGE_FILES
         needs_review = bool(test_changes) or (
-            bool(threshold) and bool(diff) and code_lines_since_baseline() >= threshold
+            bool(threshold) and bool(diff) and (spread or code_lines_since_baseline() >= threshold)
         )
+        if ctx.step == "check_quick" and diff and code_lines_since_baseline() >= UNTESTED_LINES \
+                and not any(is_test_file(name) for name in files or []):
+            report["untested"] = True
         if needs_review and diff and reviews < int(_var("REVIEW_ROUNDS") or REVIEW_ROUNDS):
             _baseline.setdefault(root, {})["reviews"] = reviews + 1
             # A change this size (or one that weakens tests) is read by the reviewer before the code agent reports
             # it, with the diff in hand: reading it with tools would cost turns, each resending everything
             report["verdict"] = "review"
-            report["what_the_code_said"] = (ctx.outputs.get("lead") or "")[:3000]
+            report["what_the_code_said"] = (ctx.outputs.get("lead") or ctx.outputs.get("quick") or "")[:3000]
             report["diff"] = _review_diff(diff, new_files)
-    elif passed and ctx is not None and ctx.step == "check_quick":
-        diff, new_files, lines = changes_since_baseline()
-        test_changes = _test_weakening(
-            diff,
-            _baseline.get(root, {}).get("test_count"),
-            test_count,
-        )
-        if test_changes:
-            report["test_changes"] = test_changes
-            report["verdict"] = "review"
-            report["note"] = (
-                "The quick agent's change (still in the working tree) weakened tests: "
-                + "; ".join(test_changes[:10])
-                + ". Take over: check its change with git diff, restore weakened tests unless the request "
-                "asks for it, and fix or redo the change. What it said: "
-                + (ctx.outputs.get("quick") or "")[:1500]
-            )
     if not passed and ctx is not None and ctx.step == "check_quick":
         report["note"] = ("The quick agent's change (still in the working tree) makes these tests fail. Take over: "
                           "check its change with git diff, then fix or redo it. What it said: "

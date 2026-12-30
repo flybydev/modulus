@@ -186,23 +186,15 @@ def _hand_over_later(what: str, yes: str):
 
 def environment() -> str:
     """
-    What the coding agents should know about where they work that rarely changes, for their system
-    prompt: the workspace, the test command and the repository's guide. What changes from one request
-    to the next is in now() instead, so the system prompt (and the provider's cache of it) stays the same.
+    What the coding agents should know about where they work that rarely changes, for their system prompt: the
+    repository's guide, notes and map. It has to be the same for every worktree of a repository: a provider's prompt
+    cache holds a system prompt only whole, so one path in it makes each new worktree pay for all of it again. Where they
+    are is in place(), and what changes from one request to the next in now(), which go with the request.
     """
     root = workspace()
-    parts = ["## Where you're working", f"Workspace: {root}"]
-    parts.append("A git repository: the state of its files is at the end of each request."
-                 if _is_git() else "Not a git repository: changes can't be undone with git.")
-    command = test_command()
-    parts.append(f"Test command: {command}" if command else "No test command found (TEST_COMMAND isn't set).")
-    if _rex_available():
-        block = os.environ.get("REX_BLOCK", "").strip()
-        where = f" (this pane: {block})" if block else ""
-        parts.append(f"Terminal: Rex{where} (you can list panes with list_terminals, open a visible pane beside "
-                     "the user with open_terminal, send text or keys with send_terminal, wait for a command with "
-                     "wait_terminal, watch for output or idle with watch_terminal, read its output with "
-                     "read_terminal, and close it with close_terminal).")
+    parts = ["## The repository you're working in",
+             "A git repository: where it is and the state of its files come with each request."
+             if _is_git() else "Not a git repository: changes can't be undone with git."]
     for name in GUIDES:
         guide = root / name
         if guide.is_file():
@@ -228,11 +220,8 @@ def environment_brief() -> str:
     resent with every model call). They read it when a question needs it.
     """
     root = workspace()
-    parts = ["## Where you're working", f"Workspace: {root}",
+    parts = ["## The repository you're working in",
              "A git repository." if _is_git() else "Not a git repository."]
-    command = test_command()
-    if command:
-        parts.append(f"Test command: {command}")
     guide = next((name for name in GUIDES if (root / name).is_file()), None)
     if guide:
         parts.append(f"The repository's guide is {guide}: read it (or the part you need, with search) when a question "
@@ -241,6 +230,20 @@ def environment_brief() -> str:
     if notes:
         parts.append(notes)
     return "\n\n".join(parts + _brief())
+
+
+def place() -> str:
+    """
+    Where an agent works: its workspace, the test command, its terminal. For the `turn_context` of agents that don't have
+    now(), which begins with it: it differs between worktrees, so it isn't in the system prompt (see environment()).
+    """
+    command = test_command()
+    parts = ["## Where you're working", f"Workspace: {workspace()}",
+             f"Test command: {command}" if command else "No test command found (TEST_COMMAND isn't set)."]
+    if _rex_available():
+        block = os.environ.get("REX_BLOCK", "").strip()
+        parts.append(f"Terminal: Rex{f' (this pane: {block})' if block else ''}.")
+    return "\n".join(parts)
 
 
 def _brief() -> list[str]:
@@ -365,7 +368,7 @@ def now(with_todos: bool = True) -> str:
     todos = load_todos(root) if with_todos else []
     if todos:
         parts.append("Your todo list so far:\n" + "\n".join(todos))
-    return "## The workspace now\n\n" + "\n\n".join(parts) if parts else ""
+    return "\n\n".join([place(), *(["## The workspace now", *parts] if parts else [])])
 
 
 @function(

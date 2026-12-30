@@ -76,6 +76,7 @@ if "--no-session-persistence" not in args:
 server = json.load(open(args[args.index("--mcp-config") + 1]))["mcpServers"]["modulus"]
 url = server["url"]
 entry["window"] = os.environ.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+entry["ttl"] = os.environ.get("CLAUDE_CODE_PROMPT_CACHE_TTL")
 entry["tool_limits"] = [os.environ.get("MCP_TOOL_TIMEOUT"), server.get("timeout")]
 model = args[args.index("--model") + 1]
 
@@ -184,7 +185,8 @@ def fake_claude(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_CLAUDE_KEY_SOURCE", "none")
     monkeypatch.setenv("FAKE_CLAUDE_USAGE", "")
     for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
-                 "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"):
+                 "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT",
+                 "CLAUDE_CODE_PROMPT_CACHE_TTL", "ENABLE_PROMPT_CACHING_1H", "FORCE_PROMPT_CACHING_5M"):
         monkeypatch.delenv(name, raising=False)
 
     def run(*runs):
@@ -226,6 +228,18 @@ def test_claude_code_runs_the_model_and_modulus_runs_the_tools(fake_claude):
     first, second = agent.last_turns
     assert first["input_tokens"] == 1110 and first["output_tokens"] == 20 and first["cached_input_tokens"] == 1000
     assert second["input_tokens"] == 1110
+
+
+def test_an_agents_cache_ttl_reaches_claude_code_unless_the_person_set_one(fake_claude, monkeypatch):
+    llm, runs = fake_claude(*[[{"answer": "ok"}]] * 5)
+
+    def told(ttl):
+        llm.params = {} if ttl is None else {"cache_ttl": ttl}
+        Agent("a", llm).message("hi")
+        return runs()[-1]["ttl"]
+    assert [told(ttl) for ttl in (None, "5m", "1h", "2 days")] == [None, "5m", "1h", None]
+    monkeypatch.setenv("CLAUDE_CODE_PROMPT_CACHE_TTL", "1h")
+    assert told("5m") == "1h"
 
 
 def _adds(*numbers):

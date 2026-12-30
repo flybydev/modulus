@@ -70,9 +70,7 @@ PURPOSE = "purpose"
 # Longer ones are cut: it's one line on a screen
 PURPOSE_CHARS = 120
 PURPOSE_DESCRIPTION = (
-    "Always include it: why you make this call, in a few plain words for the person watching, in their language. "
-    "What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 "
-    "characters, no period at the end")
+    "Always: what this call is for, in the person's language, under 60 characters (\"See what the commit changed\")")
 
 
 def _own_purpose(spec: ToolSpec) -> bool:

@@ -426,3 +426,11 @@ def test_an_agent_whose_tool_calls_keep_failing_is_told_it_may_be_stuck_unless_o
     assert any("failed in a row" in w for w in agent.last_warnings)
     agent = edits(*failing[1:], "ok.py", "b.py")
     assert not any("failed in a row" in w for w in agent.last_warnings)
+
+
+def test_an_hour_of_cache_costs_claude_twice_the_input_price_to_write():
+    assert price_for("claude-opus-5-6", {})["cache_write"] == 5.0
+    assert price_for("claude-opus-5-6", {"cache_ttl": "1h"})["cache_write"] == 8.0
+    # Other providers don't take the setting, and a price set on the [llm] block is what the person pays
+    assert "cache_write" not in price_for("gemini-4-neon", {"cache_ttl": "1h"})
+    assert price_for("claude-opus-5-6", {"cache_ttl": "1h", "price_cache_write": 3})["cache_write"] == 3

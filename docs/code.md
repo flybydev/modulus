@@ -96,8 +96,9 @@ Each request goes through the coder's flow (`flows/coding.toml` in your home pro
 request ─▶ rules ─▶ triage ─▶ route ─┬─▶ ask ─────────────────────────────────────▶ answer
            (prefix)  (cheap)         │    │ (you said yes to a hand-over)
                                      │    ▼
-                                     └─▶ baseline ─┬─▶ quick ─▶ check ─┬─▶ answer
-                                         (snapshot) │                  └─▶ lead (tests broke)
+                                     └─▶ baseline ─┬─▶ quick ◀─▶ check ─┬─▶ answer
+                                         (snapshot) │          (once)    ├─▶ review (large, or tests changed)
+                                                    │                    └─▶ lead (still fails)
                                                     └─▶ lead ◀──────────────┐
                                                          │                  │ new test failures,
                                                          ▼                  │ review findings,
@@ -131,9 +132,13 @@ request ─▶ rules ─▶ triage ─▶ route ─┬─▶ ask ─────
    Before a change, the state of the files is recorded with a git snapshot, without touching anything.
    The tests aren't run yet.
 3. **The work.**
-   The lead agent (or the quick agent for small changes) reads before it changes anything, and keeps a todo list for longer work.
+   The lead agent (or the quick agent, on a cheaper model, for a change the request specifies clearly, in up to about three files besides tests and docs) reads before it changes anything, and keeps a todo list for longer work.
    A lead that reaches its limit of 80 rounds of tool calls with work open goes on by itself, twice at most and with up to 80 more each time, and the chat says so (`continue_at_limit` in `agents/code.toml`).
    When the quick agent runs out of its 30, the lead takes over with the change so far.
+   When a quick change fails its check, the quick agent gets it back once to fix it: most of these are slips, and a lead starts from nothing on a model that costs several times as much.
+   What still fails goes to the lead.
+   So does one that passes with 5 lines of code or more changed and no test: it's asked for one, or for why there can't be any.
+   A quick change that passes but is as large as `REVIEW_LINES`, touches more than three files of code, or changes what tests check, goes to the reviewer as the lead's would.
    Both hand work to helpers:
    - `explore`, on the cheap tier: searches and surveys across many files, reported back with file and line references.
      Several run at the same time when the lead asks for them in one turn.
@@ -275,7 +280,7 @@ Modulus sets a longer `timeout` for its own tools in the MCP configuration it ha
 That it lifts the limit hasn't been confirmed against a real Claude Code yet.
 
 The repository's `AGENTS.md` (or `CLAUDE.md`) is in the lead agent's system prompt; lighter agents (`code_ask`, `code_quick`, `code_explore`, `code_worker`) get a pointer to it and read it only when needed.
-The state of the files (branch, uncommitted changes, recent commits, the todo list) comes after each request instead, so the system prompt stays the same from one request to the next and providers that cache prompts can reuse it.
+The state of the files (branch, uncommitted changes, recent commits, the todo list) comes after each request instead, with the workspace's path, the test command and the terminal, so the system prompt is the same for every request and every worktree of a repository, and providers that cache prompts can reuse it.
 
 ## Its tools
 
@@ -286,7 +291,7 @@ The state of the files (branch, uncommitted changes, recent commits, the todo li
 | `definition` | A symbol's code (`MyClass`, `my_func`, or `Class.method`) with its file and line, in one call, optionally narrowed by `path` and capped by `max_lines`. The `repo_map` index answers first. A [language server](#finding-code-with-a-language-server) answers what the index can't: which of several symbols with one name is meant (pass `path` and `line` of a use), a variable or constant, a re-export, and what a dependency defines, with the type and documentation where the code doesn't show them. |
 | `references` | Where a symbol is used: each use as `file:line` with the line, grouped by file, at most 60 with a count of the rest. `path` picks the definition when several symbols share the name. It asks a [language server](#finding-code-with-a-language-server) about the symbol at its definition in the `repo_map` index. For a symbol the index doesn't have (a constant, what a macro or a dependency defines), it asks at a place a search finds, at most three until one has an answer, and says which: `for the LIMIT at pkg/limits.py:2`. Without a server, or when it fails, takes over 10 seconds in all or finds nothing, it searches the code for the whole word, leaving out definitions, comments and strings. The answer says which was used. Files the server may have missed are searched too, and what only the search found is counted apart and marked `[by search]`: files outside what pyright is set to analyze (`include` and `exclude` in `pyrightconfig.json` or `[tool.pyright]`, which often leave out the tests), and files changed in the last 30 seconds. With another server than pyright, or settings that can't be read, that's every file it found nothing in. `clangd` is given up to 20 files that have the word, and the ones it doesn't get to are searched. |
 | `repo_map` | A ranked outline of the repository's important files and their top-level symbols within a token cap, optionally focused on paths or symbols. A short map is also in the prompt on the first request. Cached in `.modulus/repo_map.json`; a new worktree starts from your checkout's cache, for files with the same content. |
-| `search` | A regular expression (Python's), line by line, across the workspace: matching lines, or only the files that match, or counts. Each file's path is given once, with its lines under it as `12:text` (`13-text` for the lines around a match), at most 200 lines or 30,000 characters with a count of the rest. `glob` takes `*.py` at any depth, `*.{ts,tsx}` and `cli/**/*.py`. It uses ripgrep when that's installed (worth it in a large repository, for speed), else git, else Python, with the same matches. A pattern that takes over 10 seconds on one file is stopped, and the agent is told which file and to make it simpler. |
+| `search` | A regular expression (Python's), line by line, across the workspace: matching lines, or only the files that match, or counts. Each file's path is given once, with its lines under it as `12:text` (`13-text` for the lines around a match), at most 200 lines or 12,000 characters with a count of the rest. `glob` takes `*.py` at any depth, `*.{ts,tsx}` and `cli/**/*.py`. It uses ripgrep when that's installed (worth it in a large repository, for speed), else git, else Python, with the same matches. A pattern that takes over 10 seconds on one file is stopped, and the agent is told which file and to make it simpler. |
 | `list_files` | Files by glob pattern, skipping what git ignores, unless `path` is a folder it ignores. |
 | `edit_file`, `multi_edit` | Exact text replacement, one change or several to one file (all or none). A file must be read before it's changed, and read again if something else changed it. |
 | `write_file` | Creates a file, or replaces one it has read. |
@@ -766,6 +771,7 @@ Measured on this repository in December 2026 (Gemini 4 on Vertex AI, the default
 
 The tasks are the first four cases in [`evals/code.toml`](../evals/code.toml) (`bug_duration`, `verify_quiet`, `money_negative`, `question_safe`); the file has grown more since.
 Measure it yourself, on your models, after any change: `modulus eval evals/code.toml`.
+To compare what the same tasks cost with Claude Code and with a version of Modulus, on the `claude_code` provider, use `python evals/efficiency/run.py`: it counts both from the transcripts Claude Code keeps.
 
 ## Settings
 

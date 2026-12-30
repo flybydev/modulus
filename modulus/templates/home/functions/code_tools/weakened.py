@@ -123,6 +123,41 @@ def _made_loops(old: str, new: str) -> Iterator[tuple[ast.FunctionDef, int]]:
             continue
 
 
+def _table_in(line: str) -> tuple[str, Counter[tuple[str, str]]] | None:
+    """
+    An assertion that checks a table on one line, `assert [f(x) for x in (1, 2)] == ["a", "b"]`: what it says without its
+    rows, and each row (what goes in, what's expected). None for any other line.
+    """
+    try:
+        [statement] = ast.parse(line.strip()).body
+    except (SyntaxError, ValueError):
+        return None
+    test = statement.test if isinstance(statement, ast.Assert) else None
+    if not isinstance(test, ast.Compare) or len(test.ops) != 1 or not isinstance(test.ops[0], ast.Eq):
+        return None
+    made, wanted = test.left, test.comparators[0]
+    if not isinstance(made, ast.ListComp) or len(made.generators) != 1 or made.generators[0].ifs:
+        return None
+    given = made.generators[0].iter
+    if not isinstance(given, (ast.List, ast.Tuple)) or not isinstance(wanted, ast.List) or len(given.elts) != len(wanted.elts):
+        return None
+    rows = Counter(zip(map(ast.dump, given.elts), map(ast.dump, wanted.elts)))
+    given.elts, wanted.elts = [], []
+    return ast.dump(statement).replace("List(ctx=Load())", "Tuple(ctx=Load())"), rows
+
+
+def _only_longer(line: str, name: str) -> bool:
+    """Whether test file `name` has a removed assertion again, over one line or several, with every row it had and more."""
+    was = _table_in(line)
+    if was is None:
+        return False
+    try:
+        asserts = [node for node in ast.walk(ast.parse((workspace() / name).read_text(encoding="utf-8"))) if isinstance(node, ast.Assert)]
+    except (OSError, SyntaxError, ValueError):
+        return False
+    return any((now := _table_in(ast.unparse(one))) is not None and now[0] == was[0] and was[1] <= now[1] for one in asserts)
+
+
 def _code_lines(source: str) -> list[str] | None:
     """
     The lines of Python `source` without what only tells people something: comments, docstrings and other strings that are
@@ -228,6 +263,8 @@ def _test_weakening(diff_command: str | None, before_count: int | None, after_co
     # Tests whose first line went, by name: (place in findings, file, name). Whether the test did is known at the end
     gone: list[tuple[int, str, str]] = []
     added: dict[str, Counter[str]] = {}
+    # The assertions that went, as (finding, file, code)
+    asserted: list[tuple[str, str, str]] = []
     modified_py_tests: set[str] = set()
     snapshot = _baseline.get(workspace(), {}).get("snapshot")
     code: dict[tuple[str, bool], tuple[list[str], list[str]] | None] = {}
@@ -253,6 +290,8 @@ def _test_weakening(diff_command: str | None, before_count: int | None, after_co
         if label == "removed test" and (test := _test_named(told)):
             gone.append((len(findings), name, test))
         findings.append(f"{name}:{number}: {label}: {line.strip()}")
+        if label == "removed assertion":
+            asserted.append((findings[-1], name, told))
     if diff_command:
         # With every line of the files, for the ones that stayed but are in a string now
         diff_text = _run(["git", "-c", "core.quotePath=false", *diff_command.split()[1:], "-U1000000"], 60)[1]
@@ -320,6 +359,8 @@ def _test_weakening(diff_command: str | None, before_count: int | None, after_co
                     new_line += 1
     if gone:
         _settle_gone(findings, gone, added)
+    longer = {finding for finding, name, told in asserted if _only_longer(told, name)}
+    findings = [finding for finding in findings if finding not in longer]
     in_loops = 0
     if snapshot and modified_py_tests:
         root = workspace()

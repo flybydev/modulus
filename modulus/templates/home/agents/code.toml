@@ -46,6 +46,8 @@ provider = "main"
 model = "@var:MODEL_MID"
 # How hard it thinks before acting: low, medium, high (EFFORT_MID in modulus.toml)
 effort = "@var:EFFORT_MID"
+# Its steps can be more than 5 minutes apart (tests, a person's answer), so its prompt stays cached for an hour (Claude only)
+cache_ttl = "1h"
 max_tokens = 32768
 
 # The strong tier, for rounds where it's stuck (escalate_llm)
@@ -59,6 +61,8 @@ base_url = "@var:PROVIDER_BASE_URL_STRONG"
 provider = "strong"
 model = "@var:MODEL_STRONG"
 effort = "@var:EFFORT_STRONG"
+# Its steps can be more than 5 minutes apart (tests, a person's answer), so its prompt stays cached for an hour (Claude only)
+cache_ttl = "1h"
 max_tokens = 32768
 
 # The cheap tier, for summarizing long requests (compact_llm)

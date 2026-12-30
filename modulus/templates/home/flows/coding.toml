@@ -73,7 +73,11 @@ function = "functions/code.check"
 timeout = 900
 next = [
     { to = "prepare_commit_quick", if = { json = "verdict", value = "done" } },
-    # The tests fail after the quick change: the lead agent takes over, with the change still in place
+    # The first time it doesn't pass, the quick agent gets it back once: most of these are small slips
+    { to = "quick", if = { json = "verdict", value = "again" } },
+    # It passes, but it's as large as a change of the lead's that gets a review, or it changes what tests check
+    { to = "review", if = { json = "verdict", value = "review" } },
+    # Still not: the lead agent takes over, with the change still in place
     { to = "lead", else = true },
 ]
 

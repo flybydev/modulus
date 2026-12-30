@@ -108,7 +108,7 @@ def read_file(path: Annotated[str, FILE],
         line = lines[n - 1]
         if len(line) > MAX_LINE_CHARS:
             line = line[:MAX_LINE_CHARS] + f" [... {len(line) - MAX_LINE_CHARS} more characters]"
-        shown.append(f"{n:>6}\t{line}")
+        shown.append(f"{n}\t{line}")
     if not lines:
         return f"({path} is empty)"
     more = f"\n[{len(lines) - end} more lines: read on with offset={end + 1}]" if end < len(lines) else ""
@@ -297,8 +297,9 @@ Hits = dict[str, list[tuple[int, str]]]
 SEARCH_SECONDS = 60
 MAX_SEARCH_LINES = 200
 # Less than Claude Code is shown whole (MAX_RESULT_CHARS in claude_code_llm.py): the middle of a longer result is cut
-# out, and the lines after it would be without their file's name
-MAX_SEARCH_CHARS = 30_000
+# out, and the lines after it would be without their file's name. And what's read is paid for again with every later
+# step: a search that finds this much needs narrowing more than it needs reading
+MAX_SEARCH_CHARS = 12_000
 _POSIX_SETS = {"alpha": "a-zA-Z", "digit": "0-9", "alnum": "a-zA-Z0-9", "upper": "A-Z", "lower": "a-z", "space": r"\s",
                "blank": r" \t", "word": r"\w", "xdigit": "0-9a-fA-F", "punct": r"!-/:-@\[-`{-~"}
 
@@ -659,19 +660,17 @@ def _wrote(path: str, file: Path, before: str | None, after: str, backup: Path |
 
 
 def _diff(path: str, before: str, after: str) -> str:
-    """A unified diff of a change, for the person watching (the model gets the snippet instead)."""
+    """A unified diff of a change, for the person watching (the model wrote it, and is told only where it landed)."""
     import difflib
     return "\n".join(difflib.unified_diff(before.splitlines(), after.splitlines(), f"a/{path}", f"b/{path}",
                                           n=2, lineterm=""))
 
 
-def _snippet(text: str, at: int, new: str) -> str:
-    """The lines around a change, numbered, to check it landed where it should."""
-    first = text[:at].count("\n")
-    last = first + new.count("\n")
-    lines = text.splitlines()
-    lo, hi = max(0, first - 3), min(len(lines), last + 4)
-    return "\n".join(f"{n + 1:>6}\t{lines[n]}" for n in range(lo, hi))
+def _lines_at(text: str, at: int, new: str) -> str:
+    """Where a change landed, as line numbers. Not its text: the model just wrote that, and would pay to read it back."""
+    first = text[:at].count("\n") + 1
+    last = first + new.rstrip("\n").count("\n")
+    return f"line {first}" if last == first else f"lines {first}-{last}"
 
 
 @function("Change part of a file: replace the exact text `old` with `new`. `old` must appear exactly once "
@@ -691,7 +690,8 @@ def edit_file(path: Annotated[str, FILE],
     _write_exact(file, updated)
     what = f"Replaced {count} occurrences in {path}" if replace_all else f"Edited {path}"
     from modulus.core.resources.llm.messages import ToolOutput
-    return ToolOutput(f"{what}:\n{_snippet(updated, at, new)}" + _wrote(path, file, text, updated, backup),
+    where = "" if replace_all and count > 1 else f", {_lines_at(updated, at, new)}"
+    return ToolOutput(f"{what}{where}." + _wrote(path, file, text, updated, backup),
                       diff=_diff(path, text, updated))
 
 
@@ -743,20 +743,22 @@ def multi_edit(path: Annotated[str, FILE],
         raise ValueError("no edits given")
     text = _read_exact(file)
     original = text
-    landed = []
+    landed: list[tuple[int, str]] = []
     for n, change in enumerate(edits, 1):
         if not isinstance(change, dict) or "old" not in change or "new" not in change:
             raise ValueError(f"edit {n} needs an \"old\" and a \"new\"")
         try:
+            size = len(text)
             text, at, _, put = _replace(text, path, change["old"], change["new"])
         except ValueError as e:
             raise ValueError(f"edit {n} of {len(edits)} didn't apply, so the file wasn't changed: {e}")
-        landed.append((at, put))
+        # What landed further down moved with this one
+        landed = [(was + len(text) - size if was > at else was, text_put) for was, text_put in landed] + [(at, put)]
     backup = _keep(file, original, text)
     _write_exact(file, text)
     from modulus.core.resources.llm.messages import ToolOutput
-    return ToolOutput(f"Made {len(edits)} edits to {path}:\n" + "\n...\n".join(_snippet(text, at, put) for at, put in landed)
-                      + _wrote(path, file, original, text, backup), diff=_diff(path, original, text))
+    return ToolOutput(f"Made {len(edits)} edits to {path}: " + "; ".join(_lines_at(text, at, put) for at, put in landed)
+                      + "." + _wrote(path, file, original, text, backup), diff=_diff(path, original, text))
 
 
 @function("Create a file, or replace all of an existing one (read it first). For changing part of a file, "

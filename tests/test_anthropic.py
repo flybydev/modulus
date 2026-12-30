@@ -44,6 +44,12 @@ class FakeProvider:
         return self.client
 
 
+def test_cache_ttl_asks_for_an_hour_of_caching():
+    llm = AnthropicLLM(FakeProvider(FakeMessages()), "claude-opus-5-6", {"cache_ttl": "1h"})
+    request = llm.build_request([Message(role="user", content="hello")], "be brief", None, False, None)
+    assert request["cache_control"] == request["system"][0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+
+
 def test_requests_cache_think_and_fall_back_on_current_models():
     messages = FakeMessages(reply(block("text", text="hi")))
     llm = AnthropicLLM(FakeProvider(messages), "claude-opus-5-5", {"effort": "high"})

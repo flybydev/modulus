@@ -50,8 +50,10 @@ def _sent_back(step: dict) -> str:
             return said
         if verdict == "fix":
             return f"the checks failed: {said}" if said else "the checks failed"
-        if name == "check_quick" and verdict == "review":
-            return "the check found weakened tests"
+        if verdict == "again":
+            if data.get("untested") and data.get("passed") and not data.get("test_changes"):
+                return "no test came with the change"
+            return "the check found weakened tests" if data.get("test_changes") else f"the checks failed: {said}".removesuffix(": ")
     if name in ("merge", "merge_quick") and verdict == "fix":
         return f"{said[:1].lower()}{said[1:]}" if data.get("command") == "merge approval" else f"it couldn't be merged: {said}"
     if name == "give_up" and verdict == "continue":

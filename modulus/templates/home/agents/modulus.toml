@@ -29,6 +29,8 @@ base_url = "@var:PROVIDER_BASE_URL_QUICK"
 provider = "main"
 model = "@var:MODEL_QUICK"
 effort = "@var:EFFORT_QUICK"
+# Its steps can be more than 5 minutes apart (tests, a person's answer), so its prompt stays cached for an hour (Claude only)
+cache_ttl = "1h"
 max_tokens = 16384
 
 # The conversation the coding agents share (agents/code.toml), so whoever an escalation goes to has what was

@@ -89,6 +89,12 @@ MIN_COMPACT_AT = 200_000
 # The person's own ways to set that, which win
 OWN_WINDOW_ENV = (WINDOW, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT")
 OWN_WINDOW_ARGS = ("--autocompact", "--settings", "--setting-sources")
+# How long what Claude Code sends stays in the prompt cache. On a subscription it's an hour, which costs 2x the input price
+# to write instead of 1.25x: too much for an agent that's done in minutes and never carries on (the llm's cache_ttl)
+CACHE_TTL = "CLAUDE_CODE_PROMPT_CACHE_TTL"
+CACHE_TTLS = ("5m", "1h")
+# The person's own ways to set that, which win
+OWN_TTL_ENV = (CACHE_TTL, "ENABLE_PROMPT_CACHING_1H", "FORCE_PROMPT_CACHING_5M")
 USAGE = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
 SIGN_IN = re.compile(r"/login|invalid api key|oauth token|authentication_error|not logged in|"
                      r"credentials? (?:have |has )?expired|please log ?in", re.IGNORECASE)
@@ -518,6 +524,9 @@ class ClaudeCodeLLM(LLM):
                        for i in images] + [{"type": "text", "text": prompt}]
             prompt = json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
         env = {**os.environ, "MCP_TOOL_TIMEOUT": str(TOOL_TIMEOUT_MS)}
+        ttl = self.params.get("cache_ttl")
+        if ttl in CACHE_TTLS and not any(os.environ.get(name) for name in OWN_TTL_ENV):
+            env[CACHE_TTL] = ttl
         limit = self.compact_limit(compact_at)
         if limit is not None:
             env[WINDOW] = str(limit + WINDOW_MARGIN)

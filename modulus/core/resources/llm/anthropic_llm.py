@@ -142,15 +142,18 @@ class AnthropicLLM(LLM):
 
     def build_request(self, messages: list[Message], system: str | None, tools: list[ToolSpec] | None,
                       stream: bool, timeout: float | None) -> dict[str, Any]:
+        # An hour costs more to write than the usual 5 minutes, and pays off for an agent whose steps often take longer
+        # than that (a long test run, a person's answer): a cache that ran out is written again whole
+        cache = {"type": "ephemeral", **({"ttl": "1h"} if self.params.get("cache_ttl") == "1h" else {})}
         request: dict[str, Any] = dict(
             model=self.model,
             max_tokens=self.params.get("max_tokens") or DEFAULT_MAX_TOKENS,
             # The end of each request becomes a cache entry the next request in the loop reads from
-            cache_control={"type": "ephemeral"},
+            cache_control=cache,
         )
         if system:
             static, dynamic = split_system(system)
-            blocks = [{"type": "text", "text": static, "cache_control": {"type": "ephemeral"}}] if static else []
+            blocks = [{"type": "text", "text": static, "cache_control": cache}] if static else []
             if dynamic:
                 blocks.append({"type": "text", "text": dynamic})
             request["system"] = blocks

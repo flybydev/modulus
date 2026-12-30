@@ -177,7 +177,7 @@ def _code_change_size() -> tuple[int, int]:
         files += 1
         lines += sum(int(n) for n in parts[:2] if n.isdigit())
     for name in sorted(set(_untracked()) - set(_baseline.get(workspace(), {}).get("untracked", []))):
-        if is_doc_file(name) or is_test_file(name):
+        if is_doc_file(name) or is_test_file(name) or CACHE_FILES.search(name):
             continue
         files += 1
         try:

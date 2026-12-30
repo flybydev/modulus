@@ -19,15 +19,17 @@ PRICE_KEYS = ("input", "output", "cached_input", "cache_write")
 _warned_unpriced: set[str] = set()
 _warned_lock = threading.Lock()
 
-# Anthropic's first-party prices (October 2026). Cache writes are the 5-minute rate, 1.25x input; cache reads
-# are Anthropic's published rate where it gives one, else 0.1x input. Claude on Vertex AI or Bedrock is
+# Anthropic's first-party prices (December 2026). Cache writes are the 5-minute rate, 1.25x input (price_for has the
+# one-hour rate); cache reads are Anthropic's published rate where it gives one, else 0.1x input. Claude on Vertex AI or Bedrock is
 # priced by those platforms: set [prices] for it.
 DEFAULT_PRICES: dict[str, dict[str, float]] = {
     "claude-fable-5-2": {"input": 8.0, "output": 40.0, "cached_input": 0.20, "cache_write": 10.0},
     "claude-fable-5-1": {"input": 10.0, "output": 50.0, "cached_input": 0.25, "cache_write": 12.5},
+    "claude-opus-5-6": {"input": 4.0, "output": 20.0, "cached_input": 0.20, "cache_write": 5.0},
     "claude-opus-5-5": {"input": 4.0, "output": 20.0, "cached_input": 0.20, "cache_write": 5.0},
     "claude-opus-5": {"input": 5.0, "output": 25.0, "cached_input": 0.50, "cache_write": 6.25},
-    "claude-sonnet-5-5": {"input": 2.0, "output": 10.0, "cached_input": 0.20, "cache_write": 2.5},
+    "claude-sonnet-5-6": {"input": 2.0, "output": 10.0, "cached_input": 0.10, "cache_write": 2.5},
+    "claude-sonnet-5-5": {"input": 2.0, "output": 10.0, "cached_input": 0.10, "cache_write": 2.5},
     "claude-sonnet-5": {"input": 2.0, "output": 10.0, "cached_input": 0.20, "cache_write": 2.5},
     "claude-haiku-5-5": {"input": 0.10, "output": 0.50, "cached_input": 0.01, "cache_write": 0.125},
     # Gemini 4 prices from the home project's modulus.toml; check against Vertex AI's pricing page.
@@ -37,6 +39,10 @@ DEFAULT_PRICES: dict[str, dict[str, float]] = {
 }
 
 
+# What Anthropic charges to keep a prompt cached for an hour rather than 5 minutes, as a multiple of the input price
+HOUR_CACHE_WRITE = 2.0
+
+
 def price_for(model: str, params: dict[str, Any], prices: dict[str, dict[str, float]] | None = None
               ) -> dict[str, float] | None:
     """The model's prices per million tokens ({"input", "output", ...}), or None when unknown."""
@@ -44,6 +50,8 @@ def price_for(model: str, params: dict[str, Any], prices: dict[str, dict[str, fl
     if "input" in own and "output" in own:
         return own
     found = (prices or {}).get(model) or DEFAULT_PRICES.get(model)
+    if found and model.startswith("claude-") and params.get("cache_ttl") == "1h":
+        found = {**found, "cache_write": found["input"] * HOUR_CACHE_WRITE}
     return {**found, **own} if found else None
 
 

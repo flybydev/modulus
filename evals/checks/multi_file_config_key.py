@@ -39,7 +39,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert any("strict" in str(i).lower() for i in issues), f"verify did not flag non-bool strict: {issues}"
 
 kinds_js = Path("modulus/editor/static/kinds.js")
-assert "strict" in kinds_js.read_text(encoding="utf-8"), "kinds.js missing strict field"
+kinds = kinds_js.read_text(encoding="utf-8")
+# In the agent's own form: the one of a step that runs an agent has fields too, and writes them to the flow
+start = kinds.index('desc: "The agent: its prompt')
+form = kinds[start:kinds.index("desc:", start + 10)]
+assert 'key: "strict"' in form, "kinds.js: the agent's form has no strict field"
+assert kinds.count('key: "strict"') == 1, "kinds.js: strict is in another form too"
 if shutil.which("node"):
     node = subprocess.run(["node", "--check", str(kinds_js)], capture_output=True, text=True)
     assert node.returncode == 0, f"kinds.js syntax error:\n{node.stderr}"

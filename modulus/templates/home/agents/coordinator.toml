@@ -28,6 +28,8 @@ base_url = "@var:PROVIDER_BASE_URL_STRONG"
 provider = "main"
 model = "@var:MODEL_STRONG"
 effort = "@var:EFFORT_STRONG"
+# Its steps can be more than 5 minutes apart (tests, a person's answer), so its prompt stays cached for an hour (Claude only)
+cache_ttl = "1h"
 max_tokens = 32768
 
 # The conversation the coding agents share (agents/code.toml). max_turns and max_history_chars are what this agent is

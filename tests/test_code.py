@@ -51,7 +51,18 @@ def test_edits_need_a_fresh_read(repo):
         code("edit_file")("pkg/calc.py", "a - b", "a + b")
     code("read_file")("pkg/calc.py")
     result = code("edit_file")("pkg/calc.py", "a - b", "a + b")
-    assert result.startswith("Edited pkg/calc.py") and "return a + b" in result
+    assert result.startswith("Edited pkg/calc.py, line 2.") and "return a + b" in (repo / "pkg/calc.py").read_text()
+
+
+def test_edits_say_where_they_landed_and_not_what_the_model_just_wrote(repo):
+    (repo / "long.py").write_text("".join(f"x{n} = {n}\n" for n in range(1, 31)))
+    code("read_file")("long.py")
+    # The second edit is above the first and adds two lines, so the first lands lower than where it was made
+    said = code("multi_edit")("long.py", [{"old": "x20 = 20\n", "new": "x20 = 0\ny = 0\n"}, {"old": "x3 = 3", "new": "x3 = 0\na = 1\nb = 2"}])
+    assert str(said).startswith("Made 2 edits to long.py: lines 22-23; lines 3-5.") and "y = 0" not in said
+    lines = (repo / "long.py").read_text().splitlines()
+    assert lines[21:23] == ["x20 = 0", "y = 0"] and lines[2:5] == ["x3 = 0", "a = 1", "b = 2"]
+    assert "+y = 0" in said.diff        # the person still sees the change
 
 
 def test_edits_say_what_went_wrong(repo):
@@ -377,6 +388,7 @@ def test_deleting_an_assert_sends_change_to_review(code_flow, repo):
     assert "test_changes" in review_prompt and "tests/test_calc.py:5" in review_prompt
 
 
+TABLE = "    assert [add(a, 1) for a in (1, 2)] == [2, 3]\n"
 PROSE_TEST = '''"""What add does.
 
 assert that it adds, with pytest.raises for the rest. It used to skip: see xfail.
@@ -390,6 +402,7 @@ def test_add():
     # the test (this one) expects pytest.raises nowhere
     assert add(2, 3) == 5  # assert it
     "é, é: expect(it)"; self.assertTrue(add(0, 0) == 0)
+    assert [add(a, 1) for a in (1, 2)] == [2, 3]
 '''
 
 
@@ -407,6 +420,12 @@ def test_add():
     ('    "é, é: expect(it)"; self.assertTrue(add(0, 0) == 0)\n', "", 'removed assertion: "é, é: expect(it)"; self.assert'),
     ('"é, é: expect(it)"; self.assertTrue(add(0, 0) == 0)', "self.assertTrue(add(0, 0) == 0)",
      'removed assertion: "é, é: expect(it)"; self.assert'),       # as any changed assertion: the reviewer looks
+    # A table on one line that only got longer checks all it did; one that lost or changed a row, or lost its order, doesn't
+    (TABLE, "    assert [add(a, 1) for a in (1, 5, 2)] == [2, 6, 3]\n", None),
+    (TABLE, "    assert [add(a, 1) for a in\n            (1, 5, 2)] == [\n        2, 6, 3]\n", None),
+    (TABLE, "    assert [add(a, 1) for a in (1, 5)] == [2, 6]\n", "removed assertion: assert [add"),
+    (TABLE, "    assert [add(a, 1) for a in (1, 2, 5)] == [2, 4, 6]\n", "removed assertion: assert [add"),
+    (TABLE, "    assert [add(a, 1) for a in (1, 2, 5)] != [2, 3, 6]\n", "removed assertion: assert [add"),
     ("def test_add():", "def check_add():", "removed test: def test_add():"),
     ("def test_add():", "import pytest\n\n\n@pytest.mark.xfail  # for now\ndef test_add():", "added skip/xfail: @pytest.mark.xfail"),
 ])
@@ -615,24 +634,80 @@ def test_shrinking_parametrize_sends_change_to_review(code_flow, repo):
     assert "test_changes" in review_prompt and "shrunk @pytest.mark.parametrize" in review_prompt
 
 
-def test_quick_weakening_a_test_escalates_to_lead(code_flow, repo):
+APPROVES = '{"verdict": "approved", "problems": [], "checked": "the diff"}'
+
+
+def test_a_quick_change_that_fails_goes_back_to_its_agent_once_and_then_to_the_lead(code_flow, repo):
     script, agents = code_flow
-    flow = script(
-        code_quick=[
-            tool_call("read_file", path="tests/test_calc.py"),
-            tool_call("edit_file", path="tests/test_calc.py", old="    assert add(2, 3) == 5\n", new="    pass\n"),
-            "Removed assertion",
-        ],
-        code=[
-            tool_call("edit_file", path="tests/test_calc.py", old="    pass\n", new="    assert add(2, 3) == 5\n"),
-            tool_call("edit_file", path="pkg/calc.py", old="return a - b", new="return a + b"),
-            "Restored test and fixed add",
-        ],
-        code_review=[],
-    )
-    assert _answer(flow.run("@quick fix add", session_id="s")) == "Restored test and fixed add"
-    handed_over = agents["code"].llm.messages[0][-1].content
-    assert "weakened tests" in handed_over and "tests/test_calc.py:5" in handed_over
+    worse = tool_call("edit_file", path="pkg/calc.py", old="return a - b", new="return a * b * 1")
+    still = tool_call("edit_file", path="pkg/calc.py", old="return a * b * 1", new="return a / b")
+    # Each edit changes the file's size: Python takes a file as unchanged when that and the second it was saved are the same
+    right = tool_call("edit_file", path="pkg/calc.py", old="return a / b", new="return (a + b)")
+    # Its own slip, put right by itself: the lead's model is never asked
+    flow = script(code_quick=[worse, "Fixed", tool_call("edit_file", path="pkg/calc.py", old="return a * b * 1", new="return a + b"),
+                              "add adds now"], code=[])
+    # The bug the fixture starts with fails already: a second one is what the change broke
+    (repo / "tests/test_calc.py").write_text("from pkg.calc import add\n\n\ndef test_add():\n    assert add(2, 3) in (-1, 5)\n")
+    result = flow.run("@quick make add add", session_id="s")
+    assert [s["step"] for s in result.trace if s["step"] in ("quick", "check_quick", "lead")] == ["quick", "check_quick"] * 2
+    assert _answer(result) == "add adds now"
+    told = agents["code_quick"].llm.messages[2][-1].content
+    assert "This is your change" in told and "test_calc.py::test_add" in told
+    # A second failure is the lead's, with what's wrong
+    (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a - b  # once more\n")
+    flow = script(code_quick=[tool_call("read_file", path="pkg/calc.py"), worse, "Fixed", still, "Now it is"], code=[right, "Fixed add"])
+    assert _answer(flow.run("@quick make add add", session_id="t")) == "Fixed add"
+    assert "Take over" in agents["code"].llm.messages[0][-1].content
+
+
+def test_a_quick_change_gets_back_what_an_earlier_check_hid_but_not_the_same_twice(repo):
+    from types import SimpleNamespace
+
+    from tests.tool_parts import git_flow as checking
+
+    step = SimpleNamespace(step="check_quick")
+
+    def verdicts(*failures):
+        checking._baseline[checking.workspace()] = {}
+        return [json.loads(checking._back_to_quick(json.dumps({"verdict": "fix", "note": "Take over", "new_failures": f}), step))["verdict"]
+                for f in failures]
+    assert verdicts(["lint: unused"], ["test_header"], ["test_more"]) == ["again", "again", "fix"]
+    assert verdicts(["test_header"], ["test_header", "test_more"]) == ["again", "fix"]
+
+
+def test_a_quick_change_that_passes_but_changes_tests_is_reviewed_and_not_done_again(code_flow, repo):
+    script, agents = code_flow
+    weaker = tool_call("edit_file", path="tests/test_calc.py", old="    assert add(2, 3) == 5\n", new="    pass\n")
+    flow = script(code_quick=[weaker, "Removed assertion", "The request asks for it"], code=[], code_review=[APPROVES])
+    assert _answer(flow.run("@quick take the assertion out", session_id="s")) == "The request asks for it"
+    asked = agents["code_quick"].llm.messages[2][-1].content
+    assert "weakened tests" in asked and "tests/test_calc.py:5" in asked
+    seen = agents["code_review"].llm.messages[0][-1].content
+    assert "removed assertion" in seen and "-    assert add(2, 3) == 5" in seen and "The request asks for it" in seen
+
+
+def test_a_large_quick_change_is_reviewed_like_a_large_one_of_the_leads(code_flow, repo):
+    script, agents = code_flow
+    body = "".join(f"def f{n}():\n    return {n}\n\n\n" for n in range(40))
+    flow = script(code_quick=[tool_call("write_file", path="pkg/many.py", content=body), "Added them", "Added them"], code=[], code_review=[APPROVES])
+    assert _answer(flow.run("@quick add f0 to f39", session_id="s")) == "Added them"
+    assert len(agents["code_review"].llm.messages) == 1
+
+
+def test_a_quick_change_without_a_test_goes_back_for_one_and_one_in_many_files_is_reviewed(code_flow, repo):
+    script, agents = code_flow
+    body = "def g(a):\n    if a:\n        return 1\n    return 2\n\n"
+    adds = [tool_call("write_file", path=f"pkg/part{n}.py", content=body) for n in range(4)]
+    test = tool_call("write_file", path="tests/test_parts.py", content="from pkg.part0 import g\n\n\ndef test_g():\n    assert g(1) == 1\n")
+    flow = script(code_quick=[adds[0], "Added g", test, "Added g, with a test"], code=[], code_review=[APPROVES])
+    assert _answer(flow.run("@quick add g", session_id="s")) == "Added g, with a test"
+    assert "none came with it" in agents["code_quick"].llm.messages[2][-1].content and not agents["code_review"].llm.messages
+    # Few lines, but in more places than a small change has: where one of them is wrong, no test need say so
+    (repo / "tests/test_parts.py").unlink()
+    flow = script(code_quick=[*adds[1:], tool_call("write_file", path="pkg/part4.py", content=body), test, "Added four"], code=[],
+                  code_review=[APPROVES])
+    assert _answer(flow.run("@quick add four more", session_id="t")) == "Added four"
+    assert len(agents["code_review"].llm.messages) == 1
 
 
 def test_static_check_new_finding_sends_lead_back_and_ignores_moved_baseline_finding(code_flow, repo, monkeypatch):
@@ -826,13 +901,36 @@ def test_edits_keep_windows_line_endings(repo):
 def test_the_system_prompt_holds_what_rarely_changes_and_each_request_gets_the_workspace_now(repo):
     (repo / "AGENTS.md").write_text("Run the tests with pytest.\n")
     before = code("environment")()
-    assert "Run the tests with pytest." in before and "Test command:" in before
+    assert "Run the tests with pytest." in before
     (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
     code("todo_write")(["[>] Fix add"])
     # Changing files and the todo list leaves the system prompt as it was
     assert code("environment")() == before
     now = code("now")()
     assert "M pkg/calc.py" in now and "Fix add" in now and "Recent commits:" in now
+    assert f"Workspace: {repo.resolve()}" in now and "Test command:" in now
+
+
+def test_every_worktree_of_a_repository_has_the_same_system_prompt(repo, tmp_path):
+    """Providers cache a system prompt whole: a path in it makes each new worktree pay for the repository's guide again."""
+    import subprocess
+
+    from modulus.core.resources.agent import WORKSPACE_OVERRIDE
+
+    (repo / "AGENTS.md").write_text("Run the tests with pytest.\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "Add a guide"], cwd=repo, check=True)
+    other = tmp_path / "elsewhere"
+    subprocess.run(["git", "worktree", "add", "-q", "--detach", str(other)], cwd=repo, check=True)
+    seen = {}
+    for root in (repo, other):
+        token = WORKSPACE_OVERRIDE.set(str(root))
+        try:
+            seen[root] = [code(name)() for name in ("environment", "environment_brief")]
+            assert str(root) in code("place")()
+        finally:
+            WORKSPACE_OVERRIDE.reset(token)
+    assert seen[repo] == seen[other]
 
 
 def test_recent_commits_leave_out_the_ones_modulus_worktrees_make(repo):
@@ -1736,13 +1834,13 @@ def test_environment_includes_rex_block_when_set(repo, monkeypatch):
     monkeypatch.setattr(rex_g["shutil"], "which", lambda name: "/usr/local/bin/rex" if name == "rex" else None)
 
     monkeypatch.setenv("REX_BLOCK", "block:self-99")
-    env_with = code("environment")()
-    assert "this pane: block:self-99" in env_with
-    assert "list_terminals" in env_with and "watch_terminal" in env_with
+    assert "this pane: block:self-99" in code("place")() and "this pane: block:self-99" in code("now")()
+    # Each session has its own: in the system prompt, it would keep sessions from sharing the provider's cache of it
+    assert "block:self-99" not in code("environment")()
 
     monkeypatch.delenv("REX_BLOCK", raising=False)
     monkeypatch.setenv("REX_SERVER", "1")
-    env_without = code("environment")()
+    env_without = code("place")()
     assert "Terminal: Rex" in env_without
     assert "this pane:" not in env_without
 

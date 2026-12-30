@@ -146,9 +146,6 @@ from code_tools.files import (
     _replace as _replace,
 )
 from code_tools.files import (
-    _snippet as _snippet,
-)
-from code_tools.files import (
     _write_exact as _write_exact,
 )
 from code_tools.files import (
@@ -234,6 +231,9 @@ from code_tools.meta import (
 )
 from code_tools.meta import (
     now as now,
+)
+from code_tools.meta import (
+    place as place,
 )
 from code_tools.meta import (
     read_crash_log as read_crash_log,

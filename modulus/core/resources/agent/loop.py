@@ -23,6 +23,7 @@ from modulus.core.hooks import MAX_STOP_CONTINUES
 from modulus.core.invariants import invariant
 from modulus.core.resources.agent import structured
 from modulus.core.resources.agent.budget import Budget
+from modulus.core.resources.agent.deferred import CALL_SPEC, unwrapped
 from modulus.core.resources.agent.watchdog import StallError, StallWatchdog
 from modulus.core.resources.agent.with_results import Questions, give_again
 from modulus.core.resources.attachments import take_images
@@ -846,11 +847,17 @@ class Agent:
         return result
 
     def load_tools(self, names: list[str]) -> None:
-        """Send these deferred tools with the model's next calls, after the ones already sent."""
+        """Send these deferred tools with the model's next calls, after the ones already sent (see deferred.py)."""
         for name in names:
             if name in self.deferred and name not in self._loaded:
                 self._loaded.append(name)
-                self._tool_specs.append(with_purpose(self.tools[name].spec()))
+                if not self.tools_fixed:
+                    self._tool_specs.append(with_purpose(self.tools[name].spec()))
+
+    @property
+    def tools_fixed(self) -> bool:
+        """Whether its model takes no new tools during a request."""
+        return bool(getattr(self.llm, "tools_fixed_per_request", False))
 
     def _call_tool(self, call: ToolCall) -> ToolResult:
         tool = self.tools.get(call.name)
@@ -1284,9 +1291,8 @@ class Agent:
     def _loop(self, messages: list[Message], system: str | None, start: int) -> tuple[str, bool]:
         tool_specs = [with_purpose(tool.spec()) for name, tool in self.tools.items() if name not in self.deferred]
         self._loaded, self._tool_specs = [], tool_specs
-        if getattr(self.llm, "tools_fixed_per_request", False):
-            # Loaded later, a tool would be named but not callable: send them all now (the provider caches them)
-            self.load_tools(list(self.deferred))
+        if self.deferred and self.tools_fixed:
+            tool_specs.append(with_purpose(CALL_SPEC))
         # A kept conversation already loaded some tools in earlier rounds: send them again.
         for message in messages:
             for call in message.tool_calls:
@@ -1594,6 +1600,7 @@ class Agent:
                 warn(f"Claude Code shortened the conversation{at}")
             if response.thinking:
                 self.last_thinking.append(response.thinking)
+            response.tool_calls = [unwrapped(call) for call in response.tool_calls]
             self.last_stop_reason = response.stop_reason
             dollars = self._record_call_cost(llm, response)
             turn.update(elapsed=round(time.monotonic() - started, 3), input_tokens=response.input_tokens,

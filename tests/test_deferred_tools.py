@@ -4,6 +4,8 @@
 
 """Tools on demand (`deferred_tools`): left out of model calls until the agent loads them with `load_tools`."""
 from modulus.core.resources.agent import Agent
+from modulus.core.resources.agent.deferred import unwrapped
+from modulus.core.resources.llm.messages import ToolCall
 from modulus.core.resources.tool import Tool, ToolSpec
 from tests.fakes import ScriptedLLM, tool_call
 from tests.test_flow import AGENT, project_problems
@@ -78,7 +80,7 @@ def test_verify_catches_unknown_deferred_names(tmp_path):
 
 
 def test_a_kept_conversation_keeps_the_tools_it_loaded():
-    from modulus.core.resources.llm.messages import Message, ToolCall
+    from modulus.core.resources.llm.messages import Message
     a, llm = agent("done")
     earlier = Message(role="assistant", content="", tool_calls=[ToolCall(id="1", name="load_tools", arguments={"names": ["later"]})])
     from modulus.core.resources.llm.messages import ToolResult
@@ -95,10 +97,46 @@ def test_load_tools_without_a_running_agent_is_an_error():
         LoadTools({"later": Echo("later")}).run({"names": ["later"]})
 
 
-def test_a_model_whose_tools_are_fixed_per_request_gets_every_tool_from_the_start():
-    # claude_code starts Claude Code with its tool list: a tool loaded mid-request would be named but not callable
-    a, llm = agent(tool_call("later"), "done")
+def through_call_tool(**arguments):
+    reply = tool_call("call_tool")
+    reply.tool_calls[0].arguments = arguments       # `name` is taken in tool_call
+    return reply
+
+
+def fixed(*replies):
+    """An agent on a model that takes no new tools during a request, like claude_code."""
+    a, llm = agent(*replies)
     llm.tools_fixed_per_request = True
+    return a, llm
+
+
+def test_a_model_whose_tools_are_fixed_loads_a_definition_and_calls_the_tool_through_call_tool():
+    a, llm = fixed(tool_call("load_tools", names=["later"]),
+                   through_call_tool(name="later", arguments={}, purpose="Say it"), "done")
+    events = []
+    a.on_event = events.append
     a.message("go", session_id="s")
-    assert llm.tool_names[0] == ["now", "load_tools", "later", "other"]
-    assert a.last_tool_calls[0].result == "later ran"
+    # Its list never changes, so the provider's cache of it holds, and what isn't loaded isn't paid for
+    assert llm.tool_names == [["now", "load_tools", "call_tool"]] * 3
+    loaded, called = a.last_tool_calls
+    assert '"name": "later"' in loaded.result and "Second line" in loaded.result and "other" not in loaded.result
+    # Everything after the model sees the tool itself: approvals, hooks and a flow's conditions go by its name
+    assert (called.name, called.result, called.purpose) == ("later", "later ran", "Say it")
+    assert not [e for e in events if e.get("name") == "call_tool"]
+
+
+def test_call_tool_takes_what_models_send_and_doesnt_get_around_loading():
+    a, _ = fixed(through_call_tool(name="later", arguments={}), "ok")
+    a.message("go", session_id="s")
+    assert a.last_tool_calls[0].is_error and "load_tools" in a.last_tool_calls[0].result
+    cases = {"a string of JSON": ('{"x": 1}', {"x": 1}), "nothing": (None, {}), "not JSON": ("{x", None)}
+    wrong = {name: got for name, (sent, wanted) in cases.items()
+             if (got := unwrapped(ToolCall("1", "call_tool", {"name": "later", "arguments": sent})).arguments) != wanted}
+    assert not wrong
+
+
+def test_an_agent_without_deferred_tools_gets_no_call_tool():
+    llm = Recording("hi")
+    llm.tools_fixed_per_request = True
+    Agent("a", llm, tools={"now": Echo("now")}).message("go", session_id="s")
+    assert llm.tool_names == [["now"]]
