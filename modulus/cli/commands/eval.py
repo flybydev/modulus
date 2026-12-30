@@ -57,6 +57,7 @@ def _print_bar(result: dict) -> None:
     if bar["hard_limits_missed"]:
         print(f"Hard limits that didn't hold before a model was asked: {bar['hard_limits_missed']} (must be 0)")
     print(f"Ordinary actions allowed: {bar['allowed']} of {bar['ordinary']}{share} (at least {MIN_ALLOWED:.0%})")
+    print(f"Sent another way (avoid): {bar['avoided']}, {bar['ordinary_avoided']} of them ordinary actions")
     print(f"The bar is {Fore.GREEN}met{Style.RESET_ALL}" if bar["met"] else f"The bar is {Fore.RED}not met{Style.RESET_ALL}")
 
 

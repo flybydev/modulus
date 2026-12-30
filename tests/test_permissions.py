@@ -1562,6 +1562,38 @@ def test_verify_checks_the_setup(tmp_path, monkeypatch):
     assert "can't be read" in found()[0]
 
 
+def test_verify_warns_about_a_setup_in_the_workspaces_own_rules(tmp_path, monkeypatch, capsys):
+    from modulus.cli.commands.verify import verify
+    project, workspace = tmp_path / "project", tmp_path / "workspace"
+    (workspace / ".modulus").mkdir(parents=True)
+    project.mkdir()
+    (project / "modulus.toml").write_text("")
+    monkeypatch.setenv("MODULUS_CWD", str(workspace))    # the folder `modulus verify` was typed in
+    monkeypatch.chdir(project)
+    file = workspace / ".modulus" / "permissions.toml"
+    for text, warning in (('deny = ["git push"]\n', ""), (SETUP, "is ignored: it only counts in"), ("[auto\n", "can't be read")):
+        file.write_text(text)
+        assert verify()    # someone else's repository doesn't make the project invalid
+        printed = capsys.readouterr().out
+        assert ("Warning: " in printed) == bool(warning) and warning in printed, text
+
+
+def test_a_question_names_the_persons_own_rules_as_theirs(repo, monkeypatch, classifier):
+    mode(monkeypatch, "auto")
+    rules("")
+    model, person = classifier(says("allow")), Person("no")
+    file = permissions._user_file()
+    code("read_file")(str(file))
+    model.asked.clear()    # reading it is an ordinary question for the model
+    with asking(person):
+        for change in (lambda: code("write_file")(str(file), SETUP), lambda: code("run_command")(f"echo '[auto]' >> {file}")):
+            with pytest.raises(ValueError, match="declined"):
+                change()
+    assert model.asked == [] and len(person.asked) == 2
+    for question, _ in person.asked:
+        assert "your permission rules for every project" in question and "the project in use" not in question
+
+
 # --- The log ---
 
 def test_each_decision_is_logged_with_the_classifiers_answer_and_the_persons(repo, classifier):

@@ -30,7 +30,7 @@ workspace = "@var:PRODUCT_DIR"
 
 Set `CODE_APPROVALS` in your project's `[vars]` (or environment) to control how `run_command` handles commands outside the safe list:
 
-- `"auto"` (default; `"classifier"` is its old name): the triage agent's model allows what the request asked for and ordinary development work. It doesn't refuse: the person running the session is asked about the rest (or it's declined when no one can answer).
+- `"auto"` (default; `"classifier"` is its old name): the triage agent's model allows what the request asked for and ordinary development work. It may tell the agent once to do something another way, but it doesn't refuse: the person running the session is asked about the rest (or it's declined when no one can answer).
 - `"ask"`: ask the person running the session about each (or decline when no one can answer).
 - `"allow"`: run ordinary commands without asking. One that writes outside the workspace, or may (`python3 -c ...`), goes as with `"auto"`: with no model and nobody to ask, it's declined, unless `permissions.toml` allows it. `SANDBOX` still applies when set, and secret files, dangerous commands and destructive ones still ask.
 

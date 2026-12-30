@@ -15,8 +15,9 @@ Whatever the action (a command, a path, a terminal pane, the network), the first
    names (reading a folder, messaging a Claude Code session), or CODE_APPROVALS = "allow" for ordinary actions in the
    workspace (`in_workspace`; for a command, as far as its words tell);
 4. the sandbox contains it;
-5. CODE_APPROVALS = "auto", or "allow" for what 3 doesn't cover and isn't destructive: a cheap model answers allow, or
-   ask. It can't refuse. In an automatic turn too, unless UNATTENDED_APPROVAL_POLICY = "deny";
+5. CODE_APPROVALS = "auto", or "allow" for what 3 doesn't cover and isn't destructive: a cheap model answers allow,
+   ask, or avoid (the agent looks for another way, and trying the same again asks the person: avoiding.py). It can't
+   refuse for good. In an automatic turn too, unless UNATTENDED_APPROVAL_POLICY = "deny";
 6. the person is asked, and can have the answer remembered for the session or for good;
 7. with the person away (an automatic turn of a chat), the question waits for them and the agent goes on with other
    work; with no one to ask at all, it's declined, with why and what would allow it (`_no_one_to_ask`).
@@ -154,9 +155,11 @@ class Action:
 
 @dataclass(frozen=True)
 class Verdict:
-    """What the classifier said: "allow", "ask", or "none" when it gave no answer that can be used."""
-    answer: Literal["allow", "ask", "none"]
+    """What the classifier said: "allow", "ask", "avoid", or "none" when it gave no answer that can be used."""
+    answer: Literal["allow", "ask", "avoid", "none"]
     reason: str
+    # It said so about the first try of the same action, and wasn't asked about this one (avoiding.py)
+    again: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -612,7 +615,7 @@ def decides_what_runs(full: Path) -> str:
     rules = (Path.cwd(), _user_file().parent, _permission_workspace() / ".modulus", _folder() / ".modulus")
     if str(full).casefold() in {str((folder / PERMISSIONS).resolve()).casefold() for folder in rules}:
         return "a file of permission rules"
-    return SETTINGS if project_settings(full) else ""
+    return _named(full) if project_settings(full) else ""
 
 
 SETTINGS = "the settings of the project in use"
@@ -639,6 +642,14 @@ def project_settings(full: Path) -> bool:
     return not named.isdisjoint({str(full).casefold(), str(full.resolve()).casefold()})
 
 
+def _named(file: Path) -> str:
+    """What one of settings_files() is, for a question: the home project's rules and connections hold in every project."""
+    names = {str(own.resolve()).casefold(): name for own, name in (
+        (_user_file(), "your permission rules for every project"),
+        (_user_file().with_name("connections.toml"), "your connections for every project"))}
+    return names.get(str(file.resolve()).casefold(), SETTINGS)
+
+
 def settings_action(file: Path, before: str | None, after: str | None) -> Action:
     """
     The action of changing one of settings_files() from one text to another (None: there's no file). The question shows
@@ -649,12 +660,12 @@ def settings_action(file: Path, before: str | None, after: str | None) -> Action
     change = "\n".join(lines) or "(no line changes, only how the lines or the file end)"
     verb = "Delete" if after is None else "Create" if before is None else "Change"
     shown = "\n".join(f"  {line}" for line in change.splitlines())
+    named = f"{file}, {_named(file)}"
     return Action(
-        "write", f"{verb} {_tilde(file)}, {SETTINGS}?\n\n{shown}\n\nIt decides what runs without a question, so each "
+        "write", f"{verb} {_tilde(file)}, {_named(file)}?\n\n{shown}\n\nIt decides what runs without a question, so each "
                  f"change to it is asked about.",
-        summary=f"{verb.lower()} {file}, {SETTINGS}", path=file, change=change, person_decides=True,
-        doing=f"{verb.lower()} {file}", needs=f"changing {file}, {SETTINGS}, needs a person's approval, and no one can "
-                                             f"approve it here", otherwise=LEAVE_SETTINGS)
+        summary=f"{verb.lower()} {named}", path=file, change=change, person_decides=True, doing=f"{verb.lower()} {file}",
+        needs=f"changing {named}, needs a person's approval, and no one can approve it here", otherwise=LEAVE_SETTINGS)
 
 
 def _keep_to_worktree(path: str, full: Path) -> None:
@@ -734,10 +745,13 @@ def permit(action: Action) -> str | None:
         return _no_one_to_ask(action)
     verdict = None
     if _left_to_classifier(action):
-        verdict = classify(action)
+        from code_tools.avoiding import judge
+        verdict, another_way = judge(action)
         if verdict.answer == "allow":
             _log(action, verdict, None, "allowed")
             return None
+        if another_way:
+            return another_way
     return _ask(action, verdict)
 
 
@@ -934,7 +948,10 @@ def _no_one_to_ask(action: Action, verdict: Verdict | None = None, hard: bool = 
         if not hard and inbox is not None and inbox.has_question(_same_action(action)):
             return _pending(action)
         if not hard and _classifier_may_decide(action):
-            verdict = classify(action)
+            from code_tools.avoiding import judge
+            verdict, another_way = judge(action)
+            if another_way:
+                return another_way
             allowed = verdict.answer == "allow"
             if not allowed and (pending := _ask_when_back(action, verdict)):
                 return pending
@@ -1000,7 +1017,8 @@ def _load_classifier_prompt() -> str:
         return prompt_path.read_text(encoding="utf-8").strip()
     return (
         "Judge whether a coding agent's action may go ahead without asking the person, who may be away (an unattended "
-        'turn). Allow it only when you are sure. Reply with JSON: {"decision": "allow"|"ask", "reason": "<one line>"}.'
+        'turn). Allow it only when you are sure. Answer "avoid" when the task doesn\'t need it or it has a safer form. '
+        'Reply with JSON: {"decision": "allow"|"ask"|"avoid", "reason": "<one line>"}.'
     )
 
 
@@ -1109,9 +1127,11 @@ def classify(action: Action, find: Callable[[Action], dict[str, Any]] | None = N
     if not isinstance(data, dict):
         return Verdict("none", "invalid classifier response")
     # "approve" and "refuse" are what the prompt asked for before 0.51: a person's own copy may still say them
-    decision = {"allow": "allow", "approve": "allow", "ask": "ask", "refuse": "ask"}.get(
+    answers: dict[str, Literal["allow", "ask", "avoid"]] = {
+        "allow": "allow", "approve": "allow", "ask": "ask", "refuse": "ask", "avoid": "avoid"}
+    decision = answers.get(
         str(data.get("decision") or "").strip().lower())
     reason = _one_line(str(data.get("reason") or "")) or "no reason given"
     if decision is None:
         return Verdict("none", f"invalid classifier response: {reason}")
-    return Verdict("allow" if decision == "allow" else "ask", reason)
+    return Verdict(decision, reason)
