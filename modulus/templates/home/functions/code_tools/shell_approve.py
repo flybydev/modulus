@@ -48,6 +48,8 @@ from code_tools.shell_rules import (
     settings_changed,
 )
 from code_tools.state import SENSITIVE, sandbox_network, sandbox_on, workspace
+from modulus.core.resources.human import AGENT_SAYS
+from modulus.core.resources.tool import call_purpose
 
 
 def _unapproved(command: str) -> list[Grant] | None:
@@ -318,6 +320,15 @@ def _script_text(path: Path) -> dict[str, Any] | None:
     return {"text": text[:SCRIPT_CHARS], "cut": max(0, len(text) - SCRIPT_CHARS) + unread}
 
 
+def agent_says() -> str:
+    """
+    What the agent says the running call is for, as a paragraph after a question's first line ("" when it didn't say).
+    Only for the question's text and layout: a claim mustn't reach the keys, the classifier or anything else that decides.
+    """
+    purpose = call_purpose()
+    return f"\n\n{AGENT_SAYS} {purpose}" if purpose else ""
+
+
 def command_action(command: str, contained: bool = False, pane: str = "") -> Action:
     """
     Running a command, for `permit`. The keys to stop asking about name every part of it that needs approval (in
@@ -353,6 +364,8 @@ def command_action(command: str, contained: bool = False, pane: str = "") -> Act
     where = f"{pane}, typed as text" if pane else _where_shown()
     opening = f"Type into {pane}?" if pane else f"Run this command in {where}?"
     details = {"command": command, "where": where, "needs": keys}
+    if purpose := call_purpose():
+        details["purpose"] = purpose
     if danger or destroys:
         details["danger"] = danger or destroys
     if pane:
@@ -363,7 +376,7 @@ def command_action(command: str, contained: bool = False, pane: str = "") -> Act
     if scripts:
         details["scripts"] = scripts
     action = Action(
-        "command", f"{opening}\n\n  $ {command}{needs}", command=command, typed=bool(pane),
+        "command", f"{opening}{agent_says()}\n\n  $ {command}{needs}", command=command, typed=bool(pane),
         keys=(ONLY_THIS + command,) if as_it_is else tuple(keys),
         covers="only this exact command" if as_it_is else _covers_text(needed or []),
         rule_covers="" if as_it_is else _covers_text(needed or [], saved=True),

@@ -35,7 +35,7 @@ from textual.selection import Selection
 from textual.strip import Strip
 from textual.widgets import RichLog, Static
 
-from modulus.core.resources.human import ONE_BY_ONE, question_kind, question_summary
+from modulus.core.resources.human import AGENT_SAYS, ONE_BY_ONE, question_kind, question_summary
 from modulus.core.resources.runtime.dashboard.inspector import apply_dashboard_action
 from modulus.core.resources.runtime.dashboard.textual_screen import DashboardScreen
 from modulus.core.resources.runtime.terminal import addressing, listening, settings_commands
@@ -1187,13 +1187,13 @@ class ModulusTerminalApp(App[bool]):
 
     def _approval_body(self, approval: dict[str, Any], tail_lines: list[Any]) -> list[Any]:
         """
-        An approval laid out to be read at a glance: where it runs, the command as highlighted shell code (cut to
-        its first and last lines when it can't fit), what's destructive about it, and what needs approving.
+        An approval laid out to be read at a glance: what the agent says it's for, where it runs, the command as highlighted
+        shell code (cut to its first and last lines when it can't fit), what's destructive about it, and what needs approving.
         """
         from rich.syntax import Syntax
 
         width = max(10, self.size.width - 4)
-        parts: list[Any] = []
+        parts: list[Any] = [Text(f"{AGENT_SAYS} {approval['purpose']}")] if approval.get("purpose") else []
         if approval.get("where"):
             parts.append(Text.assemble(("in ", "dim"), (str(approval["where"]), "bold")))
         notes: list[Any] = []
@@ -1208,7 +1208,7 @@ class ModulusTerminalApp(App[bool]):
             notes.append(line)
         if approval.get("hint"):
             notes.append(inline_markdown(str(approval["hint"]), style="dim"))
-        room = int(self.size.height * 0.85) - 2 - self._wrapped_height(tail_lines, width) - len(parts) - len(notes) - 2
+        room = int(self.size.height * 0.85) - 2 - self._wrapped_height(parts + tail_lines, width) - len(notes) - 2
         room = max(room, 3)
         lines = str(approval.get("command") or "").splitlines() or [""]
         if len(lines) > room:

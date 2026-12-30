@@ -1690,6 +1690,27 @@ def test_an_approval_shows_the_command_as_code_and_where_it_runs():
     asyncio.run(_run())
 
 
+def test_an_approval_begins_with_what_the_agent_says_and_keeps_its_choices_in_sight():
+    async def _run():
+        app = ModulusTerminalApp(_make_demo_chat(60, 24))
+        async with app.run_test(size=(60, 24)) as pilot:
+            command = "\n".join(f"touch file{n}" for n in range(40))
+            app._pending_question = {
+                "id": "q1", "choices": ["yes", "no"], "question": f"Run this command in uirepo?\n\n  $ {command}",
+                "from": {"agent": "code", "destructive": True, "approval": {
+                    "command": command, "where": "uirepo", "needs": ["touch"], "danger": "it replaces files",
+                    "purpose": "Make [bold]files[/bold] " + "for the report " * 6}}}
+            app._refresh_bottom()
+            await pilot.pause(0.1)
+            screen = _export_screen_text(app)
+            order = ["The agent says: Make [bold]files[/bold]", "in uirepo", "touch file0", "more lines", "Destructive: it",
+                     "1. yes", "2. no", "enter submits"]
+            assert all(part in screen for part in order), screen
+            assert [screen.index(part) for part in order] == sorted(screen.index(part) for part in order), screen
+
+    asyncio.run(_run())
+
+
 @pytest.mark.parametrize("text, title", [("1", "Type text into a pane"),
                                          ("git reset --hard", "Type a destructive command into a pane")])
 def test_an_approval_of_typed_text_says_so_in_its_title(text, title):

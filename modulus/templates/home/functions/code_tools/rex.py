@@ -41,6 +41,7 @@ from code_tools.shell import (
     reaches_beyond,
     settings_changed,
 )
+from code_tools.shell_approve import agent_says
 from code_tools.shell_calls import CONNECT, CONNECTS
 from code_tools.state import (
     _approved,
@@ -262,7 +263,7 @@ def _usable_pane(rex: str, target: str, verb: str, asks: str, doing: str, needs:
     pane = _Pane(target, rex)
     if not _ours(target, pane.id):
         which = "" if pane.id == target else f" ({pane.id}, {'' if _opened(pane.id) else 'not '}opened by this session)"
-        action = _other_pane_action(verb, doing, needs, pane, f"{asks} Rex terminal pane `{target}`{which}?")
+        action = _other_pane_action(verb, doing, needs, pane, f"{asks} Rex terminal pane `{target}`{which}?{agent_says()}")
         if refused := permit(action):
             raise ValueError(refused)
     return pane.id
@@ -280,7 +281,7 @@ def send_action(target: str | _Pane, text: str, beyond: str | None = None, name:
 def _key_action(pane: _Pane, key: str, beyond: str | None, name: str) -> Action:
     action = _other_pane_action(f"key {key}", f"send the key {key} to this Rex terminal pane",
                                 f"sending `{key}` to another Rex terminal pane", pane,
-                                f"Type the key `{key}` into {name}?", beyond=beyond)
+                                f"Type the key `{key}` into {name}?{agent_says()}", beyond=beyond)
     return replace(action, typed=True)
 
 
@@ -290,7 +291,7 @@ def _typed_secrets_action(what: str, text: str, pane: str) -> Action:
 
 
 def _type_into(pane: str, text: str) -> str:
-    return f"Type into {pane}?\n\n  $ {text.strip() or text}"
+    return f"Type into {pane}?{agent_says()}\n\n  $ {text.strip() or text}"
 
 
 def _pane_name(target: str, block: dict | None = None) -> str:
@@ -350,9 +351,9 @@ def open_action(command: str, where: str) -> Action:
     """The action of opening a Rex terminal pane (and running `command` in it, if given), for `permit`. `where`: the
     direction, and what it's beside when that isn't the session's own pane."""
     if command:
-        body = f"Open a new Rex terminal pane ({where}) in {workspace()} and run:\n\n  $ {command}"
+        body = f"Open a new Rex terminal pane ({where}) in {workspace()} and run:{agent_says()}\n\n  $ {command}"
     else:
-        body = f"Open a new Rex terminal pane ({where}) in {workspace()}?"
+        body = f"Open a new Rex terminal pane ({where}) in {workspace()}?{agent_says()}"
     placed = "" if where in REX_DIRECTIONS else f" ({where})"
     return _pane_action(body, "rex:open", "opening Rex panes", "open a Rex terminal pane",
                         "opening a Rex terminal pane", command=command,

@@ -55,7 +55,15 @@ from modulus.core.resources.llm.messages import (
 )
 from modulus.core.resources.llm.prices import cost, warn_unpriced
 from modulus.core.resources.memory import ConversationMemory, Memory, NotesMemory, Turn, VectorMemory
-from modulus.core.resources.tool import PURPOSE, Tool, ToolArgumentError, ToolSpec, split_purpose, with_purpose
+from modulus.core.resources.tool import (
+    PURPOSE,
+    Tool,
+    ToolArgumentError,
+    ToolSpec,
+    calling_for,
+    split_purpose,
+    with_purpose,
+)
 from modulus.core.scope import persons_words
 
 # Per-call workspace override (used by AgentTool/Flow isolation = "worktree") so concurrent workers don't share os.environ
@@ -818,7 +826,7 @@ class Agent:
         """Run one tool call, keeping how long it took and how much of that it waited for the person (_timings)."""
         clock = PausableClock()
         try:
-            with pause_on_ask(clock):
+            with pause_on_ask(clock), calling_for(self._split_purpose(call.name, call.arguments)[1]):
                 return self._run_tool_now(call)
         finally:
             self._timings[call.id] = (round(clock.elapsed() + clock.waited, 3), round(clock.waited, 3))
@@ -831,7 +839,7 @@ class Agent:
         return split_purpose(arguments, tool.spec() if tool is not None else None)
 
     def _run_tool_now(self, call: ToolCall) -> ToolResult:
-        # The conversation keeps the call as the model wrote it; the tool and the hooks never see its purpose
+        # The conversation keeps the call as the model wrote it; the tool's arguments and the hooks never have its purpose
         call = dataclasses.replace(call, arguments=self._split_purpose(call.name, call.arguments)[0])
         if self.hooks is None or call.name not in self.tools or call.arguments is None:
             return self._call_tool(call)

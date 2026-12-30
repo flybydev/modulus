@@ -3,11 +3,11 @@ name: modulus-contributor
 description: Make a change to the Modulus codebase the way the project expects - code, tests, docs and checks. Use when adding or changing a Modulus feature, provider, node type, CLI command, config key, editor field, or the code agent or flow templates.
 ---
 
-You're changing Modulus itself. AGENTS.md is the full guide; this is the working checklist. Read the section of `recipes.md` (next to this file) for the kind of change you're making before you start, and the "Where things live" table to find the files.
+You're changing Modulus itself. AGENTS.md is the full guide; this is the working checklist. Read the section of `recipes.md` (next to this file) for the kind of change you're making before you start, and search the table in `docs/contributing/where-things-live.md` to find the files.
 
 ## Before changing anything
 
-1. Find the area in AGENTS.md's "Where things live" table, and read the code you'll change and its test file (`tests/test_<area>.py`: one per area, listed in AGENTS.md).
+1. Find the area in `docs/contributing/where-things-live.md` (search it: it's long), and read the code you'll change and its test file (`tests/test_<area>.py`: one per area; `docs/contributing/testing.md` lists the less obvious ones). When you add or move a part, update its row.
 2. If the change is user-visible, find the page in `docs/` that describes it (`docs/code.md` for the code agent). You'll update it.
 
 ## Making the change
@@ -32,7 +32,7 @@ You're changing Modulus itself. AGENTS.md is the full guide; this is the working
 
 ## Prefer a check to a rule
 
-When you notice a mistake that a tool could catch (yours or an earlier change's), add the check instead of a sentence in AGENTS.md: a test in `tests/test_conventions.py`, a lint rule in `pyproject.toml`, an import boundary, or an `invariant()` call. Add a rule to AGENTS.md only for what no tool can decide: naming, design, when a dependency is worth it, how docs read.
+When you notice a mistake that a tool could catch (yours or an earlier change's), add the check instead of a sentence in AGENTS.md: a test in `tests/test_conventions.py`, a lint rule in `pyproject.toml`, an import boundary, or an `invariant()` call. Add a rule to AGENTS.md only for what no tool can decide: naming, design, when a dependency is worth it, how docs read. It has to stay under 16,000 characters (a test checks it), so explanations go in `docs/contributing/`.
 
 ## Docs
 

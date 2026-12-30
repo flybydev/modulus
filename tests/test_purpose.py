@@ -626,7 +626,7 @@ def test_trace_shows_the_raw_call_with_its_purpose():
     assert f"⏺ run_command(git show)  {WHY}" in lines and "⏺ look(a.py)" in lines
 
 
-def test_a_question_kept_for_the_person_is_about_the_action_not_the_purpose(repo, monkeypatch):
+def test_a_question_kept_for_the_person_is_one_per_action_whatever_the_purpose(repo, monkeypatch):
     from modulus.cli.commands.init import HOME_TEMPLATE
     from modulus.core.build import load_function
 
@@ -644,7 +644,7 @@ def test_a_question_kept_for_the_person_is_about_the_action_not_the_purpose(repo
         kept = box.kept_questions()
         assert not (repo / "made.txt").exists()
         assert len(kept) == 2 and command in kept[0].question and kept[1].question == "Which one?"
-        assert "Mark the build" not in kept[0].question
+        assert "The agent says: Mark the build\n" in kept[0].question and "Try the marker" not in kept[0].question
         agent.message(box.answer_question(kept[0].id, "yes"))
     assert (repo / "made.txt").exists()
     assert [(e["purpose"], "purpose" in e["arguments"]) for e in tool_events(events)] == [

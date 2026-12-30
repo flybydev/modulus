@@ -87,6 +87,9 @@ _person_only: contextvars.ContextVar[bool] = contextvars.ContextVar("modulus_per
 _batch: contextvars.ContextVar["BatchItem | None"] = contextvars.ContextVar("modulus_question_batch", default=None)
 _together: contextvars.ContextVar[bool] = contextvars.ContextVar("modulus_asking_together", default=False)
 
+# How a question gives the purpose the model wrote for a call: a claim, in a line of its own after the question's first
+AGENT_SAYS = "The agent says:"
+
 ALL_YES = "yes to all"
 ALL_SESSION = "yes to all, for this session"
 ONE_BY_ONE = "choose one by one"
@@ -270,7 +273,7 @@ def ask_user(question: str, choices: list[str] | None = None, danger: str | None
     automatic turns, or QuestionWithdrawn when the question is taken back); a question refused for want of a person
     goes to the active reporter first (unattended_reporter), if there is one. `danger` says why the action it approves
     is destructive, which marks the question. `details` describes what an approval is for (`command`, `where`,
-    `needs`), for a chat to lay it out; the question's text still says it all, for askers that only show text. With
+    `needs`, and `purpose`, the agent's own claim), for a chat to lay it out; the question's text still says it all, for askers that only show text. With
     `batch`, a chat may put it in one question with others that wait at the same moment; the answer is then a
     BatchedAnswer.
     """
@@ -524,12 +527,15 @@ def ends_with_question(answer: str) -> bool:
 def question_summary(question: str, limit: int = 200) -> str:
     """
     A question in one line, for a program listing many (an approval's question holds the whole command, which
-    can be a long script): its first line, and for an approval the command's first line, then how many more.
+    can be a long script): its first line, and for an approval the command's first line, then how many more. What the
+    agent says it's for is left out, so it can't push the command out of the line.
     The full question is always there too: nothing is approved unseen.
     """
     lines = [line.strip() for line in (question or "").splitlines() if line.strip()]
     if not lines:
         return ""
+    if len(lines) > 1 and lines[1].startswith(AGENT_SAYS):
+        del lines[1]
     shown = [lines[0]]
     if len(lines) > 1 and lines[1].startswith("$ "):
         shown.append(lines[1])

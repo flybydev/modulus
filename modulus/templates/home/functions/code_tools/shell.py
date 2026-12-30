@@ -192,7 +192,8 @@ def _turn(command: str) -> AbstractContextManager[MachineLock | None]:
 @function("Run a shell command in the workspace (bash), e.g. `git diff`, `ruff check src`. For tests use run_tests if you "
           "have it (`paths`, `keyword` or `changed` for some of them): it runs many on several cores, which pytest typed "
           "here doesn't. Reading, searching, read-only git, tests and linters run straight away; anything else asks the "
-          "person first. Output is cut in the middle when it's long.")
+          "person first. Keep a command that may need approval short and clear, so the person can check it: put several steps "
+          "in separate calls, or in a script in the workspace. Output is cut in the middle when it's long.")
 @tells_errors
 def run_command(command: Annotated[str, "The command line"],
                 timeout: Annotated[int, f"Seconds before it's stopped (default {COMMAND_TIMEOUT}, at most {TEST_TIMEOUT})"]

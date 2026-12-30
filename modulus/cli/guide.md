@@ -102,8 +102,8 @@ approve only what the person you work for would approve. Reading `question` befo
 whole point; don't approve blindly.
 
 A question with `person_only` (a dangerous command, or reading what may hold secrets) is for the person to approve:
-don't say yes to it unless they told you to. An approval's fields are in `approval` (`command`, `where`, `needs`), and
-for a worker also `scripts`: the text of scripts the command runs from outside its workspace.
+don't say yes to it unless they told you to. An approval's fields are in `approval` (`command`, `where`, `needs`, and
+`purpose`: what the agent says it's for, which nothing checked), and for a worker also `scripts`: the text of scripts the command runs from outside its workspace.
 
 ### Workers that report to a Modulus session
 
