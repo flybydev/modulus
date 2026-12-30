@@ -20,6 +20,7 @@ from modulus.core.resources.flow import edge_targets, starts_of
 from modulus.core.resources.llm.prices import price_for
 from modulus.core.state import BACKENDS
 from modulus.core.verify.agents import verify_agent_file, verify_agent_tools, verify_hooks, verify_skills
+from modulus.core.verify.approvals import verify_permissions
 from modulus.core.verify.resources import function_problem, one_of, positive_number, unresolved
 
 
@@ -404,6 +405,7 @@ def verify_project(project: Project) -> list[str]:
     problems += verify_agent_tools(project)
     problems += verify_hooks(project)
     problems += verify_skills(project)
+    problems += verify_permissions(project)
     from modulus.core.packs import verify_packs
     problems += project.pack_errors
     problems += verify_packs(project.root)

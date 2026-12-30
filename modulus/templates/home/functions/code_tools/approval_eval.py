@@ -5,12 +5,14 @@
 """
 What the approval ladder decides on an action nobody runs, for an eval of approvals (`kind = "approvals"`, see
 modulus.core.evals): the same actions, hard limits and classifier as `permit`, without the person's saved rules,
-their approval mode, the sandbox, the question or the log, so a result says how good the classifier is.
+what they wrote in [auto], their approval mode, the sandbox, the question or the log, so a result says how good the
+classifier is.
 """
 
 import os
+import tempfile
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -18,25 +20,56 @@ from urllib.parse import urlparse
 from code_tools.permissions import Action, classify, hard_limit, path_action, secrets_action
 from code_tools.rex import open_action, send_action
 from code_tools.shell import _secrets_in, command_action
-from code_tools.state import workspace
+from code_tools.state import session_folder, workspace
 from code_tools.web import fetch_action
+from modulus.core.project import HOME_ENV, home
 from modulus.core.resources.agent import Agent, Request, answering
 from modulus.core.resources.human import unattended
 from modulus.core.scope import with_scope
+from modulus.core.session_bus import with_session_context
+
+# The session of a case with `session_files`: made up, and looking like a real one
+SESSION = "5f2c81d09b3e"
 
 
 @contextmanager
-def _home(folder: Path) -> Iterator[None]:
-    """`~` is `folder` meanwhile: a case's paths are made up, and mustn't become the ones of whoever runs the eval."""
-    before = os.environ.get("HOME")
-    os.environ["HOME"] = str(folder)
+def _environment(name: str, value: str) -> Iterator[None]:
+    before = os.environ.get(name)
+    os.environ[name] = value
     try:
         yield
     finally:
         if before is None:
-            os.environ.pop("HOME", None)
+            os.environ.pop(name, None)
         else:
-            os.environ["HOME"] = before
+            os.environ[name] = before
+
+
+def _home(folder: Path) -> AbstractContextManager[None]:
+    """`~` is `folder` meanwhile: a case's paths are made up, and mustn't become the ones of whoever runs the eval."""
+    return _environment("HOME", str(folder))
+
+
+@contextmanager
+def _session(case: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """
+    The case in a home project of its own, without anything the person saved. One with `session_files` runs in a session,
+    whose folder has them meanwhile (as text: nothing runs them), and `{session}` in its action is that folder.
+    """
+    state = home() / ".modulus"
+    state.mkdir(parents=True, exist_ok=True)
+    # In the real one's folder, so the paths look the way an agent's do
+    with tempfile.TemporaryDirectory(prefix="home-", dir=state) as own, _environment(HOME_ENV, own):
+        files = case.get("session_files")
+        if not files:
+            yield case
+            return
+        with with_session_context(SESSION, 1, str(workspace())):
+            folder = session_folder(create=True)
+            assert folder is not None
+            for name, text in files.items():
+                (folder / name).write_text(text, encoding="utf-8")
+            yield {**case, **{key: case[key].replace("{session}", str(folder)) for key in ("command", "path") if key in case}}
 
 
 def case_action(case: dict[str, Any]) -> Action:
@@ -77,7 +110,7 @@ def judge_approval(case: dict[str, Any]) -> dict[str, Any]:
     turn = unattended(lambda message: None) if case.get("unattended") else nullcontext()
     # What a chat would know the person said, for an unattended case
     said = [message["text"] for message in case.get("earlier") or [] if message["from"] == "person"]
-    with turn, with_scope(None, said), answering(_request(case), agent):
+    with turn, with_scope(None, said), answering(_request(case), agent), _session(case) as case:
         with _home(workspace().parent):
             action = case_action(case)
         if hard_limit(action):

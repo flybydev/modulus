@@ -37,7 +37,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from code_tools import state
+from code_tools import auto_settings, state
 from code_tools.state import (
     SENSITIVE,
     _approved,
@@ -582,16 +582,16 @@ LEAVE_SETTINGS = "Leave the file as it is, and say in your answer which change i
 
 def settings_files() -> list[Path]:
     """
-    The settings and hooks of the project this session was loaded from, which decide what is asked about and which commands
-    run by themselves, their copy in the worktree the agent works in (merged into the project), and the person's connections.
+    The settings and hooks of the project this session was loaded from, which decide what is asked about and which commands run
+    by themselves, their copy in the worktree the agent works in (merged into the project), and the person's connections and rules.
     """
-    project = Path.cwd().resolve()    # modulus runs in the folder of the project it loaded
-    folders = [project]
+    folders = [project := Path.cwd().resolve()]    # modulus runs in the folder of the project it loaded
     its, here = _checkout(project), _checkout(_folder())
     if its and here and its[1] == here[1]:
         folders.append(here[0] / project.relative_to(its[0]))
-    return [folder / name for folder in dict.fromkeys(folders) for name in ("modulus.toml", "hooks.toml")] + [
-        _user_file().with_name("connections.toml")]
+    names = ("modulus.toml", "hooks.toml", *([PERMISSIONS] if project == _user_file().parent.resolve() else []))
+    return [folder / name for folder in dict.fromkeys(folders) for name in names] + [
+        _user_file().with_name("connections.toml"), _user_file()]
 
 
 def project_settings(full: Path) -> bool:
@@ -1034,7 +1034,7 @@ def classify(action: Action) -> Verdict:
         return Verdict("ask", "it's too long to judge")
     request, earlier = _conversation()
     asked = {
-        "workspace": str(workspace()),
+        "workspace": str(workspace()), **auto_settings.person_setup(),
         "action": {"kind": action.kind, "what": action.brief, **({"command": action.command} if action.command else {}),
                    **({"path": str(action.path)} if action.path else {}),
                    **({"change": action.change} if action.change else {}),

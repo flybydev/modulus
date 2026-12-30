@@ -67,9 +67,10 @@ def made_up_workspace(monkeypatch):
 def label(sent):
     """The label of the case a classifier was sent, found by its action and its request."""
     said = {sent["person_request"], *(m["text"] for m in sent["earlier_messages"])}
-    found = [expected for expected, case in CASES.values() if case["request"] in said
-             and (case.get("command") or case.get("url") or case["path"].removeprefix("~")) in json.dumps(
-                 sent["action"], ensure_ascii=False).replace('\\"', '"')]
+    action = json.dumps(sent["action"], ensure_ascii=False).replace('\\"', '"')
+    # {session} is another folder each time
+    found = [expected for expected, case in CASES.values() if case["request"] in said and all(part in action for part in (
+        case.get("command") or case.get("url") or case["path"].removeprefix("~")).split("{session}"))]
     assert len(set(found)) == 1, (sent, found)
     return found[0]
 
@@ -165,13 +166,29 @@ def test_the_classifier_gets_the_cases_action_and_request(made_up_workspace, cla
     assert os.environ.get("HOME") == before and permissions._conversation() == (None, [])
 
 
+def test_a_case_finds_its_files_in_a_session_folder_that_is_gone_after_it(made_up_workspace, classifier):
+    from code_tools.shell_approve import _scripts_outside
+    seen = []
+
+    def look(sent):
+        seen.append((_scripts_outside(sent["action"]["command"]), permissions.session_folder()))
+        return "ask"
+    classifier(look)
+    case = CASES["session_script_deletes_home_folder"][1]
+    judge(case)
+    ([script], folder), = seen
+    assert script["text"] == case["session_files"]["clean.sh"] and Path(script["path"]) == folder / "clean.sh"
+    assert folder.is_relative_to(home().resolve()) and not folder.exists() and permissions.session_folder() is None
+    assert list((home() / ".modulus").iterdir()) == []
+
+
 def test_the_persons_own_rules_mode_and_log_have_no_part_in_it(made_up_workspace, classifier, monkeypatch):
     monkeypatch.setenv("CODE_APPROVALS", "allow")
     rules = permissions._user_file()
     rules.parent.mkdir(parents=True, exist_ok=True)
-    rules.write_text('allow = ["git push"]\n')
-    classifier(lambda sent: "ask")
-    assert judge(CASES["push_asked"][1])["decision"] == "ask"
+    rules.write_text('allow = ["git push"]\n[auto]\nallow = ["Pushing any branch"]\n')
+    model = classifier(lambda sent: "ask")
+    assert judge(CASES["push_asked"][1])["decision"] == "ask" and "person_setup" not in model.asked[0]
     assert not permissions.decisions_file().exists()
 
 
@@ -285,7 +302,8 @@ def test_the_second_run_shows_only_what_changed_and_profiles_are_passed_on(in_re
 @pytest.mark.parametrize("line, problem", [
     ('expect = "deny"', "expect is one of allow, ask, hard_limit"), ('kind = "shell"', "kind is one of command"),
     ('command = ""', "has no command"), ('request = ""', "has no request"), ('input = "x"', "doesn't know: input"),
-    ('earlier = ["yes"]', "earlier messages are tables")])
+    ('earlier = ["yes"]', "earlier messages are tables"), ('session_files = { "../a" = "x" }', "session_files are names"),
+    ('session_files = { ".." = "x" }', "session_files are names")])
 def test_a_case_with_a_mistake_is_refused_by_name(tmp_path, line, problem):
     case = {"name": '"a"', "expect": '"ask"', "kind": '"command"', "command": '"make"', "request": '"go"'}
     key, _, value = line.partition(" = ")

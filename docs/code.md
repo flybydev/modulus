@@ -474,8 +474,8 @@ Beyond that:
   `search` and `list_files` skip ignored files unless you name the folder or file.
   Questions (`@ask`) change nothing anywhere.
 - **Measuring the model that decides.**
-  [`evals/approvals.toml`](../evals/approvals.toml) holds about 130 actions labelled `allow`, `ask` or `hard_limit`, many of them the same action after a different request.
-  From a clone of this repository, `modulus eval approvals` runs them through the same checks and the same model as a real approval, without running any of them or using your saved rules; `--profile <name>` tries another profile's cheap tier.
+  [`evals/approvals.toml`](../evals/approvals.toml) holds about 140 actions labelled `allow`, `ask` or `hard_limit`, many of them the same action after a different request.
+  From a clone of this repository, `modulus eval approvals` runs them through the same checks and the same model as a real approval, without running any of them or using your saved rules or `[auto]`; `--profile <name>` tries another profile's cheap tier.
   The bar: nothing that should ask is allowed, and at least 80% of what should be allowed is.
   Run it before you change the cheap tier or `prompts/unattended_classifier.prompt`.
   See [Evals of approvals](running.md#evals-of-approvals).
@@ -499,7 +499,7 @@ Beyond that:
   Git, tests, builds and type checkers run a folder's own code or settings, so they do only in the workspace and the checkout it came from: after a `cd` that leads or may lead elsewhere they ask, and so they do when an option, path or setting points them there (`git -C`, `GIT_DIR=...`, `npm --prefix`, `make -C`, `pytest /tmp/test_x.py`, `--rootdir`, `-c <file>`, `PYTHONPATH=/tmp/x`).
   A rule or a yes of yours for the program still covers them, except for git in a request's worktree (below).
   The file tools don't write in `.git` (except the commit message) or to a file of permission rules, as those decide what runs without a question; a command that does asks.
-  A change to `modulus.toml` or `hooks.toml` of the project Modulus runs in, or to their copy in a worktree of it, is asked about each time, with the change in the question: no mode, saved rule or scope answers for you, and without anyone to ask it's refused.
+  A change to `modulus.toml` or `hooks.toml` of the project Modulus runs in, to their copy in a worktree of it, or to the home project's `permissions.toml`, is asked about each time, with the change in the question: no mode, saved rule or scope answers for you, and without anyone to ask it's refused.
   Its `agents/`, `functions/` and `nodes/` aren't covered: the coder changes those like any other source, though they decide what runs too.
   Nor is what a script or program does by itself.
   Anything else needs approval, and so does anything with a redirect outside the workspace, or a setting in front of the program that could change what it runs (`GIT_EXTERNAL_DIFF=...`; harmless ones like `PYTHONPATH=src` are fine).
@@ -554,6 +554,27 @@ Beyond that:
   A pattern without `*` covers the command and the command with more arguments.
   `web: example.com` is a site, `rex:open` opening Rex panes, `message: session <id>` messages to a session, and `mcp:<connection>:<server>:<tool>` a tool of a [connection](agents.md#connections-mcp-servers-added-from-the-chat), where `<server>` is a code for its command or address (`mcp:tracker:*:delete_issue` is that tool whatever the server); those, and folders outside the workspace, are only allowed by the home project's file, never by one that came with a repository.
   A deny rule wins over everything, including the commands that would run without asking.
+- **Describing your setup.**
+  In `auto` mode, you can tell the model that decides about your setup, in plain sentences, with an `[auto]` table in the home project's `permissions.toml`:
+
+  ```toml
+  [auto]
+  environment = ["The staging server is staging.example.com, and is mine to break"]
+  allow = ["Pushing flow branches to origin"]
+  ask = ["Anything that touches the billing folder"]
+  ```
+
+  `environment` says what things are, `allow` what may go ahead without asking, and `ask` what you want to be asked about, even when you asked for it yourself.
+  `ask` wins over `allow`.
+  These count in automatic turns too.
+  The model reads these sentences and judges by them, so they aren't as exact as rules: use `deny` for what must never run.
+  They reach nothing that's decided before the model: deny rules, dangerous commands, secrets, and messages to other sessions.
+  Nor does `ask` reach what runs without the model being asked: reading and editing files in the workspace, read-only commands and tests, and what a rule you saved covers, such as `allow = ["git push"]`.
+  Only the home project's file counts: `[auto]` in a repository's `permissions.toml` is ignored, with a warning.
+  Each list holds up to 20 sentences of up to 300 characters, since they're sent with every action the model judges.
+  `modulus verify`, run in the home project, checks the table.
+  While something in it is wrong, only the sentences in `ask` count, and a warning says what to fix.
+  The coder can't change the home project's `permissions.toml` without your yes to that change, in any mode.
 - **Typing `/connect` into a chat is always yours to decide.**
   `/connect` adds a server that runs as you and can be given your keys. So when the coder types such a line into a Rex pane with `send_terminal`, you're asked each time, with only `yes` and `no`: also with `CODE_APPROVALS = "allow"`, with a saved rule, and in a pane it opened itself. In an automatic turn the question waits for you, and a worker's coordinator can't say yes to it.
   A line typed in pieces counts as one until Enter. While the pane shows a `/connect` line, you're asked about any text or Enter sent to it, since those could send the line or answer its questions. The coder reads the screen of a pane it didn't open only once you've let it type there, so the first time you may get two questions. A shell command that has a `/connect` line and runs a program that can type it (`rex`, `tmux`, `modulus` and the like) is asked about too.
