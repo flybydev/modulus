@@ -15,14 +15,15 @@ from pathlib import Path
 import pytest
 
 from modulus.core import allow_rules
-from modulus.core.insights import Report
+from modulus.core.insights import Report, decision_logs, load_decisions
+from modulus.core.project import home
 from modulus.core.resources.human import asking, unattended
 from modulus.core.session_bus import with_session_context
 from tests.test_approvals import chat  # noqa: F401  (a fixture)
-from tests.test_permissions import Person, classifier, code, log, mode, rules, says  # noqa: F401
+from tests.test_permissions import Person, classifier, code, mode, rules, says  # noqa: F401
 from tests.tool_parts import shell
 
-from code_tools import permissions, rex  # noqa: E402  # isort: skip
+from code_tools import decision_log, permissions, rex  # noqa: E402  # isort: skip
 
 OUTSIDE = "~/Documents/other"
 
@@ -48,6 +49,11 @@ def ran(repo, monkeypatch):
     monkeypatch.setattr(rex, "_pane_id", lambda target, *_: target)
     monkeypatch.setattr(rex, "_pane_name", lambda target, *_: target)
     return commands
+
+
+def log():
+    """The decisions, and what a rule or the mode let through, in the order they were logged."""
+    return sorted((line for file in decision_logs(home()) for line in load_decisions(file)), key=lambda line: line["at"])
 
 
 def run(command):
@@ -183,6 +189,12 @@ def test_what_a_rule_or_the_mode_let_through_is_logged_and_counts_as_nobodys_dec
     assert [line.get("by") for line in lines] == ["rule", "mode"] * 3
     assert lines[0]["rules"] == ["npm install", "touch"] and "rules" not in lines[1]
     assert not allow_rules.suggestions([{**line, "person": "yes", "session": f"s{i}"} for i, line in enumerate(lines)])
+
+    # In a file of its own, which has a limit: the person's decisions keep theirs, whatever a rule lets through
+    assert not permissions.decisions_file().exists()
+    monkeypatch.setattr(decision_log, "ALLOWED_LIMIT", 10)
+    run("make x")
+    assert len(log()) == 7 and decision_logs(home())[1].exists() and not decision_log.allowed_file().exists()
 
     counts = Report()
     counts.add_decisions(lines)

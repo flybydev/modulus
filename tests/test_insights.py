@@ -20,6 +20,7 @@ from modulus.core.insights import (
     load_runs,
     load_sessions,
 )
+from modulus.core.project import home
 
 
 def _command(command: str, background: bool = False, result: str = "exit code 0", is_error: bool = False) -> dict:
@@ -364,7 +365,6 @@ def _decision(classifier=None, person=None, outcome="allowed", session="s1", at=
 
 
 def _log_decisions(*lines: str) -> None:
-    from modulus.core.project import home
     file = home() / ".modulus" / "approvals.jsonl"
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
@@ -414,6 +414,21 @@ def test_approvals_follow_the_since_and_session_filters(project):
     assert (count(), count("--since", "7"), count("--session", "abc"), count("--session", "zzz")) == (3, 2, 1, 0)
     # The log is the person's, so it's shown in a project without saved sessions too
     assert "No saved sessions here" in _insights() and "3 decisions" in _insights()
+
+
+def test_what_a_rule_or_the_mode_let_through_is_counted_from_all_the_logs(project):
+    old = time.time() - 30 * 86400
+    # Before it had files of its own, it was among the decisions
+    _log_decisions(_decision("allow"), _decision(by="rule"))
+    folder = home() / ".modulus"
+    (folder / "allowed.1.jsonl").write_text(f"{_decision(by='rule', at=old)}\n{_decision(by='mode', at=old)}\n")
+    (folder / "allowed.jsonl").write_text(f"{_decision(by='mode')}\n{_decision(by='mode', session='abc')}\n")
+
+    def count(*args):
+        found = json.loads(_insights("--json", *args))["approvals"]
+        return found["decisions"], found["rule_allowed"], found["mode_allowed"]
+    assert [count(), count("--since", "7"), count("--until", "7"), count("--session", "abc")] == [
+        (1, 2, 3), (1, 1, 2), (0, 1, 1), (0, 0, 1)]
 
 
 def test_no_decisions_say_nothing_about_approvals(project):

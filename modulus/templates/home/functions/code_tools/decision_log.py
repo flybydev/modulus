@@ -2,8 +2,12 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""The log of decisions on actions that needed approval (approvals.jsonl), which permissions.py writes."""
+"""
+The log of decisions on actions that needed approval (approvals.jsonl), and of what went ahead by a saved rule or the
+mode `allow` without one (allowed.jsonl), which permissions.py writes.
+"""
 
+import fcntl
 import json
 import os
 import re
@@ -15,15 +19,28 @@ from typing import TYPE_CHECKING, Literal
 if TYPE_CHECKING:
     from code_tools.permissions import Action, Verdict
 
-# Passwords as command lines hold them, on top of the key shapes scrub_secrets knows
+# What went ahead by a rule or a mode is only counted, so there's a limit to it: past this many bytes the file becomes
+# the older one, in place of the one before
+ALLOWED_LIMIT = 5_000_000
+
+# Passwords as command lines hold them, on top of the key shapes scrub_secrets knows. Each pattern takes time in
+# proportion to the text, whatever is in it: it tries a word (or a stretch of text) once, from its start, and doesn't
+# go back into it (`(?>...)`, `*+`).
 _CREDENTIALS = [
-    (re.compile(r"(://[^/\s:@]*:)[^@\s]+(?=@)"), r"\1<redacted>"),
-    (re.compile(r"(?i)(--?[\w-]*(?:password|passwd|token|secret|api-?key)[ =]+)(\"[^\"]*\"|'[^']*'|\S+)"), r"\1<redacted>"),
-    (re.compile(r"(?i)(\b\w*(?:password|passwd|token|secret|api[-_]?key)\w*\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|\S+)"), r"\1<redacted>"),
+    # scheme://user:password@host
+    (re.compile(r"((?<![^@\s])(?>[^@\s]*?://[^/\s:@]*:))[^@\s]++(?=@)"), r"\1<redacted>"),
+    # --db-password word: a word with a dash before the name it ends with (`api-key` has one of its own)
+    (re.compile(r"(?i)((?<![\w-])\w*+-(?:[\w-]*+(?:(?<=password)|(?<=passwd)|(?<=token)|(?<=secret)|(?<=apikey))"
+                r"|\w*+-[\w-]*+(?<=api-key))[ =]+)(\"[^\"]*\"|'[^']*'|\S+)"), r"\1<redacted>"),
+    # DB_PASSWORD_2=word, "x-api-key: word"
+    (re.compile(r"(?i)((?:\b(?>\w*?(?:password|passwd|token|secret|api_?key))|api-key)\w*+\s*+[=:]\s*+)"
+                r"(\"[^\"]*\"|'[^']*'|\S+)"), r"\1<redacted>"),
     (re.compile(r"((?:^|\s)(?:-u|--user)[ =]?[^\s:]+:)\S+"), r"\1<redacted>"),
     (re.compile(r"(?i)(authorization:\s*(?:\w+\s+)?)[^\s'\"]+"), r"\1<redacted>"),
     (re.compile(r"(?i)(cookie:\s*)[^'\"\n]+"), r"\1<redacted>"),
-    (re.compile(r"(\b(?:mysql\w*|mariadb[\w-]*|sshpass)\b[^|;&\n]*?\s-p\s?)(\"[^\"]*\"|'[^']*'|\S+)"), r"\1<redacted>"),
+    # mysqldump -pword: from the last such program before the -p, so no stretch is read twice
+    (re.compile(r"(\b(?:mysql|mariadb|sshpass\b)(?:(?!\b(?:mysql|mariadb|sshpass\b))[^|;&\n])*?\s-p\s?)"
+                r"(\"[^\"]*\"|'[^']*'|\S+)"), r"\1<redacted>"),
 ]
 
 
@@ -31,6 +48,30 @@ def decisions_file() -> Path:
     """Where decisions are logged, one JSON object per line: beside the home project's sessions and runs."""
     from modulus.core.project import home
     return home() / ".modulus" / "approvals.jsonl"
+
+
+def allowed_file() -> Path:
+    """Where what a rule or the mode let through is logged, apart from the decisions (see insights.decision_logs)."""
+    return decisions_file().with_name("allowed.jsonl")
+
+
+def _append(file: Path, line: str, limit: int | None = None) -> None:
+    """Add a line to a log, and set the file aside as the older one when it's past its `limit`. May raise OSError."""
+    file.parent.mkdir(parents=True, exist_ok=True)
+    # One append per line, so sessions side by side don't mix theirs
+    handle = os.open(file, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        os.write(handle, line.encode("utf-8", errors="replace"))
+        if limit is None or os.fstat(handle).st_size <= limit:
+            return
+        # One session renames it, and only while it's still the current file: a second rename would put the new, nearly
+        # empty file in place of the older one. Who has it open writes on in the renamed file. Nobody waits: when
+        # another session has the lock, it's being done.
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.path.samestat(os.fstat(handle), os.stat(file)):
+            os.replace(file, file.with_name(f"{file.stem}.1{file.suffix}"))
+    finally:
+        os.close(handle)
 
 
 def _one_line(text: str, limit: int = 120) -> str:
@@ -59,7 +100,8 @@ def _log(action: "Action", verdict: "Verdict | None", person: str | None, outcom
     """
     Add a decision to the log: one the classifier or the person had a part in, one their @scope made beforehand (what
     in it allowed the action is `scope`), or what went ahead `by` a saved rule (all the `rules` it took) or the mode
-    `allow`, which nobody decided on then. A log that can't be written is skipped.
+    `allow`, which nobody decided on then: that goes to a file of its own, so it can't push the person's decisions out
+    of what's read of theirs. A log that can't be written is skipped.
     A question that waits for the person is logged when it's asked ("pending") and when it's answered, with its id.
     """
     from code_tools.permissions import ONLY_THIS, _lasts, _permission_workspace, approval_mode
@@ -91,13 +133,9 @@ def _log(action: "Action", verdict: "Verdict | None", person: str | None, outcom
         **({"rules": [_scrubbed(rule) for rule in rules]} if rules else {}),
     }, ensure_ascii=False) + "\n"
     try:
-        file = decisions_file()
-        file.parent.mkdir(parents=True, exist_ok=True)
-        # One append per line, so sessions side by side don't mix theirs
-        handle = os.open(file, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        try:
-            os.write(handle, line.encode("utf-8", errors="replace"))
-        finally:
-            os.close(handle)
+        if by:
+            _append(allowed_file(), line, ALLOWED_LIMIT)
+        else:
+            _append(decisions_file(), line)
     except OSError:
         pass

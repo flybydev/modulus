@@ -431,8 +431,10 @@ Beyond that:
   It holds for that session only, `/restart` and `/update` included; one you carry on later with `--resume` starts in the project's mode again.
   When the agent wants to start a session with `--approvals`, a rule or an earlier yes for `modulus run` doesn't cover it: you can allow exactly that command, for the session at most.
   Every decision the model or you had a part in is added to `~/.modulus/.modulus/approvals.jsonl`, one JSON object per line, with passwords and keys it recognizes taken out.
-  So is each action that a saved rule let through, with `"by": "rule"` and the `rules` it took, or the mode `allow`, with `"by": "mode"`.
-  What runs without needing approval, and what you allowed for the session before, isn't in it.
+  Each action that a saved rule let through is added to `allowed.jsonl` beside it, with `"by": "rule"` and the `rules` it took, and so is what the mode `allow` let through, with `"by": "mode"`.
+  That file has a limit: past 5 MB it becomes `allowed.1.jsonl`, in place of the one before, and a new one is begun. `approvals.jsonl` has none.
+  What runs without needing approval, and what you allowed for the session before, is in neither.
+  You can delete these files at any time; suggested rules and the counts of `modulus insights` then start again.
 - **Several approvals at once.**
   Actions the agent asks for side by side (tools that run at the same time, or what an automatic turn left for you) are listed in one question, a numbered line each.
   `yes to all`, `yes to all, for this session` and `no to all` answer every one of them (a destructive action, or one that names files that may hold secrets, is only ever allowed this once that way, and its line says so); `choose one by one` asks the usual questions in order, and what you type instead of choosing is the answer to each.
@@ -498,7 +500,7 @@ Beyond that:
   It counts as a decision once you've answered, and `modulus insights` says how many haven't been.
   Of those the model allowed, it says how many were in automatic turns, with nobody watching.
   What a request's `@scope` let through is logged with its `scope`, and counted apart too, as nobody decided it.
-  The same goes for what a saved rule or the mode `allow` let through.
+  The same goes for what a saved rule or the mode `allow` let through, which it reads from `allowed.1.jsonl` and `allowed.jsonl`: it counts those as far back as the two files go.
 - **A scope for one job.**
   `@scope read:~/notes/release` at the start of a request lets that job read a folder without asking.
   See [What a job may do without asking](#what-a-job-may-do-without-asking).

@@ -664,6 +664,15 @@ def load_runs(project: Path, since_days: float | None = None, until_days: float 
     return found
 
 
+def decision_logs(home: Path) -> list[Path]:
+    """
+    The home project's logs of approvals, which the code agent's decision_log.py writes: the decisions, then what went
+    ahead by a saved rule or the mode `allow` (the older file first). The decisions may hold such lines (`by`) too, from
+    before they had a file of their own.
+    """
+    return [home / ".modulus" / name for name in ("approvals.jsonl", "allowed.1.jsonl", "allowed.jsonl")]
+
+
 def load_decisions(file: Path, since_days: float | None = None, session: str | None = None,
                    tail: int | None = None, until_days: float | None = None) -> list[dict[str, Any]]:
     """

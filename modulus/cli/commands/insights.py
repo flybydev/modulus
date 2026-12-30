@@ -9,7 +9,7 @@ from pathlib import Path
 import typer
 
 from modulus.core.allow_rules import covered_by, suggestions
-from modulus.core.insights import load_decisions, load_runs, load_sessions, report_for
+from modulus.core.insights import decision_logs, load_decisions, load_runs, load_sessions, report_for
 from modulus.core.project import home
 
 
@@ -20,11 +20,12 @@ def insights(since: float | None = None, session: str | None = None, as_json: bo
     # One session's view leaves out the cost by kind: runs aren't kept by session
     if session is None:
         report.add_runs(load_runs(Path.cwd(), since_days=since, until_days=until))
-    # One log for the person, whichever project they work in
-    log = home() / ".modulus" / "approvals.jsonl"
-    report.add_decisions(load_decisions(log, since_days=since, session=session, until_days=until))
-    # From all of the log: a no from before `since`, or from another session, still counts
-    report.suggested_rules = suggestions(load_decisions(log), covered_by(home() / "permissions.toml"))
+    # The person's logs, whichever project they work in
+    logs = decision_logs(home())
+    report.add_decisions([line for log in logs for line in load_decisions(
+        log, since_days=since, session=session, until_days=until)])
+    # From all of the decisions: a no from before `since`, or from another session, still counts
+    report.suggested_rules = suggestions(load_decisions(logs[0]), covered_by(home() / "permissions.toml"))
     if as_json:
         typer.echo(json.dumps(report.to_dict(), indent=2))
         return 0
