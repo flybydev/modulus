@@ -146,7 +146,8 @@ def _used(prompt, cached, output, cost) -> dict:
     return {"input_tokens": prompt, "cached_input_tokens": cached, "output_tokens": output, "cost": cost}
 
 
-PRICED = _run_with(_used(1000, 600, 100, 0.30), _used(2000, None, 50, 0.10))      # a backend that says nothing of a cache
+# The second call's backend says nothing of a cache
+PRICED = _run_with(_used(1000, 600, 100, 0.30), {**_used(2000, None, 50, 0.10), "at": 1.0})
 # A subscription's calls cost 0.0, a model without a price None; a call's later turns through Claude Code have no usage
 UNPRICED = _run_with(_used(10_000, 9000, 200, 0.0), _used(0, 0, 0, 0.0), _used(12_000, 9000, 300, None))
 
@@ -160,7 +161,8 @@ def _spend_of(*runs: dict) -> tuple[dict, dict, str]:
 
 
 def _row(text: str, kind: str) -> list[str]:
-    [line] = [line for line in text.splitlines() if line.startswith(f"  {kind} ")]
+    by_tool_used = text.partition("Where the new input came from")[0]
+    [line] = [line for line in by_tool_used.splitlines() if line.startswith(f"  {kind} ")]
     return line.split()[1:]
 
 
@@ -199,6 +201,57 @@ def test_a_reply_whose_usage_was_repeated_on_each_turn_counts_its_tokens_once():
     tokens, calls, _ = _spend_of(_run_with(_used(1000, 600, 100, 0.0), _used(1000, 600, 100, 0.0)))
     assert tokens == {"navigation": (200, 300, 50), "edits": (200, 300, 50), "answers": (0, 0, 0)}
     assert calls["unpriced"] == calls["carried_on"] == 1
+
+
+def test_calls_from_before_042_without_cache_figures_are_left_out_of_the_tokens():
+    # A cache figure of 0, and one of what was written, are figures: those misses happened
+    known = _run_with(_used(1000, 0, 100, 0.0), {**_used(5000, None, 10, 0.0), "cache_write_tokens": 4000})
+    old = _run_with(_used(70_000, None, 100, 0.0), _used(80_000, None, 100, 0.0))
+    report = Report()
+    report.add_runs([known, old])
+    data, text = report.to_dict(), report.summary()
+    assert data["calls_without_cache_data"] == 2 and "2 calls from before 0.42 aren't in the tokens" in text
+    assert {kind: v["new_input_tokens"] for kind, v in data["spend"].items()} == {
+        "navigation": 500, "edits": 500, "answers": 5000}
+    assert sum(v["new_input_tokens"] for v in data["new_input_by_result"].values()) == 6000
+    # A newer run's call without them is of a provider without a cache: its input is new
+    report = Report()
+    report.add_runs([_run_with({**_used(70_000, None, 100, 0.0), "at": 5.0})])
+    assert report.no_cache_data == 0 and report.to_dict()["spend"]["edits"]["new_input_tokens"] == 35_000
+    assert "before 0.42" not in report.summary()
+
+
+def test_new_input_is_counted_by_the_tool_whose_result_the_call_carried():
+    calls = [{"name": "read_file"}, {"name": "edit_file"}, {"name": "run_tests"}, {"name": "todo_write"}]
+    turns = [{**_used(1000, 0, 10, 0.0), "calls": [0]},             # the request
+             {**_used(9000, 1000, 10, 0.0), "calls": [1]},          # the file it read
+             {**_used(0, 0, 0, 0.0), "calls": [2]},                 # carries on the call before (through Claude Code)
+             {"input_tokens": None, "calls": []},                   # failed: the next one carries the results
+             {**_used(9600, 9000, 10, 0.0), "calls": []},           # the edit's result and the tests'
+             {**_used(9650, 9600, 10, 0.0), "calls": [3]}]          # a message, after an answer
+    report = Report()
+    report.add_runs([{"trace": [{"tool_calls": calls, "turns": turns}]}])
+    data, text = report.to_dict(), report.summary()
+    assert data["new_input_by_result"] == {
+        "navigation": {"calls": 1, "new_input_tokens": 8000}, "first call of a step": {"calls": 1, "new_input_tokens": 1000},
+        "edits": {"calls": 0.5, "new_input_tokens": 300}, "verification": {"calls": 0.5, "new_input_tokens": 300},
+        "no tool result": {"calls": 1, "new_input_tokens": 50}}
+    # The view by the tool the call used is as it was
+    assert data["spend"]["edits"]["new_input_tokens"] == 8000
+    assert "  navigation                  82.9%       8.0k       1" in text.split("Where the new input came from")[1]
+
+
+def test_a_run_that_holds_over_a_quarter_of_the_new_tokens_is_named():
+    def run(name, tokens):
+        return {"id": name, "started": time.mktime((2026, 12, 22, 18, 13, 0, 0, 0, -1)), **_run_with(_used(tokens, 0, 0, 0.0))}
+
+    report = Report()
+    report.add_runs([run("a", 100), run("big", 300), run("b", 100), run("c", 100)])
+    assert report.to_dict()["dominant_run"] == {"id": "big", "share": 0.5, "date": "2026-12-22"}
+    assert "One run holds 50% of the new input and output: big (2026-12-22)" in report.summary()
+    report = Report()
+    report.add_runs([run(name, 100) for name in "abcd"])       # a quarter each
+    assert report.to_dict()["dominant_run"] is None and "One run holds" not in report.summary()
 
 
 def test_cache_misses_are_explained_by_a_gap_a_changed_prompt_a_fallback_or_compaction():
@@ -303,6 +356,33 @@ def test_a_tool_calls_time_and_its_wait_for_the_person_are_recorded():
         assert agent.message("go") == "done"
     [record] = agent.last_tool_calls
     assert record.waited is not None and record.waited >= 0.2 and record.elapsed >= record.waited
+
+
+def test_a_flows_trace_has_the_time_of_each_tool_call_and_the_conversation_doesnt():
+    from modulus.core.models import FlowConfig, StepConfig
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.flow import Flow
+    from modulus.core.resources.human import ask_user, asking
+    from modulus.core.resources.tool import Function
+    from tests.fakes import ScriptedLLM, tool_call
+
+    def read_file() -> str:
+        """Read, once the person agrees."""
+        time.sleep(0.05)
+        return ask_user("Go?", ["yes", "no"])
+
+    def slow_yes(question, choices):
+        time.sleep(0.2)
+        return "yes"
+    agent = Agent("a", ScriptedLLM(tool_call("read_file"), "done"), tools={"read_file": Function("read_file", read_file)})
+    with asking(slow_yes):
+        result = Flow(FlowConfig("f", steps={"a": StepConfig("a", "a")}), {"a": agent}).run("go")
+    report = Report()
+    report.add_runs([json.loads(json.dumps({"trace": [{"node": "chat@f", "steps": result.trace}]}))])
+    assert report.seconds["waiting for the person"] >= 0.2 and report.seconds["navigation"] >= 0.04
+    assert "Where the time went" in report.summary()
+    # What conversation memory keeps, which models are sent, is as it was
+    assert set(agent.last_tool_calls[0].to_dict()) == {"name", "arguments", "result", "is_error"}
 
 
 def test_nested_helper_calls_are_counted():

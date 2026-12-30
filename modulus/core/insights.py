@@ -159,6 +159,12 @@ class Report:
     # Model calls that were priced, unpriced (tokens but no cost, as on a subscription), without_tokens (failed,
     # stopped, or from an older run), and turns that carried_on a call (see _count_call)
     calls: Counter = field(default_factory=Counter)
+    # New input by the kind of tool whose result the call carried: kind -> [calls, new input] (see _count_carried)
+    carried: dict[str, list[float]] = field(default_factory=dict)
+    # Calls left out of the tokens, as nothing was recorded of their cache (see _without_cache_data)
+    no_cache_data: int = 0
+    # The run with the most new tokens: (new input and output, its id, when it started)
+    largest_run: tuple[float, str, float] = (0.0, "", 0.0)
     runs: int = 0
     # The provider's prompt cache by model: [prompt tokens, read from the cache], and its misses by cause
     # (see add_runs): cause -> [misses, prompt tokens sent again]
@@ -370,11 +376,13 @@ class Report:
         """
         for record in records:
             self.runs += 1
+            before = self._new_tokens()
             if (began := _startup(record)) is not None:
                 self.startup.setdefault(began[0], []).append(began[1])
             for step in _steps(record.get("trace")):
                 self._count_cache(step)
                 self._count_time(step)
+                self._count_carried(step)
                 calls = step.get("tool_calls") or []
                 own = {id(t) for t in _with_prompt(step)}
                 for turn in step.get("turns") or []:
@@ -382,11 +390,11 @@ class Report:
                         continue
                     dollars = float(turn.get("cost") or 0)
                     repeated = bool(turn.get("input_tokens")) and id(turn) not in own
-                    used = [0, 0, 0] if repeated else _tokens(turn)
+                    unknown = not repeated and _without_cache_data(turn)
+                    self.no_cache_data += unknown
+                    used = [0, 0, 0] if repeated or unknown else _tokens(turn)
                     self._count_call(turn, repeated)
-                    picked = [calls[i] for i in turn.get("calls") or [] if isinstance(i, int) and 0 <= i < len(calls)]
-                    kinds = [tool_kind(str(c.get("name") or ""), _arguments(c)) for c in picked if isinstance(c, dict)]
-                    kinds = kinds or ["answers"]
+                    kinds = _kinds(turn, calls) or ["answers"]
                     for kind in kinds:
                         entry = self.spend.setdefault(kind, [0.0, 0.0])
                         entry[0] += 1 / len(kinds)
@@ -394,6 +402,39 @@ class Report:
                         split = self.tokens.setdefault(kind, [0.0, 0.0, 0.0])
                         for k, n in enumerate(used):
                             split[k] += n / len(kinds)
+            self.largest_run = max(self.largest_run, (self._new_tokens() - before, str(record.get("id") or "?"),
+                                                      float(record.get("started") or record.get("updated") or 0)))
+
+    def _count_carried(self, step: dict[str, Any]) -> None:
+        """
+        Each model call's new input, split evenly over the kinds of the tool calls since the call before it, whose results
+        it was the first to carry. Turns without a prompt of their own (failed, or only carrying on a call) pass theirs on.
+        """
+        calls, own = step.get("tool_calls") or [], {id(t) for t in _with_prompt(step)}
+        first, kinds = True, []
+        for turn in step.get("turns") or []:
+            if not isinstance(turn, dict):
+                continue
+            if id(turn) in own:
+                if not _without_cache_data(turn):
+                    kinds = [FIRST_CALL] if first else kinds or [NO_RESULT]
+                    for kind in kinds:
+                        entry = self.carried.setdefault(kind, [0.0, 0.0])
+                        entry[0] += 1 / len(kinds)
+                        entry[1] += _tokens(turn)[0] / len(kinds)
+                first, kinds = False, []
+            kinds += _kinds(turn, calls)
+
+    def _new_tokens(self) -> float:
+        return sum(new + output for new, _, output in self.tokens.values())
+
+    def _dominant_run(self) -> dict[str, Any] | None:
+        """The run that holds more than DOMINANT of the new tokens, if one does."""
+        (tokens, run, started), total = self.largest_run, self._new_tokens()
+        if not total or tokens / total <= DOMINANT:
+            return None
+        return {"id": run, "share": round(tokens / total, 3),
+                "date": time.strftime("%Y-%m-%d", time.localtime(started)) if started else None}
 
     def _count_call(self, turn: dict[str, Any], repeated: bool) -> None:
         # A turn that only carries on a call, through Claude Code, has no prompt of its own, or repeats the call's
@@ -420,6 +461,9 @@ class Report:
                                  **{name: round(n) for name, n in zip(TOKEN_KINDS, self.tokens[kind])}}
                           for kind, (t, c) in self._spend_order()},
                 "spend_calls": {name: self.calls[name] for name in ("priced", "unpriced", "without_tokens", "carried_on")},
+                "new_input_by_result": {kind: {"calls": round(n, 1), "new_input_tokens": round(new)}
+                                        for kind, (n, new) in self._carried_order()},
+                "calls_without_cache_data": self.no_cache_data, "dominant_run": self._dominant_run(),
                 "denied": self.denied, "images_read": self.images_read, "tools": dict(self.tools.most_common()),
                 "patterns": dict(self.patterns.most_common()), "per_100_commands": per,
                 "examples": self.examples, "went_another_way": self.went_another_way, "workarounds": self.workarounds,
@@ -433,7 +477,8 @@ class Report:
         if self.seconds:
             total_s = sum(self.seconds.values())
             lines.append("")
-            lines.append(f"Where the time went ({total_s / 60:.0f} minutes; tool calls side by side each count):")
+            lines.append(f"Where the time went ({total_s / 60:.0f} minutes; tool calls side by side each count, and a "
+                         "helper's time is also in the call that started it):")
             for kind, secs in sorted(self.seconds.items(), key=lambda item: -item[1]):
                 lines.append(f"  {kind:<26} {100 * secs / total_s if total_s else 0:5.1f}%  {secs / 60:7.1f} min")
         if self.startup:
@@ -532,6 +577,9 @@ class Report:
         new, _, output = self.tokens[kind]
         return new + output if self.calls["unpriced"] else self.spend[kind][1]
 
+    def _carried_order(self) -> list[tuple[str, list[float]]]:
+        return sorted(self.carried.items(), key=lambda item: -item[1][1])
+
     def _spend_order(self) -> list[tuple[str, list[float]]]:
         return sorted(self.spend.items(), key=lambda item: (-self._share_of(item[0]), -item[1][1]))
 
@@ -564,17 +612,54 @@ class Report:
         if missing := self.calls["without_tokens"]:
             lines.append(f"  {missing} calls have no token counts (failed, stopped, or from an older run) and aren't in the "
                          "tokens")
+        if self.no_cache_data:
+            lines.append(f"  {self.no_cache_data} calls from before 0.42 aren't in the tokens: nothing was recorded of their "
+                         "cache, so all their input would count as new")
+        if run := self._dominant_run():
+            lines.append(f"  One run holds {100 * run['share']:.0f}% of the new input and output: {run['id']}"
+                         + (f" ({run['date']})" if run["date"] else ""))
+        if total := sum(new for _, new in self.carried.values()):
+            lines += ["", "Where the new input came from (by the tool whose result a call was the first to carry; the table above "
+                          "goes by the tool the call used. What a missed cache sent again is in it too):",
+                      f"  {'':<26} {'share':>6} {'new input':>10} {'calls':>7}"]
+            lines += [f"  {kind:<26} {f'{100 * new / total:.1f}%':>6} {_short(new):>10} {n:>7.0f}"
+                      for kind, (n, new) in self._carried_order()]
         return lines
 
 
 # A call's tokens as Report.tokens keeps them apart
 TOKEN_KINDS = ("new_input_tokens", "cached_input_tokens", "output_tokens")
+# What a call's new input is counted under when it carried no tool's result (Report.carried)
+FIRST_CALL = "first call of a step"
+NO_RESULT = "no tool result"
+# The share of the new tokens above which one run is named, as it can mislead about all the others
+DOMINANT = 0.25
 
 
 def _tokens(turn: dict[str, Any]) -> list[int]:
     """A turn's TOKEN_KINDS: its `input_tokens` are the whole prompt, on every backend. 0 for what wasn't recorded."""
     prompt, cached, output = (int(turn.get(k) or 0) for k in ("input_tokens", "cached_input_tokens", "output_tokens"))
     return [max(0, prompt - cached), cached, output]
+
+
+def _before_042(turn: dict[str, Any]) -> bool:
+    """Whether a turn is from a run before 0.42, which didn't record when each call started."""
+    return not turn.get("at")
+
+
+def _without_cache_data(turn: dict[str, Any]) -> bool:
+    """
+    Whether a call has tokens but its run, from before 0.42, recorded nothing of the cache. In a newer run, that's a
+    provider without a cache: all its input is new.
+    """
+    return (bool(turn.get("input_tokens")) and _before_042(turn)
+            and turn.get("cached_input_tokens") is None and turn.get("cache_write_tokens") is None)
+
+
+def _kinds(turn: dict[str, Any], calls: list[Any]) -> list[str]:
+    """The kind of each tool call a turn made, of its step's `calls`."""
+    picked = [calls[i] for i in turn.get("calls") or [] if isinstance(i, int) and 0 <= i < len(calls)]
+    return [tool_kind(str(c.get("name") or ""), _arguments(c)) for c in picked if isinstance(c, dict)]
 
 
 def _with_prompt(step: dict[str, Any]) -> list[dict[str, Any]]:
@@ -604,10 +689,10 @@ def _miss_cause(before: dict[str, Any], turn: dict[str, Any]) -> str:
         return "the history was rewritten (compaction)"
     if turn.get("prompt") and before.get("prompt") and turn["prompt"] != before["prompt"]:
         return "the tools or system prompt changed"
-    if turn.get("at") and before.get("at"):
-        gap = float(turn["at"]) - float(before["at"]) - float(before.get("elapsed") or 0)
-        return "the cache expired (a gap over 5 minutes)" if gap > CACHE_LIFETIME else "unexplained"
-    return "unknown (a run from before 0.42)"
+    if _before_042(turn) or _before_042(before):
+        return "unknown (a run from before 0.42)"
+    gap = float(turn["at"]) - float(before["at"]) - float(before.get("elapsed") or 0)
+    return "the cache expired (a gap over 5 minutes)" if gap > CACHE_LIFETIME else "unexplained"
 
 
 def _one_line(text: str) -> str:

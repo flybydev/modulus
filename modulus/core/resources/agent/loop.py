@@ -355,8 +355,10 @@ class ToolCallRecord:
                 **({"purpose": self.purpose} if self.purpose else {})}
 
     def to_trace(self) -> dict[str, Any]:
-        """For a run's trace: the call and its whole result."""
-        return self.to_dict(len(self.result)) | {"arguments": self.arguments}
+        """For a run's trace: the call, its whole result and how long it took, when that's known."""
+        times = {"elapsed": self.elapsed, "waited": self.waited}
+        return (self.to_dict(len(self.result)) | {"arguments": self.arguments}
+                | {name: seconds for name, seconds in times.items() if seconds is not None})
 
 
 @dataclass
