@@ -136,8 +136,8 @@ def _numbered_plan(plan: list[str]) -> list[str]:
 
 @function("Write the plan of your job, one item per part: the whole list with `items`, or one item by its number in your view "
           "with `change` and `to`, `add` or `remove`, which is cheaper once there is a plan. Mark each item \"[ ] \" to do, "
-          "\"[>] \" in progress (several can be, one per worker), or \"[x] \" done. It stays in your view for the whole job, however many "
-          "reports come in, so say in each item who has it and which files it owns, and keep it current.")
+          "\"[>] \" in progress (several can be, one per worker), or \"[x] \" done. What's left of it stays in your view for the whole job, however many "
+          "reports come in (finished items are only counted there), so say in each item who has it and which files it owns, and keep it current.")
 def write_plan(items: Annotated[list[str] | None, "The whole plan: every item, like \"[x] Parser (worker 3f2a, core/parser.py)\", "
                                                   "\"[ ] Docs for the new setting\""] = None,
                change: Annotated[int, "The number of the one item to change, with `to`"] = 0,
@@ -289,9 +289,13 @@ def job_now() -> str:
     items = [str(item) for item in job["plan"]]
     plan = _numbered_plan(items)
     if plan:
-        if sum(map(len, plan)) > PLAN_CHARS:
-            left = [line for line, item in zip(plan, items) if not item.startswith("[x]")]
-            plan = [f"({len(plan) - len(left)} finished items left out)", *left]
+        # The items that are left keep their numbers, which write_plan takes
+        left = [line for line, item in zip(plan, items) if not item.startswith("[x]")]
+        done = len(plan) - len(left)
+        if not left:
+            plan = [f"(all done: {done} finished item{'s' * (done != 1)} left out)"]
+        elif done:
+            plan = [f"({done} finished item{'s' * (done != 1)} left out)", *left]
         parts.append("## Your plan for the job\n\n" + _clip_middle("\n".join(plan), PLAN_CHARS))
     decisions, left_out = _newest([f"{number}. {text}" for number, text in _numbered(job["decisions"]).items()],
                                   DECISIONS_CHARS)

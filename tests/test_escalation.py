@@ -768,9 +768,17 @@ def test_one_item_of_the_plan_changes_without_writing_the_others_again(working_f
                            tool_call("todo_write", add="[ ] Docs (worker b3)"),
                            tool_call("todo_write", items=[], change=2, to="2. [>] Reports (worker b9)"))
     assert returned[0] == f"1/2 done\n1. [x] {PLAN[0][4:]}" and returned[1] == "1/3 done\n3. [ ] Docs (worker b3)"
-    assert f"1. [x] {PLAN[0][4:]}\n2. [>] Reports (worker b9)\n3. [ ] Docs (worker b3)" in view
+    # What's done is only counted, and the others keep the numbers that `change` and `remove` take
+    assert "\n\n(1 finished item left out)\n2. [>] Reports (worker b9)\n3. [ ] Docs (worker b3)\n\n" in view
     returned, view = _view(script, agents, tool_call("todo_write", remove=2))
     assert returned == [f"1/2 done\n1. [x] {PLAN[0][4:]}\n2. [ ] Docs (worker b3)"] and "Reports" not in view
+
+
+def test_a_plan_with_nothing_left_says_so(working_flow):
+    script, agents = working_flow
+    _start_job(script)
+    _, view = _view(script, agents, tool_call("todo_write", change=1, to="[x]"), tool_call("todo_write", change=2, to="[x]"))
+    assert "## Your plan for the job\n\n(all done: 2 finished items left out)\n\n" in view and PLAN[0][4:] not in view
 
 
 def test_a_plan_is_left_alone_by_a_change_that_cant_be_made(working_flow):
@@ -941,7 +949,7 @@ def test_a_message_after_the_plan_is_done_keeps_the_job_while_its_workers_are_op
         script(coordinator=["Closed"]).run("good, close the workers", session_id="s")
         system, _, message = _report(script, agents)
     assert ASKED in system and "good, close the workers" in system
-    assert done[0] in message and DECISION in message
+    assert "(all done: 2 finished items left out)" in message and DECISION in message
 
 
 @pytest.mark.parametrize("ending", ["stopped", "asked"])

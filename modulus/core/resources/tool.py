@@ -22,6 +22,7 @@ This is the shape OpenAI, Anthropic, and Ollama all use (each LLM adapter wraps 
 its provider's envelope). For Python functions the schema is generated from the
 signature, type hints, `Annotated[...]` metadata, and Google-style docstrings.
 """
+import contextvars
 import enum
 import inspect
 import json
@@ -29,7 +30,8 @@ import re
 import types
 import typing
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Union
 
@@ -104,6 +106,27 @@ def split_purpose(arguments: dict[str, Any] | None, spec: ToolSpec | None) -> tu
     if len(text) > PURPOSE_CHARS:
         text = text[:PURPOSE_CHARS - 1].rstrip() + "…"
     return {k: v for k, v in arguments.items() if k != PURPOSE}, text or None
+
+
+_purpose: contextvars.ContextVar[str | None] = contextvars.ContextVar("modulus_call_purpose", default=None)
+
+
+@contextmanager
+def calling_for(purpose: str | None) -> Iterator[None]:
+    """The tool call that runs inside was made for `purpose` (None: the model didn't say)."""
+    token = _purpose.set(purpose)
+    try:
+        yield
+    finally:
+        _purpose.reset(token)
+
+
+def call_purpose() -> str | None:
+    """
+    What the model says the running tool call is for, as split_purpose gives it: for a question to the person. It's the
+    model's claim, so nothing may be decided by it.
+    """
+    return _purpose.get()
 
 
 # ---------------------------------------------------------------------------

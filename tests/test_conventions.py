@@ -19,6 +19,9 @@ from pathlib import Path
 
 import pytest
 
+from modulus.cli.commands.init import HOME_TEMPLATE
+from modulus.core.build import load_function
+
 ROOT = Path(__file__).resolve().parent.parent
 
 HASH_HEADER = [
@@ -416,6 +419,16 @@ def test_python_files_stay_within_their_size():
     assert [problem.split(". ")[0] for problem in problems] == [
         "grew.py: has 2001 lines, and its limit is 2000", "new.py: has 1001 lines, and its limit is 1000",
         "split.py: has 1000 lines now", "gone.py: is gone"]
+
+
+def test_the_guide_reaches_agents_whole():
+    load_function(f"{HOME_TEMPLATE}/functions/code.environment")    # puts the code agent's functions folder on sys.path
+    from code_tools.state import GUIDE_CHARS
+
+    size = len((ROOT / "AGENTS.md").read_text(encoding="utf-8"))
+    assert size < GUIDE_CHARS, (
+        f"AGENTS.md has {size} characters, and agents get only the first {GUIDE_CHARS}. Put explanations and details in a page "
+        f"of docs/contributing/ (which files a part is in: where-things-live.md; tests: testing.md) with a pointer in AGENTS.md")
 
 
 def test_no_network_blocks_external_sockets():

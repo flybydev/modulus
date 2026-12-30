@@ -118,7 +118,7 @@ Upgrading a project from Modulus 0.22 or earlier? Convert it with Modulus 0.32 f
 
 ## Contributing
 
-Contributions are welcome: fork the repository, make your change on a branch, and open a pull request that says what it does and why. [AGENTS.md](AGENTS.md) explains how the code is organized, how to test it and the conventions it follows, for people and coding agents alike. For ideas, questions and bugs, open an issue.
+Contributions are welcome: fork the repository, make your change on a branch, and open a pull request that says what it does and why. [AGENTS.md](AGENTS.md) explains how the code is organized, how to test it and the conventions it follows, for people and coding agents alike, and [Where things live](docs/contributing/where-things-live.md) lists the files of each part. For ideas, questions and bugs, open an issue.
 
 ## License
 
