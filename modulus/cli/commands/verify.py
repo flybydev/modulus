@@ -80,6 +80,7 @@ from modulus.core.verify import (
 from modulus.core.verify import (
     verify_tool as verify_tool,
 )
+from modulus.core.verify.approvals import ignored_in_workspace
 
 
 def _stale(problem: str) -> bool:
@@ -105,6 +106,8 @@ def verify(online: bool = False, flow: str | None = None) -> bool:
         for problem in (p for p in problems if _stale(p)):
             print(f"Not used: {problem}")
         problems = [p for p in problems if not _stale(p)]
+    if flow is None and (warning := ignored_in_workspace(project)):
+        print(f"Warning: {warning}")
 
     if not problems and online:
         problems = verify_ollama_online(project)

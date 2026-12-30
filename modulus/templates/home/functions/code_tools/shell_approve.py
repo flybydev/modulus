@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from code_tools.delete_targets import rules_for
-from code_tools.permissions import LEAVE_SETTINGS, ONLY_THIS, SETTINGS, Action, _rules, _tilde, permit, secrets_action
+from code_tools.permissions import LEAVE_SETTINGS, ONLY_THIS, Action, _named, _rules, _tilde, permit, secrets_action
 from code_tools.shell_calls import CONNECTS, _changes_stash, _in_flow_worktree, reaches_beyond
 from code_tools.shell_danger import dangerous_reason, destructive_reason
 from code_tools.shell_read import (
@@ -344,7 +344,7 @@ def command_action(command: str, contained: bool = False, pane: str = "") -> Act
     else:
         needs = ""
     if settings:
-        needs += (f"\n\nIt may change {_tilde(settings)}, {SETTINGS}, which decides what runs without a question, so it's "
+        needs += (f"\n\nIt may change {_tilde(settings)}, {_named(settings)}, which decides what runs without a question, so it's "
                   f"asked about each time.")
     if beyond:
         needs += f"\n\n{beyond}. That's asked about each time."
@@ -380,5 +380,5 @@ def command_action(command: str, contained: bool = False, pane: str = "") -> Act
             otherwise="" if beyond == CONNECTS else
             "From a worktree, a rule for git counts for such a command only when it names it exactly, without a *")
     return replace(action, contained=False, person_decides=True, otherwise=LEAVE_SETTINGS,
-                   needs=f"this command may change {settings}, {SETTINGS}, which needs a person's approval, and no one can "
+                   needs=f"this command may change {settings}, {_named(settings)}, which needs a person's approval, and no one can "
                          f"approve it here")

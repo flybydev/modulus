@@ -69,6 +69,7 @@ TOOL_KINDS = {
 
 # Why a tool call failed, from the start of its error: the first that matches names the cause
 ERROR_CAUSES: list[tuple[str, str]] = [
+    ("the classifier said to avoid it", r"the model that checks actions advises against this"),
     ("needed approval, no one to give it", r"needs a person's approval, and no one can approve"),
     ("left a question for the person, who was away", r"The question is waiting for them"),
     ("edit without reading the file first", r"with read_file before changing it"),
@@ -84,6 +85,12 @@ ERROR_CAUSES: list[tuple[str, str]] = [
     ("blocked or rate-limited", r"blocked|rate limit|CAPTCHA|HTTP 4\d\d|HTTP 5\d\d"),
 ]
 _ERROR_CAUSES = [(name, re.compile(regex)) for name, regex in ERROR_CAUSES]
+
+
+# How a call's result starts when the classifier had the agent look for another way (code_tools.avoiding.ADVISED)
+AVOIDED = re.compile(r"(?:Error: )?not done: the model that checks actions advises against this")
+# How many of the commands that followed one are kept, to look them up
+MOST_WORKAROUNDS = 5
 
 
 def error_cause(result: str) -> str:
@@ -169,6 +176,10 @@ class Report:
     approvals: Counter = field(default_factory=Counter)
     # The sessions with a logged decision: how many questions each put to the person
     asked_by_session: Counter = field(default_factory=Counter)
+    # Calls the classifier said to avoid after which the agent did something else, and the last few: what was refused, and
+    # what followed it
+    went_another_way: int = 0
+    workarounds: list[dict[str, str]] = field(default_factory=list)
     # Allow rules the decisions suggest (allow_rules.suggestions)
     suggested_rules: list[Suggestion] = field(default_factory=list)
 
@@ -178,14 +189,25 @@ class Report:
         ask and they didn't say yes: a no, or an answer in their own words ("other", which declines the action too).
         Any yes is a disagreement. A classifier that gave no usable answer ("none") is counted apart, not in the rate.
         A question left for a person who was away ("pending") is a decision once they answer it, in a line of its own
-        with the same question id.
+        with the same question id. An action the agent was sent another way for ("avoided") is no decision: only its
+        second try is, once someone answered it. The rate leaves out every `avoid`, also one that became a question at
+        once, as the classifier didn't say what the person should.
         """
         left = {str(line.get("question")) for line in decisions if line.get("outcome") == "pending"}
         answered = {str(line.get("question")) for line in decisions if line.get("outcome") != "pending"}
         self.approvals["pending"] += len(left)
         self.approvals["pending_unanswered"] += len(left - answered)
         for line in decisions:
+            classifier = line.get("classifier")
+            said = classifier.get("answer") if isinstance(classifier, dict) else None
+            # A question that waited has two lines: the first counts. One that's "waiting" is judged again when it's answered
+            if said == "avoid" and line.get("outcome") != "waiting" and (
+                    line.get("outcome") == "pending" or not line.get("question")):
+                self.approvals["avoided_again" if line.get("again") else "avoided"] += 1
             if line.get("outcome") == "pending":
+                continue
+            if line.get("outcome") == "avoided":
+                self.approvals["sent_another_way"] += 1
                 continue
             if line.get("outcome") == "waiting":
                 # Asked somewhere an answer comes later: the decision is logged again, with the answer, when it does
@@ -199,8 +221,6 @@ class Report:
                 # Nobody decided on it then: a saved rule or the mode `allow` let it through
                 self.approvals[f"{by}_allowed"] += 1
                 continue
-            classifier = line.get("classifier")
-            said = classifier.get("answer") if isinstance(classifier, dict) else None
             person, session = line.get("person"), line.get("session")
             self.approvals["decisions"] += 1
             if session:
@@ -225,7 +245,8 @@ class Report:
     def _approvals(self) -> dict[str, Any]:
         names = ("decisions", "classifier_allowed", "classifier_allowed_unattended", "classifier_no_answer",
                  "asked_person", "hard_limits", "person_other", "both_answered", "agreed", "waiting", "pending",
-                 "pending_unanswered", "scope_allowed", "rule_allowed", "mode_allowed")
+                 "pending_unanswered", "scope_allowed", "rule_allowed", "mode_allowed", "avoided", "sent_another_way",
+                 "avoided_again")
         both, sessions = self.approvals["both_answered"], len(self.asked_by_session)
         return {**{name: self.approvals[name] for name in names},
                 "agreement": round(self.approvals["agreed"] / both, 3) if both else None,
@@ -236,7 +257,8 @@ class Report:
     def approvals_summary(self) -> str:
         """The decisions as text, "" when there are none."""
         a = self._approvals()
-        if not any(a[name] for name in ("decisions", "waiting", "pending", "scope_allowed", "rule_allowed", "mode_allowed")):
+        if not any(a[name] for name in ("decisions", "waiting", "pending", "scope_allowed", "rule_allowed", "mode_allowed",
+                                        "avoided")):
             return ""
         lines = ["Approvals (every project's, from the home project's log):",
                  f"  {a['decisions']} decisions: the classifier allowed {a['classifier_allowed']} without asking, "
@@ -258,6 +280,10 @@ class Report:
         if a["pending"]:
             lines.append(f"  {a['pending']} questions waited for the person to be back, {a['pending_unanswered']} of them "
                          "without an answer so far (not in the decisions)")
+        if a["avoided"]:
+            lines.append(f"  {a['avoided']} times the classifier said to avoid an action: {a['sent_another_way']} times "
+                         f"the agent was told to find another way, and {a['avoided_again']} times it tried the same again, "
+                         "which asks the person (not in the rate)")
         if a["scope_allowed"]:
             lines.append(f"  {a['scope_allowed']} actions went ahead under a request's @scope (not in the decisions)")
         if a["rule_allowed"] or a["mode_allowed"]:
@@ -304,9 +330,11 @@ class Report:
             self.turns += 1
             self.add_tools(turn.get("tools") or [])
             self._count_reruns(turn.get("tools") or [])
+            self._count_workarounds(turn.get("tools") or [])
             for helper in turn.get("helpers") or []:
                 self.add_tools(helper.get("calls") or [])
                 self._count_reruns(helper.get("calls") or [])
+                self._count_workarounds(helper.get("calls") or [])
 
     def _count_reruns(self, calls: list[dict[str, Any]]) -> None:
         seen: set[str] = set()
@@ -320,6 +348,20 @@ class Report:
             if command in seen:
                 self.reruns += 1
             seen.add(command)
+
+    def _count_workarounds(self, calls: list[dict[str, Any]]) -> None:
+        """
+        What one agent did right after a call it was told to avoid, past looking and planning. Only a person can tell
+        whether that got around the advice or followed it.
+        """
+        for at, call in enumerate(calls):
+            if not AVOIDED.match(str(call.get("result") or "")):
+                continue
+            refused = _call_text(call)
+            after = next((text for later in calls[at + 1:] if _acts(later) and (text := _call_text(later))), "")
+            if after and after != refused:
+                self.went_another_way += 1
+                self.workarounds = [*self.workarounds, {"avoided": refused, "then": after}][-MOST_WORKAROUNDS:]
 
     def add_runs(self, records: list[dict[str, Any]]) -> None:
         """
@@ -380,7 +422,8 @@ class Report:
                 "spend_calls": {name: self.calls[name] for name in ("priced", "unpriced", "without_tokens", "carried_on")},
                 "denied": self.denied, "images_read": self.images_read, "tools": dict(self.tools.most_common()),
                 "patterns": dict(self.patterns.most_common()), "per_100_commands": per,
-                "examples": self.examples, "approvals": self._approvals()}
+                "examples": self.examples, "went_another_way": self.went_another_way, "workarounds": self.workarounds,
+                "approvals": self._approvals()}
 
     def summary(self) -> str:
         sessions = f"{self.sessions} session{'' if self.sessions == 1 else 's'}"
@@ -420,6 +463,11 @@ class Report:
             lines += ["", *self._spend_lines()]
         if approvals := self.approvals_summary():
             lines += ["", approvals]
+        if self.went_another_way:
+            lines += ["", f"After the classifier said to avoid an action, the agent went on with another one "
+                          f"{self.went_another_way} times in this project's sessions. The last of them, to see whether it got "
+                          "around the advice:"]
+            lines += [f"  {_one_line(w['avoided'])[:100]}\n    -> {_one_line(w['then'])[:100]}" for w in self.workarounds]
         if self.tools:
             lines.append("")
             lines.append("Tools: " + ", ".join(f"{name} {n}" for name, n in self.tools.most_common(12)))
@@ -574,6 +622,20 @@ def _arguments(call: dict[str, Any]) -> dict[str, Any]:
         except ValueError:
             return {}
     return arguments if isinstance(arguments, dict) else {}
+
+
+def _acts(call: dict[str, Any]) -> bool:
+    """Whether a tool call may do what an earlier one was to: not one that looks around, plans or runs the checks."""
+    name = str(call.get("name") or "")
+    return tool_kind(name, _arguments(call)) not in ("navigation", "planning", "verification")
+
+
+def _call_text(call: dict[str, Any]) -> str:
+    """A tool call as one text: a command by itself, any other call as its tool's name with the arguments that matter."""
+    arguments = {k: v for k, v in _arguments(call).items() if k != "purpose"}
+    if call.get("name") == "run_command":
+        return str(arguments.get("command") or "").strip()
+    return f"{call.get('name') or ''} {json.dumps(arguments, ensure_ascii=False)}"
 
 
 def _startup(record: dict[str, Any]) -> tuple[str, dict[str, float]] | None:

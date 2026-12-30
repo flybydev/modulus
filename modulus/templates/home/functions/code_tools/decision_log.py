@@ -102,6 +102,7 @@ def _log(action: "Action", verdict: "Verdict | None", person: str | None, outcom
     in it allowed the action is `scope`), or what went ahead `by` a saved rule (all the `rules` it took) or the mode
     `allow`, which nobody decided on then: that goes to a file of its own, so it can't push the person's decisions out
     of what's read of theirs. A log that can't be written is skipped.
+    What the classifier said to avoid is logged when the agent is told so ("avoided", with no `person`: nobody decided).
     A question that waits for the person is logged when it's asked ("pending") and when it's answered, with its id.
     """
     from code_tools.permissions import ONLY_THIS, _lasts, _permission_workspace, approval_mode
@@ -125,6 +126,8 @@ def _log(action: "Action", verdict: "Verdict | None", person: str | None, outcom
         "classifier": {"answer": verdict.answer, "reason": _scrubbed(verdict.reason)} if verdict is not None else None,
         "person": person,
         "outcome": outcome,
+        # The second try of what the classifier said to avoid: `person` and `outcome` say what came of it
+        **({"again": True} if verdict is not None and verdict.again else {}),
         **({"question": question} if question else {}),
         # One answer settled several actions
         **({"batched": True} if batched else {}),

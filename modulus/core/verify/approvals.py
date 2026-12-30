@@ -4,6 +4,7 @@
 
 """The [auto] table of the home project's permissions.toml: what the person tells the model that decides for them."""
 
+import os
 import tomllib
 from collections.abc import Iterator
 from pathlib import Path
@@ -51,3 +52,21 @@ def verify_permissions(project: Project) -> Iterator[str]:
         return
     for problem in auto_problems(data["auto"]):
         yield f"{PERMISSIONS}: {problem}"
+
+
+def ignored_in_workspace(project: Project) -> str:
+    """
+    A warning about [auto] in the workspace's own rules (`<workspace>/.modulus/permissions.toml`), or "". It isn't one of
+    the project's files, so it's no problem of the project: a repository someone else wrote mustn't make it invalid.
+    """
+    workspace = Path(os.environ.get("MODULUS_CWD") or os.getcwd())
+    file = workspace / ".modulus" / PERMISSIONS
+    own = home() / PERMISSIONS
+    # The project's own file has its problems told by verify_permissions
+    if not file.is_file() or file.resolve() in (own.resolve(), (Path(project.root) / PERMISSIONS).resolve()):
+        return ""
+    try:
+        found = "auto" in tomllib.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return f"{file} can't be read, so nothing in it counts: {e}"
+    return f"[auto] in {file} is ignored: it only counts in {own}" if found else ""

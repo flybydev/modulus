@@ -121,6 +121,7 @@ EFFORT_QUICK = "@var:EFFORT_CHEAP"
 # How the code agent's actions (commands, terminal panes, web pages) get approved: "auto" (the cheap-tier model lets
 # through what you asked for and ordinary work, and you're asked about the rest), "ask" (you're asked about each), or
 # "allow" (ordinary actions in the workspace run without asking; what writes outside it, or may, goes as with "auto").
+# That model may also tell the agent to do something another way: trying the same again asks you.
 # A program can write anywhere without its command showing it (python3 build.py): only SANDBOX keeps commands inside.
 # Dangerous commands and files that hold secrets ask in every mode. "yes, always" saves a rule in permissions.toml
 # CODE_APPROVALS = "auto"
