@@ -431,6 +431,8 @@ Beyond that:
   It holds for that session only, `/restart` and `/update` included; one you carry on later with `--resume` starts in the project's mode again.
   When the agent wants to start a session with `--approvals`, a rule or an earlier yes for `modulus run` doesn't cover it: you can allow exactly that command, for the session at most.
   Every decision the model or you had a part in is added to `~/.modulus/.modulus/approvals.jsonl`, one JSON object per line, with passwords and keys it recognizes taken out.
+  So is each action that a saved rule let through, with `"by": "rule"` and the `rules` it took, or the mode `allow`, with `"by": "mode"`.
+  What runs without needing approval, and what you allowed for the session before, isn't in it.
 - **Several approvals at once.**
   Actions the agent asks for side by side (tools that run at the same time, or what an automatic turn left for you) are listed in one question, a numbered line each.
   `yes to all`, `yes to all, for this session` and `no to all` answer every one of them (a destructive action, or one that names files that may hold secrets, is only ever allowed this once that way, and its line says so); `choose one by one` asks the usual questions in order, and what you type instead of choosing is the answer to each.
@@ -465,6 +467,7 @@ Beyond that:
   `/permissions suggest` lists these with their counts, `/permissions allow <n>` saves one from the list you last saw in this chat and workspace (for the workspace, when that's the only one you allowed it in, else for every project), and `modulus insights` lists them for all workspaces.
   Dangerous and destructive actions don't count, nor does what a rule covers already, nor approvals logged before 0.52, which name the workspace's folder without its path.
   Nothing is saved unless you choose it.
+  What a rule or the mode `allow` let through doesn't count, and a rule as broad as `python3` is never suggested.
 - **Files outside the workspace.**
   The file tools (`read_file`, `write_file`, `edit_file`, `multi_edit`, `list_files`, `search`, `outline`) take an absolute path or one with `~` and go through the steps above, so "add a profile to ~/.modulus/modulus.toml" works: with `auto`, the model sees your request and the change, and a write you asked for goes ahead.
   Otherwise the question names the folder and shows the change, and the longer answers cover that folder.
@@ -495,6 +498,7 @@ Beyond that:
   It counts as a decision once you've answered, and `modulus insights` says how many haven't been.
   Of those the model allowed, it says how many were in automatic turns, with nobody watching.
   What a request's `@scope` let through is logged with its `scope`, and counted apart too, as nobody decided it.
+  The same goes for what a saved rule or the mode `allow` let through.
 - **A scope for one job.**
   `@scope read:~/notes/release` at the start of a request lets that job read a folder without asking.
   See [What a job may do without asking](#what-a-job-may-do-without-asking).
@@ -562,6 +566,20 @@ Beyond that:
   A pattern without `*` covers the command and the command with more arguments.
   `web: example.com` is a site, `rex:open` opening Rex panes, `message: session <id>` messages to a session, and `mcp:<connection>:<server>:<tool>` a tool of a [connection](agents.md#connections-mcp-servers-added-from-the-chat), where `<server>` is a code for its command or address (`mcp:tracker:*:delete_issue` is that tool whatever the server); those, and folders outside the workspace, are only allowed by the home project's file, never by one that came with a repository.
   A deny rule wins over everything, including the commands that would run without asking.
+- **Broad rules don't count in auto mode.**
+  A rule is broad when it names a program that can run or change anything, and not what: `python3`, `bash *`, `sudo`, `npx`, `npm run`, `make *`, `rm -rf`, `sed -i`, `git *`, or a pattern that starts with `*`.
+  With `CODE_APPROVALS = "auto"`, what only such a rule covers goes on to the model, as if there were no rule, in automatic turns too.
+  Rules that say what they run or change count as before: `git push`, `python3 scripts/build.py`, `npm run test`, `ssh build-server`.
+  In the modes `ask` and `allow` broad rules count too, and a deny rule always does, however broad.
+  `/permissions` lists the rules that are set aside, with the reason, and the first time that matters in a session, a line says so.
+  Your `permissions.toml` isn't changed.
+  `yes, always` isn't offered for something this broad, in any mode; `yes, for this session` is, and holds in auto mode too.
+- **Deletes outside the workspace.**
+  In every mode, a saved rule covers deleting something outside the workspace, the session's folder and temporary folders only when it names that path: `rm -rf ~/old-builds`, or `rm -rf ~/scratch/*` for what is in a folder (never `~/*`).
+  Without such a rule the model decides in auto mode, and you're asked in the others.
+  A target that can't be read from the command counts as outside: `rm -rf "$X"`, names from a pipe (`xargs rm`), or a relative path typed into a pane, whose folder isn't known.
+  No saved rule covers a delete on another machine (`ssh box rm -rf /srv/old`), not even one for the whole host, since such a rule can't name a path.
+  This looks at `rm`, `rmdir`, `unlink`, `shred`, `truncate`, `find`, `git rm`, `git worktree remove` and `rsync` with `--delete` or `--remove-source-files` in the command, not at what a script does.
 - **Describing your setup.**
   In `auto` mode, you can tell the model that decides about your setup, in plain sentences, with an `[auto]` table in the home project's `permissions.toml`:
 
@@ -586,7 +604,7 @@ Beyond that:
 - **Typing `/connect` into a chat is always yours to decide.**
   `/connect` adds a server that runs as you and can be given your keys. So when the coder types such a line into a Rex pane with `send_terminal`, you're asked each time, with only `yes` and `no`: also with `CODE_APPROVALS = "allow"`, with a saved rule, and in a pane it opened itself. In an automatic turn the question waits for you, and a worker's coordinator can't say yes to it.
   A line typed in pieces counts as one until Enter. While the pane shows a `/connect` line, you're asked about any text or Enter sent to it, since those could send the line or answer its questions. The coder reads the screen of a pane it didn't open only once you've let it type there, so the first time you may get two questions. A shell command that has a `/connect` line and runs a program that can type it (`rex`, `tmux`, `modulus` and the like) is asked about too.
-  This isn't watertight. The coder's tools can't see a line that a script file types, that is encoded or put together inside a command, or that several shell commands (`rex send`) type in pieces. Those are approved like any other command, so with `"allow"` or a broad rule such as `rex *` they run without a question.
+  This isn't watertight. The coder's tools can't see a line that a script file types, that is encoded or put together inside a command, or that several shell commands (`rex send`) type in pieces. Those are approved like any other command, so with `"allow"`, or in the mode `ask` with a broad rule such as `rex *`, they run without a question.
 - **Dangerous commands always ask.**
   Built-in checks catch destructive commands (`rm -rf /`, deleting `.git` or the workspace, `git push --force`, `git reset --hard`, `git clean -f`, `git checkout .`, `find . -delete`, `dd` to `/dev/`, `mkfs`, `curl ... | sh`, fork bombs, and similar).
   These always force a one-time `yes`/`no` confirmation with a warning, even when the command is allowed in `permissions.toml` or for the session.

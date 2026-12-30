@@ -341,7 +341,7 @@ def test_a_steps_time_limit_counts_the_run_and_not_the_wait_for_it(tmp_path, mon
 
 def test_a_commands_timeout_does_not_count_the_wait(repo, said, monkeypatch):
     from tests.tool_parts import shell
-    monkeypatch.setattr(shell, "command_is_safe", lambda command: True)
+    monkeypatch.setattr(shell, "command_is_safe", lambda command, **_: True)
     (repo / "check.sh").write_text("echo checked\n")
     release_after(machine_lock.hold(NAME), 2.5)
     started = time.monotonic()
@@ -741,7 +741,7 @@ def test_how_many_cores_a_command_counts_for(ten_cores, command, processes):
 def test_some_tests_in_the_background_keep_their_core_until_they_exit(repo, said, monkeypatch, ten_cores):
     from modulus.core.resources import agent as agents
     from tests.tool_parts import shell
-    monkeypatch.setattr(shell, "command_is_safe", lambda command: True)
+    monkeypatch.setattr(shell, "command_is_safe", lambda command, **_: True)
     (repo / "tests/test_long.py").write_text("import time\n\n\ndef test_long():\n    time.sleep(600)\n")
     pid = code("run_command")(f"{sys.executable} -m pytest tests/test_long.py", background=True).split()[1]
     assert len(taken()) == 1
@@ -772,7 +772,7 @@ def test_reruns_of_failing_tests_share_the_cores(repo, said, monkeypatch, ten_co
 def test_a_full_run_in_the_background_keeps_its_turn_until_it_exits(repo, said, monkeypatch):
     from modulus.core.resources import agent as agents
     from tests.tool_parts import shell
-    monkeypatch.setattr(shell, "command_is_safe", lambda command: True)
+    monkeypatch.setattr(shell, "command_is_safe", lambda command, **_: True)
     (repo / "check.sh").write_text("echo started\nexec sleep 60\n")
     started = code("run_command")("bash check.sh", background=True)
     pid = started.split()[1]

@@ -17,7 +17,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from code_tools.permissions import _CREDENTIALS, Action, _permission_workspace
+from code_tools.decision_log import _CREDENTIALS
+from code_tools.permissions import Action, _permission_workspace
 from code_tools.shell_approve import PYTHON_BETWEEN, _scripts_outside, _secrets_in, _shell_text, _without_attributes
 from code_tools.shell_danger import _LONE_AMPERSAND
 from code_tools.shell_read import (

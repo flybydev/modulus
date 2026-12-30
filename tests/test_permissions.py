@@ -722,7 +722,9 @@ def approvals_chat(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     chat, buf = _chat()
     with open(f"{HOME_TEMPLATE}/flows/code.toml", "rb") as f:
-        chat.deployment.config.nodes = {chat.node: SimpleNamespace(params=tomllib.load(f)["node"]["chat"])}
+        params = tomllib.load(f)["node"]["chat"]
+    params["settings"]["approvals"]["note"] = f"{HOME_TEMPLATE}/{params['settings']['approvals']['note']}"
+    chat.deployment.config.nodes = {chat.node: SimpleNamespace(params=params)}
 
     def say(text):
         buf.truncate(0)

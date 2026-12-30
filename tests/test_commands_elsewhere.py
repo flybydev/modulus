@@ -180,7 +180,8 @@ def test_a_script_written_in_the_session_folder_isnt_run_as_a_test_unasked(repo,
     assert len(asked) == 2 and not (tmp_path / "ran").exists()
 
 
-def test_what_the_person_allowed_still_covers_these_commands(out):
+def test_what_the_person_allowed_still_covers_these_commands(out, monkeypatch):
+    monkeypatch.setenv("CODE_APPROVALS", "ask")    # auto mode sets rules this broad aside
     file = permissions._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('allow = ["git", "python"]\n')

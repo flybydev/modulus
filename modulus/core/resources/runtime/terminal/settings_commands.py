@@ -52,7 +52,8 @@ def flow_commands(chat: Any) -> dict[str, dict[str, Any]]:
     it), `env = true` (its tools read the environment before the file), and `reads_as` (what its tools take other
     values for: "" when unset, "*" for any other). One with `command` can have `subcommands`, functions of the flow's
     beside the setting (`suggest = {function = "functions/x.suggest", help = "..."}`, and `args = "<n>"` for one that
-    takes something): each gets what was typed after it, and returns what to print.
+    takes something): each gets what was typed after it, and returns what to print. `note`: a function of the flow's whose
+    text, if any, is shown with the setting's values.
     """
     declared = _chat_node(chat).get("settings")
     commands: dict[str, dict[str, Any]] = {}
@@ -124,19 +125,23 @@ def _taken(command: str, spec: dict[str, Any], word: str) -> str | None:
     return word
 
 
-def _run_subcommand(chat: Any, command: str, spec: dict[str, Any], args: list[str]) -> None:
-    """Run a function the flow declares as a subcommand, and print what it returns."""
+def _said_by(chat: Any, function: str, args: str = "") -> str:
+    """What a function the flow declares returns, run as part of the chat's session."""
     from modulus.core.build import load_function
     from modulus.core.session_bus import with_session_context
 
+    with with_session_context(str(getattr(chat, "session_id", None) or ""), 1, os.environ.get("MODULUS_CWD") or os.getcwd(),
+                              str(getattr(chat, "conversation", None) or "")):
+        return "\n".join(f"  {line}" for line in str(load_function(function)(args)).splitlines())
+
+
+def _run_subcommand(chat: Any, command: str, spec: dict[str, Any], args: list[str]) -> None:
+    """Run a function the flow declares as a subcommand, and print what it returns."""
     extra = _subcommands(spec)[args[0].lower()]
     if extra.get("args") and len(args) < 2:
         raise ValueError(f"{command} {args[0]} takes {extra['args']}: {extra.get('help') or ''}. "
                          f"For the setting: {command} {spec['subcommand']} {' | '.join(map(str, spec.get('values') or []))}")
-    with with_session_context(str(getattr(chat, "session_id", None) or ""), 1, os.environ.get("MODULUS_CWD") or os.getcwd(),
-                              str(getattr(chat, "conversation", None) or "")):
-        said = load_function(str(extra["function"]))(" ".join(args[1:]))
-    chat.console.print(Text("\n".join(f"  {line}" for line in str(said).splitlines())))
+    chat.console.print(Text(_said_by(chat, str(extra["function"]), " ".join(args[1:]))))
 
 
 def handles(chat: Any, command: str) -> bool:
@@ -284,6 +289,8 @@ def _show_values(chat: Any, command: str, spec: dict[str, Any]) -> None:
         for task in list(chat.tasks.tasks.values()):
             if task.scope is not None:
                 chat.console.print(Text(f"  Task #{task.id}'s job may, without asking (@scope): {task.scope}", style="dim"))
+    if spec.get("note") and (note := _said_by(chat, str(spec["note"]))):
+        chat.console.print(Text(note, style="dim"))
     if spec.get("subcommand"):
         base = command.split()[0]
         for name, extra in _subcommands(spec).items():

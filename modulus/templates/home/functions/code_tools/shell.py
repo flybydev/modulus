@@ -241,7 +241,7 @@ def run_command(command: Annotated[str, "The command line"],
                              "run (ls, grep, git log, ...: no tests, scripts, substitutions or redirects, and git only here). Answer "
                              "from reading, or if the answer takes running it, call hand_over: it asks the person, "
                              "and on their yes the quick agent runs it in a worktree")
-    elif not command_is_safe(command):
+    elif not command_is_safe(command, saved=False):    # what a saved rule covers goes through permit, which logs it
         refused = _sandbox_or_approve(command)
         if refused:
             raise ValueError(refused)

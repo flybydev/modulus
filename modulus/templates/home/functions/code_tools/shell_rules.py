@@ -17,6 +17,7 @@ from collections.abc import Collection, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
+from code_tools.delete_targets import rules_for
 from code_tools.permissions import (
     ONLY_THIS,
     _folder,
@@ -757,7 +758,8 @@ def command_is_safe(command: str, _outer: Known | None = None, saved: bool = Tru
     segments, inner, known = split
     allow = _rules()[0] if saved else []
     folders = _folders(command, segments, _start)
-    return (all(_segment_safe(segment, allow, saved, folders) for segment in segments)
+    count = rules_for(command, segments, allow, _start)
+    return (all(_segment_safe(segment, count(segment), saved, folders) for segment in segments)
             and all(command_is_safe(part, known, saved, folders) for part in inner))
 
 

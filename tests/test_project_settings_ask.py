@@ -184,7 +184,10 @@ def test_no_saved_rule_covers_a_command_that_changes_them(allowed, asked, tmp_pa
 ])
 def test_reading_them_and_changing_other_files_needs_nothing_new(allowed, command):
     assert shell.settings_changed(command) is None
-    assert shell.command_is_safe(command) == (not shell.dangerous_reason(command) and shell._split(command) is not None)
+    # Only a rule that names it covers a delete on another machine, or of what can't be read
+    unnamed = command in ("rm $f", "ssh host rm modulus.toml")
+    assert shell.command_is_safe(command) == (
+        not unnamed and not shell.dangerous_reason(command) and shell._split(command) is not None)
 
 
 def test_neither_a_yes_for_the_session_nor_the_sandbox_covers_it(project, asked, monkeypatch):

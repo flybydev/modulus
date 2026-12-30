@@ -195,6 +195,10 @@ class Report:
                 # Decided once, by the @scope of the person's request: each use of it is logged
                 self.approvals["scope_allowed"] += 1
                 continue
+            if (by := line.get("by")) in ("rule", "mode"):
+                # Nobody decided on it then: a saved rule or the mode `allow` let it through
+                self.approvals[f"{by}_allowed"] += 1
+                continue
             classifier = line.get("classifier")
             said = classifier.get("answer") if isinstance(classifier, dict) else None
             person, session = line.get("person"), line.get("session")
@@ -221,7 +225,7 @@ class Report:
     def _approvals(self) -> dict[str, Any]:
         names = ("decisions", "classifier_allowed", "classifier_allowed_unattended", "classifier_no_answer",
                  "asked_person", "hard_limits", "person_other", "both_answered", "agreed", "waiting", "pending",
-                 "pending_unanswered", "scope_allowed")
+                 "pending_unanswered", "scope_allowed", "rule_allowed", "mode_allowed")
         both, sessions = self.approvals["both_answered"], len(self.asked_by_session)
         return {**{name: self.approvals[name] for name in names},
                 "agreement": round(self.approvals["agreed"] / both, 3) if both else None,
@@ -232,7 +236,7 @@ class Report:
     def approvals_summary(self) -> str:
         """The decisions as text, "" when there are none."""
         a = self._approvals()
-        if not any(a[name] for name in ("decisions", "waiting", "pending", "scope_allowed")):
+        if not any(a[name] for name in ("decisions", "waiting", "pending", "scope_allowed", "rule_allowed", "mode_allowed")):
             return ""
         lines = ["Approvals (every project's, from the home project's log):",
                  f"  {a['decisions']} decisions: the classifier allowed {a['classifier_allowed']} without asking, "
@@ -256,6 +260,9 @@ class Report:
                          "without an answer so far (not in the decisions)")
         if a["scope_allowed"]:
             lines.append(f"  {a['scope_allowed']} actions went ahead under a request's @scope (not in the decisions)")
+        if a["rule_allowed"] or a["mode_allowed"]:
+            lines.append(f"  {a['rule_allowed']} actions went ahead by a saved rule and {a['mode_allowed']} by the mode "
+                         "allow (not in the decisions)")
         if self.suggested_rules:
             lines.append("  Allowed each time, so an allow rule would save the questions:")
             lines += [f"    {rule.pattern}   {rule.count} times, {rule.spread}, "

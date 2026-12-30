@@ -536,6 +536,7 @@ def test_permissions_lists_the_jobs_scope(job, tmp_path, monkeypatch):
     from modulus.cli.commands.init import HOME_TEMPLATE
     with open(f"{HOME_TEMPLATE}/flows/code.toml", "rb") as f:
         node = SimpleNamespace(params=tomllib.load(f)["node"]["chat"])
+    node.params["settings"]["approvals"]["note"] = f"{HOME_TEMPLATE}/{node.params['settings']['approvals']['note']}"
     job.ask(f"{job.scope} Do it")
     printed: list[str] = []
     monkeypatch.setattr(job.chat, "console", SimpleNamespace(print=lambda *a, **k: printed.extend(map(str, a))))
