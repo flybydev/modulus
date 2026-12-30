@@ -19,10 +19,10 @@ from code_tools.broad_rules import rules_behind
 from code_tools.classifier_facts import stays_inside
 from code_tools.permissions import (
     ONLY_THIS,
-    SETTINGS,
     Action,
     _deny_rule,
     _matches,
+    _named,
     _one_line,
     _rules,
     permit,
@@ -166,7 +166,7 @@ def _pane_action(question: str, key: str, covers: str, doing: str, needs: str, c
     elif destroys:
         question += f"\n\nDestructive: {destroys}."
     if settings:
-        question += f"\n\nIt may change {settings}, {SETTINGS}, so it's asked about each time."
+        question += f"\n\nIt may change {settings}, {_named(settings)}, so it's asked about each time."
     if beyond:
         question += f"\n\n{beyond}. That's asked about each time."
     if unsure:

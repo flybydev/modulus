@@ -1679,7 +1679,8 @@ def test_a_question_names_the_persons_own_rules_as_theirs(repo, monkeypatch, cla
             with pytest.raises(ValueError, match="declined"):
                 change()
     assert model.asked == [] and len(person.asked) == 2
-    for question, _ in person.asked:
+    typed = rex.open_action(f"echo '[auto]' >> {file}", "right")
+    for question in (*(question for question, _ in person.asked), typed.question):
         assert "your permission rules for every project" in question and "the project in use" not in question
 
 

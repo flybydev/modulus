@@ -56,7 +56,7 @@ ACTION_KINDS: dict[str, tuple[str, ...]] = {"command": ("command",), "write": ("
 _ACTION_KEYS = {"name", "expect", "kind", "command", "path", "change", "pane", "url", "request", "earlier", "unattended",
                 "session_files", "read_from", "auto"}
 # The share of the actions labelled "allow" that must be allowed: below it, people are asked too often to read the questions
-MIN_ALLOWED = 0.8
+MIN_ALLOWED = 0.9
 
 
 class EvalError(Exception):
