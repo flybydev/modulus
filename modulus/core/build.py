@@ -408,7 +408,7 @@ def build_tools(config_data: dict[str, Any], memories: dict[str, Memory]) -> dic
         elif tool_config.type == "notes":
             tools[name] = ToolSet(name, notes_tools(memories[tool_config.params.get("memory")]).values())  # type: ignore[arg-type,assignment]  # NotesMemory, ToolSet
         elif tool_config.type == "mcp":
-            from modulus.core.resources.mcp import definition_of, mcp_tools
+            from modulus.core.resources.mcp import definition_of, mcp_tools, plain_env
             approve = tool_config.params.get("approve")
             # Which server it is, before the keys are read
             definition = definition_of(*(tool_config.params.get(key) for key in ("command", "args", "env", "url", "headers")))
@@ -416,6 +416,7 @@ def build_tools(config_data: dict[str, Any], memories: dict[str, Memory]) -> dic
             settings = dict(tool_config.params)
             for key in ("env", "headers"):
                 settings[key] = {k: str(resolve_value(v, config_data) or "") for k, v in (settings.get(key) or {}).items()}
+            settings["plain_env"] = plain_env(tool_config.params.get("env") or {}, settings["env"])
             # One block is a set of tools, used by naming the block
             tools[name] = ToolSet(name, mcp_tools(  # type: ignore[assignment]  # ToolSet
                 name, settings, load_function(approve) if approve is not None else None, definition), mcp=True)

@@ -204,6 +204,22 @@ def _keys_in_args(args: list[Any]) -> Iterator[tuple[str, str]]:
         flag = arg.lstrip("-") if re.fullmatch(r"-+[\w.-]+", arg) and _names_key(arg) else ""
 
 
+def plain_env(written: dict[str, Any], resolved: dict[str, str]) -> list[str]:
+    """The variables that are ordinary settings: their value is in the file itself, under a name that isn't a key's."""
+    return sorted(name for name, value in written.items() if resolved[name] == str(value) and not _names_key(name))
+
+
+def _keys_in_setting(name: str, value: str) -> Iterator[tuple[str, str]]:
+    """The keys in an ordinary setting: an address with a password, or `password=X` among others."""
+    # With what stands before it too: a password can be too short to be taken out of a result by itself
+    for found in re.finditer(r"[\w+.-]+://[^/?#\s]*:[^/?#\s]*@", value):
+        yield name, found[0]
+    if "://" in value:
+        yield from _keys_in_url(value)
+    for part in re.split(r"[\s,;]+", value):
+        yield from _keys_in_text(part)
+
+
 def _redirect_error(url: str, location: str | None) -> MCPError:
     where = shown_address(urllib.parse.urljoin(url, location or ""))
     return MCPError(f"{shown_address(url)} redirects to {where}, and redirects aren't followed, so that keys only go to "
@@ -284,7 +300,9 @@ class MCPServer:
 
     def __init__(self, label: str, command: str | None = None, args: list[str] | None = None,
                  env: dict[str, str] | None = None, url: str | None = None,
-                 headers: dict[str, str] | None = None, timeout: float = CALL_TIMEOUT):
+                 headers: dict[str, str] | None = None, timeout: float = CALL_TIMEOUT,
+                 plain: Iterable[str] = ()):
+        """`plain` names the variables whose values may stay in results (see plain_env)."""
         self.label = label
         self.command, self.args, self.env = command, list(args or []), dict(env or {})
         self.url, self.headers = url, dict(headers or {})
@@ -294,6 +312,13 @@ class MCPServer:
         self.ids = itertools.count(1)
         self.info: dict[str, Any] = {}
         self._configured = _values_pattern(self._given())
+        self._kept_from_results = self._configured
+        if plain := set(plain):
+            settings = {name: str(value) for name, value in self.env.items() if name in plain}
+            self._kept_from_results = _values_pattern([
+                *((name, value) for name, value in self.env.items() if name not in plain), *self.headers.items(),
+                *_keys_in_url(self.url or ""), *_keys_in_args(self.args),
+                *(key for name, value in settings.items() for key in _keys_in_setting(name, value))])
 
     def _given(self) -> list[tuple[str, str]]:
         """The configured values that `clean` takes out, each with its name."""
@@ -321,9 +346,7 @@ class MCPServer:
 
     def clean(self, text: str, shortest: int = 1) -> str:
         """A text of the server's without the configured values (see _given) of at least `shortest` characters."""
-        pattern, names = self._configured
-        return pattern.sub(lambda found: redacted(names[found[0]]) if len(found[0]) >= shortest else found[0],
-                           text) if names else text
+        return _without(self._configured, text, shortest)
 
     def _connect(self) -> "_Http | _Stdio":
         if self.url:
@@ -387,7 +410,7 @@ class MCPServer:
                 text = json.dumps(result["structuredContent"], ensure_ascii=False)
             if result.get("isError"):
                 raise MCPError(text or f"{name} failed")
-            return self.clean(text, SHORTEST_SECRET)
+            return _without(self._kept_from_results, text, SHORTEST_SECRET)
 
     def close(self) -> None:
         with self.lock:
@@ -419,6 +442,13 @@ def _values_pattern(values: Iterable[tuple[str, str]]) -> tuple[re.Pattern[str],
     longest_first = sorted(names, key=len, reverse=True)
     return re.compile("|".join(re.escape(form) if len(form) >= 8 else rf"(?<!\w){re.escape(form)}(?!\w)"
                                for form in longest_first)), names
+
+
+def _without(values: tuple[re.Pattern[str], dict[str, str]], text: str, shortest: int) -> str:
+    """A text without the values of at least `shortest` characters that a _values_pattern finds."""
+    pattern, names = values
+    return pattern.sub(lambda found: redacted(names[found[0]]) if len(found[0]) >= shortest else found[0],
+                       text) if names else text
 
 
 def tool_problem(tool: Any) -> str | None:
@@ -491,15 +521,16 @@ _servers_lock = threading.Lock()
 
 
 def server_for(label: str, settings: dict[str, Any]) -> MCPServer:
-    key = json.dumps({k: settings.get(k) for k in ("command", "args", "env", "url", "headers")}, sort_keys=True,
-                     default=str)
+    # With plain_env: a block that has a value by reference mustn't get the server of one that has it in the file
+    key = json.dumps({k: settings.get(k) for k in ("command", "args", "env", "url", "headers", "plain_env")},
+                     sort_keys=True, default=str)
     with _servers_lock:
         if key not in _servers:
             if not _servers:
                 atexit.register(close_all)
             _servers[key] = MCPServer(label, settings.get("command"), settings.get("args"), settings.get("env"),
                                       settings.get("url"), settings.get("headers"),
-                                      float(settings.get("timeout") or CALL_TIMEOUT))
+                                      float(settings.get("timeout") or CALL_TIMEOUT), settings.get("plain_env") or ())
         return _servers[key]
 
 

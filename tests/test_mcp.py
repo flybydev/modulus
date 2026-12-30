@@ -368,6 +368,42 @@ def test_a_blocks_approve_function_decides_on_each_call(tmp_path, monkeypatch, s
     assert tools["free_add"].call({"a": 13, "b": 1}) == "14" and len(asked) == 3
 
 
+def test_a_plain_setting_in_the_file_stays_in_results_and_keys_dont(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DESK_DATA", "/srv/data")
+    # `add` says the variables it has, `fail` says them in an error
+    (tmp_path / "server.py").write_text(STDIO_SERVER.replace("reply = answer(json.loads(line))", '''message = json.loads(line)
+    reply = answer(message)
+    if message["method"] == "tools/call":
+        import os
+        reply["result"]["content"][0]["text"] = " ".join(os.environ[n] for n in ("DATA", "DESK_TOKEN", "DB", "CACHE"))'''))
+
+    def block(name, data):
+        return (f'[tool.{name}]\ntype = "mcp"\ncommand = {json.dumps(sys.executable)}\nargs = ["server.py"]\n[tool.{name}.env]\n'
+                f'DATA = "{data}"\nDESK_TOKEN = "standin-key"\nDB = "postgres://u:standin-pw@db.example/main"\n'
+                f'CACHE = "redis://:pw@cache.example/0"\n')
+
+    build, problems = built_agent(tmp_path, ["plain", "by_ref"], block("plain", "/srv/data") + block("by_ref", "@env:DESK_DATA"))
+    assert not problems
+    tools = build().tools
+    hidden = "<redacted:DESK_TOKEN> <redacted:DB>db.example/main <redacted:CACHE>cache.example/0"
+    # The same values once resolved, and still each block's own treatment
+    assert tools["plain_add"].call({"a": 1, "b": 1}) == f"/srv/data {hidden}"
+    assert tools["by_ref_add"].call({"a": 1, "b": 1}) == f"<redacted:DATA> {hidden}"
+    for name in ("plain_fail", "by_ref_fail"):
+        with pytest.raises(MCPError) as failed:
+            tools[name].call({})
+        assert str(failed.value) == "<redacted:DATA> <redacted:DESK_TOKEN> <redacted:DB> <redacted:CACHE>"
+
+
+def test_keys_inside_a_plain_setting_and_values_that_are_also_a_key_are_taken_out_of_results():
+    env = {"DB": "postgres://u:standin%2Fpw@db.example/main", "DSN": "host=db.example password=standin-2",
+           "SAME": "standin-3"}
+    server = MCPServer("x", command="npx", env=env, headers={"X-Key": "standin-3"}, plain=env)
+    said = mcp._without(server._kept_from_results, "standin/pw standin%2Fpw standin-2 standin-3 db.example", 8)
+    assert said == "<redacted:password> <redacted:password> <redacted:password> <redacted:X-Key> db.example"
+
+
 @pytest.mark.parametrize("approve, problem", [
     ('"functions/own.missing"', "has no function missing"), ('""', "functions/<file>.<function>"),
     ("true", "functions/<file>.<function>")])

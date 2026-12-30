@@ -268,7 +268,7 @@ The function can also ask the person, with `ask_user` from `modulus.core.resourc
 **Keys:** put them in `env` or `headers`: `url` and `args` take no references, so a key there is in the file. What Modulus takes out of the server's text, with `<redacted:NAME>` in its place:
 
 - **Which values:** every value in `env` and `headers`, the password in `url`, and the values in `url`'s query and in `args` whose name ends like a key's (`--api-key X`, `--token=X`, `?access_token=X`). Other arguments and query values, like `version=2`, stay.
-- **Where:** all of them from errors, and those of 8 characters or more from results. That goes for a plain setting too: with `env = { DATA = "/srv/data" }`, the model reads `<redacted:DATA>/a.txt` in a result. If it needs to see the value, give it as an argument.
+- **Where:** all of them from errors, and those of 8 characters or more from results. One kind stays in results: an `env` value written in the file itself, under a name that doesn't end like a key's, such as `env = { DATA = "/srv/data" }`. If it's an address with a password in it, the password is still taken out. A value from `@env:`, `@file:` or `@var:` is always treated as a key, so give one that way when its name doesn't say it is.
 - **Addresses:** errors show the `url` without its user name, password and query. A key in the path of an address isn't recognized, and is shown.
 
 **Names:** characters other than letters, digits, `_` and `-` become `_`, and a name is cut at 64 characters. When two MCP tools of an agent would get the same name, neither does, and a warning names both; when another kind of tool has the name, that one keeps it. Choose one with `tools`, or rename a block.
