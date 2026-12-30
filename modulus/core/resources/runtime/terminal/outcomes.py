@@ -22,11 +22,13 @@ of all of it, before anything is cut: half a key isn't recognized any more.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import time
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -92,7 +94,9 @@ def push_outcome(coordinator: str, text: str, *, session_id: str, task_id: int, 
             return None
         reports.post(report)
         if report_id is not None:
-            reports.forget_if_gone(coordinator, report_id)
+            # It's told: a failure now mustn't have it told again
+            with contextlib.suppress(OSError):
+                reports.forget_if_gone(coordinator, report_id)
     except Exception as exc:
         # A full disk, say: a request that ended well mustn't fail for it
         return f"{type(exc).__name__}: {exc}"
@@ -266,11 +270,33 @@ def _outcome(done: dict[str, Any], request: str, after: list[str], job: Job | No
     return (f"{text}\n\n{also}" if also else text), {**({"result": result} if result else {}), **({"rounds": data} if data else {})}
 
 
+@dataclass(frozen=True)
+class _Outcome:
+    """One that's to be written to the coordinator's mailbox, under the same id however often that's tried."""
+    task: Task
+    id: str
+    coordinator: str
+    session: str
+    text: str
+    data: dict[str, Any]
+    # How many of the task's notes it has, how its job stands, and which job that is (Jobs.report_id)
+    notes: int
+    job: Job | None
+    about: str
+
+
 class OutcomesMixin(ChatHost):
     """Mixin for TerminalChat: what a request came to, and telling the session this one reports to."""
 
     # The app is closing, and what it had left was told: a request's thread that ends after that adds nothing
     _outcomes_over = False
+    # Outcomes that couldn't be written yet (a full disk), oldest first, and whether the person was told so
+    _unsent: tuple[_Outcome, ...] = ()
+    _unsent_said = False
+    # Those that were written, while the job's note on disk doesn't say so yet, oldest first
+    _unnoted: tuple[_Outcome, ...] = ()
+    # What couldn't be told as the app closed, for stderr once it's gone: Textual shows nothing printed before that
+    _untold_at_close: tuple[str, ...] = ()
 
     def _noting_merge(self, task: Task, on_event: Callable[[dict[str, Any]], None]) -> Callable[[dict[str, Any]], None]:
         """`on_event`, also keeping what a flow's `merge` event says for the request's `task_done`."""
@@ -402,12 +428,21 @@ class OutcomesMixin(ChatHost):
             return False        # a full disk, say: the outcome says so if it can't be written either
 
     def _notes(self, task: Task) -> list[dict[str, Any]]:
-        """What the task said in turns that weren't reported."""
+        """What the task said in turns that weren't reported, without what an outcome that's still to be written has."""
         try:
-            return self.reporting.jobs.notes(task) if self.reporting is not None else []
+            if self.reporting is None:
+                return []
+            jobs = self.reporting.jobs
+            with self._input_lock:
+                return self._not_in_outcomes(task, jobs.notes(task))
         except Exception as exc:
             _TaskConsole(self, task).print(Text(f"  What task #{task.id} said meanwhile can't be read: {exc}", style="yellow"))
             return []
+
+    def _not_in_outcomes(self, task: Task, notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The notes that no outcome has which is still to be written or noted (caller holds _input_lock)."""
+        has = [note for one in (*self._unnoted, *self._unsent) if one.task is task for note in one.data.get("notes") or []]
+        return [note for note in notes if note not in has]
 
     def _follows(self, task: Task, job: Job | None) -> list[str]:
         """What the task does next, and how its job stands, a line each (caller holds _input_lock)."""
@@ -436,21 +471,39 @@ class OutcomesMixin(ChatHost):
         with self._input_lock:
             if busy(self, task) or task.queued:
                 return False        # a request began meanwhile, and tells it itself
-        return self._push(task, job.line(), {}, job)
+        if self._unsent or self._unnoted:
+            # One of them may tell it: the next look at the job shows whether this is still news
+            self.push_unsent()
+            return False
+        return self._push(task, job.line(), {}, job, again=False)
 
     def _push_job_left(self, coordinator: str, session: str, task: Task, job: Job, notes: list[dict[str, Any]],
-                       conversation: str = "") -> None:
+                       conversation: str = "") -> bool:
         """
         The session `session` closes, or this chat leaves it: tell its coordinator that a job of it isn't done, and what
-        the task said that wasn't reported (`notes`: the chat's `reporting` is gone by now).
+        the task said that wasn't reported (`notes`: the chat's `reporting` is gone by now). False when it couldn't be
+        written and nothing here tries it again: the job's note has to stay, for when the session is resumed.
         """
+        closing = self._outcomes_over
+        if not closing:
+            with self._input_lock:
+                notes = self._not_in_outcomes(task, notes)
         said, data = f"\n\n{_said_since(notes)}" if notes else "", {"job": job.data(), **({"notes": notes} if notes else {})}
-        if job.state == "done":
-            push_outcome(coordinator, job.line() + said, session_id=session, task_id=task.id, data=data)
-            return
-        push_outcome(coordinator, "The session closed, or turned to another conversation, while its job was open. Its "
-                     f"workers' reports wait for it until it's back (--resume {conversation or session}).\nThen: {job.line()}{said}",
-                     session_id=session, task_id=task.id, data={"status": "closed", **data})
+        text = job.line() + said
+        if job.state != "done":
+            text = ("The session closed, or turned to another conversation, while its job was open. Its workers' reports wait "
+                    f"for it until it's back (--resume {conversation or session}).\nThen: {text}")
+            data = {"status": "closed", **data}
+        if not closing:
+            # About no job: its note goes now
+            self._send(_Outcome(task, f"outcome-{uuid.uuid4().hex}", coordinator, session, text, data, 0, None, ""))
+            return True
+        problem = push_outcome(coordinator, text, session_id=session, task_id=task.id, data=data)
+        if problem:
+            self._untold_at_close = (*self._untold_at_close, (
+                f"session {coordinator[:8]} couldn't be told how the job of task #{task.id} stands. It's kept for when this "
+                f"session is resumed (--resume {conversation or session}): {problem}"))
+        return problem is None
 
     def _idle_notice(self, task: Task) -> list[str] | None:
         """
@@ -499,29 +552,87 @@ class OutcomesMixin(ChatHost):
                     left.append((task, "\n".join(lines)))
         for task, text in left:
             self._push(task, text)
+        problem = self.push_unsent()
         self._outcomes_over = True
+        if problem:
+            self._untold_at_close = (*self._untold_at_close, (
+                f"reports to session {self._unsent[0].coordinator[:8]} that couldn't be written before this session closed are "
+                f"lost ({len(self._unsent)}): {problem}"))
 
     def _push(self, task: Task, text: str, data: dict[str, Any] | None = None, job: Job | None = None,
-              notes: list[dict[str, Any]] | None = None) -> bool:
+              notes: list[dict[str, Any]] | None = None, again: bool = True) -> bool:
         """
         Tell the coordinator `text`, how the task's job stands, and what the task said in turns that weren't reported:
-        `notes`, when `text` has them already. False when it couldn't be written.
+        `notes`, when `text` has them already. False when it couldn't be written: it's tried again, unless the caller
+        does that itself (`again`).
         """
         if not self.reports_to or self._outcomes_over:
             return False
         if notes is None and (notes := self._notes(task)):
             text = f"{text}\n\n{_said_since(notes)}"
-        jobs = self.reporting.jobs if self.reporting is not None and job is not None else None
-        problem = push_outcome(
-            self.reports_to, capped(scrub_secrets(text), MAX_OUTCOME_BYTES), session_id=self.session_id, task_id=task.id,
-            report_id=jobs.report_id(task) if jobs is not None and job is not None and job.state == "done" else None,
-            data={**(data or {}), **({"notes": notes} if notes else {}), **({"job": job.data()} if job is not None else {})})
-        if problem:
-            _TaskConsole(self, task).print(Text(
-                f"  Session {self.reports_to[:8]}, which this one reports to, wasn't told: {problem}", style="yellow"))
-            return False
-        if notes and self.reporting is not None:
-            self.reporting.jobs.notes_told(task, len(notes))
-        if jobs is not None and job is not None:
-            jobs.was_told(task, job)
-        return True
+        about = self.reporting.jobs.report_id(task) if self.reporting is not None and (notes or job is not None) else ""
+        with self._input_lock:
+            its_end = about and job is not None and job.state == "done" and all(one.id != about for one in self._unsent)
+            outcome = _Outcome(
+                task, about if its_end else f"outcome-{uuid.uuid4().hex}", self.reports_to, self.session_id,
+                capped(scrub_secrets(text), MAX_OUTCOME_BYTES),
+                {**(data or {}), **({"notes": notes} if notes else {}), **({"job": job.data()} if job is not None else {})},
+                len(notes), job, about)
+        return self._send(outcome, again)
+
+    def _send(self, outcome: _Outcome, again: bool = True) -> bool:
+        """Write an outcome behind those that wait. False when it couldn't be, and it waits too with `again`."""
+        with self._input_lock:
+            self._unsent = (*self._unsent, outcome)
+            problem, line = self._write_unsent()
+            if problem and not again:
+                self._unsent = tuple(one for one in self._unsent if one is not outcome)
+        if line:
+            _TaskConsole(self, outcome.task).print(Text(line, style="yellow"))
+        return problem is None
+
+    def push_unsent(self) -> str | None:
+        """Try the outcomes that couldn't be written again. Why one still can't, or None."""
+        problem, line = self._write_unsent()
+        if line:
+            self.console.print(Text(line, style="yellow"))
+        return problem
+
+    def _write_unsent(self) -> tuple[str | None, str]:
+        """
+        Write the outcomes that wait for it, in order, up to one that can't be: why, and what to tell the person of it, ""
+        when they know (to print without _input_lock).
+        """
+        with self._input_lock:
+            self._note_told()
+            while self._unsent:
+                one = self._unsent[0]
+                if problem := push_outcome(one.coordinator, one.text, session_id=one.session, task_id=one.task.id,
+                                           report_id=one.id, data=one.data):
+                    said, self._unsent_said = self._unsent_said, True
+                    return problem, "" if said else (f"  Session {one.coordinator[:8]}, which this one reports to, wasn't "
+                                                     f"told yet, and it's tried again: {problem}")
+                self._unsent, self._unsent_said = self._unsent[1:], False
+                self._unnoted = (*self._unnoted, one)
+                self._note_told()
+        return None, ""
+
+    def _note_told(self) -> None:
+        """
+        Note on disk what the outcomes that were written told (caller holds _input_lock). In order, since the notes are
+        counted from the oldest: one that can't be noted is tried again, and isn't written to the coordinator again.
+        """
+        jobs = self.reporting.jobs if self.reporting is not None else None
+        while self._unnoted:
+            one = self._unnoted[0]
+            try:
+                # Not when /new or /sessions ended that job meanwhile: the notes there are another one's
+                if jobs is not None and one.about and jobs.report_id(one.task) == one.about:
+                    if one.notes:
+                        jobs.notes_told(one.task, one.notes)
+                        self._unnoted = (replace(one, notes=0), *self._unnoted[1:])
+                    if one.job is not None:
+                        jobs.was_told(one.task, one.job)
+            except OSError:
+                return
+            self._unnoted = self._unnoted[1:]

@@ -83,14 +83,63 @@ def take(chat: Any) -> None:
         _say(chat, f"This chat has no name now: {why}")
         given = ""
     chat.name = given
+    if owns:
+        _adopt(chat, saved.get("left_at"))
     if saved:
         remember(chat)
 
 
 def release(chat: Any) -> None:
     claimed, chat.claimed = chat.claimed, None
-    if claimed is not None:
-        claimed.release()
+    for held in (claimed, *chat.sent.behind.values()):
+        if held is not None:
+            held.release()
+
+
+def _adopt(chat: Any, left_at: Any) -> None:
+    """Messages for a saved conversation that an earlier chat couldn't move to its address come along now."""
+    for own in left_at if isinstance(left_at, list) else []:
+        # Another chat has the address, and what was sent there: it runs that
+        if own == chat.session_id or own in chat.sent.behind or (held := _claim(chat, own)) is None:
+            continue
+        with chat._input_lock:
+            chat.sent.adopt(own)
+        _keep_or_release(chat, own, held)
+
+
+def _keep_or_release(chat: Any, own: str, held: addresses.Claim | None) -> None:
+    """Let go of an address whose messages came along, and keep it while some are still there, which the person is told."""
+    with chat._input_lock:
+        if own in chat.sent.behind:
+            chat.sent.behind[own] = held
+        elif held is not None:
+            held.release()
+        trouble, chat.sent.trouble = chat.sent.trouble, []
+    for text in trouble:
+        _say(chat, text)
+
+
+def bring_rest(chat: Any) -> None:
+    """Try again to move the messages that a full disk, say, kept at another address, and take up those that came."""
+    from modulus.core.resources.runtime.terminal.task_runner import RESUMED_STATUSES
+
+    if not chat.sent.behind:
+        return
+    with chat._input_lock:
+        if chat.turning:
+            return      # it takes them up itself
+        came, moved = chat.sent.bring_rest(), not chat.sent.behind
+    if came:
+        latest: dict[str, Any] = {}
+        store = getattr(chat.deployment, "run_store", None)
+        for record in store.list() if store is not None else ():
+            latest.setdefault(str(record.data.get("session_id") or ""), record)
+        chat.sent.restore(latest, RESUMED_STATUSES)
+        for task in list(chat.tasks.tasks.values()):
+            if task.queued and chat._on_inbox_deliver is not None:
+                chat._on_inbox_deliver(task)
+    if moved:
+        remember(chat)
 
 
 def remember(chat: Any, of: str = "", **saved: Any) -> None:
@@ -104,7 +153,8 @@ def remember(chat: Any, of: str = "", **saved: Any) -> None:
             now = conversation, address = chat.conversation, chat.session_id if chat.owns_address else None
         if of and conversation != of:
             saved = {}
-        sessions.record_session(name, folder, conversation, address=address, chat_name=chat.name or None, **saved)
+        sessions.record_session(name, folder, conversation, address=address, chat_name=chat.name or None,
+                                left_at=list(chat.sent.behind) if address else None, **saved)
         with chat._input_lock:
             if now == (chat.conversation, chat.session_id if chat.owns_address else None):
                 return
@@ -246,18 +296,18 @@ def _tell_task(chat: Any, task: Task, note: str) -> None:
 def _change_address(chat: Any, task: Task | None, conversation: str) -> None:
     """What /new did before 0.63: the chat becomes another session, and takes its messages along."""
     claimed = _claim_new(chat)
+    own = chat.session_id
     with chat._input_lock:
-        chat.sent.move(chat.session_id, claimed.address)
+        chat.sent.move(own, claimed.address)
         chat.hold(claimed.address, conversation, True)
         if task is not None:
             task.session_id = conversation
             task.brief = None
     before, chat.claimed = chat.claimed, claimed
-    remember(chat, reports_to=chat.reports_to)
+    _saved_or_said(chat, lambda: remember(chat, reports_to=chat.reports_to))
     if chat._textual_app is not None:
         chat._textual_app._restart_session_bus()
-    if before is not None:
-        before.release()
+    _keep_or_release(chat, own, before)
 
 
 def cant_switch(chat: Any, saved: dict[str, Any]) -> str:
@@ -272,19 +322,52 @@ def cant_switch(chat: Any, saved: dict[str, Any]) -> str:
 
 
 def switch(chat: Any, saved: dict[str, Any]) -> None:
-    """The chat turns to a saved conversation, which `cant_switch` has nothing against. It keeps its address."""
+    """
+    The chat turns to a saved conversation, which `cant_switch` has nothing against, with its tasks and its link to a
+    coordinator. It keeps its address.
+    """
+    try:
+        _turn_to(chat, saved)
+        chat._forget_scopes()
+        # Each session has its own link: _restore_tasks reads the chosen one's
+        chat.reports_to = None
+        chat._restore_tasks()
+    finally:
+        chat.turning = False
+    # Also what a task meanwhile had to save
+    _saved_or_said(chat, chat._save_session_tasks)
+
+
+def _saved_or_said(chat: Any, save: Any) -> None:
+    try:
+        save()
+    except OSError as exc:
+        _say(chat, f"The conversation couldn't be saved ({exc}): it's tried again with the next change.")
+
+
+def _turn_to(chat: Any, saved: dict[str, Any]) -> None:
     own, task = address_of(saved), chat.tasks.tasks.get(1)
     # Held meanwhile, so no chat that starts takes it up while its messages go along
-    taken = _claim(chat, own) if own and own != chat.session_id else None
+    taken = (chat.sent.behind.get(own) or _claim(chat, own)) if own and own != chat.session_id else None
     elsewhere = bool(own) and own != chat.session_id and taken is None
-    note = _left_behind(chat, task) if task is not None and saved["id"] != chat.conversation else ""
+    another = saved["id"] != chat.conversation
+    note = _left_behind(chat, task) if task is not None and another else ""
     with chat._input_lock:
+        chat.turning = True
         if taken is not None:
             chat.sent.adopt(own)
         chat.hold(chat.session_id, saved["id"], chat.claimed is not None and not elsewhere)
-    remember(chat)
+        if another:
+            chosen = {1, *(item.get("id") for item in saved.get("tasks") or [] if isinstance(item, dict))}
+            for one in chat.tasks.tasks.values():
+                if one.id in chosen:
+                    # Those of the chosen conversation are restored only where there are none
+                    one.title, one.requests = "", []
+    if not elsewhere:
+        _adopt(chat, saved.get("left_at"))
+    _saved_or_said(chat, lambda: remember(chat))
     if taken is not None:
-        taken.release()
+        _keep_or_release(chat, own, taken)
     if task is not None:
         task.brief = None       # the chosen conversation's is restored with its tasks
         task.left_behind = note

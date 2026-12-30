@@ -212,14 +212,23 @@ def unsettled(session: str, home: Path | None = None) -> list[Message]:
 
 
 def move(session: str, to: str, leave: Collection[str] = (), home: Path | None = None) -> None:
-    """Give what isn't over to another session, except the ids in `leave`. A crash in between can't lose one."""
+    """
+    Give what isn't over to another session, except the ids in `leave`. A crash in between can't lose one. One that can't
+    be moved (a full disk) holds up no other: the error is raised after the rest, and the same call again moves it.
+    """
+    failed: OSError | ValueError | None = None
     for message in unsettled(session, home):
         if message.id not in leave and session != to:
-            if keep(to, message, home) is not None:
-                # It was there before: what says so gives way to the message itself
-                _change(to, message.id, (MOVED,), lambda _, back=message: back, home)
-            _change(session, message.id, (QUEUED, STARTED),
-                    lambda m: replace(m, state=MOVED, moved_to=to, text="", brief={}), home)
+            try:
+                if keep(to, message, home) is not None:
+                    # It was there before: what says so gives way to the message itself
+                    _change(to, message.id, (MOVED,), lambda _, back=message: back, home)
+                _change(session, message.id, (QUEUED, STARTED),
+                        lambda m: replace(m, state=MOVED, moved_to=to, text="", brief={}), home)
+            except (OSError, ValueError) as exc:
+                failed = exc
+    if failed is not None:
+        raise failed
 
 
 def status(session: str, message_id: str, home: Path | None = None) -> dict[str, Any]:

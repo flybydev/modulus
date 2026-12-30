@@ -83,21 +83,23 @@ def record_session(
     reports_to: str | None = None,
     address: str | None = None,
     chat_name: str | None = None,
+    left_at: list[str] | None = None,
 ) -> None:
     """Remember `session_id` as the most recent session for `deployment` in `workspace`. What isn't given (the name,
     the tasks, the session it reports to) stays as it was saved; `reports_to` "" takes that link off.
 
     `address` is that of the chat the conversation is held in (addresses.py). It's this conversation's from now on, and
-    no longer that of the ones that had it before, which `was` lists. `chat_name` is that chat's name (--name)."""
+    no longer that of the ones that had it before, which `was` lists. `chat_name` is that chat's name (--name).
+    `left_at` has the addresses with messages for it that couldn't be moved to its own yet: they go with the address."""
     with _changing(deployment):
         sessions = _load_sessions(deployment)
         sessions[workspace] = _recorded(_normalize_entries(sessions.get(workspace)), session_id, snippet, tasks, reports_to,
-                                        address, chat_name)
+                                        address, chat_name, left_at)
         _save_sessions(deployment, sessions)
 
 
 def _recorded(entries: list, session_id: str, snippet: str | None, tasks: list[dict] | None, reports_to: str | None,
-              address: str | None, chat_name: str | None) -> list:
+              address: str | None, chat_name: str | None, left_at: list[str] | None = None) -> list:
     """A folder's entries with `session_id` as the most recent one (record_session)."""
     from datetime import datetime
     existing = next((e for e in entries if e.get("id") == session_id), None)
@@ -117,6 +119,8 @@ def _recorded(entries: list, session_id: str, snippet: str | None, tasks: list[d
     for key, given in (("address", address), ("chat_name", chat_name)):
         if (kept := given if given is not None else (existing or {}).get(key)) is not None:
             entry[key] = kept
+    if left := left_at if left_at is not None else (existing or {}).get("left_at"):
+        entry["left_at"] = left
     was = list((existing or {}).get("was") or [])
     if address:
         for other in entries:
@@ -124,13 +128,16 @@ def _recorded(entries: list, session_id: str, snippet: str | None, tasks: list[d
                 was = [other["id"], *(other.pop("was", None) or []), *was]
                 # Not taken out: without one, its own id would be its address
                 other["address"] = ""
+                if left_at is not None:
+                    other.pop("left_at", None)
     if was := [one for one in dict.fromkeys(was) if one != session_id][:MAX_WAS]:
         entry["was"] = was
     entries = [entry] + [e for e in entries if e.get("id") != session_id]
     held = {address_of(e) for e in entries}
     # One without an address says so only while its id is another's: else the many that /new leaves would push out addresses
-    older = [{k: e[k] for k in ("id", "updated", "address", "chat_name", "reports_to") if k in e}
-             for e in entries[MAX_SESSIONS:] if address_of(e) != e.get("id") and (address_of(e) or e.get("id") in held)]
+    older = [{k: e[k] for k in ("id", "updated", "address", "chat_name", "reports_to", "left_at") if k in e}
+             for e in entries[MAX_SESSIONS:]
+             if e.get("left_at") or address_of(e) != e.get("id") and (address_of(e) or e.get("id") in held)]
     return (entries[:MAX_SESSIONS] + older)[:MAX_ADDRESSES]
 
 
@@ -221,8 +228,12 @@ def delete_session(deployment: str, workspace: str, session_id: str, in_use: str
     from modulus.core.addresses import claim, claim_unlocked
 
     # They're kept by address, which a running chat may have, or a later conversation
-    address = address_of(next(e for e in entries if e.get("id") == session_id))
-    if address and address != in_use:
+    deleted = next(e for e in entries if e.get("id") == session_id)
+    if address_of(deleted) == in_use:
+        return True
+    others = {address_of(e) for e in kept}
+    left = [one for one in deleted.get("left_at") or [] if one not in others]
+    for address in [one for one in (address_of(deleted), *left) if one]:
         try:
             held = claim(address)
         except OSError:

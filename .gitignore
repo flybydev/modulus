@@ -51,6 +51,7 @@ generated/
 tmp
 
 poetry.lock
+uv.lock
 
 PLAN.md
 

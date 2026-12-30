@@ -214,7 +214,7 @@ A session that [reports to another](running.md#messaging-between-sessions) puts 
 **Delivery.** A report wakes the coordinator's agent, and stays until it's settled:
 
 - **A standing one** is settled when the worker takes it out of the mailbox, or when the worker's process is gone. A coordinator that restarts is given it again, unless it left it to the person.
-- **News** is settled once a turn that was given it has ended. After a turn that failed or was stopped, it's given again. So it can arrive twice, but isn't lost: when the disk can't be written, the worker's chat says so.
+- **News** is settled once a turn that was given it has ended. After a turn that failed or was stopped, it's given again. So it can arrive twice, but isn't lost: when the disk can't be written, the worker's chat says so and tries again for as long as it's open.
 
 **A kind the coordinator doesn't know** is still given to its agent: the text, with a note that nothing more is handled and why. `answer_session` refuses to answer one. **A file that can't be read** as a report is skipped, and the coordinator's chat says why and where the file is, once per run.
 

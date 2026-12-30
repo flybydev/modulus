@@ -342,6 +342,28 @@ def test_a_run_resumed_at_its_limit_says_so_before_any_model_call(tmp_path, monk
     assert calls_of(team) == {"a": 1, "b": 1, "c": 1} and done.data["max_cost"] == 0.04
 
 
+def test_max_cost_has_to_be_an_amount_and_nothing_starts_without_one(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from modulus.cli import commands
+    from modulus.cli.main import app
+
+    (tmp_path / "modulus.toml").write_text("")
+    monkeypatch.chdir(tmp_path)
+    started = []
+    for name in ("run", "resume", "code", "flow"):
+        monkeypatch.setattr(commands, name, lambda *_args, **_more: started.append(True) or True)
+    wrong = []
+    for command in (["run", "d", "-p", "hi"], ["resume", "d", "r1"], ["-p", "hi"], ["flow", "-p", "hi"]):
+        for amount in ("0", "-1", "nan"):
+            result = CliRunner().invoke(app, [*command, f"--max-cost={amount}"])
+            if result.exit_code != 2 or "more than 0" not in result.output or started:
+                wrong.append((command, amount, result.exit_code, result.output))
+            started.clear()
+    assert not wrong
+    assert CliRunner().invoke(app, ["resume", "d", "r1", "--max-cost", "0.5"]).exit_code == 0 and started
+
+
 def test_a_run_saved_without_its_totals_resumes_from_its_cost_or_from_zero():
     from modulus.core.resources.deployment import carried_usage
 

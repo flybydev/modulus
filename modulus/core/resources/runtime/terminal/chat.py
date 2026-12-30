@@ -119,6 +119,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
     # Whether the conversation is saved with this chat's address: once it's claimed, and not while the conversation is
     # open in another chat too
     owns_address = False
+    # While /sessions turns to another conversation: its tasks aren't here yet, so none are saved (addressing.switch)
+    turning = False
     # What goes between this session and its coordinator or workers, while others can reach it
     reporting: Reporting | None = None
     # Who gets the person's next message, for the status line, when the flow says so
@@ -355,6 +357,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                 self.console.print(Text("Resume this session with:", style="dim"))
                 self.console.print(hint_tpl.format(session=self.conversation))
         finally:
+            for line in self._untold_at_close:
+                print(f"[modulus] warning: {line}", file=sys.stderr)
             self.reports.clear_status()
 
     def _announce_restart(self, again: bool = False) -> None:
@@ -1311,6 +1315,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         if not getattr(self.deployment, "name", ""):
             return
         with self._input_lock:
+            if self.turning:
+                return
             tasks_snapshot = sorted(self.tasks.tasks.values(), key=lambda t: t.id)
             conversation, reports_to = self.conversation, self.reports_to
         task_list: list[dict[str, Any]] = []

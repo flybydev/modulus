@@ -23,6 +23,13 @@ def _print_version(value: bool) -> None:
     raise typer.Exit()
 
 
+def _an_amount(value: float | None) -> float | None:
+    # nan is more than nothing and less than nothing, so a limit of it would never be reached
+    if value is not None and not value > 0:
+        raise typer.BadParameter(f"{value:g} isn't a limit: give an amount in dollars that is more than 0")
+    return value
+
+
 @app.callback(invoke_without_command=True)
 def main(ctx: typer.Context,
          project: str | None = typer.Option(None, "--project", help="The project folder to use (default: the "
@@ -34,8 +41,8 @@ def main(ctx: typer.Context,
          prompt: str | None = typer.Option(None, "--print", "-p", help="Run one request without a chat and print "
                                            "the answer (text piped in is added to it)"),
          output_format: str = typer.Option("text", "--output-format", help="With --print: text or json"),
-         max_cost: float | None = typer.Option(None, "--max-cost", help="With --print: the most the request may cost, "
-                                               "in dollars"),
+         max_cost: float | None = typer.Option(None, "--max-cost", callback=_an_amount, help="With --print: the most the "
+                                               "request may cost, in dollars"),
          profile: str | None = typer.Option(None, "--profile", help="Use a [profile.<name>] from modulus.toml"),
          image: list[str] | None = typer.Option(None, "--image", help="With --print: attach an image file "
                                                 "(repeatable)"),
@@ -274,7 +281,7 @@ def flow(setup: bool = typer.Option(False, "--setup", help="Ask the setup questi
          prompt: str | None = typer.Option(None, "--print", "-p", help="Run one request without a chat and print "
                                               "the answer (text piped in is added to it)"),
          output_format: str = typer.Option("text", "--output-format", help="With -p: text or json"),
-         max_cost: float | None = typer.Option(None, "--max-cost", help="With -p: the most the request may cost, "
+         max_cost: float | None = typer.Option(None, "--max-cost", callback=_an_amount, help="With -p: the most the request may cost, "
                                                   "in dollars")) -> None:
     """Open Modulus Flow to design, build and optimize Modulus applications. The first time, it asks which providers and models to use."""
     if not commands.flow(setup, open_browser, carry_on, prompt, output_format, max_cost, resume):
@@ -352,7 +359,8 @@ def run(
     prompt: str | None = typer.Option(None, "--print", "-p", help="Send one request, print the answer and exit "
                                          "(text piped in is added to it)"),
     output_format: str = typer.Option("text", "--output-format", help="With -p: text or json"),
-    max_cost: float | None = typer.Option(None, "--max-cost", help="With -p: the most the request may cost, in dollars"),
+    max_cost: float | None = typer.Option(None, "--max-cost", callback=_an_amount,
+                                          help="With -p: the most the request may cost, in dollars"),
     carry_on: bool = typer.Option(False, "--continue", "-c", help="Carry on the last conversation with this "
                                   "flow in this folder"),
     resume: str | None = typer.Option(None, "--resume", "-r", help="Resume a conversation by session id (or 'pick' to choose)"),
@@ -400,7 +408,7 @@ def replay(run: str = typer.Argument(..., help="The run's id (or the start of it
 @app.command()
 def resume(deployment: str | None = typer.Argument(None, help="The flow (default: choose from a list)"),
            run: str | None = typer.Argument(None, help="Which run: its number in `modulus runs`, or its id (default: the latest)"),
-           max_cost: float | None = typer.Option(None, "--max-cost", help="The most the whole run may cost, in dollars, with "
+           max_cost: float | None = typer.Option(None, "--max-cost", callback=_an_amount, help="The most the whole run may cost, in dollars, with "
                                                  "what it spent before (default: the limit it had)")) -> None:
     """Carry on with a paused, failed or cut-off run from the step it was on."""
     if not commands.resume(deployment, run, max_cost):

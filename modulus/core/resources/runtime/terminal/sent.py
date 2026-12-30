@@ -23,8 +23,9 @@ from typing import Any, TypeGuard
 from rich.text import Text
 
 from modulus.core import brief, messages, scope
+from modulus.core.addresses import Claim
 from modulus.core.brief import Brief
-from modulus.core.messages import DONE, DROPPED, IDLE, NEXT, NOW, QUEUED, STARTED, WITHDRAWN, Message
+from modulus.core.messages import DONE, DROPPED, IDLE, MOVED, NEXT, NOW, QUEUED, STARTED, WITHDRAWN, Message
 from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.runtime.terminal.formatting import clip
 from modulus.core.resources.runtime.terminal.task import Task, _TaskConsole
@@ -131,6 +132,20 @@ class SentMessages:
         self._with_run: dict[str, list[str]] = {}
         # By task, the notes its model was sent and hasn't replied to: they still wait, but it's too late to withdraw them
         self._shown: dict[int, set[str]] = {}
+        # The addresses that messages for this chat couldn't be moved from yet (a full disk), and its hold on each
+        # (addressing.py), so that no other chat takes them up
+        self.behind: dict[str, Claim | None] = {}
+        # What the person is to be told of them, once nothing holds the lock
+        self.trouble: list[str] = []
+
+    def _at(self, message_id: str, session: str = "") -> str:
+        """The address where a message's file is: `session` or the chat's own, or one that it couldn't be moved from yet."""
+        session = session or self.chat.session_id
+        for one in (session, *self.behind) if self.behind else ():
+            found = self._try(messages.find, one, message_id)
+            if found is not None and found.state != MOVED:
+                return one
+        return session
 
     def _try(self, do: Any, *args: Any) -> Any:
         """A message is handled also when the disk is full: only its file is behind then."""
@@ -147,14 +162,14 @@ class SentMessages:
 
     def known(self, message_id: str, sender: str) -> dict[str, Any] | None:
         """The reply to a message that was sent before, or None for a new one. ValueError when the id is another's."""
-        found = messages.find(self.chat.session_id, message_id) if message_id else None
+        found = messages.find(self._at(message_id), message_id) if message_id else None
         return self._duplicate(found, sender) if found is not None else None
 
     def _duplicate(self, found: Message, sender: str) -> dict[str, Any]:
         if str(found.sender.get("session") or "") != sender:
             raise ValueError(f"message id {found.id} is already used by another sender")
         # It can have gone along to another session
-        return {**messages.status(self.chat.session_id, found.id), "duplicate": True}
+        return {**messages.status(self._at(found.id), found.id), "duplicate": True}
 
     def keep(self, message_id: str, kind: str, task_id: int, text: str, sender: dict[str, Any], priority: str = "",
              brief: dict[str, Any] | None = None) -> tuple[str, dict[str, Any] | None]:
@@ -182,7 +197,7 @@ class SentMessages:
         isn't told that it didn't run. ValueError when it's another sender's, or that can't be written.
         """
         with self.chat._input_lock:
-            session = self.chat.session_id
+            session = self._at(message_id)
             waits = next(((task, i) for task in self.chat.tasks.tasks.values() for i, text in enumerate(task.queued)
                           if isinstance(text, SentText) and text.message_id == message_id), None)
             held = any(isinstance(text, SentText) and text.message_id == message_id
@@ -215,7 +230,7 @@ class SentMessages:
 
     def waits(self, text: str) -> bool:
         """Whether a message is kept and has its turn still to come, also once this chat has closed."""
-        found = self._try(messages.find, self.chat.session_id, text.message_id) if (
+        found = self._try(messages.find, self._at(text.message_id), text.message_id) if (
             isinstance(text, SentText) and text.message_id) else None
         return found is not None and found.state == QUEUED
 
@@ -225,7 +240,7 @@ class SentMessages:
         """It's off the queue, and handled next (caller holds _input_lock). False when it was withdrawn on disk."""
         task.taken = None
         if isinstance(text, SentText) and text.message_id:
-            found = self._try(messages.find, self.chat.session_id, text.message_id)
+            found = self._try(messages.find, self._at(text.message_id), text.message_id)
             if found is not None and found.state == WITHDRAWN:
                 self._forget(task, text)
                 return False
@@ -252,18 +267,19 @@ class SentMessages:
     def runs(self, task: Task, run: str) -> None:
         with self.chat._input_lock:
             for session, message_id in task.handling:
-                self._try(messages.start, session, message_id, run)
+                self._try(messages.start, self._at(message_id, session), message_id, run)
 
     def joins(self, task: Task, text: str) -> bool:
         """The request that's running takes in a message on the way. False when it was withdrawn on disk."""
         if isinstance(text, SentText) and text.message_id:
-            session = self.chat.session_id
+            session = self._at(text.message_id)
             if self._try(messages.start, session, text.message_id, str(getattr(task.event, "id", "") or ""), True) is False:
                 found = self._try(messages.find, session, text.message_id)
                 if found is not None and found.state == WITHDRAWN:
                     self._forget(task, text)
                     return False
-            task.handling.append((session, text.message_id))
+            # By the chat's own address, also when it's still behind: it can come along before the request ends
+            task.handling.append((self.chat.session_id, text.message_id))
         return True
 
     def notes(self, task: Task, room: int) -> tuple[str, Callable[[], str]] | None:
@@ -304,7 +320,7 @@ class SentMessages:
             if self.quitting():
                 return
             for session, message_id in handled:
-                self._try(messages.settle, session, message_id, state, why)
+                self._try(messages.settle, self._at(message_id, session), message_id, state, why)
 
     def quitting(self) -> bool:
         """Whether the chat is on its way out: what is queued then is for the next one with the same session."""
@@ -319,9 +335,11 @@ class SentMessages:
 
     @contextlib.contextmanager
     def at_once(self, message_id: str) -> Iterator[None]:
-        session = self.chat.session_id      # /new changes it
+        with self.chat._input_lock:
+            session = self._at(message_id) if message_id else ""      # /new changes it
+            if message_id:
+                self._commands.add(message_id)
         if message_id:
-            self._commands.add(message_id)
             self._here.command = message_id
             self._try(messages.start, session, message_id)
         try:
@@ -335,13 +353,13 @@ class SentMessages:
     def command_from(self, command: str) -> str:
         """The session whose message is the `command` that runs now, "" when it's no other session's."""
         message_id = getattr(self._here, "command", "")
-        found = self._try(messages.find, self.chat.session_id, message_id) if message_id else None
+        found = self._try(messages.find, self._at(message_id), message_id) if message_id else None
         return str(found.sender.get("session") or "") if found is not None and found.text.split()[:1] == [command] else ""
 
     def drop(self, text: str, why: str) -> None:
         """A message is off the queue, and won't run."""
         if isinstance(text, SentText) and text.message_id:
-            self._try(messages.settle, self.chat.session_id, text.message_id, DROPPED, why)
+            self._try(messages.settle, self._at(text.message_id), text.message_id, DROPPED, why)
 
     def dismissed(self, task: Task) -> None:
         for text in [*task.queued, *task.held.messages()]:
@@ -351,13 +369,32 @@ class SentMessages:
 
     def move(self, session: str, to: str) -> None:
         """The chat goes on as another session, with what is queued or runs (caller holds _input_lock)."""
-        self._try(messages.move, session, to, frozenset(self._commands))
+        self._bring(session, to)
         for task in self.chat.tasks.tasks.values():
             task.handling = [(to if at == session else at, message_id) for at, message_id in task.handling]
 
     def adopt(self, session: str) -> None:
         """What waits at the address of a conversation this chat turns to comes along (caller holds _input_lock)."""
-        self._try(messages.move, session, self.chat.session_id)
+        self._bring(session, self.chat.session_id)
+
+    def _bring(self, session: str, to: str) -> None:
+        """Move messages here. What can't be moved stays where it is, in `behind`, and it's tried again (`bring_rest`)."""
+        try:
+            messages.move(session, to, frozenset(self._commands))
+        except (OSError, ValueError) as exc:
+            if session not in self.behind:
+                self.behind[session] = None
+                self.trouble.append(f"Not all messages sent to {session} could be moved to this chat ({exc}). They're kept "
+                                    "there, and it's tried again until they're here.")
+            return
+        if (held := self.behind.pop(session, None)) is not None:
+            held.release()
+
+    def bring_rest(self) -> bool:
+        """Try again to move what is still behind (caller holds _input_lock). Whether messages came for `restore`."""
+        for session in list(self.behind):
+            self._bring(session, self.chat.session_id)
+        return any(message.id not in self._got for message in self._try(messages.unsettled, self.chat.session_id) or [])
 
     def restore(self, latest: dict[str, Any], resumed: tuple[str, ...]) -> None:
         """

@@ -318,6 +318,7 @@ class Jobs:
                     reports.note_job(self.session, task.id, {**note, "restarting": time.time()})
                 continue
             job = self.of(task)
-            if job is not None and self.coordinator:
-                self.chat._push_job_left(self.coordinator, self.session, task, job, self.notes(task), self.conversation)
+            if job is not None and self.coordinator and not self.chat._push_job_left(
+                    self.coordinator, self.session, task, job, self.notes(task), self.conversation):
+                continue        # it couldn't be written: the session tells it when it's back
             reports.drop_job(self.session, task.id)

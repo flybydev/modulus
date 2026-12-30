@@ -22,7 +22,7 @@ import pytest
 
 from modulus.core import merge_queue, reports
 from modulus.core.resources.human import ask_user
-from modulus.core.resources.runtime.terminal import jobs, reporting
+from modulus.core.resources.runtime.terminal import addressing, jobs, reporting
 from modulus.core.session_bus import AttachConnection, list_live_sessions, live_dir
 from tests.test_outcomes import Gate, boss_chat, send, soon, worker_chat
 from tests.test_reports_to import BOSS, WORKER, entry_of, running
@@ -346,6 +346,86 @@ def test_a_manager_that_closes_with_its_job_open_says_so(live):
                 await settled(got, 3)
     asyncio.run(_run())
     assert "while its job was open" in got[1] and "1 worker running" in got[1] and "Job done" in got[2]
+
+
+def full_disk(monkeypatch, name):
+    """`reports.<name>` fails for the manager's own while the list returned isn't empty."""
+    do, full = getattr(reports, name), []
+
+    def write(what, *args, **more):
+        if full and MANAGER in (what, getattr(what, "worker", None)):
+            raise OSError("No space left on device")
+        return do(what, *args, **more)
+    monkeypatch.setattr(reports, name, write)
+    return full
+
+
+def noted():
+    """What the manager's first task said that its job's note on disk still has."""
+    return (reports.job_note(MANAGER, 1) or {}).get("notes")
+
+
+def test_a_manager_that_closes_on_a_full_disk_tells_of_its_job_when_it_is_back(live, monkeypatch):
+    gate, (boss, got), full = Gate(), boss_chat(), full_disk(monkeypatch, "post")
+    manager = manager_chat([], ["part 1"])
+
+    async def _run():
+        async with running(boss), running(worker(gate)):
+            async with running(manager):
+                send("the job", MANAGER)
+                assert await soon(lambda: got)
+                assert manager._keep_note(manager.tasks.tasks[1], "said meanwhile")
+                full.append(True)
+            assert len(got) == 1 and noted()
+            full.clear()
+            gate.go.set()
+            async with running(manager_chat([])):
+                assert await soon(lambda: "Job done" in got[-1])
+                assert reports.job_note(MANAGER, 1) is None
+    asyncio.run(_run())
+    assert "".join(got).count("said meanwhile") == 1
+    assert "couldn't be told how the job of task #1 stands" in "".join(manager._untold_at_close)
+
+
+def test_a_job_left_at_another_address_on_a_full_disk_is_told_once_there_is_room(live, monkeypatch):
+    gate, (boss, got), full = Gate(), boss_chat(), full_disk(monkeypatch, "post")
+
+    async def _run():
+        async with running(boss), running(worker(gate)):
+            manager = manager_chat([], ["part 1"])
+            async with running(manager):
+                send("the job", MANAGER)
+                assert await soon(lambda: got)
+                assert manager._keep_note(manager.tasks.tasks[1], "said meanwhile")
+                full.append(True)
+                addressing._change_address(manager, manager.tasks.tasks[1], "0123456789ab")
+                assert manager.session_id != MANAGER and len(got) == 1
+                full.clear()
+                assert await soon(lambda: len(got) == 2)
+                await asyncio.sleep(0.5)
+            gate.go.set()
+    asyncio.run(_run())
+    assert "while its job was open" in got[1] and "".join(got).count("said meanwhile") == 1
+
+
+def test_an_outcome_whose_note_cant_be_written_is_told_once_and_holds_up_no_other(live, monkeypatch):
+    """The coordinator has it: only the job's note on disk doesn't say so yet."""
+    manager = manager_chat([], left=lambda: "1 item of its plan not done")
+    task, full = manager.tasks.tasks[1], full_disk(monkeypatch, "note_job")
+    reports.note_job(MANAGER, 1, {"since": 1.0, "told": "stalled", "up": BOSS})
+
+    async def _run():
+        async with running(manager):
+            assert manager._keep_note(task, "said meanwhile")
+            full.append(True)
+            assert manager._push(task, "first") and manager._push(task, "second")
+            assert noted()
+            full.clear()
+            assert await soon(lambda: not noted())
+            told = [r.text for r in reports.pending(BOSS)]
+            assert [text.splitlines()[-1] for text in told][1] == "second" and "first" in told[0]
+            assert "".join(told).count("said meanwhile") == 1 and len(told) == 2
+    asyncio.run(_run())
 
 
 def test_a_worker_that_closes_while_it_works_does_not_make_the_job_done(live):

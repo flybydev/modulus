@@ -23,6 +23,7 @@ from typer.testing import CliRunner
 from modulus.cli.main import app as cli
 from modulus.core import addresses, messages, reports, sessions
 from modulus.core.resources.runtime.terminal import addressing, jobs
+from modulus.core.resources.runtime.terminal.sent import SentText, with_id
 from modulus.core.session_bus import (
     AttachConnection,
     find_live_session,
@@ -395,6 +396,128 @@ def test_sessions_moves_the_messages_of_the_chosen_conversation_here_and_holds_t
             assert await soon(lambda: turns == ["sent to the other"])
             assert await soon(lambda: state("m1", "s-bbbbbb") == "done")
     asyncio.run(_run())
+
+
+def test_a_save_in_the_middle_of_sessions_doesnt_put_this_chats_tasks_in_the_chosen_conversation(live, monkeypatch):
+    its = {"id": 1, "title": "the chosen one's", "session_id": "bbbbbbbbbbbb", "requests": [{"started": 1.0, "text": "its"}]}
+    saved(live, "bbbbbbbbbbbb", address="s-bbbbbb", tasks=[its], reports_to=BOSS)
+    chat = chat_as(WORKER)
+
+    def in_the_list():
+        [task] = sessions.session_tasks("code", str(live), "bbbbbbbbbbbb")
+        return task["title"], [one["text"] for one in task["requests"]]
+
+    async def _run():
+        async with running(chat):
+            chat.tasks.tasks[1].title = "this chat's"
+            chat.tasks.tasks[1].requests = [{"started": 2.0, "text": "this chat's"}]
+            restore, seen = chat._restore_tasks, []
+
+            def restore_after_a_save():
+                chat._save_session_tasks()
+                seen.append(in_the_list())
+                restore()
+            monkeypatch.setattr(chat, "_restore_tasks", restore_after_a_save)
+            chat.handle("/sessions bbbbbbbbbbbb")
+            assert seen == [("the chosen one's", ["its"])] and chat.reports_to == BOSS
+            # Nor does what the chat had before come back with a later save
+            chat._save_session_tasks()
+            assert in_the_list() == ("the chosen one's", ["its"])
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("closes", [False, True])
+def test_messages_a_full_disk_left_at_the_old_address_run_once_when_it_has_room(live, monkeypatch, closes):
+    saved(live, "bbbbbbbbbbbb", address="s-bbbbbb")
+    for name, text in (("m1", "one"), ("m2", "two")):
+        messages.keep("s-bbbbbb", messages.Message(name, "input", 1, text, {"session": BOSS}))
+    turns, full, keep = [], [True], messages.keep
+    chat, again = chat_of(turns), chat_of(turns)
+    again.session_id = "bbbbbbbbbbbb"
+
+    def keep_if_there_is_room(session, message, home=None):
+        if full and message.id == "m2":
+            raise OSError(28, "No space left on device")
+        return keep(session, message, home)
+    monkeypatch.setattr(messages, "keep", keep_if_there_is_room)
+
+    async def _run():
+        async with running(chat):
+            chat.handle("/sessions bbbbbbbbbbbb")
+            assert await soon(lambda: turns == ["one"] and state("m1") == "done")
+            await asyncio.sleep(0.3)
+            assert turns == ["one"] and state("m2", "s-bbbbbb") == "queued"
+            assert shown(chat).count("No space left") == 1
+            # Nobody else takes the address with the message meanwhile
+            assert addresses.claim("s-bbbbbb") is None
+            # Chosen once more, as if it hadn't been saved with this chat's address: that's still this chat's own
+            saved(live, "bbbbbbbbbbbb", address="s-bbbbbb")
+            chat.handle("/sessions bbbbbbbbbbbb")
+            assert chat.owns_address and shown(chat).count("No space left") == 1
+            if not closes:
+                full.clear()
+                assert await soon(lambda: state("m2") == "done")
+        if closes:
+            full.clear()
+            async with running(again):
+                assert await soon(lambda: state("m2") == "done")
+        assert await soon(lambda: "left_at" not in sessions.saved_session("code", str(live), "bbbbbbbbbbbb"))
+        later = addresses.claim("s-bbbbbb")
+        assert later is not None
+        later.release()
+    asyncio.run(_run())
+    assert turns == ["one", "two"]
+
+
+@pytest.mark.usefixtures("before_addresses")
+@pytest.mark.parametrize("fails", ["the new file", "the old file"])
+def test_queued_messages_a_full_disk_kept_from_a_new_address_run_once(live, monkeypatch, fails):
+    """The chat has them in its queue: they're handled where their files are, and not taken up again after that."""
+    turns, gate, full = [], Gate(), []
+    keep, change = messages.keep, messages._change
+    chat = chat_of(turns, gate, reports_to=BOSS)
+
+    def full_disk(on, do):
+        def write(*args, **more):
+            if full and fails == on and (on == "the new file" or args[0] == WORKER and args[1] == "m2"):
+                raise OSError(28, "No space left on device")
+            return do(*args, **more)
+        return write
+    monkeypatch.setattr(messages, "keep", full_disk("the new file", keep))
+    monkeypatch.setattr(messages, "_change", full_disk("the old file", change))
+
+    async def _run():
+        async with running(chat_as(BOSS)), running(chat):
+            with with_session_context(BOSS, 1, str(live)):
+                for text, id in (("slow one", "m1"), ("/new", "c1"), ("two", "m2")):
+                    await asyncio.to_thread(send, text, id)
+            assert await soon(gate.started.is_set)
+            full.append(True)
+            gate.go.set()
+            assert await soon(lambda: turns == ["slow one", "two"] and chat.tasks.tasks[1].status == "done")
+            assert chat.session_id != WORKER
+            full.clear()
+            assert await soon(lambda: not messages.unsettled(WORKER)) and state("m2") == "done"
+        again = chat_of(turns, reports_to=BOSS)
+        again.session_id = chat.conversation
+        async with running(again):
+            await asyncio.sleep(0.3)
+            assert again.session_id == chat.session_id and not messages.unsettled(again.session_id)
+    asyncio.run(_run())
+    assert turns == ["slow one", "two"]
+
+
+def test_a_message_that_comes_along_while_a_request_has_it_is_over_with_that_request(live):
+    chat = chat_as(WORKER)
+    task = chat.tasks.tasks[1]
+    messages.keep("s-bbbbbb", messages.Message("m1", "message", 1, "look", {"session": BOSS}))
+    chat.sent.behind["s-bbbbbb"] = None
+    assert chat.sent.joins(task, with_id(SentText("look"), "m1"))
+    assert state("m1", "s-bbbbbb") == "started"
+    chat.sent.bring_rest()
+    assert not chat.sent.behind
+    chat.sent.ended(task)
+    assert state("m1") == "done"
 
 
 def test_sessions_leaves_a_conversation_whose_workers_report_elsewhere(live):

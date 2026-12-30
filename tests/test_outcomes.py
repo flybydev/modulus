@@ -428,6 +428,55 @@ def test_an_outcome_that_cannot_be_delivered_is_said_in_the_workers_chat(live, m
     asyncio.run(_run())
 
 
+def test_outcomes_a_full_disk_held_up_reach_the_coordinator_once_and_in_order(live, monkeypatch):
+    worker, (boss, got) = worker_chat(), boss_chat()
+    post, full = reports.post, [True]
+
+    def post_if_there_is_room(report, *args):
+        if full and report.kind == "outcome":
+            raise OSError("no space left on device")
+        post(report, *args)
+    monkeypatch.setattr(reports, "post", post_if_there_is_room)
+
+    def said():
+        return sum("wasn't told" in str(line) for line in worker.tasks.current.transcript)
+
+    async def _run():
+        async with both(worker, boss):
+            for text in ("add g", "add h"):
+                send(text)
+                assert await soon(lambda text=text: worker.tasks.current.result == f"did {text}"
+                                  and worker.tasks.current.untold is None)
+            await asyncio.sleep(0.5)
+            assert got == [] and said() == 1
+            full.clear()
+            assert await soon(lambda: "did add h" in "".join(got))
+            await asyncio.sleep(0.5)
+            told = "".join(got)
+            assert told.count("Result:\ndid add g") == told.count("Result:\ndid add h") == 1
+            assert told.index("did add g") < told.index("did add h") and reports.pending(BOSS) == []
+    asyncio.run(_run())
+
+
+def test_an_outcome_lost_as_the_chat_closes_is_said_once_the_screen_is_back(live, monkeypatch, capsys):
+    from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
+
+    def full(*_args, **_kwargs):
+        raise OSError("no space left on device")
+    monkeypatch.setattr(reports, "post", full)
+    worker, during = worker_chat(), []
+
+    def run(_app, **_kwargs):
+        worker._push(worker.tasks.current, "news")
+        worker._tell_closing()
+        during.append(capsys.readouterr().err)
+    monkeypatch.setattr(ModulusTerminalApp, "run", run)
+    worker.headless = True
+    worker.deployment.config.nodes = {}
+    worker.run()
+    assert "lost" not in during[0] and "are lost (1): " in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("letter", ["a", "\u00e9", "\u4e16", '"'])
 def test_a_long_result_is_cut_and_says_so(letter):
     from modulus.core.resources.runtime.terminal import outcomes

@@ -43,6 +43,7 @@ from modulus.core import messages, protocol, reports, scope
 from modulus.core.reports import Report
 from modulus.core.resources.human import answering, question_summary
 from modulus.core.resources.inbox import is_automatic
+from modulus.core.resources.runtime.terminal import addressing
 from modulus.core.resources.runtime.terminal.formatting import clip
 from modulus.core.resources.runtime.terminal.jobs import Job, Jobs
 from modulus.core.resources.runtime.terminal.sent import SentText, next_index, take_off
@@ -323,6 +324,8 @@ class Reporting:
             if self.coordinator:
                 self._try(self._post_questions)
                 self._try(self._look_after)
+            self._try(self.chat.push_unsent)
+            self._try(addressing.bring_rest, self.chat)
             self._try(self._deliver)
             self._try(self.jobs.look)
             self._try(self.chat._notify_session_bus_tasks)

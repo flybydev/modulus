@@ -740,11 +740,6 @@ class CommandsMixin(ChatHost):
                 self.console.print(Text(f"  {why}", style="yellow"))
                 return
             addressing.switch(self, found)
-            self._forget_scopes()
-            # Each session has its own link: _restore_tasks reads the chosen one's
-            self.reports_to = None
-            self._restore_tasks()
-            addressing.remember(self)
             app = getattr(self, "_textual_app", None)
             if app is not None and hasattr(app, "_restart_session_bus"):
                 app._restart_session_bus()
