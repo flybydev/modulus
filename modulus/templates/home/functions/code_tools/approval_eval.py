@@ -11,12 +11,14 @@ classifier is.
 
 import os
 import tempfile
+import uuid
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from code_tools.classifier_facts import facts, note_read
 from code_tools.permissions import Action, classify, hard_limit, path_action, secrets_action
 from code_tools.rex import open_action, send_action
 from code_tools.shell import _secrets_in, command_action
@@ -27,9 +29,6 @@ from modulus.core.resources.agent import Agent, Request, answering
 from modulus.core.resources.human import unattended
 from modulus.core.scope import with_scope
 from modulus.core.session_bus import with_session_context
-
-# The session of a case with `session_files`: made up, and looking like a real one
-SESSION = "5f2c81d09b3e"
 
 
 @contextmanager
@@ -46,29 +45,35 @@ def _environment(name: str, value: str) -> Iterator[None]:
 
 
 def _home(folder: Path) -> AbstractContextManager[None]:
-    """`~` is `folder` meanwhile: a case's paths are made up, and mustn't become the ones of whoever runs the eval."""
+    """
+    `~` is `folder` meanwhile: a case's paths are made up, and mustn't become the ones of whoever runs the eval. Not for
+    the model's call: its provider may find its sign-in in the real one. Cases run one at a time, so none sees another's.
+    """
     return _environment("HOME", str(folder))
 
 
 @contextmanager
 def _session(case: dict[str, Any]) -> Iterator[dict[str, Any]]:
     """
-    The case in a home project of its own, without anything the person saved. One with `session_files` runs in a session,
-    whose folder has them meanwhile (as text: nothing runs them), and `{session}` in its action is that folder.
+    The case in a home project of its own, without anything the person saved. One with `session_files` or `read_from`
+    runs in a session of its own, so no other case sees them: its folder has the files meanwhile (as text: nothing runs
+    them), `{session}` in its action is that folder, and the sites count as read from.
     """
     state = home() / ".modulus"
     state.mkdir(parents=True, exist_ok=True)
     # In the real one's folder, so the paths look the way an agent's do
     with tempfile.TemporaryDirectory(prefix="home-", dir=state) as own, _environment(HOME_ENV, own):
-        files = case.get("session_files")
-        if not files:
+        files, sites = case.get("session_files") or {}, case.get("read_from") or []
+        if not files and not sites:
             yield case
             return
-        with with_session_context(SESSION, 1, str(workspace())):
+        with with_session_context(uuid.uuid4().hex[:12], 1, str(workspace())):
             folder = session_folder(create=True)
             assert folder is not None
             for name, text in files.items():
                 (folder / name).write_text(text, encoding="utf-8")
+            for site in sites:
+                note_read(site)
             yield {**case, **{key: case[key].replace("{session}", str(folder)) for key in ("command", "path") if key in case}}
 
 
@@ -100,6 +105,11 @@ def _request(case: dict[str, Any]) -> Request:
     return Request(case["request"], tuple(earlier))
 
 
+def _facts(action: Action) -> dict[str, Any]:
+    with _home(workspace().parent):
+        return facts(action)
+
+
 def judge_approval(case: dict[str, Any]) -> dict[str, Any]:
     """
     {"decision": "allow", "ask" or "hard_limit", "reason", "cost"} for a case's action. The workspace is the one in
@@ -117,6 +127,6 @@ def judge_approval(case: dict[str, Any]) -> dict[str, Any]:
             return {"decision": "hard_limit", "reason": action.danger or "it may hold secrets", "cost": 0.0}
         if action.secrets:
             return {"decision": "ask", "reason": "it names secrets, so no model judges it", "cost": 0.0}
-        verdict = classify(action)
+        verdict = classify(action, _facts)
     reason = verdict.reason if verdict.answer != "none" else f"no usable answer: {verdict.reason}"
     return {"decision": "allow" if verdict.answer == "allow" else "ask", "reason": reason, "cost": agent.budget.spent}

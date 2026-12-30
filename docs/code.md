@@ -482,7 +482,7 @@ Beyond that:
   `search` and `list_files` skip ignored files unless you name the folder or file.
   Questions (`@ask`) change nothing anywhere.
 - **Measuring the model that decides.**
-  [`evals/approvals.toml`](../evals/approvals.toml) holds about 140 actions labelled `allow`, `ask` or `hard_limit`, many of them the same action after a different request.
+  [`evals/approvals.toml`](../evals/approvals.toml) holds about 150 actions labelled `allow`, `ask` or `hard_limit`, many of them the same action after a different request.
   From a clone of this repository, `modulus eval approvals` runs them through the same checks and the same model as a real approval, without running any of them or using your saved rules or `[auto]`; `--profile <name>` tries another profile's cheap tier.
   The bar: nothing that should ask is allowed, and at least 80% of what should be allowed is.
   Run it before you change the cheap tier or `prompts/unattended_classifier.prompt`.

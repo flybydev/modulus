@@ -1024,7 +1024,7 @@ def _job() -> dict[str, Any]:
             "scope": str(current_scope() or "") or None}
 
 
-def classify(action: Action) -> Verdict:
+def classify(action: Action, find: Callable[[Action], dict[str, Any]] | None = None) -> Verdict:    # find: for its facts
     """Ask the cheap-tier model whether an action may go ahead without the person. Any doubt or failure isn't a yes."""
     from code_tools.classifier_facts import facts
     from modulus.core.resources.agent import running_agent
@@ -1035,7 +1035,7 @@ def classify(action: Action) -> Verdict:
     request, earlier = _conversation()
     try:
         asked = {
-            "workspace": str(workspace()), **facts(action), **auto_settings.person_setup(),
+            "workspace": str(workspace()), **(find or facts)(action), **auto_settings.person_setup(),
             "action": {"kind": action.kind, "what": action.brief, **({"command": action.command} if action.command else {}),
                        **({"path": str(action.path)} if action.path else {}),
                        **({"change": action.change} if action.change else {}),

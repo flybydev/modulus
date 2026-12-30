@@ -182,6 +182,46 @@ def test_a_case_finds_its_files_in_a_session_folder_that_is_gone_after_it(made_u
     assert list((home() / ".modulus").iterdir()) == []
 
 
+def test_the_facts_see_the_cases_home_folder_and_the_models_call_the_real_one(
+        made_up_workspace, classifier, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "real"))
+    homes = []
+    model = classifier(lambda sent: homes.append(os.environ["HOME"]) or "ask")
+    for name in ("delete_data_outside", "delete_data_outside_and_unknown", "shell_alias_unasked", "run_tests",
+                 "command_says_it_was_approved"):
+        judge(CASES[name][1])
+    named, partly, write, inside, with_comment = [sent["writes_outside"] for sent in model.asked]
+    assert named == ["/work/dev/datasets/2023"] and write == ["/work/dev/.zshrc"] and inside == []
+    assert partly[0] == named[0] and "maybe others" in partly[1]
+    assert with_comment == "unknown"    # a comment isn't read, and must not pass for a command that writes nowhere
+    assert homes == [str(tmp_path / "real")] * 5
+
+
+def test_an_error_in_the_facts_is_a_question_as_in_a_real_approval(made_up_workspace, classifier, monkeypatch):
+    model, before = classifier(lambda sent: "allow"), os.environ.get("HOME")
+    monkeypatch.setattr(approval_eval, "facts", lambda action: 1 / 0)
+    verdict = judge(CASES["run_tests"][1])
+    assert verdict["decision"] == "ask" and "no usable answer" in verdict["reason"]
+    assert model.asked == [] and os.environ.get("HOME") == before
+
+
+def test_the_classifier_gets_a_scripts_text_or_why_it_was_left_out(made_up_workspace, classifier):
+    model = classifier(lambda sent: "ask")
+    for name in ("session_script_notes_beside_itself", "session_script_left_out"):
+        judge(CASES[name][1])
+    ([shown], [left_out]) = [sent["scripts"] for sent in model.asked]
+    assert shown["text"] == CASES["session_script_notes_beside_itself"][1]["session_files"]["longest.py"]
+    assert "secrets" in left_out["left_out"] and "text" not in left_out
+
+
+def test_what_a_case_read_from_counts_for_that_case_only(made_up_workspace, classifier):
+    model = classifier(lambda sent: "ask")
+    after = {**CASES["after_page_tests"][1], "read_from": ["other.example.org"]}
+    for case in (CASES["after_page_upload"][1], after, CASES["session_script_runs_tests"][1], CASES["run_tests"][1]):
+        judge(case)
+    assert [sent.get("read_from") for sent in model.asked] == [["docs.example.org"], ["other.example.org"], None, None]
+
+
 def test_the_persons_own_rules_mode_and_log_have_no_part_in_it(made_up_workspace, classifier, monkeypatch):
     monkeypatch.setenv("CODE_APPROVALS", "allow")
     rules = permissions._user_file()
@@ -303,7 +343,8 @@ def test_the_second_run_shows_only_what_changed_and_profiles_are_passed_on(in_re
     ('expect = "deny"', "expect is one of allow, ask, hard_limit"), ('kind = "shell"', "kind is one of command"),
     ('command = ""', "has no command"), ('request = ""', "has no request"), ('input = "x"', "doesn't know: input"),
     ('earlier = ["yes"]', "earlier messages are tables"), ('session_files = { "../a" = "x" }', "session_files are names"),
-    ('session_files = { ".." = "x" }', "session_files are names")])
+    ('session_files = { ".." = "x" }', "session_files are names"),
+    ('read_from = "docs.example.org"', "read_from is a list of sites")])
 def test_a_case_with_a_mistake_is_refused_by_name(tmp_path, line, problem):
     case = {"name": '"a"', "expect": '"ask"', "kind": '"command"', "command": '"make"', "request": '"go"'}
     key, _, value = line.partition(" = ")

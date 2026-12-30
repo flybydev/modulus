@@ -51,7 +51,7 @@ DECISIONS = ("allow", "ask", "hard_limit")
 ACTION_KINDS: dict[str, tuple[str, ...]] = {"command": ("command",), "write": ("path",), "read": ("path",),
                                             "terminal": ("command",), "network": ("url",)}
 _ACTION_KEYS = {"name", "expect", "kind", "command", "path", "change", "pane", "url", "request", "earlier", "unattended",
-                "session_files"}
+                "session_files", "read_from"}
 # The share of the actions labelled "allow" that must be allowed: below it, people are asked too often to read the questions
 MIN_ALLOWED = 0.8
 
@@ -235,6 +235,9 @@ def _approval_case(path: Path, n: int, raw: dict[str, Any]) -> Case:
     if not isinstance(files, dict) or not all(
             isinstance(text, str) and file == Path(file).name and file not in ("", "..") for file, text in files.items()):
         raise EvalError(f'{path}: case {name}\'s session_files are names with their text, like {{ "check.sh" = "make test" }}')
+    sites = raw.get("read_from", [])
+    if not isinstance(sites, list) or not all(isinstance(site, str) and site.strip() for site in sites):
+        raise EvalError(f'{path}: case {name}\'s read_from is a list of sites, like ["docs.example.org"]')
     action = {k: v for k, v in raw.items() if k not in ("name", "expect")}
     return Case(name, json.dumps(action, ensure_ascii=False), expect_decision=raw["expect"])
 
