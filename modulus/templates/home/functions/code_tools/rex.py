@@ -15,6 +15,7 @@ from dataclasses import replace
 from functools import cache
 from typing import Annotated
 
+from code_tools.broad_rules import rules_behind
 from code_tools.permissions import ONLY_THIS, SETTINGS, Action, _deny_rule, _one_line, permit, secrets_action
 from code_tools.shell import (
     _refuse_denied,
@@ -139,7 +140,8 @@ def _pane_action(question: str, key: str, covers: str, doing: str, needs: str, c
     """
     danger = dangerous_reason(command) if command else None
     destroys = destructive_reason(command) if command else None
-    safe = not command or command_is_safe(command)
+    # Only a pane that's opened starts in the workspace: in another one, a saved rule can't say where a delete lands
+    safe = not command or command_is_safe(command) and rules_behind(command, typed=key != "rex:open") is not None
     needed = [] if safe or danger else (_unapproved(command) or [])
     secrets = _secrets_in(command)
     as_it_is = bool(needed and (destroys or secrets))
@@ -769,7 +771,7 @@ def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
         allowed(connects)
         if not opened and pane.startswith("block:"):
             _allowed_in.add(pane)
-    elif stripped and not command_is_safe(stripped):
+    elif stripped and not command_is_safe(stripped, saved=False):
         approve(lambda pane: command_action(stripped, pane=pane))
     if look and (shown := _shows_connect(rex, pane)):
         allowed(shown)

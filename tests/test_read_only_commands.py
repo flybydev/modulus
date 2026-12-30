@@ -179,7 +179,8 @@ def test_a_loop_runs_through_the_tool_in_ask_mode_and_its_near_miss_asks(repo, m
 @pytest.mark.parametrize("command", ["P=printf; d=$(mktemp -d); $P -v d %s pkg; rm -rf $d",
                                      "d=$(mktemp -d); command printf -v d %s pkg; rm -rf $d",
                                      "command cd /etc && echo x > hosts"])
-def test_an_allowed_program_that_sets_a_variable_or_folder_isnt_followed_blindly(repo, command):
+def test_an_allowed_program_that_sets_a_variable_or_folder_isnt_followed_blindly(repo, command, monkeypatch):
+    monkeypatch.setenv("CODE_APPROVALS", "ask")    # auto mode sets `command *` aside
     file = permissions._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('allow = ["printf", "command *"]\n')

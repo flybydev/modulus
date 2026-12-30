@@ -332,9 +332,9 @@ def test_a_command_for_a_pane_needs_what_it_needs_elsewhere(repo):
 def test_always_says_that_the_rule_covers_more_arguments(repo):
     person, asked = answers("no")
     with asking(person):
-        shell._approve("make")
-    assert asked[0][1] == ["yes", f"{SESSION}: `make`", "yes, always in this workspace: `make` with any arguments",
-                           "no", "yes, always in every project: `make` with any arguments"]
+        shell._approve("touch")
+    assert asked[0][1] == ["yes", f"{SESSION}: `touch`", "yes, always in this workspace: `touch` with any arguments",
+                           "no", "yes, always in every project: `touch` with any arguments"]
 
 
 def test_a_setting_that_changes_what_runs_is_never_saved_for_good(repo):
@@ -402,6 +402,7 @@ def chat(tmp_path, monkeypatch):
     params = tomllib.loads((HOME_TEMPLATE / "flows/code.toml").read_text())["node"]["chat"]
     for extra in params["settings"]["approvals"]["subcommands"].values():
         extra["function"] = f"{HOME_TEMPLATE}/{extra['function']}"
+    params["settings"]["approvals"]["note"] = f"{HOME_TEMPLATE}/{params['settings']['approvals']['note']}"
     made.deployment.config.nodes = {made.node: SimpleNamespace(params=params)}
 
     def say(text):

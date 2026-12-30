@@ -18,6 +18,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from code_tools.delete_targets import rules_for
 from code_tools.permissions import LEAVE_SETTINGS, ONLY_THIS, SETTINGS, Action, _rules, _tilde, permit, secrets_action
 from code_tools.shell_calls import CONNECTS, _changes_stash, _in_flow_worktree, reaches_beyond
 from code_tools.shell_danger import dangerous_reason, destructive_reason
@@ -63,9 +64,10 @@ def _unapproved(command: str) -> list[Grant] | None:
         return None
     allow = _rules()[0]
     folders = _folders(command, segments)
+    count = rules_for(command, segments, allow)
     needed: list[Grant] = []
     for segment in segments:
-        if _segment_safe(segment, allow, folders=folders):
+        if _segment_safe(segment, count(segment), folders=folders):
             continue
         if any(SUBSTITUTED in token for token in segment):
             return None

@@ -13,7 +13,7 @@ import fnmatch
 import os
 import re
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -22,9 +22,122 @@ from typing import Any
 MIN_APPROVALS = 3
 MIN_SPREAD = 2
 
-# Patterns that would allow any code at all: a program that runs what it's given, without saying what
-_ANYTHING = re.compile(r"(?:python[\d.]*|node|deno|ruby|perl|(?:ba|z|da|k|c|tc)?sh|git|env|sudo|doas|xargs|eval|exec|time|"
-                       r"timeout|nice|nohup)(?: -\w*)?")
+# The programs that can run or change anything: a rule that names one and not what it runs or changes is broad (`broad`).
+# This is the only such list: auto mode, the choices of a question and the suggestions all go by it
+_INTERPRETERS = re.compile(r"python[\d.]*|node|ruby|perl|php|lua|Rscript|osascript|[gmn]?awk|source|(?:ba|z|da|k|c|tc|fi)?sh")
+# Programs that run the command after them, with their one-letter options that take a value
+_WRAPPERS = {"sudo": "ugCDRThprtU", "doas": "uC", "env": "uCSP", "xargs": "nILPsEdaJRS", "timeout": "sk", "nice": "n",
+             "time": "of", "stdbuf": "ioe", "exec": "a", "eval": "", "nohup": "", "setsid": "", "command": "", "builtin": "",
+             "npx": "pc", "uvx": "p", "bunx": "", "caffeinate": "tw", "busybox": "", "parallel": "jSaNLnI", "watch": "n",
+             "ionice": "cnpPu", "chronic": "", "unbuffer": "", "strace": "opesPEuaSXIbO", "arch": "e", "entr": "",
+             "gtimeout": "sk", "taskset": "p", "flock": "wE", "chroot": "ugG"}
+# Of these, the ones that take a word of their own before the command (a file, a folder, processors)
+_WORD_FIRST = {"taskset", "flock", "chroot"}
+# Tools that do many things, with their subcommands that run a script of the project or any program
+_SCRIPTS = {"run", "run-script"}
+_TOOLS: dict[str, set[str]] = {
+    "git": set(), "gh": set(), "rex": set(), "modulus": set(), "cargo": {"run"}, "go": {"run"}, "deno": {"run", "eval"},
+    "npm": {*_SCRIPTS, "exec", "x"}, "pnpm": {*_SCRIPTS, "exec", "dlx"}, "yarn": {*_SCRIPTS, "exec", "dlx"},
+    "bun": {*_SCRIPTS, "x"}, "uv": {"run"}, "poetry": {"run"}, "pdm": {"run"}, "hatch": {"run"}, "pipenv": {"run"},
+    "pipx": {"run"}, "conda": {"run"}, "docker": {"run", "exec"}, "podman": {"run", "exec"}, "kubectl": {"run", "exec"}}
+_BUILDERS = {"make", "gmake", "just"}
+# Programs that change the files they're given, with how many arguments it takes to say which (a mode comes before the file)
+_CHANGERS = {"rm": 1, "rmdir": 1, "unlink": 1, "shred": 1, "truncate": 1, "mv": 1, "cp": 1, "ln": 1, "dd": 1, "tee": 1,
+             "rsync": 1, "install": 1, "find": 1, "sed": 2, "chmod": 2, "chown": 2, "chgrp": 2}
+# Options with their value in the next word, for the programs above
+_WITH_VALUE = {"-C", "-c", "-f", "-p", "-w", "-W", "-X", "-r", "-I", "--git-dir", "--work-tree", "--require", "--import", "--with",
+               "--with-requirements", "--python", "--extra", "--group", "--directory", "--project", "--package", "--env-file",
+               "--index", "--cwd", "--prefix", "--workspace", "--filter"}
+_PATTERN = re.compile(r"[*?\[]")
+_SETTING = re.compile(r"[A-Za-z_]\w*=")
+
+
+def _named(words: list[str], values: Collection[str] = frozenset(_WITH_VALUE)) -> list[str]:
+    """The words from the first that isn't an option, an option's value or a NAME=value setting."""
+    while words:
+        if words[0] == "--":
+            return words[1:]
+        if words[0].startswith("-"):
+            words = words[2 if words[0] in values else 1:]
+        elif _SETTING.match(words[0]):
+            words = words[1:]
+        else:
+            break
+    return words
+
+
+def _says(words: list[str]) -> bool:
+    """Whether the first word says what is meant. The start of a name does (`test*`), a `*` or a letter before one doesn't."""
+    return bool(words) and (not (found := _PATTERN.search(words[0])) or found.start() >= 3)
+
+
+def broad(rule: str) -> str:
+    """
+    Why an allow rule is broad, or "": it names a program that can run or change anything, and not what. `python3`,
+    `git *`, `rm -rf` and `npm run` are; `python3 scripts/build.py`, `git push`, `rm -rf build` and `npm run test` aren't.
+    It goes by what the rule names, never by an action. Rules for folders, sites and panes aren't about programs.
+    """
+    words = rule.split()
+    while words and _SETTING.match(words[0]):
+        if _PATTERN.search(words[0]):
+            return "its pattern covers any command after a setting"    # a `*` goes over spaces too
+        words = words[1:]
+    if not words:
+        return ""
+    if _PATTERN.match(words[0]):
+        return "its pattern covers programs that can run or change anything"
+    if words[0] == "ssh":
+        host, _, remote = " ".join(words[1:]).partition(": ")
+        if not host or host.startswith(("-", "*", "?", "[")):
+            return "it covers any command on any host"
+        return broad(remote)
+    name, rest = os.path.basename(words[0]), words[1:]
+    if found := _PATTERN.search(name):
+        known = [*_WRAPPERS, *_TOOLS, *_BUILDERS, *_CHANGERS, "python", "python3", "node", "ruby", "perl", "bash", "sh", "zsh"]
+        start = name[:found.start()]
+        if not start or _INTERPRETERS.fullmatch(start) or any(fnmatch.fnmatchcase(program, name) for program in known):
+            return "its pattern covers programs that can run or change anything"
+        return ""
+    if _INTERPRETERS.fullmatch(name):
+        return "" if _names_code(name, rest) else f"`{name}` runs any code"
+    if name in _WRAPPERS:
+        words = _named(rest, {f"-{letter}" for letter in _WRAPPERS[name]} | _WITH_VALUE - {"-c", "-r", "-f", "-w", "-X"} | {
+            "--user", "--unset", "--chdir", "--signal", "--kill-after", "--adjustment", "--max-args", "--max-procs", "--jobs", "--interval"})
+        if name in _WORD_FIRST or name in ("timeout", "gtimeout") and words and re.fullmatch(r"[\d.]+[smhd]?", words[0]):
+            words = _named(words[1:])
+        # What comes after `parallel :::` is run too
+        return broad(" ".join(words)) if words and not words[0].startswith(":::") else f"`{name}` runs any command"
+    if name in _BUILDERS:
+        return "" if _says(_named(rest)) else f"`{name}` runs any of the project's targets"
+    if name in _TOOLS:
+        words = _named(rest)
+        if not _says(words):
+            return f"it covers all that `{name}` can do"
+        if words[0] not in _TOOLS[name]:
+            return ""
+        runs = f"{name} {words[0]}"
+        given = _named(words[1:])
+        if not _says(given):
+            return f"`{runs}` runs anything"
+        # A script of the project's can have a program's name
+        return "" if words[0] in _SCRIPTS and _SCRIPTS <= _TOOLS[name] else broad(" ".join(given))
+    if name in _CHANGERS:
+        files = [word for word in rest if not word.startswith("-")]
+        return "" if len(files) >= _CHANGERS[name] and all(map(_says, ([f] for f in files))) else (
+            f"`{name}` changes any file" if name != "find" else "`find` can delete files and run any command")
+    return ""
+
+
+def _names_code(program: str, args: list[str]) -> bool:
+    """Whether an interpreter's arguments in a rule say which script, module or code it runs."""
+    for i, arg in enumerate(args):
+        if re.fullmatch(r"-\w*[cem]", arg) or arg in ("--eval", "--command"):
+            return bool(args[i + 1:]) and not _PATTERN.search(args[i + 1])
+        if arg == "-":
+            return False
+    words = _named(args)
+    # Awk's first argument is its program. A pattern in a script's name (`scripts/*`) doesn't say which script
+    return bool(words) and not _PATTERN.search(words[0].removesuffix("*") if "." in words[0][-4:] else words[0])
 
 
 def matches(command: str, pattern: str) -> bool:
@@ -91,7 +204,8 @@ def suggestions(decisions: Iterable[dict[str, Any]],
     for line in decisions:
         person = line.get("person")
         keys = line.get("keys")
-        if not person or not isinstance(keys, list):
+        # What a rule or a mode let through (`by`) is nobody's answer
+        if not person or line.get("by") or not isinstance(keys, list):
             continue
         # A cut or scrubbed key doesn't say what was allowed
         keys = {k for k in keys if isinstance(k, str) and k and "<redacted>" not in k and not k.endswith("...")}
@@ -106,7 +220,7 @@ def suggestions(decisions: Iterable[dict[str, Any]],
         if not os.path.isabs(workspace) or day is None:
             continue
         for key in keys:
-            if _ANYTHING.fullmatch(key):
+            if broad(key):
                 continue
             item = found.setdefault(key, Suggestion(key))
             item.count += 1

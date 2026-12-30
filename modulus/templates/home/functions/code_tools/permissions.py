@@ -10,8 +10,10 @@ Whatever the action (a command, a path, a terminal pane, the network), the first
 1. a deny rule the person saved refuses it;
 2. hard limits (secrets, dangerous commands) ask the person, with only yes or no; what only a person decides
    (`person_decides`, such as a git command that reaches beyond a flow's worktree) skips 4 and 5, and a mode in 3;
-3. an allow rule the person saved, a folder they added (/add-dir), what their request's @scope names (reading a folder,
-   messaging a Claude Code session), or CODE_APPROVALS = "allow" for ordinary actions in the workspace;
+3. an allow rule the person saved (in auto mode not a broad one, see broad_rules.py; never for a delete outside the
+   workspace that it doesn't name, see delete_targets.py), a folder they added (/add-dir), what their request's @scope
+   names (reading a folder, messaging a Claude Code session), or CODE_APPROVALS = "allow" for ordinary actions in the
+   workspace;
 4. the sandbox contains it;
 5. CODE_APPROVALS = "auto": a cheap model answers allow, or ask. It can't refuse. In an automatic turn too, unless
    UNATTENDED_APPROVAL_POLICY = "deny";
@@ -30,14 +32,15 @@ import os
 import re
 import sys
 import threading
-import time
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from code_tools import auto_settings, state
+from code_tools.decision_log import _log, _one_line, decisions_file
+from code_tools.decision_log import _scrubbed as _scrubbed
 from code_tools.state import (
     SENSITIVE,
     _approved,
@@ -50,7 +53,7 @@ from code_tools.state import (
     session_folder,
     workspace,
 )
-from modulus.core.allow_rules import Suggestion, suggestions
+from modulus.core.allow_rules import Suggestion, broad, suggestions
 from modulus.core.allow_rules import matches as _matches
 from modulus.core.resources.human import (
     BatchedAnswer,
@@ -235,6 +238,12 @@ def _folder() -> Path:
 
 
 def _rules(own: bool = False) -> tuple[list[str], list[str]]:
+    """The rules that count now (see _all_rules): in auto mode a broad allow doesn't. A deny always does."""
+    allow, deny = _all_rules(own)
+    return [rule for rule in allow if approval_mode() != "auto" or not broad(rule)], deny
+
+
+def _all_rules(own: bool = False) -> tuple[list[str], list[str]]:
     """
     The allow and deny patterns that apply to this workspace. With `own`, only the allows in the person's home
     project: any other file, the project's modulus runs in too, may have come with a repository.
@@ -387,7 +396,7 @@ def allow_suggested(args: str) -> str:
 
 def _hint(action: Action) -> str:
     """A line for a question about something the person always allows, or ""."""
-    if not action.keys or not action.lasting or action.destructive:
+    if not action.keys or not _lasts(action) or action.destructive:
         return ""
     try:
         counts = {s.pattern: s.count for s in suggested(tail=_HINT_LOG_BYTES)}
@@ -444,23 +453,41 @@ def _deny_rule(action: Action) -> str | None:
     return next((rule for rule in deny for key in keys if _covers(rule, action, key, denies=True)), None)
 
 
-def _saved(action: Action) -> bool:
-    """Whether the person's answers, for this session or saved, allow all of the action."""
+class Saved(NamedTuple):
+    """The person's answers allow an action: these saved rules (none: their answers for the session, or a folder they added)."""
+    rules: tuple[str, ...] = ()
+
+
+def _saved(action: Action) -> Saved | None:
+    """What of the person's answers, for this session or saved, allows all of the action, or None."""
+    from code_tools.broad_rules import rules_behind
     if action.kind == "command" or action.allowed:
-        return action.allowed
+        rules = rules_behind(action.command, action.typed) if action.allowed and action.kind == "command" else []
+        return Saved(tuple(rules)) if action.allowed and rules is not None else None
     if action.kind == "terminal" and len(action.keys) > 1:
-        return False    # the keys after the pane's are what its command still needs (see rex._pane_action)
+        return None    # the keys after the pane's are what its command still needs (see rex._pane_action)
     # A repository may come with rules for its commands, but it doesn't open folders, sites, panes or sessions to the agent
     allow = _rules(own=True)[0]
     if action.path is not None:
         if _only_now(action):
-            return False
+            return None
         path = action.path.resolve()
-        return (any(_covers(rule, action, "") for rule in (*_approved, *allow))
-                or any(path == folder or folder in path.parents for folder in added_folders()))
+        if any(_covers(rule, action, "") for rule in _approved) or any(
+                path == folder or folder in path.parents for folder in added_folders()):
+            return Saved()
+        rule = next((rule for rule in allow if _covers(rule, action, "")), None)
+        return Saved((rule,)) if rule is not None else None
     # An answer for the session is for that site, pane or session itself: only a saved rule is a pattern
-    return bool(action.keys) and all(key in _approved or any(_covers(rule, action, key) for rule in allow)
-                                     for key in action.keys)
+    found = [next((rule for rule in allow if _covers(rule, action, key)), None) for key in action.keys if key not in _approved]
+    if not action.keys or None in found:
+        return None
+    behind = rules_behind(action.command) if action.kind == "terminal" and action.command else []
+    return Saved(tuple(dict.fromkeys(rule for rule in (*found, *(behind or [])) if rule)))
+
+
+def _lasts(action: Action) -> bool:
+    """Whether the answer can be saved as a rule: never for a key as broad as `python3`, which auto mode wouldn't count."""
+    return action.lasting and not any(map(broad, action.keys))
 
 
 # ---------------------------------------------------------------------------
@@ -670,7 +697,9 @@ def permit(action: Action) -> str | None:
                 f"do without it, or ask the person")
     if hard_limit(action):
         return _ask(action, hard=True)
-    if _saved(action):
+    if (saved := _saved(action)) is not None:
+        if saved.rules:
+            _log(action, None, None, "allowed", by="rule", rules=saved.rules)
         return None
     # After what the person already allowed, so the log names the scope only for what nothing else allowed
     if scoped := _in_scope(action):
@@ -682,9 +711,13 @@ def permit(action: Action) -> str | None:
     mode = approval_mode()
     near = action.in_workspace if action.path is None else _in_workspace(action.path)
     if mode == "allow" and near and not action.destructive and not action.person_decides:
+        _log(action, None, None, "allowed", by="mode")
         return None
     if action.contained:
         return None
+    if mode == "auto":
+        from code_tools.broad_rules import say_set_aside
+        say_set_aside(action)
     if is_unattended():
         return _no_one_to_ask(action)
     verdict = None
@@ -742,7 +775,7 @@ def _choices(action: Action, hard: bool = False) -> list[str]:
     choices = [YES]
     if keys and not action.yes_lasts:
         choices.append(YES_SESSION + covers)
-    if not (keys and action.lasting):
+    if not (keys and _lasts(action)):
         return [*choices, NO]
     covers = f": {action.rule_covers}" if action.rule_covers else covers
     # The widest comes after "no": it was added later, and the key people press for "no" mustn't come to mean it
@@ -785,7 +818,7 @@ def _answered(action: Action, answer: str, verdict: Verdict | None = None, hard:
     if hard or not _remembers(action, answer):
         return None
     _approved.update(action.keys)
-    if action.lasting and chosen == YES_ALWAYS:
+    if _lasts(action) and chosen == YES_ALWAYS:
         everywhere = answer.strip().lower().startswith(YES_EVERYWHERE)
         for key in action.keys:
             try:
@@ -917,7 +950,7 @@ def _what_would_allow(action: Action, hard: bool) -> str:
     if hard:
         return "Only a person's yes allows it, each time"
     ways = []
-    if action.keys and action.lasting:
+    if action.keys and _lasts(action):
         ways.append(f"a rule in permissions.toml (allow = {json.dumps(list(action.keys), ensure_ascii=False)})")
     mode = approval_mode()
     if is_unattended():
@@ -1070,89 +1103,3 @@ def classify(action: Action, find: Callable[[Action], dict[str, Any]] | None = N
     if decision is None:
         return Verdict("none", f"invalid classifier response: {reason}")
     return Verdict("allow" if decision == "allow" else "ask", reason)
-
-
-def _one_line(text: str, limit: int = 120) -> str:
-    text = " ".join(text.split())
-    return text if len(text) <= limit else text[:limit - 3] + "..."
-
-
-# ---------------------------------------------------------------------------
-# The log
-# ---------------------------------------------------------------------------
-
-# Passwords as command lines hold them, on top of the key shapes scrub_secrets knows
-_CREDENTIALS = [
-    (re.compile(r"(://[^/\s:@]*:)[^@\s]+(?=@)"), r"\1<redacted>"),
-    (re.compile(r"(?i)(--?[\w-]*(?:password|passwd|token|secret|api-?key)[ =]+)(\"[^\"]*\"|'[^']*'|\S+)"), r"\1<redacted>"),
-    (re.compile(r"(?i)(\b\w*(?:password|passwd|token|secret|api[-_]?key)\w*\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|\S+)"), r"\1<redacted>"),
-    (re.compile(r"((?:^|\s)(?:-u|--user)[ =]?[^\s:]+:)\S+"), r"\1<redacted>"),
-    (re.compile(r"(?i)(authorization:\s*(?:\w+\s+)?)[^\s'\"]+"), r"\1<redacted>"),
-    (re.compile(r"(?i)(cookie:\s*)[^'\"\n]+"), r"\1<redacted>"),
-    (re.compile(r"(\b(?:mysql\w*|mariadb[\w-]*|sshpass)\b[^|;&\n]*?\s-p\s?)(\"[^\"]*\"|'[^']*'|\S+)"), r"\1<redacted>"),
-]
-
-
-def decisions_file() -> Path:
-    """Where decisions are logged, one JSON object per line: beside the home project's sessions and runs."""
-    from modulus.core.project import home
-    return home() / ".modulus" / "approvals.jsonl"
-
-
-def _scrubbed(text: str, limit: int = 300) -> str:
-    from modulus.core.crash import scrub_secrets
-    # Before cutting it: half a key doesn't look like one
-    text = scrub_secrets(text)
-    for pattern, clean in _CREDENTIALS:
-        text = pattern.sub(clean, text)
-    return _one_line(text, limit)
-
-
-def _logged_key(key: str, action: str) -> str:
-    """A key for the log. Its subcommand is a guess (`deploy --password word`): a word that was scrubbed goes here too."""
-    first, *rest = key.split()
-    return _scrubbed(key if all(word.strip(":") in action for word in rest) else f"{first} <redacted>")
-
-
-def _log(action: Action, verdict: Verdict | None, person: str | None, outcome: str, hard: bool = False,
-         question: str = "", batched: bool = False, scope: str = "") -> None:
-    """
-    Add a decision the classifier or the person had a part in to the log, also one their @scope made beforehand (what
-    in it allowed the action is `scope`). A log that can't be written is skipped.
-    A question that waits for the person is logged when it's asked ("pending") and when it's answered, with its id.
-    """
-    from modulus.core.session_bus import current_conversation
-
-    whole = _scrubbed(action.brief, limit=len(action.brief) + 1000)
-    line = json.dumps({
-        "at": round(time.time(), 3),
-        "session": current_conversation() or None,
-        # The whole path: another repository's folder can have the same name
-        "workspace": str(_permission_workspace()),
-        "kind": action.kind,
-        "action": _one_line(whole, 300),
-        "keys": [_logged_key(key, whole) for key in action.keys if not key.startswith(ONLY_THIS)],
-        "lasting": bool(action.lasting and action.keys and not hard),
-        "mode": approval_mode(),
-        "unattended": is_unattended(),
-        "hard_limit": hard,
-        "destructive": bool(action.danger or action.destructive),
-        "classifier": {"answer": verdict.answer, "reason": _scrubbed(verdict.reason)} if verdict is not None else None,
-        "person": person,
-        "outcome": outcome,
-        **({"question": question} if question else {}),
-        # One answer settled several actions
-        **({"batched": True} if batched else {}),
-        **({"scope": scope} if scope else {}),
-    }, ensure_ascii=False) + "\n"
-    try:
-        file = decisions_file()
-        file.parent.mkdir(parents=True, exist_ok=True)
-        # One append per line, so sessions side by side don't mix theirs
-        handle = os.open(file, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        try:
-            os.write(handle, line.encode("utf-8", errors="replace"))
-        finally:
-            os.close(handle)
-    except OSError:
-        pass

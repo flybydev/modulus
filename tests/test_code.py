@@ -1017,6 +1017,7 @@ def test_permission_rules_allow_and_deny_commands_and_always_allow_saves_one(rep
     home.mkdir()
     monkeypatch.chdir(home)
     monkeypatch.setenv("MODULUS_HOME", str(home))
+    monkeypatch.setenv("CODE_APPROVALS", "ask")    # auto mode sets `make *` aside
     safe = code("command_is_safe")
     assert not safe("make build")
     (home / "permissions.toml").write_text(f'allow = ["npm install"]\ndeny = ["git push --force*"]\n\n'
@@ -1047,6 +1048,7 @@ def _allow(repo, tmp_path, monkeypatch, allow='["python3 *", "cat *"]', deny="[]
     home.mkdir()
     monkeypatch.chdir(home)
     (home / "permissions.toml").write_text(f"allow = {allow}\ndeny = {deny}\n")
+    monkeypatch.setenv("CODE_APPROVALS", "ask")    # auto mode sets rules this broad aside
 
 
 @pytest.mark.parametrize("command", [
@@ -1755,13 +1757,13 @@ def test_rex_terminal_panes_require_permission_and_run_rex_cli(repo, monkeypatch
     g["_approved"].clear()
     asked.clear()
     with asking(lambda q, c: asked.append((q, c)) or c[1]):
-        code("open_terminal")("npm run dev")
+        code("open_terminal")("npm install x")
     assert len(asked) == 1
     assert "yes, always in this workspace" in asked[0][1] and "yes, always in every project" in asked[0][1]
-    assert "Needs your approval: opening Rex panes, `npm run`" in asked[0][0]
+    assert "Needs your approval: opening Rex panes, `npm install`" in asked[0][0]
     # Second call with same unsafe command runs without asking again
     with asking(lambda q, c: (_ for _ in ()).throw(AssertionError("should not ask again"))):
-        code("open_terminal")("npm run dev")
+        code("open_terminal")("npm install x")
 
 
 def test_run_cancellable_completes_times_out_and_stops(repo):
@@ -2000,6 +2002,7 @@ def test_dangerous_commands_force_one_time_prompt_even_when_allowed(repo, tmp_pa
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.chdir(home)
+    monkeypatch.setenv("CODE_APPROVALS", "ask")    # auto mode sets rules this broad aside
     # Broadly allow rm and git in permissions.toml and in session approvals
     (home / "permissions.toml").write_text('allow = ["rm *", "git *"]\n')
     code("_approved").update({"rm", "git push", "git reset"})
@@ -2279,7 +2282,7 @@ def _agent_running(command, **settings):
 
 def test_a_silent_command_moves_to_the_background_instead_of_ending_the_request(repo, monkeypatch):
     from tests.tool_parts import shell
-    monkeypatch.setattr(shell, "command_is_safe", lambda command: True)
+    monkeypatch.setattr(shell, "command_is_safe", lambda command, **_: True)
     agent, results = _agent_running("sleep 1.5; echo built", stall_timeout=0.4)
     assert agent.message("go") == "ok"
     pid = re.search(r"moved to the background as (p\d+)", results[0]).group(1)
@@ -2289,7 +2292,7 @@ def test_a_silent_command_moves_to_the_background_instead_of_ending_the_request(
 
 def test_a_command_using_the_cpu_is_left_to_finish(repo, monkeypatch):
     from tests.tool_parts import shell
-    monkeypatch.setattr(shell, "command_is_safe", lambda command: True)
+    monkeypatch.setattr(shell, "command_is_safe", lambda command, **_: True)
     busy = f"{sys.executable} -c 'import time; end = time.time() + 5\nwhile time.time() < end: pass'; echo built"
     agent, results = _agent_running(busy, stall_timeout=2.2)
     assert agent.message("go") == "ok"
@@ -2298,7 +2301,7 @@ def test_a_command_using_the_cpu_is_left_to_finish(repo, monkeypatch):
 
 def test_without_read_process_a_silent_command_runs_to_its_own_timeout(repo, monkeypatch):
     from tests.tool_parts import shell
-    monkeypatch.setattr(shell, "command_is_safe", lambda command: True)
+    monkeypatch.setattr(shell, "command_is_safe", lambda command, **_: True)
     agent, results = _agent_running("sleep 2; echo built", stall_timeout=0.3)
     del agent.tools["read_process"]
     assert agent.message("go") == "ok"
