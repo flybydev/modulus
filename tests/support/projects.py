@@ -3,7 +3,6 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """Small projects written as files, and what Modulus makes of them."""
-import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -119,12 +118,6 @@ def edit_file(root: Path, name: str, old: str, new: str) -> None:
     text = path.read_text()
     assert old in text, f"test setup: {old!r} isn't in {name}"
     path.write_text(text.replace(old, new, 1))
-
-
-def outbox(root: Path) -> list[dict]:
-    """What the project's fake channel sent, in order: a line of outbox.jsonl for each."""
-    path = root / "outbox.jsonl"
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
 
 
 def write_files(root: Path, files: dict[str, str]) -> None:

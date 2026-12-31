@@ -18,59 +18,9 @@ from modulus.core.runs import RunStore
 from modulus.core.serving.live import LiveDeployment
 from modulus.core.state import leases
 from modulus.core.state.store import LocalStateStore
+from tests.support.channel import CHANNEL, outbox
 from tests.support.projects import write_files
 from tests.support.waiting import wait_until
-
-SOURCE_TOML = """
-[node]
-name = "inbox"
-kind = "trigger"
-version = "0.1.0"
-description = "Starts runs over HTTP"
-"""
-
-SOURCE_PY = """
-def routes(config, ctx):
-    def post(request):
-        body = request.json()
-        return {"accepted": ctx.start_run(body["text"], reply_to={"chat": body["text"]})}
-
-    def runs(request):
-        return {"runs": ctx.runs()}
-
-    return [("POST", "/messages", post), ("GET", "/runs", runs)]
-
-
-import json
-def _write(ctx, entry):
-    with open(ctx.path("outbox.jsonl"), "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry) + "\\n")
-
-def failed(reply_to, error, config, ctx):
-    _write(ctx, {"kind": "failed", "reply_to": reply_to, "error": error})
-"""
-
-SINK_TOML = """
-[node]
-name = "outbox"
-kind = "reply"
-version = "0.1.0"
-description = "Writes what it gets to outbox.jsonl"
-"""
-
-SINK_PY = """
-import json
-
-
-def _write(ctx, entry):
-    with open(ctx.path("outbox.jsonl"), "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry) + "\\n")
-
-
-def send(reply_to, message, config, ctx):
-    _write(ctx, {"kind": "send", "reply_to": reply_to, "message": message})
-
-"""
 
 STEPS_PY = """
 import json
@@ -133,8 +83,7 @@ type = "outbox"
 def _project(root: Path, sweep: float = 3600) -> Path:
     write_files(root, {
         "modulus.toml": "[vars]\n",
-        "nodes/inbox/node.toml": SOURCE_TOML, "nodes/inbox/node.py": SOURCE_PY,
-        "nodes/outbox/node.toml": SINK_TOML, "nodes/outbox/node.py": SINK_PY,
+        **CHANNEL,
         "functions/steps.py": STEPS_PY,
         "flows/ship.toml": FLOW_TOML,
         "flows/main.toml": MAIN_FLOW_TOML.replace("{sweep}", str(sweep)),
@@ -157,9 +106,8 @@ def _serve(root: Path):
     return deployment, TestClient(build_app(live))
 
 
-def _lines(root: Path, name: str) -> list[dict]:
-    path = root / name
-    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+def _steps(root: Path) -> list[dict]:
+    return [json.loads(line) for line in (root / "steps.jsonl").read_text().splitlines()]
 
 
 def _start(client, text: str) -> str:
@@ -167,7 +115,7 @@ def _start(client, text: str) -> str:
 
 
 def _intervals(root: Path) -> list[tuple[str, float, float]]:
-    steps = _lines(root, "steps.jsonl")
+    steps = _steps(root)
     starts = {e["run"]: e["t"] for e in steps if e["what"] == "start"}
     ends = {e["run"]: e["t"] for e in steps if e["what"] == "end"}
     return sorted((run, starts[run], ends[run]) for run in starts if run in ends)
@@ -179,11 +127,11 @@ def test_locked_steps_run_one_at_a_time_in_arrival_order(project):
     for name in names:
         _start(client, name)
         time.sleep(0.05)
-    wait_until(lambda: len([e for e in _lines(project, "outbox.jsonl") if e["kind"] == "send"]) == 4)
+    wait_until(lambda: len(outbox(project, "send")) == 4)
     spans = sorted(_intervals(project), key=lambda s: s[1])
     for (_, _, end), (_, start, _) in zip(spans, spans[1:]):
         assert start >= end, f"locked steps overlapped: {spans}"
-    prepared = [e["run"] for e in _lines(project, "steps.jsonl") if e["what"] == "prep"]
+    prepared = [e["run"] for e in _steps(project) if e["what"] == "prep"]
     assert [s[0] for s in spans] == prepared
 
 
@@ -203,7 +151,7 @@ def test_a_run_waiting_for_a_lock_has_no_thread(project):
         return steady if steady and not steady & active else None
 
     wait_until(waiting_without_threads)
-    wait_until(lambda: len([e for e in _lines(project, "outbox.jsonl") if e["kind"] == "send"]) == 3)
+    wait_until(lambda: len(outbox(project, "send")) == 3)
 
 
 def test_a_failed_locked_step_releases_the_lock(project):
@@ -212,11 +160,35 @@ def test_a_failed_locked_step_releases_the_lock(project):
     time.sleep(0.05)
     _start(client, "ok-2")
     def both():
-        done = [e for e in _lines(project, "outbox.jsonl") if e["kind"] in ("send", "failed")]
+        done = outbox(project, "send") + outbox(project, "failed")
         return done if len(done) >= 2 else None
-    outbox = wait_until(both)
-    kinds = {e["reply_to"]["chat"]: e["kind"] for e in outbox}
+    kinds = {e["reply_to"]["chat"]: e["kind"] for e in wait_until(both)}
     assert kinds == {"fail-1": "failed", "ok-2": "send"}
+
+
+def test_a_lock_released_as_the_run_starts_to_wait_isnt_missed(project, monkeypatch):
+    # Whoever held it looked for waiting runs before this one was saved as waiting, so it looks by itself
+    acquire, tries = leases.acquire, []
+
+    def just_missed(store, name, *args, **more):
+        if name == "lock-release":
+            tries.append(name)
+            if len(tries) <= 2:            # a step tries before it joins the queue, and once more after
+                return None
+        return acquire(store, name, *args, **more)
+    monkeypatch.setattr(leases, "acquire", just_missed)
+    _, client = _serve(project)
+    _start(client, "late")
+    [sent] = wait_until(lambda: outbox(project, "send"), "the run to go on", timeout=10)
+    assert sent["message"] == "late released"
+
+
+def test_a_lock_a_resumed_run_no_longer_needs_is_free_again(project):
+    deployment, _ = _serve(project)
+    lease = leases.acquire(deployment.state, "lock-door", "run1", ttl=60)
+    assert lease is not None
+    deployment.push("inbox", "hello", _preacquired_leases={"door": lease})
+    assert leases.holder(deployment.state, "lock-door") is None
 
 
 def test_the_deployment_sweeps_by_itself_every_sweep_every_seconds(tmp_path, monkeypatch):
@@ -232,7 +204,7 @@ def test_the_deployment_sweeps_by_itself_every_sweep_every_seconds(tmp_path, mon
     # Entering the client runs the app's start-up, which starts the deployment's sweeper
     with TestClient(build_app(live)) as client:
         _start(client, "late")
-        sent = wait_until(lambda: [e for e in _lines(root, "outbox.jsonl") if e["kind"] == "send"], timeout=10)
+        sent = wait_until(lambda: outbox(root, "send"), timeout=10)
     assert sent[0]["message"] == "late released"
 
 
@@ -246,7 +218,7 @@ def test_a_run_waiting_for_a_dead_holders_lock_takes_it_after_a_restart_once_it_
     second, _ = _serve(project)
     # A sweep (what `modulus run` does on start and every sweep_every seconds) finds the expired lock
     second.sweep()
-    sent = wait_until(lambda: [e for e in _lines(project, "outbox.jsonl") if e["kind"] == "send"])
+    sent = wait_until(lambda: outbox(project, "send"))
     assert sent[0]["message"] == "late released"
 
 

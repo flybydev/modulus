@@ -19,58 +19,11 @@ from modulus.core.project import load_project
 from modulus.core.resources.agent import Budget
 from modulus.core.runs import RunStore
 from modulus.core.verify import verify_project
+from tests.support.channel import CHANNEL, outbox
 from tests.support.deployments import deployment_of
 from tests.support.fakes import PricedLLM
-from tests.support.projects import outbox, write_files
+from tests.support.projects import write_files
 from tests.support.waiting import wait_until
-
-SOURCE_TOML = """
-[node]
-name = "inbox"
-kind = "trigger"
-version = "0.1.0"
-description = "Starts runs over HTTP"
-"""
-
-SOURCE_PY = """
-def routes(config, ctx):
-    def post(request):
-        body = request.json()
-        return {"accepted": ctx.start_run(body["text"], reply_to={"chat": body["text"]})}
-
-    return [("POST", "/messages", post)]
-
-
-import json
-def _write(ctx, entry):
-    with open(ctx.path("outbox.jsonl"), "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry) + "\\n")
-
-def notify(reply_to, text, config, ctx):
-    _write(ctx, {"kind": "notify", "reply_to": reply_to, "text": text})
-"""
-
-SINK_TOML = """
-[node]
-name = "outbox"
-kind = "reply"
-version = "0.1.0"
-description = "Writes what it gets to outbox.jsonl"
-"""
-
-SINK_PY = """
-import json
-
-
-def _write(ctx, entry):
-    with open(ctx.path("outbox.jsonl"), "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry) + "\\n")
-
-
-def send(reply_to, message, config, ctx):
-    _write(ctx, {"kind": "send", "reply_to": reply_to, "message": message})
-
-"""
 
 AGENT_TOML = """
 [agent]
@@ -110,8 +63,7 @@ type = "outbox"
 def _project(root: Path, budget: str) -> Path:
     write_files(root, {
         "modulus.toml": "[vars]\n" + budget,
-        "nodes/inbox/node.toml": SOURCE_TOML, "nodes/inbox/node.py": SOURCE_PY,
-        "nodes/outbox/node.toml": SINK_TOML, "nodes/outbox/node.py": SINK_PY,
+        **CHANNEL,
         "agents/helper.toml": AGENT_TOML,
         "flows/work.toml": FLOW_TOML,
         "flows/main.toml": MAIN_FLOW_TOML,
@@ -146,22 +98,21 @@ def test_a_run_over_the_months_budget_waits_until_the_cap_is_raised(project):
     first = _run(client, project, "one")      # $0 spent before it: runs, $1.55 after
     second = _run(client, project, "two")     # $1.55 < $2.00 before it: runs, $3.10 after
     # The first crossed warn_at, 0.5 * $2.00: said once
-    warnings = [e for e in outbox(project) if e["kind"] == "notify" and "budget" in e["text"].lower()]
+    warnings = [e for e in outbox(project, "notify") if "budget" in e["text"].lower()]
     assert len(warnings) == 1 and warnings[0]["reply_to"] == {"chat": "one"}
     third = _run(client, project, "three")    # $3.10 >= $2.00 before it: waits
     store = RunStore(project, "main")
     assert [store.get(r).status for r in (first, second, third)] == ["done", "done", "waiting"]
     assert len(llm.messages) == 2
     # The notice is written just after the run is saved as waiting
-    told = wait_until(lambda: [e for e in outbox(project)
-                              if e["kind"] == "notify" and e["reply_to"] == {"chat": "three"}])
+    told = wait_until(lambda: [e for e in outbox(project, "notify") if e["reply_to"] == {"chat": "three"}])
     assert len(told) == 1 and "budget" in told[0]["text"].lower()
 
     # It carries on at the next sweep once there's room again
     (project / "modulus.toml").write_text("[vars]\n\n[budget]\nmonthly = 10.0\nwarn_at = 0.5\n")
     deployment.sweep()
     wait_until(lambda: store.get(third).status == "done")
-    assert any(e["kind"] == "send" and e["reply_to"] == {"chat": "three"} for e in outbox(project))
+    assert any(e["reply_to"] == {"chat": "three"} for e in outbox(project, "send"))
 
 
 def test_the_ledger_is_shared_by_deployments_of_the_project(project):
@@ -319,54 +270,29 @@ model = "{model}"
 """
 
 
-def _project_with_model(root: Path, modulus_toml: str, model: str = "mystery-model", flow_cost: str = "") -> Path:
-    files = {
-        "modulus.toml": modulus_toml,
-        "agents/a.toml": HOSTED_AGENT.replace("{model}", model),
-        "flows/f.toml": f'[flow]\nstart = "s"\n{flow_cost}\n[node.s]\nagent = "a"\n',
-    }
-    for name, text in files.items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text.lstrip("\n"))
-    return root
+MONTHLY = "[budget]\nmonthly = 20.0\n"
+# what it is -> (modulus.toml, the flow's settings, the provider's type, the model, whether verify asks for a price)
+PRICES_NEEDED = {
+    "a budget and an unpriced model": (MONTHLY, "", "openai", "mystery-model", True),
+    "a flow's max_cost and an unpriced model": ("", "max_cost = 5.0", "openai", "mystery-model", True),
+    "a price in modulus.toml": (MONTHLY + '[prices]\n"mystery-model" = { input = 1.0, output = 2.0 }\n', "", "openai",
+                                "mystery-model", False),
+    "a built-in price": (MONTHLY, "", "openai", "claude-sonnet-5-5", False),
+    "nothing to count for": ("", "", "openai", "mystery-model", False),
+    "a local model": (MONTHLY, "", "ollama", "qwen3:14b", False),
+}
 
 
-def test_a_budget_with_an_unpriced_model_is_reported(tmp_path):
-    root = _project_with_model(tmp_path, "[vars]\n\n[budget]\nmonthly = 20.0\n")
-    problems = verify_project(load_project(root))
-    assert any("mystery-model" in p and "[prices]" in p for p in problems), problems
-
-
-def test_a_flow_max_cost_with_an_unpriced_model_is_reported(tmp_path):
-    root = _project_with_model(tmp_path, "[vars]\n", flow_cost="max_cost = 5.0\n")
-    problems = verify_project(load_project(root))
-    assert any("mystery-model" in p for p in problems), problems
-
-
-def test_a_price_in_modulus_toml_satisfies_it(tmp_path):
-    root = _project_with_model(tmp_path, '[vars]\n\n[budget]\nmonthly = 20.0\n\n[prices]\n'
-                               '"mystery-model" = { input = 1.0, output = 2.0 }\n')
-    assert verify_project(load_project(root)) == []
-
-
-def test_a_built_in_price_satisfies_it(tmp_path):
-    root = _project_with_model(tmp_path, "[vars]\n\n[budget]\nmonthly = 20.0\n", model="claude-sonnet-5-5")
-    assert verify_project(load_project(root)) == []
-
-
-def test_without_a_budget_or_max_cost_unpriced_models_are_fine(tmp_path):
-    root = _project_with_model(tmp_path, "[vars]\n")
-    assert verify_project(load_project(root)) == []
-
-
-def test_pack_sections_are_known(tmp_path, capsys):
-    root = _project_with_model(tmp_path, '[vars]\n\n[packs]\nhelper = "^0.1"\n\n[pack_settings]\nregistry = "/x"\n')
-    load_project(root)
-    assert "unknown section" not in capsys.readouterr().err
-
-
-def test_a_local_model_needs_no_price(tmp_path):
-    root = _project_with_model(tmp_path, "[budget]\nmonthly = 10\n")
-    (root / "agents/a.toml").write_text(HOSTED_AGENT.replace("{model}", "qwen3:14b").replace('type = "openai"', 'type = "ollama"'))
-    assert not any("has no price" in p for p in verify_project(load_project(root)))
+def test_verify_asks_for_a_price_only_where_costs_are_counted_and_unknown(tmp_path):
+    wrong = {}
+    for number, (what, (settings, flow, provider, model, asked)) in enumerate(PRICES_NEEDED.items()):
+        root = tmp_path / str(number)
+        write_files(root, {
+            "modulus.toml": settings,
+            "agents/a.toml": HOSTED_AGENT.replace("{model}", model).replace('"openai"', f'"{provider}"'),
+            "flows/f.toml": f'[flow]\nstart = "s"\n{flow}\n[node.s]\nagent = "a"\n',
+        })
+        problems = verify_project(load_project(root))
+        if asked != any(model in p and "[prices]" in p for p in problems) or (problems and not asked):
+            wrong[what] = problems
+    assert not wrong

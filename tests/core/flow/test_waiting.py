@@ -26,74 +26,11 @@ from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 from modulus.core.resources.tool import Function
 from modulus.core.runs import RunStore
 from modulus.core.serving.deployment import Deployment
+from tests.support.channel import CHANNEL, INBOX_PY, outbox
 from tests.support.deployments import deployment_of, serve_scripted
 from tests.support.fakes import ScriptedLLM, tool_call
-from tests.support.projects import outbox, write_files
+from tests.support.projects import write_files
 from tests.support.waiting import wait_until
-
-SOURCE_TOML = """
-[node]
-name = "inbox"
-kind = "trigger"
-version = "0.1.0"
-description = "Takes messages and answers over HTTP"
-"""
-
-SOURCE_PY = """
-import json
-
-
-def _write(ctx, entry):
-    with open(ctx.path("outbox.jsonl"), "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry) + "\\n")
-
-
-def ask(reply_to, question, choices, wait_key, config, ctx):
-    _write(ctx, {"kind": "ask", "reply_to": reply_to, "question": question, "choices": choices,
-                 "wait_key": wait_key})
-
-
-def routes(config, ctx):
-    def post(request):
-        body = request.json()
-        return {"accepted": ctx.start_run(body["text"], reply_to={"chat": body["chat"]})}
-
-    def answer(request):
-        body = request.json()
-        try:
-            run_id = ctx.resume_waiting(body["wait_key"], body["answer"])
-        except KeyError:
-            from modulus.core.nodes import HttpResponse
-            return HttpResponse(404, "no such question")
-        return {"resumed": run_id}
-
-    def runs(request):
-        return {"runs": ctx.runs()}
-
-    return [("POST", "/messages", post), ("POST", "/answer", answer), ("GET", "/runs", runs)]
-"""
-
-SINK_TOML = """
-[node]
-name = "outbox"
-kind = "reply"
-version = "0.1.0"
-description = "Writes what it gets to outbox.jsonl"
-"""
-
-SINK_PY = """
-import json
-
-
-def _write(ctx, entry):
-    with open(ctx.path("outbox.jsonl"), "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry) + "\\n")
-
-
-def send(reply_to, message, config, ctx):
-    _write(ctx, {"kind": "send", "reply_to": reply_to, "message": message})
-
-"""
 
 TOOLS_PY = """
 from modulus.core.resources.human import ask_user
@@ -148,8 +85,7 @@ type = "outbox"
 def project(tmp_path, monkeypatch):
     write_files(tmp_path, {
         "modulus.toml": "[vars]\n",
-        "nodes/inbox/node.toml": SOURCE_TOML, "nodes/inbox/node.py": SOURCE_PY,
-        "nodes/outbox/node.toml": SINK_TOML, "nodes/outbox/node.py": SINK_PY,
+        **CHANNEL,
         "functions/tools.py": TOOLS_PY,
         "agents/helper.toml": AGENT_TOML,
         "flows/paint.toml": FLOW_TOML,
@@ -160,11 +96,11 @@ def project(tmp_path, monkeypatch):
 
 
 def _asked(root):
-    return wait_until(lambda: [e for e in outbox(root) if e["kind"] == "ask"])
+    return wait_until(lambda: outbox(root, "ask"))
 
 
 def _sent(root):
-    return wait_until(lambda: [e for e in outbox(root) if e["kind"] == "send"])
+    return wait_until(lambda: outbox(root, "send"))
 
 
 def _start(client, text="paint it", chat="c1") -> str:
@@ -181,20 +117,26 @@ def test_a_question_goes_out_through_the_trigger_and_the_run_waits_without_runni
     # Nothing is running for it while it waits, and the model was called once
     wait_until(lambda: deployment.active_runs() == [])
     assert len(llm.messages) == 1
+    # It's listed as waiting, and isn't one to resume without an answer
+    listed = client.get("/hooks/inbox/runs").json()["runs"]
+    assert any(r["id"] == run_id and r["status"] == "waiting" for r in listed)
+    assert run_id not in [r.id for r in RunStore(project, "main").resumable()]
 
 
-def test_an_answer_carries_on_from_the_pending_question(project):
+def test_the_first_answer_carries_on_from_the_pending_question_and_others_are_refused(project):
     deployment, llm, client = serve_scripted(project, tool_call("ask", question="Which color?"), "Painted it blue")
     run_id = _start(client)
     wait_key = _asked(project)[0]["wait_key"]
     wait_until(lambda: RunStore(project, "main").get(run_id).status == "waiting")
+    assert client.post("/hooks/inbox/answer", json={"wait_key": "nope", "answer": "x"}).status_code == 404
 
     response = client.post("/hooks/inbox/answer", json={"wait_key": wait_key, "answer": "blue"})
     assert response.status_code == 200 and response.json()["resumed"] == run_id
     # The resumed run finishes in the background: on a busy machine (tests in parallel) not straight away
     wait_until(lambda: RunStore(project, "main").get(run_id).status == "done")
     sent = _sent(project)
-    assert sent == [{"kind": "send", "reply_to": {"chat": "c1"}, "message": "Painted it blue"}]
+    assert sent == [{"kind": "send", "label": "", "reply_to": {"chat": "c1"}, "message": "Painted it blue"}]
+    assert client.post("/hooks/inbox/answer", json={"wait_key": wait_key, "answer": "green"}).status_code == 404
     # The model saw the answer as the tool's result, and wasn't asked to start over
     assert len(llm.messages) == 2
     assert "blue" in str(llm.messages[1][-1].content)
@@ -218,30 +160,8 @@ def test_a_waiting_run_survives_a_restart(project):
     assert "green" in str(restored[-1].content)
 
 
-def test_an_unknown_or_already_answered_question_is_refused(project):
-    deployment, llm, client = serve_scripted(project, tool_call("ask", question="Which color?"), "Painted it blue")
-    run_id = _start(client)
-    wait_key = _asked(project)[0]["wait_key"]
-    wait_until(lambda: RunStore(project, "main").get(run_id).status == "waiting")
-    assert client.post("/hooks/inbox/answer", json={"wait_key": "nope", "answer": "x"}).status_code == 404
-    assert client.post("/hooks/inbox/answer", json={"wait_key": wait_key, "answer": "blue"}).status_code == 200
-    _sent(project)
-    assert client.post("/hooks/inbox/answer", json={"wait_key": wait_key, "answer": "green"}).status_code == 404
-    assert len(llm.messages) == 2
-
-
-def test_waiting_runs_are_listed_but_not_resumed_without_an_answer(project):
-    deployment, llm, client = serve_scripted(project, tool_call("ask", question="Which color?"), "Painted it blue")
-    run_id = _start(client)
-    _asked(project)
-    wait_until(lambda: RunStore(project, "main").get(run_id).status == "waiting")
-    assert run_id not in [r.id for r in RunStore(project, "main").resumable()]
-    listed = client.get("/hooks/inbox/runs").json()["runs"]
-    assert any(r["id"] == run_id and r["status"] == "waiting" for r in listed)
-
-
 def test_without_a_trigger_that_can_ask_the_agent_hears_no_one_is_there(project):
-    (project / "nodes/inbox/node.py").write_text(SOURCE_PY.replace("def ask(", "def _not_asking("))
+    (project / "nodes/inbox/node.py").write_text(INBOX_PY.replace("def ask(", "def _not_asking("))
     deployment, llm, client = serve_scripted(project, tool_call("ask", question="Which color?"), "I'll pick blue myself")
     run_id = _start(client)
     assert _sent(project)[0]["message"] == "I'll pick blue myself"
@@ -479,7 +399,7 @@ def test_multistep_cost_and_sibling_tool_calls_across_wait(tmp_path):
     ctx = dep._source_context(dep.config.nodes["src"])
     run_id = ctx.start_run("start", reply_to={"chat": 1})
 
-    _wait_for_status(store, run_id, "waiting")
+    assert _wait_for_status(store, run_id, "waiting").data["cost"] == pytest.approx(0.08)
     wait_key = _wait_for_question(ask_log)[3]
     ctx.resume_waiting(wait_key, "staging")
 
@@ -576,8 +496,7 @@ type = "approve"
 def approval_project(tmp_path, monkeypatch):
     write_files(tmp_path, {
         "modulus.toml": "[vars]\n",
-        "nodes/inbox/node.toml": SOURCE_TOML, "nodes/inbox/node.py": SOURCE_PY,
-        "nodes/outbox/node.toml": SINK_TOML, "nodes/outbox/node.py": SINK_PY,
+        **CHANNEL,
         "nodes/approve/node.toml": APPROVAL_STEP_TOML, "nodes/approve/node.py": APPROVAL_STEP_PY,
         "flows/paint.toml": APPROVAL_FLOW_TOML,
         "flows/main.toml": MAIN_FLOW_TOML,
@@ -595,7 +514,7 @@ def _serve(root: Path):
 
 
 def _asks(root, n):
-    return wait_until(lambda: (lambda a: a if len(a) >= n else None)([e for e in outbox(root) if e["kind"] == "ask"]))
+    return wait_until(lambda: (lambda a: a if len(a) >= n else None)(outbox(root, "ask")))
 
 
 def test_a_node_step_asks_waits_and_carries_on_with_each_answer(approval_project):
@@ -615,7 +534,7 @@ def test_a_node_step_asks_waits_and_carries_on_with_each_answer(approval_project
     client = _serve(approval_project)
     assert client.post("/hooks/inbox/answer", json={"wait_key": second["wait_key"], "answer": "CC-12"}).status_code == 200
     assert _sent(approval_project)[0]["message"] == "approved a new drill on CC-12"
-    assert len([e for e in outbox(approval_project) if e["kind"] == "ask"]) == 2
+    assert len(outbox(approval_project, "ask")) == 2
 
 
 def test_a_declined_node_step_finishes_with_the_answer(approval_project):
