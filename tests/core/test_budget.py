@@ -212,7 +212,7 @@ def test_an_unpriced_model_is_one_warning_and_a_local_one_none(tmp_path):
 
 
 def test_an_unpriced_model_warns_but_does_not_stop_a_flow(tmp_path, capsys):
-    from modulus.cli.commands.run import _problems
+    from modulus.cli.serve import verify_problems
     from modulus.core.project import load_project
 
     (tmp_path / "modulus.toml").write_text("[vars]\n\n[budget]\nmonthly = 50\n")
@@ -224,7 +224,7 @@ def test_an_unpriced_model_warns_but_does_not_stop_a_flow(tmp_path, capsys):
         '[node.chat]\ntype = "terminal.chat"\nnext = ["a"]\n\n[node.a]\nagent = "a"\nnext = ["answer"]\n\n'
         '[node.answer]\ntype = "terminal.reply"\n')
     project = load_project(tmp_path)
-    assert _problems(project, project.flow_service("f")) == []
+    assert verify_problems(project, project.flow_service("f")) == []
     assert "has no price" in capsys.readouterr().out
 
 

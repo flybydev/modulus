@@ -225,7 +225,7 @@ def test_verify_new_flow_problems(tmp_path, monkeypatch, flow, message):
     ("trigger", "raise ValueError('two\\nlines')\n", "ValueError: two lines"),
 ])
 def test_a_node_type_that_cant_be_loaded_is_a_problem_of_one_line(tmp_path, monkeypatch, capsys, kind, code, cause):
-    from modulus.cli.commands.run import headless_flow
+    from modulus.cli.headless import headless_flow
     from modulus.core.project import load_project
     from modulus.core.serving.live import LiveDeployment, ReloadError
     from modulus.core.verify import verify_project

@@ -159,14 +159,11 @@ def test_a_change_moves_the_sweeper_to_the_new_version(tmp_path, change):
 
 
 def test_modulus_run_stays_up_for_a_schedule_and_picks_up_edits(tmp_path, monkeypatch):
-    import importlib
-
-    # The module, not the run() function modulus.cli.commands exports under the same name
-    run_command = importlib.import_module("modulus.cli.commands.run")
+    from modulus.cli.serve import Runner
 
     root = project(tmp_path, 'every = "1h"\nmessage = "Go"')
     monkeypatch.chdir(root)
-    runner = run_command.Runner(pull=False)
+    runner = Runner(pull=False)
     assert runner.start("nightly")["ok"]
     live = runner.lives["nightly"]
     try:

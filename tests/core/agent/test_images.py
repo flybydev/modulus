@@ -18,6 +18,7 @@ from modulus.core.resources.llm.messages import Image, Message, ToolCall, ToolRe
 from modulus.core.resources.memory import LocalConversationMemory, Turn
 from tests.support.fakes import ScriptedLLM, tool_call
 from tests.support.llm_requests import capture_request
+from tests.support.projects import ECHO_CHAT, write_files
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"pixels"
 
@@ -148,36 +149,25 @@ def test_images_false_param_and_single_warning(capsys):
 
 
 def test_headless_image_errors_return_false(tmp_path, monkeypatch, capsys):
-    import importlib
+    from modulus.cli.headless import headless_flow
 
-    run_module = importlib.import_module("modulus.cli.commands.run")
-    for path, text in {"modulus.toml": "", "flows/echo.toml": '[node.say]\ntype = "template"\ntemplate = "heard {input}"\n',
-                       "flows/app.toml": '[node.chat]\ntype = "terminal.chat"\nnext = ["f"]\n[node.f]\nflow = "echo"\nnext = ["r"]\n'
-                                        '[node.r]\ntype = "terminal.reply"\n'}.items():
-        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / path).write_text(text)
-    (tmp_path / "a.txt").write_text("x")
+    write_files(tmp_path, {"modulus.toml": "", "flows/app.toml": ECHO_CHAT, "a.txt": "x"})
     monkeypatch.chdir(tmp_path)
     for bad in ("missing.png", "a.txt"):
-        assert not run_module.headless_flow("app", "hi", "s", "text", None, images=[bad])
+        assert not headless_flow("app", "hi", "s", "text", None, images=[bad])
         assert capsys.readouterr().err.strip()
 
 
 def test_headless_relative_image_resolves_against_modulus_cwd(tmp_path, monkeypatch):
-    import importlib
+    from modulus.cli.headless import headless_flow
 
-    run_module = importlib.import_module("modulus.cli.commands.run")
     project, work = tmp_path / "project", tmp_path / "work"
-    for path, text in {"modulus.toml": "", "flows/echo.toml": '[node.say]\ntype = "template"\ntemplate = "heard {input}"\n',
-                       "flows/app.toml": '[node.chat]\ntype = "terminal.chat"\nnext = ["f"]\n[node.f]\nflow = "echo"\nnext = ["r"]\n'
-                                        '[node.r]\ntype = "terminal.reply"\n'}.items():
-        (project / path).parent.mkdir(parents=True, exist_ok=True)
-        (project / path).write_text(text)
+    write_files(project, {"modulus.toml": "", "flows/app.toml": ECHO_CHAT})
     work.mkdir()
     (work / "square.png").write_bytes(PNG)
     monkeypatch.setenv("MODULUS_CWD", str(work))
     monkeypatch.chdir(project)
-    assert run_module.headless_flow("app", "hi", "s", "text", None, images=["square.png"])
+    assert headless_flow("app", "hi", "s", "text", None, images=["square.png"])
 
 
 def _fake_clipboard(monkeypatch, types: str, data: bytes, tools=("wl-paste",)):

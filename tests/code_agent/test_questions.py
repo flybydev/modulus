@@ -196,8 +196,7 @@ def test_a_hand_over_that_fails_hands_nothing_over(gated, repo, call, asks):
 
 
 def test_print_mode_declines_a_hand_over_and_names_quick(gated, repo, monkeypatch, capsys):
-    import importlib
-
+    from modulus.cli.headless import headless_flow
     from modulus.core.resources.llm.gemini_llm import GeminiLLM
 
     calls = []
@@ -207,7 +206,6 @@ def test_print_mode_declines_a_hand_over_and_names_quick(gated, repo, monkeypatc
         return HAND_OVER if len(calls) == 1 else LLMResponse(text=messages[-1].tool_results[0].content)
     monkeypatch.setattr(GeminiLLM, "chat", chat)
     before = git(repo, "rev-parse", "HEAD")
-    headless_flow = importlib.import_module("modulus.cli.commands.run").headless_flow
     capsys.readouterr()
     assert headless_flow("code", "@ask do the tests pass?", "s1", "json", None)
     result = json.loads(capsys.readouterr().out)

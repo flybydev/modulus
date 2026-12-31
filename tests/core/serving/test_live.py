@@ -127,7 +127,7 @@ def test_apply_starts_deployments_that_werent_running(tmp_path, monkeypatch):
     import json
     import urllib.request
 
-    from modulus.cli.commands.run import Runner
+    from modulus.cli.serve import Runner
     from modulus.core.serving.live import apply_running
 
     root = chat_project(tmp_path, monkeypatch)
@@ -181,7 +181,7 @@ def _count_checks(monkeypatch) -> list[int]:
 
 
 def test_a_start_checks_the_project_once_and_every_reload_checks_it_again(tmp_path, monkeypatch):
-    from modulus.cli.commands.run import Runner
+    from modulus.cli.serve import Runner
 
     root = chat_project(tmp_path, monkeypatch)
     (root / "flows/default.toml").write_text(SCHEDULED)
@@ -208,7 +208,7 @@ def test_a_start_checks_the_project_once_and_every_reload_checks_it_again(tmp_pa
     ("elsewhere/other.prompt", None, "other.prompt"),
 ], ids=["flow", "agent", "prompt removed", "prompt outside the project's folders removed"])
 def test_a_file_changed_between_the_check_and_the_build_is_checked_too(tmp_path, monkeypatch, path, text, problem):
-    from modulus.cli.commands.run import Runner
+    from modulus.cli.serve import Runner
 
     root = chat_project(tmp_path, monkeypatch)
     (root / "flows/default.toml").write_text(SCHEDULED)
@@ -228,7 +228,7 @@ def test_a_file_changed_between_the_check_and_the_build_is_checked_too(tmp_path,
 
 
 def test_a_valid_change_between_the_check_and_the_build_is_what_runs(tmp_path, monkeypatch):
-    from modulus.cli.commands.run import Runner
+    from modulus.cli.serve import Runner
 
     root = chat_project(tmp_path, monkeypatch)
     (root / "flows/default.toml").write_text(SCHEDULED)
@@ -249,7 +249,7 @@ def test_a_valid_change_between_the_check_and_the_build_is_what_runs(tmp_path, m
 
 
 def test_a_profile_and_the_sessions_settings_reach_a_start_checked_once(tmp_path, monkeypatch):
-    from modulus.cli.commands.run import Runner
+    from modulus.cli.serve import Runner
     from modulus.core import settings
 
     root = chat_project(tmp_path, monkeypatch)
@@ -272,7 +272,7 @@ def test_a_profile_and_the_sessions_settings_reach_a_start_checked_once(tmp_path
 
 
 def test_a_model_without_a_price_is_said_once_and_stops_neither_a_start_nor_a_reload(tmp_path, monkeypatch, capsys):
-    from modulus.cli.commands.run import Runner
+    from modulus.cli.serve import Runner
 
     root = chat_project(tmp_path, monkeypatch)
     (root / "flows/default.toml").write_text(SCHEDULED)

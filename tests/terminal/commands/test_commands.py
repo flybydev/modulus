@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 from rich.console import Console
 
+from modulus.cli.serve import start_flows
 from modulus.core.resources.memory.conversation import LocalConversationMemory
 from modulus.terminal import DONE, Activity, TerminalChat, append_log
 from tests.support.deployments import parse_deployment
@@ -1141,7 +1142,7 @@ def test_the_approval_mode_stays_when_other_settings_stop_a_chat_from_starting()
     settings.set_var("PROVIDER", "nonsense")
     settings.set_var("MODE", "ask")
     runner = SimpleNamespace(start=lambda name: {"ok": settings.var("PROVIDER") is None})
-    assert run_cmd.start_flows(runner, ["app"], keep="MODE") == ["app"]
+    assert start_flows(runner, ["app"], keep="MODE") == ["app"]
     assert settings.all_vars() == {"MODE": "ask"}
 
 
@@ -1154,7 +1155,7 @@ def test_settings_that_stop_a_restarted_chat_from_starting_are_dropped(capsys, r
             raise TypeError("bad value")
         return {"ok": not settings.all_vars()}
     settings.set_var("PROVIDER", "nonsense")
-    assert run_cmd.start_flows(SimpleNamespace(start=start), ["app"]) == ["app"]
+    assert start_flows(SimpleNamespace(start=start), ["app"]) == ["app"]
     assert settings.all_vars() == {} and "settings" in capsys.readouterr().out
 
 

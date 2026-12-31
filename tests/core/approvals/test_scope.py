@@ -8,7 +8,6 @@ what the code agent's tools do with it. And what git ignores in the workspace, w
 """
 
 import asyncio
-import importlib
 import json
 import os
 import shutil
@@ -25,6 +24,7 @@ from code_tools.approvals import permissions
 from code_tools.editing import files
 from code_tools.state import SENSITIVE, SENSITIVE_GLOBS, git_ignores
 
+from modulus.cli import headless
 from modulus.core.approvals import scope
 from modulus.core.insights import Report as InsightsReport
 from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE, Agent
@@ -590,16 +590,14 @@ def test_the_message_a_chat_starts_with_gives_a_scope_only_from_a_person(job, mo
 
 def test_a_headless_request_that_is_only_a_refused_scope_fails(notes, monkeypatch, capsys):
     monkeypatch.setenv(SESSION_ENV, "abc")
-    run = importlib.import_module("modulus.cli.commands.run")
-    assert run.headless_flow("code", f"@scope read:{notes}", "only-a-scope", "text", None) is False
+    assert headless.headless_flow("code", f"@scope read:{notes}", "only-a-scope", "text", None) is False
     assert "only the person can give it" in capsys.readouterr().err
 
 
 def test_a_headless_request_that_is_only_a_granted_scope_still_runs(notes, monkeypatch, capsys):
     monkeypatch.delenv(SESSION_ENV, raising=False)
-    run = importlib.import_module("modulus.cli.commands.run")
     text = f"@scope read:{notes}"
-    assert run._headless_scope(text) == (text, scope.Scope((notes.resolve(),)))
+    assert headless._headless_scope(text) == (text, scope.Scope((notes.resolve(),)))
     assert capsys.readouterr().err == ""
 
 
@@ -628,8 +626,7 @@ def test_a_headless_request_takes_a_scope_only_from_a_person(tmp_path, notes, mo
     capsys.readouterr()
     session = f"headless-{by}-{max_cost}"    # its own conversation: one is kept from test to test
 
-    run = importlib.import_module("modulus.cli.commands.run")
-    assert run.headless_flow("code", f"@scope read:{notes} read:/ @ask Where are we?", session, "text", max_cost)
+    assert headless.headless_flow("code", f"@scope read:{notes} read:/ @ask Where are we?", session, "text", max_cost)
     said = capsys.readouterr()
     first, second = str(llm.messages[0]), str(llm.messages[1])
     assert set(vouched) == {("@ask Where are we?",) if by == "person" else ()}

@@ -10,6 +10,7 @@ import os
 from typer.testing import CliRunner
 
 from modulus.cli.commands.init import init_home
+from modulus.cli.headless import headless_flow, piped_input
 from modulus.cli.main import app
 from tests.support.projects import ECHO_CHAT, write_files
 
@@ -60,9 +61,9 @@ def test_print_mode_runs_the_code_once_and_prints_its_answer(tmp_path, monkeypat
     monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
     monkeypatch.setattr(GeminiLLM, "chat", lambda self, *a, **k: LLMResponse(text="It's in pkg/calc.py:1"))
     capsys.readouterr()                                   # what setting up the home printed
-    assert run_module.headless_flow("code", "@ask where is add?", "s1", "text", None)
+    assert headless_flow("code", "@ask where is add?", "s1", "text", None)
     assert capsys.readouterr().out.strip() == "It's in pkg/calc.py:1"
-    assert run_module.headless_flow("code", "@ask where is add?", "s1", "json", 0.5)
+    assert headless_flow("code", "@ask where is add?", "s1", "json", 0.5)
     result = json.loads(capsys.readouterr().out)
     assert result["response"] == "It's in pkg/calc.py:1" and result["session_id"] == "s1" and result["error"] is None
 
@@ -72,11 +73,11 @@ def test_print_mode_doesnt_wait_on_standard_input_that_never_ends(monkeypatch):
     read, write = os.pipe()                          # held open, nothing written: like cron or a parent process
     monkeypatch.setattr("sys.stdin", os.fdopen(read))
     started = time.monotonic()
-    assert run_module.piped_input(wait=0.2) == ""
+    assert piped_input(wait=0.2) == ""
     assert time.monotonic() - started < 1
     os.write(write, b"diff --git a/x b/x\n")
     os.close(write)
-    assert run_module.piped_input(wait=0.2).startswith("diff --git")
+    assert piped_input(wait=0.2).startswith("diff --git")
 
 
 def test_verify_and_run_name_a_flow_that_isnt_there_instead_of_crashing(tmp_path, monkeypatch):
