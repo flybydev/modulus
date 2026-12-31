@@ -11,6 +11,7 @@ from pathlib import Path
 from colorama import Fore, Style
 from colorama import init as colorama_init
 
+from modulus.cli.output import print_error
 from modulus.cli.pick import choose_flow, runnable_flows
 from modulus.core.project import PROJECT_FILE, load_project
 from modulus.editor.server import serve
@@ -60,7 +61,7 @@ def config(port: int = 4815, open_browser: bool = True, host: str = "127.0.0.1",
             if e.errno != errno.EADDRINUSE:
                 raise
     else:
-        print(f"{Fore.RED}No free port between {port} and {port + 19}{Style.RESET_ALL}")
+        print_error(f"No free port between {port} and {port + 19}")
         return
 
     port = server.server_address[1]

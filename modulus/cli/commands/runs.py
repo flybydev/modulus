@@ -13,16 +13,20 @@ import re
 import tempfile
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from colorama import Fore, Style
 
-from modulus.cli.pick import choose_flow
+from modulus.cli.output import print_error
+from modulus.cli.pick import choose_flow, runnable_flows
 from modulus.core.crash import scrub_value
 from modulus.core.project import load_project
 from modulus.core.resources.llm.prices import money
 from modulus.core.runs import RESUMABLE, RunRecord, RunStore
 from modulus.core.text import start_of
+
+if TYPE_CHECKING:
+    from modulus.core.serving.live import LiveDeployment
 
 STATUS_COLORS = {"done": Fore.GREEN, "failed": Fore.RED, "paused": Fore.YELLOW, "interrupted": Fore.YELLOW,
                  "running": Fore.CYAN, "waiting": Fore.MAGENTA}
@@ -35,7 +39,6 @@ def _store(project, name: str) -> RunStore:
 
 def _served(project) -> list[str]:
     """What has runs: the flows with triggers, and anything else runs were recorded under (.modulus/runs/<name>)."""
-    from modulus.cli.pick import runnable_flows
     folder = Path(".modulus") / "runs"
     recorded = {p.name for p in folder.iterdir() if p.is_dir()} if folder.is_dir() else set()
     return sorted(set(runnable_flows(project)) | recorded)
@@ -81,7 +84,7 @@ def delete_runs(project, deployment: str | None, run_id: str | None, all_: bool,
     elif deployment:
         doomed = _listed(_store(project, deployment), all_, failed)
     else:
-        print(f"{Fore.RED}Say which runs to delete: a run's id, or a flow (`modulus runs <flow> --delete`){Style.RESET_ALL}")
+        print_error("Say which runs to delete: a run's id, or a flow (`modulus runs <flow> --delete`)")
         return False
     # status reads "running" only while the owning process is alive: deleting that file would be undone
     # by its next checkpoint.
@@ -91,7 +94,7 @@ def delete_runs(project, deployment: str | None, run_id: str | None, all_: bool,
         print(f"Kept {len(live)} run{'s' if len(live) != 1 else ''} that {'are' if len(live) != 1 else 'is'} still running")
     if not doomed:
         if not live:
-            print(f"{Fore.RED}No matching runs to delete: `modulus runs --all` lists them{Style.RESET_ALL}")
+            print_error("No matching runs to delete: `modulus runs --all` lists them")
         return False
     for record in doomed:
         record.remove()
@@ -221,7 +224,7 @@ def runs(deployment: str | None = None, run_id: str | None = None, all_: bool = 
         # `modulus runs <id>`
         found = _find(project, deployment)
         if found is None:
-            print(f"{Fore.RED}No flow or run {deployment!r}: `modulus runs --all` lists the runs{Style.RESET_ALL}")
+            print_error(f"No flow or run {deployment!r}: `modulus runs --all` lists the runs")
             return False
         if export_test is not None:
             return export_run_test(*found, export_test)
@@ -234,13 +237,13 @@ def runs(deployment: str | None = None, run_id: str | None = None, all_: bool = 
         if record is None and not (run_id.isdigit() and len(run_id) < 4):
             record = store.lookup(run_id)
         if record is None:
-            print(f"{Fore.RED}No run {run_id!r} in {deployment}: `modulus runs {deployment} --all` lists them{Style.RESET_ALL}")
+            print_error(f"No run {run_id!r} in {deployment}: `modulus runs {deployment} --all` lists them")
             return False
         if export_test is not None:
             return export_run_test(deployment or "", record, export_test)
         return show_run(deployment, record, output_format=output_format)
     if export_test is not None:
-        print(f"{Fore.RED}Say which run to export: `modulus runs <flow> <id> --export-test <dir>`{Style.RESET_ALL}")
+        print_error("Say which run to export: `modulus runs <flow> <id> --export-test <dir>`")
         return False
 
     names = [deployment] if deployment else _served(project)
@@ -333,22 +336,33 @@ def show_run(deployment: str, record: RunRecord, output_format: str = "text") ->
     return True
 
 
+def _started(name: str) -> "LiveDeployment | None":
+    """Flow `name`, built to carry on or repeat a run without its triggers. None, and says why, when it can't be."""
+    from modulus.core.serving.live import LiveDeployment, ReloadError
+    live = LiveDeployment(name, Path("."))
+    try:
+        live.start()
+    except (ReloadError, ValueError) as e:
+        print_error(f"Flow {name} can't start: {e}")
+        return None
+    return live
+
+
 def replay(run_id: str, deployment: str | None = None) -> bool:
     """Run a kept run's request again against the files as they are now, and show both answers."""
-    from modulus.core.serving.live import LiveDeployment, ReloadError
+    from modulus.cli.serve import running
     from modulus.terminal import duration
 
     project = load_project(".")
     found = _find(project, run_id, deployment)
     if found is None:
-        print(f"{Fore.RED}No run {run_id!r}: `modulus runs --all` lists the runs{Style.RESET_ALL}")
+        print_error(f"No run {run_id!r}: `modulus runs --all` lists the runs")
         return False
     name, record = found
-    try:
-        live = LiveDeployment(name, Path(".")).start()
-    except (ReloadError, ValueError) as e:
-        print(f"{Fore.RED}Flow {name} can't start: {e}{Style.RESET_ALL}")
+    started_flow = _started(name)
+    if started_flow is None:
         return False
+    live = running(started_flow)
     node = record.data.get("node")
     if node not in live.config.nodes:
         node = next((n.name for n in live.nodes_of("terminal", "web", "api")), None)
@@ -357,7 +371,7 @@ def replay(run_id: str, deployment: str | None = None) -> bool:
     if node is None:
         node = next((n.name for n in live.source_nodes()), None)
     if node is None:
-        print(f"{Fore.RED}Flow {name} has no trigger to replay run {record.id[:8]} through{Style.RESET_ALL}")
+        print_error(f"Flow {name} has no trigger to replay run {record.id[:8]} through")
         return False
     event = live.new_event(node)
     # A conversation of its own: it shouldn't add to (or depend on) the chat the run came from
@@ -380,7 +394,6 @@ def resume(deployment: str | None = None, run_id: str | None = None, max_cost: f
     Carry on with a run from the step it was on, showing its progress like the terminal chat. `max_cost` replaces
     the run's limit, and what it spent before counts.
     """
-    from modulus.core.serving.live import LiveDeployment, ReloadError
     from modulus.terminal import TerminalChat
 
     project = load_project(".")
@@ -389,13 +402,10 @@ def resume(deployment: str | None = None, run_id: str | None = None, max_cost: f
         return False
     record = RunStore(Path("."), name).find(run_id)
     if record is None:
-        print(f"{Fore.RED}No unfinished run {run_id or ''} in {name}: `modulus runs {name}` lists them{Style.RESET_ALL}")
+        print_error(f"No unfinished run {run_id or ''} in {name}: `modulus runs {name}` lists them")
         return False
-    live = LiveDeployment(name, Path("."))
-    try:
-        live.start()
-    except (ReloadError, ValueError) as e:
-        print(f"{Fore.RED}Flow {name} can't start: {e}{Style.RESET_ALL}")
+    live = _started(name)
+    if live is None:
         return False
     chat = TerminalChat(live, record.data["node"])
     chat.request_limit = max_cost

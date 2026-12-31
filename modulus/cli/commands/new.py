@@ -4,8 +4,7 @@
 
 from pathlib import Path
 
-from colorama import Fore, Style
-
+from modulus.cli.output import print_error
 from modulus.core.parser import NAME_PATTERN
 from modulus.core.project import relative_path
 
@@ -17,11 +16,11 @@ description = "{description}"
 def new_flow(name: str, description: str = "") -> bool:
     """Create flows/<name>.toml with nothing in it yet, to fill in with `modulus config <name>`."""
     if not NAME_PATTERN.match(name):
-        print(f"{Fore.RED}'{name}' isn't a valid name: use letters, digits, - and _{Style.RESET_ALL}")
+        print_error(f"'{name}' isn't a valid name: use letters, digits, - and _")
         return False
     path = Path(relative_path("flow", name))
     if path.exists():
-        print(f"{Fore.RED}There's already a flow called {name} ({path.resolve()}){Style.RESET_ALL}")
+        print_error(f"There's already a flow called {name} ({path.resolve()})")
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(FLOW.format(description=description.replace("\\", "\\\\").replace('"', '\\"')), encoding="utf-8")

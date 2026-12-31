@@ -12,6 +12,7 @@ from pathlib import Path
 
 from colorama import Fore, Style
 
+from modulus.cli.output import print_error
 from modulus.core.evals.runner import (
     MIN_ALLOWED,
     EvalError,
@@ -88,17 +89,18 @@ def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_c
                  compare_last: bool = True, baseline: str | None = None, output_format: str = "text",
                  profile: str | None = None, max_total_cost: float | None = None,
                  auto: bool = False) -> bool:
+    text = output_format != "json"
+    said_to = sys.stdout if text else sys.stderr
     try:
         spec = load_eval(_find_eval(file))
     except EvalError as e:
-        print(f"{Fore.RED}{e}{Style.RESET_ALL}", file=sys.stderr if output_format == "json" else sys.stdout)
+        print_error(e, said_to)
         return False
     if max_cost is not None:
         spec.max_cost = max_cost
     effective_total = spec.max_total_cost if max_total_cost is None else max_total_cost
     if auto and (effective_total is None or effective_total <= 0):
-        print(f"{Fore.RED}--auto requires a positive --max-total-cost budget cap (e.g. --max-total-cost 1.0){Style.RESET_ALL}",
-              file=sys.stderr if output_format == "json" else sys.stdout)
+        print_error("--auto requires a positive --max-total-cost budget cap (e.g. --max-total-cost 1.0)", said_to)
         return False
     from modulus.core.project import home
     approvals = spec.kind == "approvals"
@@ -107,7 +109,6 @@ def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_c
         # The home project's applications (code, Flow) are added the first time they're used
         from modulus.cli.commands.init import init_home
         init_home(Path.cwd(), quiet=True)
-    text = output_format != "json"
 
     def show(result):
         if not text:
@@ -123,12 +124,12 @@ def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_c
     # Progress from the deployment goes to stderr, so the table (or JSON) is all that's on stdout
     interrupted = None
     try:
-        with contextlib.redirect_stdout(sys.stderr) if not text else contextlib.nullcontext():
+        with contextlib.redirect_stdout(said_to):
             runner = (function_runner(spec.deployment, profile=profile) if approvals
                       else deployment_runner(Path("."), profile=profile))
             result = run_eval(spec, runner, cases, runs, show, max_total_cost=max_total_cost)
     except EvalError as e:
-        print(f"{Fore.RED}{e}{Style.RESET_ALL}", file=sys.stderr if not text else sys.stdout)
+        print_error(e, said_to)
         return False
     except EvalInterrupted as e:
         interrupted, result = e, e.result
@@ -196,7 +197,7 @@ def eval_scoreboard(file: str) -> bool:
     try:
         spec = load_eval(_find_eval(file))
     except EvalError as e:
-        print(f"{Fore.RED}{e}{Style.RESET_ALL}")
+        print_error(e)
         return False
     rows = scoreboard(spec.name)
     if not rows:
@@ -214,17 +215,17 @@ def eval_draft_command(file: str, *, source: str = "all", limit: int = 10, flow:
     from modulus.core.evals.drafts import CrashNote, collect_drafts, write_draft_eval
 
     text = output_format != "json"
-    err_stream = sys.stderr if not text else sys.stdout
+    said_to = sys.stdout if text else sys.stderr
     if auto:
-        print(f"{Fore.RED}--auto cannot be combined with --draft: review the drafted cases, add real checks, "
-              f"and remove draft = true before running{Style.RESET_ALL}", file=err_stream)
+        print_error("--auto cannot be combined with --draft: review the drafted cases, add real checks, "
+                    "and remove draft = true before running", said_to)
         return False
     crash_notes: list[CrashNote] = []
     try:
         drafts = collect_drafts(Path("."), source=source, limit=limit, deployment=flow,
                                 flow=flow or "code", crash_notes=crash_notes)
     except EvalError as e:
-        print(f"{Fore.RED}{e}{Style.RESET_ALL}", file=err_stream)
+        print_error(e, said_to)
         return False
     if not drafts and not crash_notes:
         if text:

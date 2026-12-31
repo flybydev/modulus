@@ -11,6 +11,8 @@ from collections.abc import Callable
 
 from colorama import Fore, Style
 
+from modulus.cli.output import print_error
+
 
 def describe(project, name: str) -> str:
     """What a flow is, in a few words: how it's reached, and its description."""
@@ -45,17 +47,16 @@ def choose_flow(project, name: str | None, command: str,
         if name in project.flows:
             return name
         error = project.errors.get(f"flows/{name}.toml")
-        print(f"{Fore.RED}{error or f'There is no flow called {name}'}{Style.RESET_ALL}")
+        print_error(error or f"There is no flow called {name}")
         return None
 
     names = runnable_flows(project)
     for path, error in project.errors.items():
         if path.startswith("flows/"):
-            print(f"{Fore.RED}Skipping {path}: {error}{Style.RESET_ALL}")
+            print_error(f"Skipping {path}: {error}")
     if not names:
-        print(f"{Fore.RED}{project.root} has no flow with triggers yet, so there's nothing to {command}. Add a "
-              f"trigger node (a terminal chat, a chat page, an API endpoint) to a flow, or build one with "
-              f"`modulus flow`.{Style.RESET_ALL}")
+        print_error(f"{project.root} has no flow with triggers yet, so there's nothing to {command}. Add a trigger node "
+                    f"(a terminal chat, a chat page, an API endpoint) to a flow, or build one with `modulus flow`.")
         return None
     if len(names) == 1:
         return names[0]

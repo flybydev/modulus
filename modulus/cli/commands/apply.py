@@ -8,6 +8,7 @@ from pathlib import Path
 from colorama import Fore, Style
 from colorama import init as colorama_init
 
+from modulus.cli.output import print_error
 from modulus.core.build import ollama_servers
 from modulus.core.project import PROJECT_FILE, load_project, relative_path
 from modulus.core.serving.live import apply_running, flow_files, running_deployments
@@ -23,7 +24,7 @@ def apply_ollama_models(project, agent_names: Iterable[str]) -> bool:
         try:
             available = provider.list_models()
         except Exception as e:
-            print(f"{Fore.RED}  ! cannot reach Ollama at {provider.host} ({where}): {e}{Style.RESET_ALL}")
+            print_error(f"  ! cannot reach Ollama at {provider.host} ({where}): {e}")
             ok = False
             continue
 
@@ -36,7 +37,7 @@ def apply_ollama_models(project, agent_names: Iterable[str]) -> bool:
             try:
                 provider.pull(model, progress=_progress_printer())
             except Exception as e:
-                print(f"{Fore.RED}  ! failed to pull {model}: {e}{Style.RESET_ALL}")
+                print_error(f"  ! failed to pull {model}: {e}")
                 ok = False
 
     return ok
@@ -76,16 +77,16 @@ def apply(deployment_name: str | None = None) -> bool:
                     print(f"{Fore.GREEN}Started {result['deployment']}{port}{Style.RESET_ALL}")
                 else:
                     ok = False
-                    print(f"{Fore.RED}{result['deployment']} isn't running, and couldn't start:{Style.RESET_ALL}")
+                    print_error(f"{result['deployment']} isn't running, and couldn't start:")
                     for problem in result.get("problems", []):
-                        print(f"{Fore.RED}    {problem}{Style.RESET_ALL}")
+                        print_error(f"    {problem}")
                 continue
             print(f"{result['deployment']} (port {result['port']}):", flush=True)
             if not result.get("ok"):
                 ok = False
-                print(f"{Fore.RED}  Not updated; it keeps running the previous version:{Style.RESET_ALL}")
+                print_error("  Not updated; it keeps running the previous version:")
                 for problem in result.get("problems", []):
-                    print(f"{Fore.RED}    {problem}{Style.RESET_ALL}")
+                    print_error(f"    {problem}")
                 continue
             changed = result.get("changed", [])
             print(f"{Fore.GREEN}  Updated: {', '.join(changed)}{Style.RESET_ALL}" if changed else "  Already up to date")
@@ -101,7 +102,7 @@ def apply(deployment_name: str | None = None) -> bool:
         agents, used = project.flow_agents([deployment_name]), flow_files(project, deployment_name)
     else:
         error = project.errors.get(relative_path("flow", deployment_name))
-        print(f"{Fore.RED}{error or f'There is no flow called {deployment_name}'}{Style.RESET_ALL}")
+        print_error(error or f"There is no flow called {deployment_name}")
         return False
     errors = {path: error for path, error in project.errors.items() if used is None or path in used}
     for path, error in errors.items():
