@@ -344,11 +344,11 @@ class Flaky:
 
 
 def test_a_model_that_fails_for_a_moment_is_retried_with_backoff(monkeypatch):
-    from modulus.core.resources.agent import Agent, loop
+    from modulus.core.resources.agent import Agent, model_errors
 
     waits = []
-    monkeypatch.setattr(loop, "MODEL_RETRY_DELAYS", (0.01, 0.02, 0.03))
-    monkeypatch.setattr(loop, "_wait_to_retry", lambda seconds, cancel: waits.append(seconds) or False)
+    monkeypatch.setattr(model_errors, "MODEL_RETRY_DELAYS", (0.01, 0.02, 0.03))
+    monkeypatch.setattr(model_errors, "_wait_to_retry", lambda seconds, cancel: waits.append(seconds) or False)
     llm = Flaky(Overloaded("overloaded"), failures=2)
     agent = Agent("a", llm)
     assert agent.message("hi") == "ok"
@@ -367,19 +367,19 @@ def test_a_model_that_fails_for_a_moment_is_retried_with_backoff(monkeypatch):
 def test_a_retry_wait_honours_retry_after_and_stops_when_cancelled(monkeypatch):
     import threading
 
-    from modulus.core.resources.agent import Agent, Stopped, loop
+    from modulus.core.resources.agent import Agent, Stopped, model_errors
 
     class Limited(Exception):
         status_code = 429
         response = type("R", (), {"status_code": 429, "headers": {"retry-after": "7"}})()
 
-    monkeypatch.setattr(loop, "MODEL_RETRY_DELAYS", (0.01, 0.02))
-    assert loop._retry_delay(Limited("slow down"), 0) == 7
-    assert loop._retry_delay(Overloaded("x"), 1) == loop.MODEL_RETRY_DELAYS[1]
+    monkeypatch.setattr(model_errors, "MODEL_RETRY_DELAYS", (0.01, 0.02))
+    assert model_errors._retry_delay(Limited("slow down"), 0) == 7
+    assert model_errors._retry_delay(Overloaded("x"), 1) == model_errors.MODEL_RETRY_DELAYS[1]
 
     agent = Agent("a", Flaky(Overloaded("overloaded"), failures=9))
     agent.cancel = threading.Event()
-    monkeypatch.setattr(loop, "_wait_to_retry", lambda seconds, cancel: True)   # stopped while waiting
+    monkeypatch.setattr(model_errors, "_wait_to_retry", lambda seconds, cancel: True)   # stopped while waiting
     with pytest.raises(Stopped):
         agent.message("hi")
 

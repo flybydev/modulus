@@ -96,7 +96,7 @@ class HelperHandle:
         self.unregister()
 
     def format_inbox_message(self) -> str:
-        from modulus.core.resources.agent.loop import _clip
+        from modulus.core.resources.agent.records import _clip
 
         if self.error:
             body = f"failed: {_clip(self.error.strip(), _MAX_INBOX_REPLY)}"

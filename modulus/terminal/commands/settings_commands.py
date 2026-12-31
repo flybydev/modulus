@@ -127,7 +127,7 @@ def _taken(command: str, spec: dict[str, Any], word: str) -> str | None:
 
 def _said_by(chat: Any, function: str, args: str = "") -> str:
     """What a function the flow declares returns, run as part of the chat's session."""
-    from modulus.core.build import load_function
+    from modulus.core.functions import load_function
     from modulus.core.sessions.bus import with_session_context
 
     with with_session_context(str(getattr(chat, "session_id", None) or ""), 1, os.environ.get("MODULUS_CWD") or os.getcwd(),

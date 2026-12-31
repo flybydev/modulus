@@ -365,7 +365,7 @@ class CommandsMixin(ChatHost):
         hook = node.params.get(name) if node is not None else None
         if not hook:
             return None
-        from modulus.core.build import load_function
+        from modulus.core.functions import load_function
         return load_function(str(hook))
 
     def _pick(self, task: Any, question: str, choices: list[str]) -> str | None:
@@ -570,7 +570,7 @@ class CommandsMixin(ChatHost):
             node = deployment.config.nodes.get(self.node)
             hook = node.params.get("undo") if node is not None else None
             if hook:
-                from modulus.core.build import load_function
+                from modulus.core.functions import load_function
                 try:
                     fn = load_function(str(hook))
                     import inspect

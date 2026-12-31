@@ -35,7 +35,6 @@ import time
 import traceback
 from collections.abc import Callable
 from contextlib import ExitStack, nullcontext
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -45,11 +44,12 @@ from modulus.core.crash import scrub_secrets, scrub_value
 from modulus.core.git.worktree import _flow_worktree, _read_only_checkout, in_flow_worktree
 from modulus.core.invariants import invariant
 from modulus.core.models.flow import EXIT, FlowConfig, StepConfig
-from modulus.core.nodes import NodeContext, NodeError, NodeTypes, TemplateError
+from modulus.core.nodes import NodeContext, NodeError, NodeTypes
 from modulus.core.reply import current_reply_to
 from modulus.core.resources.agent import Agent, Budget, Conversation, Stopped
 from modulus.core.resources.agent.structured import load_schema
 from modulus.core.resources.agent.subagent import MAX_ANSWER
+from modulus.core.resources.flow.arrivals import INPUT, Arrival, compose, feedback, node_input
 from modulus.core.resources.flow.graph import (
     back_edges,
     edge_targets,
@@ -57,6 +57,7 @@ from modulus.core.resources.flow.graph import (
     starts_of,
     take_edges,
 )
+from modulus.core.resources.flow.outcome import EXPECTED_ERRORS, FlowError, FlowResult, error_text
 from modulus.core.resources.flow.routing import pick_route, route_prompt
 from modulus.core.resources.human import PausableClock, Waiting, asking_as, pause_on_ask, replaying
 from modulus.core.resources.llm.messages import Message
@@ -74,36 +75,6 @@ CANCEL_GRACE_SECONDS = 2.0
 PREVIEW_CHARS = 300
 # How deep flow steps may nest (a flow running a flow running a flow ...)
 MAX_FLOW_DEPTH = 8
-INPUT = "@input"
-
-
-@dataclass
-class FlowResult:
-    output: str
-    trace: list[dict[str, Any]] = field(default_factory=list)
-
-
-class FlowError(Exception):
-    """A step failed and nothing handles its error (it has no `on_error`)."""
-
-    def __init__(self, message: str, flow: str, step: str | None, trace: list[dict[str, Any]],
-                 stopped: bool = False):
-        super().__init__(message)
-        self.flow = flow
-        self.step = step
-        self.trace = trace
-        self.stopped = stopped   # it didn't fail: someone stopped it
-
-
-# Errors that explain themselves: shown as their message, without a traceback
-EXPECTED_ERRORS = (NodeError, TemplateError, TimeoutError)
-
-
-def error_text(error: BaseException) -> str:
-    if isinstance(error, EXPECTED_ERRORS):
-        return str(error)
-    return f"{type(error).__name__}: {error}"
-
 
 
 def token_totals(turns: list[dict[str, Any]], llm) -> dict[str, Any] | None:
@@ -117,15 +88,6 @@ def token_totals(turns: list[dict[str, Any]], llm) -> dict[str, Any] | None:
             "cached_input": sum(t.get("cached_input_tokens") or 0 for t in counted),
             "cache_write": sum(t.get("cache_write_tokens") or 0 for t in counted),
             "context_used": max(t["input_tokens"] for t in counted), "context": context}
-
-
-
-@dataclass
-class Arrival:
-    """Something a step receives: the flow's input, another step's output, or another step's error."""
-    source: str
-    text: str
-    error: bool = False
 
 
 class Flow:
@@ -722,7 +684,7 @@ class Flow:
                    cancel: threading.Event | None = None, budget: Budget | None = None,
                    resume: Conversation | None = None, checkpoint=None) -> str:
         # Carrying on: it has the request and its own work already, so it gets only what's new
-        message = self._feedback(inbox) if resume is not None else self._compose(input_text, inbox, previous)
+        message = feedback(inbox) if resume is not None else compose(input_text, inbox, previous)
         # Only when someone is watching: it also makes the agent stream its reply
         # The event's own step and agent win: an agent it hands a task to reports under its own name
         agent.on_event = (lambda event: emit({**where, **event})) if emit else None
@@ -813,11 +775,11 @@ class Flow:
         if template is not None:
             ctx = NodeContext(flow=self.name, step=step.name, request=persons_words(input_text),
                               inputs=[(a.source, a.text) for a in inbox], outputs=dict(outputs),
-                              session_id=session_id, root=self.root, vars=self.vars, input=self._node_input(inbox),
+                              session_id=session_id, root=self.root, vars=self.vars, input=node_input(inbox),
                               reply_to=current_reply_to())
             text = ctx.render(str(template))
         else:
-            text = self._compose(input_text, inbox, outputs.get(step.name))
+            text = compose(input_text, inbox, outputs.get(step.name))
         nested = (lambda event: emit({**event, "depth": event.get("depth", 0) + 1})) if emit else None
         workspace: str | None = None
         raw_ws = step.params.get("workspace")
@@ -903,7 +865,7 @@ class Flow:
             flow=self.name, step=step.name, request=persons_words(input_text),
             inputs=[(a.source, a.text) for a in inbox], outputs=dict(outputs), session_id=session_id,
             root=self.root, vars=self.vars, timeout=step.timeout, emit=lambda event: emit({**event, **where}),
-            input=self._node_input(inbox), cancel=cancel, reply_to=current_reply_to(),
+            input=node_input(inbox), cancel=cancel, reply_to=current_reply_to(),
             more_rounds=more_rounds,
             tool_calls={e["step"]: e.get("tool_calls") or [] for e in trace or [] if e.get("step")},
             trace=list(trace or []), titles=self.titles(),
@@ -936,14 +898,6 @@ class Flow:
         if "error" in result:
             raise result["error"]
         return result["output"]
-
-    @staticmethod
-    def _node_input(inbox: list[Arrival]) -> str:
-        """A node's input: what arrived, or each arrival under its sender's name when several did."""
-        if len(inbox) == 1:
-            return inbox[0].text
-        return "\n\n".join(f"## {'Error from' if a.error else 'From'} {a.source}\n\n{a.text}"
-                           if a.source != INPUT else f"## Request\n\n{a.text}" for a in inbox)
 
     @staticmethod
     def _save(final, query: str, session_id: str | None, checkpoint=None, halted: dict[str, Any] | None = None,
@@ -984,28 +938,6 @@ class Flow:
             if not any(name in self.reach.get(other, ()) for other in pending if other != name):
                 return name
         return candidates[0]
-
-    @staticmethod
-    def _feedback(inbox: list[Arrival]) -> str:
-        """What an agent carrying on its conversation is sent: what came back since its last answer."""
-        parts = [f"## {'Error from' if a.error else 'From'} {a.source}\n\n{a.text}" for a in inbox
-                 if a.source != INPUT and (a.error or a.text.strip())]
-        return "\n\n".join(parts) or "Carry on."
-
-    @staticmethod
-    def _compose(input_text: str, inbox: list[Arrival], previous: str | None) -> str:
-        """What a step's agent is sent: the request alone, or the request with what led here."""
-        # A step that answered with nothing (a router that only picked a route) adds nothing
-        inbox = [a for a in inbox if a.source == INPUT or a.error or a.text.strip()]
-        if previous is None and all(a.source == INPUT for a in inbox):
-            return input_text
-        parts = [f"## Request\n\n{input_text}"]
-        if previous is not None:
-            parts.append(f"## Your previous answer\n\n{previous}")
-        for arrival in inbox:
-            if arrival.source != INPUT:
-                parts.append(f"## {'Error from' if arrival.error else 'From'} {arrival.source}\n\n{arrival.text}")
-        return "\n\n".join(parts)
 
 
 def plain_text(body: Any) -> str:

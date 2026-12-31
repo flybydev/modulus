@@ -23,8 +23,7 @@ from hypothesis import strategies as st
 from typer.testing import CliRunner
 
 from modulus.cli.main import app as cli
-from modulus.core.resources.agent import Agent, current_request
-from modulus.core.resources.agent.loop import Stopped
+from modulus.core.resources.agent import Agent, Stopped, current_request
 from modulus.core.resources.llm.claude_code_llm import ClaudeCodeLLM
 from modulus.core.resources.llm.messages import LLMResponse
 from modulus.core.resources.tool import Function, Tool

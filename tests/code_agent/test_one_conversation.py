@@ -16,7 +16,8 @@ from hypothesis import strategies as st
 
 from modulus.core.models.flow import FlowConfig, StepConfig
 from modulus.core.resources.agent import Agent
-from modulus.core.resources.agent.loop import Stopped, _check_tool_call_results, _replay
+from modulus.core.resources.agent.conversation import _check_tool_call_results, _replay
+from modulus.core.resources.agent.stopping import Stopped
 from modulus.core.resources.attachments import with_images
 from modulus.core.resources.flow import Flow, FlowError
 from modulus.core.resources.llm.anthropic_llm import AnthropicLLM

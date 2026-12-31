@@ -79,7 +79,7 @@ class LoadTools(Tool):
         return self._spec
 
     def run(self, arguments: dict[str, Any]) -> str:
-        from modulus.core.resources.agent.loop import running_agent
+        from modulus.core.resources.agent.request import running_agent
         names = arguments["names"]
         unknown = [name for name in names if name not in self.deferred]
         if unknown:

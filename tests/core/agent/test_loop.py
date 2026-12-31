@@ -53,7 +53,8 @@ def test_calls_that_change_things_run_in_order():
 
 def test_a_retry_inside_a_helper_waits_on_its_combined_stop_signal():
     """A helper's stop signal joins its own and its caller's: a model retry's pause has to be able to wait on it."""
-    from modulus.core.resources.agent.loop import _CombinedEvent, _wait_to_retry
+    from modulus.core.resources.agent.model_errors import _wait_to_retry
+    from modulus.core.resources.agent.stopping import _CombinedEvent
 
     own, caller = threading.Event(), threading.Event()
     combined = _CombinedEvent(own, caller)

@@ -719,7 +719,7 @@ def test_what_the_person_added_comes_back_too_after_a_shortening(fake_claude, mo
 
 @pytest.mark.parametrize("parked", [True, False], ids=["waiting for an answer", "stopped after the round"])
 def test_a_resumed_round_after_a_shortening_still_brings_the_request_back(fake_claude, parked):
-    from modulus.core.resources.agent.loop import Stopped
+    from modulus.core.resources.agent import Stopped
     from modulus.core.resources.human import Waiting
 
     class Checkpoint:

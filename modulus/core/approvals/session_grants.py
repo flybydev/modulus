@@ -22,7 +22,7 @@ def _in_any_worktree(key: str) -> str:
     repository: each request, and a retry of one, can get a new worktree, and the same action there is the same one.
     The repository's own folder is another place, so a key for a worktree doesn't cover it.
     """
-    from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
+    from modulus.core.resources.agent.workspace import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
     origin, here = ORIGIN_WORKSPACE.get(), WORKSPACE_OVERRIDE.get()
     if not origin or not here or os.path.realpath(origin) == os.path.realpath(here):
         return key

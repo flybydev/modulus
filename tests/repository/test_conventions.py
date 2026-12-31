@@ -408,8 +408,7 @@ LINE_LIMIT = 1000
 # The files that had more when the limit came, with the most each may have. Lower one in any change; raise one only when
 # the request asks for it
 LINES_OVER_LIMIT: dict[str, int] = {
-    "modulus/core/resources/agent/loop.py": 2057,
-    "modulus/core/resources/flow/engine.py": 1017,
+    "modulus/core/resources/agent/loop.py": 1693,
     "modulus/terminal/screen/activity.py": 1111,
     "modulus/terminal/chat.py": 1849,
     "modulus/terminal/commands/builtin.py": 1152,

@@ -236,13 +236,13 @@ def run_hook(hook: Hook, payload: dict[str, Any], workspace: str, cancel: Any = 
 
 def _default_workspace() -> str:
     # The code flow edits in a temporary worktree, which is where hooks must run
-    from modulus.core.resources.agent import WORKSPACE_OVERRIDE
+    from modulus.core.resources.agent.workspace import WORKSPACE_OVERRIDE
     return WORKSPACE_OVERRIDE.get() or os.environ.get("MODULUS_CWD") or os.getcwd()
 
 
 def _approval_key(workspace: str) -> str:
     """Approvals belong to the origin repository, since each request's worktree has a new path."""
-    from modulus.core.resources.agent import ORIGIN_WORKSPACE
+    from modulus.core.resources.agent.workspace import ORIGIN_WORKSPACE
     origin = ORIGIN_WORKSPACE.get() or workspace
     return str(Path(origin).resolve() / WORKSPACE_FILE)
 

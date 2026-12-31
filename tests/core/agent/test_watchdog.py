@@ -581,7 +581,7 @@ def test_verify_agent_rejects_invalid_stall_and_tool_timeout():
 
 
 def test_parent_stall_during_subagent_raises_stall_error_not_stopped():
-    from modulus.core.resources.agent.loop import Stopped
+    from modulus.core.resources.agent import Stopped
     from modulus.core.resources.agent.subagent import AgentTool
 
     class _CancelPollingLLM(LLM):

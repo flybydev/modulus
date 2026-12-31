@@ -9,22 +9,31 @@ import datetime
 import hashlib
 import inspect
 import json
-import re
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
-from dataclasses import dataclass
-from typing import Any, Optional
+from collections.abc import Callable, Sequence
+from typing import Any
 
 from modulus.core.approvals.scope import persons_words
 from modulus.core.budget import has_active_budget
 from modulus.core.hooks import MAX_STOP_CONTINUES
-from modulus.core.invariants import invariant
-from modulus.core.resources.agent import structured
+from modulus.core.resources.agent import model_errors, structured
 from modulus.core.resources.agent.budget import Budget
+from modulus.core.resources.agent.conversation import Conversation, _check_tool_call_results, _rebuild, _replay
 from modulus.core.resources.agent.deferred import CALL_SPEC, unwrapped
+from modulus.core.resources.agent.model_errors import SignInExpired, sign_in_refused, worth_retrying
+from modulus.core.resources.agent.records import (
+    DIFF_CHARS,
+    EVENT_CHARS,
+    TOOL_RESULT_CHARS,
+    MemoryEvent,
+    ToolCallRecord,
+    _clip,
+    _tool_event,
+)
+from modulus.core.resources.agent.request import Request, _request, _running, _said, report_progress
+from modulus.core.resources.agent.stopping import Stopped, _CombinedEvent, _DeadlineShift, _TimerPause
 from modulus.core.resources.agent.watchdog import StallError, StallWatchdog
 from modulus.core.resources.agent.with_results import Questions, give_again
 from modulus.core.resources.attachments import take_images
@@ -67,14 +76,6 @@ from modulus.core.resources.tool import (
 )
 from modulus.core.text import clip
 
-# Per-call workspace override (used by AgentTool/Flow isolation = "worktree") so concurrent workers don't share os.environ
-WORKSPACE_OVERRIDE: contextvars.ContextVar[str | None] = contextvars.ContextVar("modulus_workspace", default=None)
-ORIGIN_WORKSPACE: contextvars.ContextVar[str | None] = contextvars.ContextVar("modulus_origin_workspace", default=None)
-ORIGIN_BRANCH: contextvars.ContextVar[str | None] = contextvars.ContextVar("modulus_origin_branch", default=None)
-# The commit a flow's worktree started from when the person's checkout had uncommitted files: a snapshot of their
-# working tree on top of the origin branch, so the work since it is the change (None: it started from the branch)
-ORIGIN_BASE: contextvars.ContextVar[str | None] = contextvars.ContextVar("modulus_origin_base", default=None)
-
 DEFAULT_MAX_ITER = 5
 REMEMBER_MODES = ("exchanges", "none")
 # With tools attached, some models (qwen3:8b) answer "I don't have access to previous messages"
@@ -85,12 +86,8 @@ HISTORY_NOTE = ("## Conversation\n\nThis is an ongoing conversation. The message
                 "it says so.")
 # Keep recalled text and tool results short so memory doesn't crowd out the actual request
 NOTE_CHARS = 600
-TOOL_RESULT_CHARS = 300
 # How much a saved turn keeps of what the agent wrote before its tool calls
 SAID_CHARS = 3000
-# Progress events show this much of a tool call's arguments and result, and of a change's diff
-EVENT_CHARS = 240
-DIFF_CHARS = 20000
 # The same tool call, with the same result, this many times in one step: probably going round in circles.
 # The model is told so (not just the person watching), and after REPEAT_STOP times it has to answer.
 REPEAT_WARNING = 3
@@ -123,100 +120,6 @@ CUT_SHORT = {"rounds": "it reached its limit of rounds of tool calls", "budget":
              "repeats": "it kept making the same tool call with the same result"}
 # Warn once a model's request fills this much of its context window
 CONTEXT_WARNING = 0.8
-# Errors after which a model's fallback is tried (`fallback` on an [llm] block): overloaded, rate limited,
-# a server error or a connection that failed or stalled. Not errors in the request itself (a 400)
-RETRYABLE_STATUS = {408, 409, 429, 500, 502, 503, 504, 529}
-RETRYABLE_NAMES = ("Timeout", "Connection", "Overloaded", "RateLimit", "ServiceUnavailable", "InternalServer",
-                   "Stall", "ServerError", "DeadlineExceeded", "ResourceExhausted", "Unavailable", "APIStatusError")
-
-
-def worth_retrying(error: BaseException) -> bool:
-    """Whether a model call's error is the provider's trouble (try another model) rather than the request's."""
-    for e in (error, error.__cause__):
-        if e is None:
-            continue
-        status = getattr(e, "status_code", None) or getattr(e, "code", None) or getattr(getattr(e, "response", None), "status_code", None)
-        if isinstance(status, int) and status in RETRYABLE_STATUS:
-            return True
-        if isinstance(status, int) and 400 <= status < 500:
-            return False
-        if any(n in type(e).__name__ for n in RETRYABLE_NAMES) or isinstance(e, (ConnectionError, OSError)):
-            return True
-    return False
-
-
-# A refused or expired sign-in, by the error's class name or its words (401 counts by status; 403 only by words,
-# since it also means a project without access, which signing in again doesn't fix)
-SIGN_IN_NAMES = ("Authentication", "Unauthenticated", "RefreshError", "DefaultCredentialsError", "ReauthFailError")
-SIGN_IN_WORDS = re.compile(r"invalid_grant|reauthenticat|token (?:has )?(?:been )?expired|expired or (?:been )?revoked|"
-                           r"invalid authentication credentials|unauthenticated|credentials (?:have )?expired|"
-                           r"oauth token|invalid x-api-key|invalid api.?key", re.IGNORECASE)
-# How often an unattended helper tries again while waiting for someone to sign in, and for how long at most
-SIGN_IN_POLL = 30.0
-SIGN_IN_WAIT = 900.0
-
-
-class SignInExpired(RuntimeError):
-    """A model call refused for its sign-in, with no one to ask: says how to sign in again."""
-
-
-def sign_in_refused(error: BaseException) -> bool:
-    """Whether a model call failed because its credentials expired or were refused (sign in again to fix it)."""
-    for e in (error, error.__cause__):
-        if e is None:
-            continue
-        status = getattr(e, "status_code", None) or getattr(e, "code", None) or getattr(getattr(e, "response", None), "status_code", None)
-        if status == 401 or any(n in type(e).__name__ for n in SIGN_IN_NAMES):
-            return True
-        if (status in (None, 403) or not isinstance(status, int)) and SIGN_IN_WORDS.search(str(e)):
-            return True
-    return False
-
-
-def _sign_in_hint(llm: Any) -> str:
-    provider = getattr(llm, "provider", None)
-    hint = getattr(provider, "sign_in_hint", None)
-    # str(): a provider's hint is untyped here, and it ends up in a message either way
-    return str(hint()) if callable(hint) else "check the provider's credentials"
-
-
-def _reset_client(llm: Any) -> None:
-    reset = getattr(getattr(llm, "provider", None), "reset", None)
-    if callable(reset):
-        reset()
-
-
-# Waits before calling a model again after an error that's the provider's trouble (overloaded, rate limited, a
-# dropped connection), when it has no fallback: a moment's outage shouldn't end a request, and with no one to
-# ask (-p, evals, unattended sessions) it would lose the work done so far
-MODEL_RETRY_DELAYS = (2.0, 5.0, 15.0, 30.0)
-# The most a provider's retry-after may make it wait
-MAX_RETRY_AFTER = 120.0
-
-
-def _retry_delay(error: BaseException, attempt: int) -> float:
-    """Seconds to wait before retry number `attempt` (0 first): the provider's retry-after, else the next delay."""
-    for e in (error, error.__cause__):
-        headers = getattr(getattr(e, "response", None), "headers", None)
-        if headers is None:
-            continue
-        try:
-            value = headers.get("retry-after")
-            if value is not None:
-                return min(MAX_RETRY_AFTER, max(0.0, float(value)))
-        except (TypeError, ValueError, AttributeError):
-            pass
-    return MODEL_RETRY_DELAYS[min(attempt, len(MODEL_RETRY_DELAYS) - 1)]
-
-
-def _wait_to_retry(seconds: float, cancel: "threading.Event | None") -> bool:
-    """Wait before a retry; True when the request was stopped meanwhile."""
-    if cancel is None:
-        time.sleep(seconds)
-        return False
-    return cancel.wait(seconds)
-
-
 # How deep agents may hand tasks to agents (lead -> worker -> helper ...)
 MAX_AGENT_DEPTH = 4
 # Compacting a long request (compact_at): tool results older than the last few rounds are cleared first,
@@ -243,228 +146,11 @@ SUMMARY_REQUEST = (
     "any tools: answer with the summary only.")
 
 
-# The agent whose tool is running, so a tool that runs models itself (Flow's try_flow) can spend
-# from that agent's budget and report under it
-_running: "contextvars.ContextVar[Agent | None]" = contextvars.ContextVar("modulus_running_agent", default=None)
-
-
-def running_agent() -> Optional["Agent"]:
-    """The agent whose tool call is running now, if any."""
-    return _running.get()
-
-
-@dataclass(frozen=True)
-class Request:
-    """
-    What the person asked, for a tool that judges an action by it (a permission check): their latest message, and
-    the (role, text) messages before it. In a sub-agent it's still the person's request, not the task an agent
-    wrote for it, so a model can't grant itself permission by how it words a task.
-
-    `session_id` is the conversation it belongs to, for a tool or context function that keeps something per
-    conversation (a chat has one for each of its tasks, so the chat's own id doesn't say which).
-    """
-    text: str
-    earlier: tuple[tuple[str, str], ...] = ()
-    session_id: str | None = None
-
-
-_request: "contextvars.ContextVar[Request | None]" = contextvars.ContextVar("modulus_request", default=None)
-
-
-def current_request() -> Request | None:
-    """The person's request that the running tool call works on, if an agent is running."""
-    return _request.get()
-
-
-@contextmanager
-def answering(request: Request, agent: "Agent") -> Iterator[None]:
-    """
-    Run code as a tool call of `agent` would while it works on `request`, without running the agent: an eval of a
-    permission check, say. Model calls the code makes are charged to the agent's budget.
-    """
-    asked, running = _request.set(request), _running.set(agent)
-    try:
-        yield
-    finally:
-        _running.reset(running)
-        _request.reset(asked)
-
-
-def _said(messages: list[Message]) -> tuple[tuple[str, str], ...]:
-    return tuple((m.role, persons_words(m.content) if m.role == "user" else m.content)
-                 for m in messages if m.role in ("user", "assistant") and m.content)
-
-
-def report_progress(text: str = "", *, agent: Optional["Agent"] = None) -> None:
-    """Record forward progress from a running tool: touches the agent's watchdog and emits a log event."""
-    target = agent if agent is not None else _running.get()
-    if target is None:
-        return
-    # The agents waiting on this one are making progress too
-    agent = target
-    while agent is not None:
-        if (watchdog := agent._watchdog) is not None:
-            watchdog.touch()
-        agent = agent.caller
-    if text and target.on_event is not None:
-        target.on_event({"event": "log", "text": text})
-
-
-def report_current_step(text: str | None) -> None:
-    """
-    Say which step of its own plan the agent is on, from a running tool that keeps one (a todo list): the status
-    line shows it until the next report. None or empty: no step is in progress.
-    """
-    agent = _running.get()
-    if agent is not None and agent.on_event is not None:
-        agent.on_event({"event": "current_step", "text": " ".join((text or "").split())})
-
-
-@dataclass
-class Conversation:
-    """
-    An agent's request as it stood when it answered: every message (the request at `start`, earlier
-    turns before it), and the system prompt it was sent with. A flow step that goes round a loop with
-    keep_context = true carries on from it, rather than starting over from a summary of its last answer.
-    """
-    messages: list[Message]
-    start: int
-    system: str | None
-    request: Request | None = None    # with what the person added while it worked
-
-
-class Stopped(Exception):
-    """Someone stopped the request (the Stop button, or the page that asked went away)."""
-
-    def __init__(self, message: str = "Stopped"):
-        super().__init__(message)
-
-
-@dataclass
-class ToolCallRecord:
-    """What happened when the agent called a tool (for intermediate output / debugging)."""
-    name: str
-    arguments: dict[str, Any] | None
-    result: str
-    is_error: bool
-    # Seconds it took, and the part of them it waited for the person's answer (an approval), for modulus insights
-    elapsed: float | None = None
-    waited: float | None = None
-    # Why the model made the call, in its words, for the person (taken out of the arguments: see with_purpose)
-    purpose: str | None = None
-
-    def summary(self) -> str:
-        args = json.dumps(self.arguments) if self.arguments is not None else "?"
-        return f"{self.name}({args}) -> {'ERROR ' if self.is_error else ''}{_clip(self.result, TOOL_RESULT_CHARS)}"
-
-    def to_dict(self, result_chars: int = TOOL_RESULT_CHARS) -> dict[str, Any]:
-        """For conversation memory: enough to replay the call later, with the result shortened."""
-        return {"name": self.name, "arguments": self.arguments or {},
-                "result": _clip(self.result, result_chars), "is_error": self.is_error,
-                **({"purpose": self.purpose} if self.purpose else {})}
-
-    def to_trace(self) -> dict[str, Any]:
-        """For a run's trace: the call, its whole result and how long it took, when that's known."""
-        times = {"elapsed": self.elapsed, "waited": self.waited}
-        return (self.to_dict(len(self.result)) | {"arguments": self.arguments}
-                | {name: seconds for name, seconds in times.items() if seconds is not None})
-
-
-@dataclass
-class MemoryEvent:
-    """What the agent recalled from or saved to a memory (for intermediate output / debugging)."""
-    memory: str
-    direction: str      # "recall" or "save"
-    detail: str
-    is_error: bool = False
-
-
-class _CombinedEvent:
-    """Read-only Event-like view that is set when any constituent event is set."""
-
-    def __init__(self, *events: threading.Event | None):
-        self._events = [e for e in events if e is not None]
-
-    def is_set(self) -> bool:
-        return any(e.is_set() for e in self._events)
-
-    def wait(self, timeout: float | None = None) -> bool:
-        """Like Event.wait: True once any constituent is set, else False after `timeout` (a retry's pause uses it)."""
-        deadline = None if timeout is None else time.monotonic() + timeout
-        while not self.is_set():
-            left = None if deadline is None else deadline - time.monotonic()
-            if left is not None and left <= 0:
-                return False
-            time.sleep(0.05 if left is None else min(0.05, left))
-        return True
-
-
-class _TimerPause:
-    """Tracks whether a tool is waiting on human input so tool_timeout pauses too."""
-
-    def __init__(self):
-        self._lock = threading.Lock()
-        self._count = 0
-
-    def pause(self) -> None:
-        with self._lock:
-            self._count += 1
-
-    def resume(self) -> None:
-        with self._lock:
-            if self._count > 0:
-                self._count -= 1
-
-    @property
-    def paused(self) -> bool:
-        with self._lock:
-            return self._count > 0
-
-
-class _DeadlineShift:
-    """Moves the agent's request deadline later by the time `ask_user` waited, so answering slowly isn't a timeout."""
-
-    def __init__(self, agent: Any):
-        self._agent = agent
-        self._clock = PausableClock()
-        self._shifted = 0.0
-
-    def pause(self) -> None:
-        self._clock.pause()
-
-    def resume(self) -> None:
-        self._clock.resume()
-        waited = self._clock.waited
-        if getattr(self._agent, "_deadline", None) is not None and waited > self._shifted:
-            self._agent._deadline += waited - self._shifted
-        self._shifted = waited
-
-
 def _prompt_key(system: str | None, tool_specs: list[Any]) -> str:
     """A short key of what comes before the conversation in a model call: the system prompt and the tools."""
     tools = sorted(json.dumps({"name": t.name, "description": t.description, "parameters": t.parameters},
                               sort_keys=True, default=str) for t in tool_specs or [])
     return hashlib.sha256(json.dumps([system or "", tools]).encode()).hexdigest()[:12]
-
-
-def _check_tool_call_results(messages: list[Message]) -> None:
-    """Verify every assistant tool call has exactly one matching tool result before the next model call."""
-    for idx, msg in enumerate(messages):
-        if msg.role != "assistant" or not msg.tool_calls:
-            continue
-        next_msg = messages[idx + 1] if idx + 1 < len(messages) else None
-        has_tool_msg = next_msg is not None and next_msg.role == "tool"
-        results = (next_msg.tool_results or []) if has_tool_msg and next_msg is not None else []
-        ok = (
-            has_tool_msg
-            and len(results) == len(msg.tool_calls)
-            and {r.tool_call_id for r in results} == {c.id for c in msg.tool_calls}
-        )
-        invariant(
-            ok,
-            "assistant tool calls do not have exactly one result each before next model call",
-            lambda msg=msg, results=results: f"expected={[c.id for c in msg.tool_calls]}, got={[r.tool_call_id for r in results]}",
-        )
 
 
 # Tells a retry in this process (the flow budget already holds the spending) from a resume in a new one
@@ -1523,17 +1209,17 @@ class Agent:
                             _rebuild(messages)
                         llm = fallback
                         continue
-                    if worth_retrying(e) and retries < len(MODEL_RETRY_DELAYS):
-                        delay = _retry_delay(e, retries)
+                    if worth_retrying(e) and retries < len(model_errors.MODEL_RETRY_DELAYS):
+                        delay = model_errors._retry_delay(e, retries)
                         if deadline is None or time.monotonic() + delay < deadline:
                             retries += 1
                             warn(f"{llm.get_model() if hasattr(llm, 'get_model') else self.name} failed "
                                  f"({type(e).__name__}: {str(e)[:120]}): retrying in {delay:g}s "
-                                 f"({retries} of {len(MODEL_RETRY_DELAYS)})")
+                                 f"({retries} of {len(model_errors.MODEL_RETRY_DELAYS)})")
                             if watchdog is not None:
                                 watchdog.pause()
                             try:
-                                stopped = _wait_to_retry(delay, effective_cancel or self.cancel)
+                                stopped = model_errors._wait_to_retry(delay, effective_cancel or self.cancel)
                             finally:
                                 if watchdog is not None:
                                     watchdog.resume()
@@ -1542,7 +1228,7 @@ class Agent:
                             continue
                     if sign_in_refused(e):
                         model_name = llm.get_model() if hasattr(llm, "get_model") else self.name
-                        hint = _sign_in_hint(llm)
+                        hint = model_errors._sign_in_hint(llm)
                         if can_ask():
                             if watchdog is not None:
                                 watchdog.pause()
@@ -1555,25 +1241,27 @@ class Agent:
                                     watchdog.resume()
                             if (self.cancel is not None and self.cancel.is_set()) or choice.strip().lower() != "retry":
                                 raise Stopped() from e
-                            _reset_client(llm)
+                            model_errors._reset_client(llm)
                             continue
-                        if is_unattended() and sign_in_waited < SIGN_IN_WAIT and (
-                                deadline is None or time.monotonic() + SIGN_IN_POLL < deadline):
+                        if is_unattended() and sign_in_waited < model_errors.SIGN_IN_WAIT and (
+                                deadline is None or time.monotonic() + model_errors.SIGN_IN_POLL < deadline):
                             # A helper in a chat: the person sees the warning, and the work waits for them
                             if sign_in_waited == 0:
                                 warn(f"the sign-in for {model_name} expired or was refused: {hint}. Waiting up to "
-                                     f"{SIGN_IN_WAIT / 60:g} minutes, trying again every {SIGN_IN_POLL:g}s")
+                                     f"{model_errors.SIGN_IN_WAIT / 60:g} minutes, trying again every "
+                                     f"{model_errors.SIGN_IN_POLL:g}s")
                             if watchdog is not None:
                                 watchdog.pause()
                             try:
-                                stopped = _wait_to_retry(SIGN_IN_POLL, effective_cancel or self.cancel)
+                                stopped = model_errors._wait_to_retry(model_errors.SIGN_IN_POLL,
+                                                                      effective_cancel or self.cancel)
                             finally:
                                 if watchdog is not None:
                                     watchdog.resume()
                             if stopped:
                                 raise Stopped() from e
-                            sign_in_waited += SIGN_IN_POLL
-                            _reset_client(llm)
+                            sign_in_waited += model_errors.SIGN_IN_POLL
+                            model_errors._reset_client(llm)
                             continue
                         raise SignInExpired(f"the sign-in for {model_name} expired or was refused "
                                             f"({type(e).__name__}: {str(e)[:160]}): {hint}") from e
@@ -1998,60 +1686,8 @@ class Agent:
         return text, bool(response.text)
 
 
-def _rebuild(messages: list[Message]) -> None:
-    """
-    After earlier messages were edited: send every turn rebuilt from its text and tool calls, not as the
-    provider returned it. Claude's thinking blocks are only valid after the exact conversation that
-    produced them, so turns that keep them after an edit would be refused.
-    """
-    for message in messages:
-        message.raw = None
-
-
-def _replay(turns: list[Turn]) -> list[Message]:
-    """Earlier turns as the messages they were: user, tool calls and their results, reply."""
-    messages: list[Message] = []
-    for i, turn in enumerate(turns):
-        messages.append(Message(role="user", content=turn.user, images=list(turn.images)))
-        reply = turn.reply
-        if turn.said and not turn.tools:
-            reply = f"{turn.said}\n\n{reply}"
-        if turn.tools:
-            # With their purposes, as the model wrote them: it goes on giving one when its earlier calls have one
-            calls = [ToolCall(f"history_{i}_{j}", t["name"],
-                              {**t["arguments"], PURPOSE: t["purpose"]} if t.get("purpose") else t["arguments"])
-                     for j, t in enumerate(turn.tools)]
-            messages.append(Message(role="assistant", content=turn.said, tool_calls=calls))
-            messages.append(Message(role="tool", tool_results=[
-                ToolResult(call.id, call.name, t["result"], t["is_error"]) for call, t in zip(calls, turn.tools)]))
-        messages.append(Message(role="assistant", content=reply, raw=turn.session))
-    return messages
-
-
 def _accepts(fn, name: str) -> bool:
     try:
         return name in inspect.signature(fn).parameters
     except (TypeError, ValueError):
         return False
-
-
-def _clip(text: str, limit: int) -> str:
-    """Not start_of() of core/text.py: tool results end in line breaks, which would put the mark on its own line."""
-    return text if len(text) <= limit else text[:limit].rstrip() + "…"
-
-
-def _tool_event(name: str, arguments: dict[str, Any] | None, text: str | None, purpose: str | None) -> dict[str, Any]:
-    return {"event": "tool", "name": name, "arguments": _event_arguments(arguments, text),
-            **({"purpose": purpose} if purpose else {})}
-
-
-def _event_arguments(parsed, text: str | None) -> str:
-    """
-    A tool call's arguments for progress events: each long value is shortened rather than the whole
-    JSON, so every argument (a file's path next to its long contents) still shows, as valid JSON.
-    """
-    if not isinstance(parsed, dict):
-        return _clip(text or "", EVENT_CHARS)
-    share = max(40, EVENT_CHARS // max(1, len(parsed)))
-    short = {k: _clip(v, share) if isinstance(v, str) else v for k, v in parsed.items()}
-    return _clip(json.dumps(short, ensure_ascii=False), EVENT_CHARS * 2)

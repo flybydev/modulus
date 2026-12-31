@@ -18,7 +18,7 @@ _functions_lock = threading.Lock()
 
 
 def _condition_function(path: str) -> Callable:
-    from modulus.core.build import load_function
+    from modulus.core.functions import load_function
     module = path.rsplit(".", 1)[0] + ".py"
     key = (path, os.path.getmtime(module) if os.path.isfile(module) else 0.0)
     with _functions_lock:

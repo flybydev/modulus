@@ -194,8 +194,8 @@ def no_claude_listening(monkeypatch):
 def no_model_retry_waits(monkeypatch):
     """Model errors aren't retried in tests unless a test asks for it: a retry waits seconds, and most tests that
     raise a provider error check what happens next (the fallback, the question, the failure)."""
-    from modulus.core.resources.agent import loop
-    monkeypatch.setattr(loop, "MODEL_RETRY_DELAYS", ())
+    from modulus.core.resources.agent import model_errors
+    monkeypatch.setattr(model_errors, "MODEL_RETRY_DELAYS", ())
 
 
 @pytest.fixture(autouse=True)

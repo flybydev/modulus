@@ -5,7 +5,7 @@
 """Runs a Python function from the project, like a function tool but without a model choosing to call it."""
 import inspect
 
-from modulus.core.build import load_function
+from modulus.core.functions import load_function
 
 
 def run(input, config, ctx):

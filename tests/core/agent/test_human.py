@@ -259,17 +259,17 @@ def test_an_expired_sign_in_asks_with_the_command_and_retries_with_a_new_client(
 
 
 def test_an_expired_sign_in_with_no_one_to_ask_says_how_to_sign_in():
-    from modulus.core.resources.agent.loop import SignInExpired
+    from modulus.core.resources.agent.model_errors import SignInExpired
 
     with pytest.raises(SignInExpired, match="gcloud auth application-default login"):
         Agent("a", _SignInLLM("recovered")).message("hello")
 
 
 def test_an_unattended_helper_waits_for_the_sign_in(monkeypatch):
-    from modulus.core.resources.agent import loop
+    from modulus.core.resources.agent import model_errors
     from modulus.core.resources.human import unattended
 
-    monkeypatch.setattr(loop, "_wait_to_retry", lambda seconds, cancel: False)
+    monkeypatch.setattr(model_errors, "_wait_to_retry", lambda seconds, cancel: False)
     llm = _SignInLLM("recovered")
     agent = Agent("a", llm)
     with unattended():
@@ -286,7 +286,7 @@ def test_an_unattended_helper_waits_for_the_sign_in(monkeypatch):
     (ConnectionError("connection reset"), False),
 ])
 def test_which_errors_are_a_refused_sign_in(error, refused):
-    from modulus.core.resources.agent.loop import sign_in_refused
+    from modulus.core.resources.agent.model_errors import sign_in_refused
 
     assert sign_in_refused(error) is refused
 

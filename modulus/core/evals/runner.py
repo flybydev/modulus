@@ -485,7 +485,7 @@ def function_runner(function: str, root: Path = Path("."), profile: str | None =
     `profile` is the one its models come from.
     """
     from modulus.core import settings
-    from modulus.core.build import load_function
+    from modulus.core.functions import load_function
     from modulus.core.project import load_project
 
     try:

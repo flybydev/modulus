@@ -17,8 +17,7 @@ from code_tools.approvals import permissions
 from code_tools.editing import files
 
 from modulus.core.approvals.scope import with_scope
-from modulus.core.resources.agent import Agent
-from modulus.core.resources.agent.loop import Request, answering
+from modulus.core.resources.agent import Agent, Request, answering
 from modulus.core.resources.human import ask_user, asking, can_ask, is_unattended, unattended
 from modulus.core.resources.inbox import TaskInbox, with_inbox
 from modulus.core.resources.llm.messages import LLMResponse

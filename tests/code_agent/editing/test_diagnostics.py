@@ -235,7 +235,7 @@ def test_two_workspaces_at_once_each_get_their_own_errors(pyright, diagnostics, 
 
 
 def test_only_the_agent_that_edited_is_told(pyright, diagnostics, monkeypatch):
-    from modulus.core.resources.agent import loop
+    from modulus.core.resources.agent import _running
 
     class Agent:
         cancel = None
@@ -245,16 +245,16 @@ def test_only_the_agent_that_edited_is_told(pyright, diagnostics, monkeypatch):
     editor, reader = Agent(), Agent()
     pyright()
     monkeypatch.setattr(diagnostics, "WAIT", 0)
-    token = loop._running.set(editor)
+    token = _running.set(editor)
     try:
         edit("shop/price.py", "total(amount)", "total(amount, tax)")
         finish(diagnostics)
-        loop._running.set(reader)
+        _running.set(reader)
         assert "caused" not in str(tool("list_files")("*.py"))
-        loop._running.set(editor)
+        _running.set(editor)
         assert "caused" in str(tool("list_files")("*.py"))
     finally:
-        loop._running.reset(token)
+        _running.reset(token)
 
 
 @pytest.mark.parametrize("name, arguments", [

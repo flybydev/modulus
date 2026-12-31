@@ -65,7 +65,7 @@ def resolve_repo_key(workspace: str | Path | None = None) -> str:
     if workspace is not None:
         base = str(workspace)
     else:
-        from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
+        from modulus.core.resources.agent.workspace import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 
         base = (
             ORIGIN_WORKSPACE.get()
