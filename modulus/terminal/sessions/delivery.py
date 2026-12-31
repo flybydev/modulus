@@ -161,7 +161,7 @@ class DeliveryMixin(ChatHost):
         isn't taken in by the running one, so "now" is "next"; and how many messages have their turn before it (`ahead`).
         A `brief` only the session this one reports to can give; its fields that mean nothing here are named (`ignored`).
         """
-        from modulus.terminal.screen.textual_app import capture_output
+        from modulus.terminal.screen.console import capture_output
 
         app = self._textual_app
         text = text.strip()

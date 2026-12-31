@@ -20,7 +20,7 @@ from modulus.core.resources.llm.prices import money
 from modulus.terminal.screen.formatting import ACCENT, _match_slash_commands, _segments_to_text, clip, duration
 
 if TYPE_CHECKING:
-    from modulus.terminal.screen.textual_app import _TextualConsoleProxy
+    from modulus.terminal.screen.console import _TextualConsoleProxy
     from modulus.terminal.tasks.task import _TaskConsole
 
 # The console may be a stand-in that forwards to a rich Console: a task's (it keeps the task's transcript) or

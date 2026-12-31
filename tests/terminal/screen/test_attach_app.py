@@ -23,9 +23,9 @@ async def _settle(pilot) -> None:
 
 
 def test_a_kept_question_shows_between_turns_and_ignores_the_first_key(monkeypatch):
-    from modulus.terminal.screen import textual_app
+    from modulus.terminal.screen import bottom_dock
 
-    monkeypatch.setattr(textual_app, "KEPT_QUESTION_PAUSE", 0.0)
+    monkeypatch.setattr(bottom_dock, "KEPT_QUESTION_PAUSE", 0.0)
     conn = FakeConn(attach_snapshot([{"id": "q1", "task_id": 1, "question": "Pick one", "choices": ["a", "b"], "kept": True}]))
 
     def status(now: str) -> None:
@@ -65,9 +65,9 @@ WITHDRAWN = {"withdrawn": True, "reason": "not needed"}
 
 @pytest.fixture
 def long_pause(monkeypatch):
-    from modulus.terminal.screen import textual_app
+    from modulus.terminal.screen import bottom_dock
 
-    monkeypatch.setattr(textual_app, "KEPT_QUESTION_PAUSE", 3600.0)
+    monkeypatch.setattr(bottom_dock, "KEPT_QUESTION_PAUSE", 3600.0)
     # As on a machine that has just started, where the clock is still near 0
     clock, started = time.monotonic, time.monotonic()
     monkeypatch.setattr(time, "monotonic", lambda: clock() - started)

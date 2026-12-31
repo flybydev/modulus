@@ -257,7 +257,7 @@ class CommandsMixin(ChatHost):
         """Whether the command came over the session bus: it answers with text, since no one there sees a menu."""
         if getattr(self, "_textual_app", None) is None:
             return False
-        from modulus.terminal.screen.textual_app import output_is_captured
+        from modulus.terminal.screen.console import output_is_captured
         return output_is_captured()
 
     def profile_command(self, args: list[str], task: Any = None) -> None:

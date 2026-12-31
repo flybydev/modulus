@@ -16,6 +16,7 @@ from code_tools import session_tools
 from code_tools.approvals import classifier, decision_log, paths, permissions, rule_commands, saved_rules
 from code_tools.approvals.actions import Action
 from code_tools.editing import files
+from textual import events
 
 from modulus.core.approvals.scope import with_scope
 from modulus.core.resources.agent import Agent, Request, answering
@@ -23,7 +24,7 @@ from modulus.core.resources.human import ask_user, asking, can_ask, is_unattende
 from modulus.core.resources.inbox import TaskInbox, with_inbox
 from modulus.core.resources.llm.messages import LLMResponse
 from modulus.core.resources.tool import Function
-from modulus.terminal.screen import textual_app
+from modulus.terminal.screen import bottom_dock
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from tests.support.approvals import decisions
 from tests.support.fakes import ScriptedLLM, tool_call
@@ -298,7 +299,7 @@ def code_chat(repo, monkeypatch):
     monkeypatch.setenv("MODULUS_DISABLE_SESSION_BUS", "1")
     monkeypatch.setenv("MODULUS_CWD", str(repo))
     monkeypatch.delenv("UNATTENDED_APPROVAL_POLICY", raising=False)
-    monkeypatch.setattr(textual_app, "KEPT_QUESTION_PAUSE", 0.0)
+    monkeypatch.setattr(bottom_dock, "KEPT_QUESTION_PAUSE", 0.0)
 
     def make(*replies):
         llm = ScriptedLLM(*replies)
@@ -424,7 +425,7 @@ def test_questions_left_by_an_automatic_turn_are_answered_at_once(code_chat, key
 
 
 def test_a_key_typed_right_after_the_question_appears_doesnt_answer_it(repo, code_chat, monkeypatch):
-    monkeypatch.setattr(textual_app, "KEPT_QUESTION_PAUSE", 3600.0)
+    monkeypatch.setattr(bottom_dock, "KEPT_QUESTION_PAUSE", 3600.0)
     made = code_chat(tool_call("run_command", command="touch a.txt"), "It waits.")
 
     async def run():
@@ -579,7 +580,7 @@ def test_a_kept_question_doesnt_hold_back_the_approval_a_request_waits_for(repo,
 @pytest.mark.parametrize("seconds, expected", [(3600.0, True), (0.0, False)])
 def test_asking_for_the_questions_counts_as_reading_them_only_for_a_moment(code_chat, monkeypatch, seconds, expected):
     """/watchers ask during a turn: a question that shows long after it comes by itself."""
-    monkeypatch.setattr(textual_app, "EXPECTED_SECONDS", seconds)
+    monkeypatch.setattr(bottom_dock, "EXPECTED_SECONDS", seconds)
     asked, go_on, requests = threading.Event(), threading.Event(), []
 
     def turn(text):
@@ -609,7 +610,7 @@ def test_asking_for_the_questions_counts_as_reading_them_only_for_a_moment(code_
 def test_an_ignored_key_starts_the_pause_again(code_chat, monkeypatch):
     made = code_chat(tool_call("run_command", command="touch a.txt"), "It waits.")
     now = [1000.0]
-    monkeypatch.setattr(textual_app, "KEPT_QUESTION_PAUSE", 0.6)
+    monkeypatch.setattr(bottom_dock, "KEPT_QUESTION_PAUSE", 0.6)
 
     async def run():
         app = ModulusTerminalApp(made.chat)
@@ -618,7 +619,7 @@ def test_an_ignored_key_starts_the_pause_again(code_chat, monkeypatch):
             task.inbox.deliver("[automatic] wake-up: go on")
             await _until(lambda: _on_screen(app))
             [asked] = task.questions
-            monkeypatch.setattr(textual_app, "time", SimpleNamespace(monotonic=lambda: now[0]))
+            monkeypatch.setattr(bottom_dock, "time", SimpleNamespace(monotonic=lambda: now[0]))
             ignored = []
             # An hour later someone types without looking, each key within the pause of the last one
             for _ in range(4):
@@ -637,9 +638,9 @@ def test_a_paste_that_comes_with_the_question_is_ignored(code_chat):
         async with app.run_test(size=(100, 30)):
             made.chat.tasks.current.inbox.deliver("[automatic] wake-up: go on")
             await _until(lambda: _on_screen(app))
-            app.on_paste(textual_app.events.Paste("yes"))
+            app.on_paste(events.Paste("yes"))
             assert app._question_buf == ""
-            app.on_paste(textual_app.events.Paste("yes"))
+            app.on_paste(events.Paste("yes"))
             assert app._question_buf == "yes"
     asyncio.run(run())
 

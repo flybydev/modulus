@@ -30,7 +30,7 @@ from modulus.core.resources.human import (
 )
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 from modulus.core.resources.tool import Function, calling_for, function
-from modulus.terminal.screen import textual_app
+from modulus.terminal.screen import bottom_dock
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from tests.support.approvals import SESSION, answers, decision, decisions, write_log
 from tests.support.fakes import ScriptedLLM, tool_call
@@ -61,7 +61,7 @@ def session(repo, monkeypatch):
     """
     monkeypatch.setenv("MODULUS_DISABLE_SESSION_BUS", "1")
     monkeypatch.setenv("MODULUS_CWD", str(repo))
-    monkeypatch.setattr(textual_app, "KEPT_QUESTION_PAUSE", 0.0)
+    monkeypatch.setattr(bottom_dock, "KEPT_QUESTION_PAUSE", 0.0)
 
     def run(drive, *turns):
         # Marked as one that only looks, so that calls in one turn run at the same time
@@ -248,7 +248,7 @@ def test_stopping_the_task_releases_every_question_of_a_batch(repo, session):
 def test_what_comes_while_a_question_is_open_joins_the_next_one(repo, monkeypatch):
     """Questions from threads of their own, without anything saying they come together."""
     monkeypatch.setenv("MODULUS_DISABLE_SESSION_BUS", "1")
-    monkeypatch.setattr(textual_app, "KEPT_QUESTION_PAUSE", 0.0)
+    monkeypatch.setattr(bottom_dock, "KEPT_QUESTION_PAUSE", 0.0)
     chat = make_chat()
     got = {}
 

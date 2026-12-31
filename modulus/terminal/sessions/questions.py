@@ -79,7 +79,8 @@ class QuestionsMixin(ChatHost):
         Put the questions automatic turns of a task left to the person, in the order they were asked; with `again`,
         also those they put off. Several approvals are put as one question. Returns how many were added.
         """
-        from modulus.terminal.screen.textual_app import EXPECTED_SECONDS, output_is_captured
+        from modulus.terminal.screen.bottom_dock import EXPECTED_SECONDS
+        from modulus.terminal.screen.console import output_is_captured
 
         # They asked for them, and here: a command's output is captured when it came from elsewhere. Only for a moment:
         # one that shows once a long turn has ended comes by itself

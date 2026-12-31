@@ -7,8 +7,7 @@
 It shows the session's task list and the selected task's transcript, updated live from the
 session bus attach stream, or that of one agent working beside the lead (↓, as in the chat; what a
 viewer looks at is its own, so the session doesn't notice). It reuses the chat's transcript
-widget, and (unless read-only) the chat's input box, hint line and question panel: those methods
-are the chat app's own functions, assigned below, not copies. Typing goes through a local chat that
+widget, and (unless read-only) the chat's input box, hint line and question panel (BottomDock). Typing goes through a local chat that
 only holds the draft; Enter sends it to the session. Detaching only closes this client's socket; the session never notices.
 """
 from __future__ import annotations
@@ -25,7 +24,7 @@ from rich.console import Console, Group
 from rich.panel import Panel
 from rich.text import Text
 from textual import events
-from textual.app import App, ComposeResult
+from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.css.query import NoMatches
 from textual.widgets import Static
@@ -40,18 +39,15 @@ from modulus.terminal.screen.background_pane import (
     Entry,
     PolledOutput,
 )
-from modulus.terminal.screen.textual_app import (
-    _KEY_TO_SEQ,
-    EXPECTED_SECONDS,
-    ModulusTerminalApp,
-    _SelectableRichLog,
-)
+from modulus.terminal.screen.bottom_dock import EXPECTED_SECONDS, BottomDock
+from modulus.terminal.screen.keys import key_sequence
+from modulus.terminal.screen.selectable import _SelectableRichLog
 from modulus.terminal.screen.views import AgentLine, AgentView, View, trim, whole
 
 MAX_LINES = 2000
 
 
-class AttachApp(App[None]):
+class AttachApp(BottomDock):
     CSS = """
     Screen { layout: vertical; }
     #tasks { height: auto; max-height: 8; }
@@ -71,17 +67,6 @@ class AttachApp(App[None]):
         Binding("down", "next_agent", show=False, priority=True),
     ]
 
-    # The chat's own input rendering, reused as is (they read self.chat and the question fields
-    # below)
-    _snapshot_input = ModulusTerminalApp._snapshot_input
-    _wrapped_height = ModulusTerminalApp._wrapped_height
-    _fit_question = ModulusTerminalApp._fit_question
-    _render_question_panel = ModulusTerminalApp._render_question_panel
-    _render_idle_bottom = ModulusTerminalApp._render_idle_bottom
-    _sync_question = ModulusTerminalApp._sync_question
-    _too_early = ModulusTerminalApp._too_early
-    _shown_question: dict[str, Any] | None = None
-    _btw_layout: dict[str, int] | None = None
     # Until when a kept question that shows is one the person expects: after an answer, or a switch to its task
     _expects_until = 0.0
     # Attach accepts only some commands and ctrl+d detaches, so the chat's hint would mislead
@@ -147,9 +132,7 @@ class AttachApp(App[None]):
 
     def on_mount(self) -> None:
         self._refresh_tasks()
-        self._redraw()
-        self._refresh_agents()
-        self._refresh_bottom()
+        self._show_task()
         self.set_interval(0.25, self._refresh_picked)
         threading.Thread(target=self._reader, name="attach-reader", daemon=True).start()
 
@@ -228,10 +211,20 @@ class AttachApp(App[None]):
         if at is not None:
             log.scroll_to(y=at, animate=False)
 
+    def _show_task(self) -> None:
+        """Draw the shown task again: its transcript, its agents bar and the bottom."""
+        self._redraw()
+        self._refresh_agents()
+        self._refresh_bottom()
+
     def _view(self, task: int) -> View | None:
         """What this viewer looks at in a task; None for the whole request."""
         picked = self.picked.get(task)
         return self._pane(task).view(picked) if picked is not None else self.views.get(task)
+
+    def _task_info(self, task: int) -> dict[str, Any]:
+        """A task as the session last sent it; {} when it has none with this number."""
+        return next((t for t in self.tasks if t.get("id") == task), {})
 
     def _pane(self, task: int) -> BackgroundPane:
         if task not in self.panes:
@@ -239,7 +232,7 @@ class AttachApp(App[None]):
                 self.conn.stop_background(task, *entry)     # how it went comes as a stop_result
 
             self.panes[task] = BackgroundPane(
-                lambda: next((t for t in self.tasks if t.get("id") == task), {}),
+                lambda: self._task_info(task),
                 PolledOutput(lambda shell, lines: self.conn.shell_output(task, shell, lines)),
                 None if self.read_only else stop)
         return self.panes[task]
@@ -294,9 +287,7 @@ class AttachApp(App[None]):
             self.views[self.focus_task] = AgentView(entry["id"], entry.get("title") or entry["name"], entry.get("helper"))
         else:
             self.views.pop(self.focus_task, None)
-        self._redraw()
-        self._refresh_agents()
-        self._refresh_bottom()
+        self._show_task()
 
     def _refresh_agents(self) -> None:
         """The focused task's agents bar, and whose transcript is on screen."""
@@ -326,7 +317,7 @@ class AttachApp(App[None]):
             mark = ">" if t.get("id") == self.focus_task else " "
             text.append(f"{mark} {t.get('id')} [{t.get('status', '')}] {t.get('title', '')}\n")
         self.query_one("#tasks", Static).update(text)
-        listening = next((t.get("listening") for t in self.tasks if t.get("id") == self.focus_task), None)
+        listening = self._task_info(self.focus_task).get("listening")
         self.query_one("#status", Static).update(
             Text((f"{listening} · " if listening else "")
                  + f"attached{' (read-only)' if self.read_only else ''} {self.session_id}  {self.folder}  "
@@ -341,8 +332,7 @@ class AttachApp(App[None]):
 
     def _kept_shows(self) -> bool:
         """As in the chat: a question kept from an automatic turn isn't shown while a turn runs or over a draft."""
-        status = next((t.get("status") for t in self.tasks if t.get("id") == self.focus_task), "")
-        return status not in ("running", "waiting") and (self.read_only or not self.chat._draft)
+        return self._task_info(self.focus_task).get("status") not in ("running", "waiting") and (self.read_only or not self.chat._draft)
 
     @property
     def _answering(self) -> bool:
@@ -354,7 +344,7 @@ class AttachApp(App[None]):
 
     def _background_counts(self) -> dict[str, int]:
         """The shown task's live shells and monitors, as the session last said (in the chat: its own)."""
-        shown = next((t for t in self.tasks if t.get("id") == self.focus_task), {})
+        shown = self._task_info(self.focus_task)
         return {name: int(shown.get(name) or 0) for name in ("shell_count", "monitor_count")}
 
     def _background_chosen(self) -> str:
@@ -386,27 +376,11 @@ class AttachApp(App[None]):
         self._refresh_bottom()
 
     def _question_key(self, event: events.Key, asked: dict[str, Any]) -> None:
-        choices = asked.get("choices") or []
-        char = event.character
-        if choices and len(choices) <= 9 and not self._question_buf and char and char.isdigit():
-            idx = int(char) - 1
-            if 0 <= idx < len(choices):
-                self._answer(asked, choices[idx])
-                return
-        if event.key == "enter":
-            ans = self._question_buf.strip()
-            if choices and ans.isdigit() and 0 <= int(ans) - 1 < len(choices):
-                ans = choices[int(ans) - 1]
-            self._answer(asked, ans)
-            return
-        if event.key == "backspace":
-            self._question_buf = self._question_buf[:-1]
-        elif event.key == "escape":
-            self._answer(asked, "")
-            return
-        elif char and event.is_printable:
-            self._question_buf += char
-        self._refresh_bottom()
+        answer = self._type_answer(event, asked.get("choices") or [])
+        if answer is not None:
+            self._answer(asked, answer)
+        else:
+            self._refresh_bottom()
 
     def on_key(self, event: events.Key) -> None:
         if self.read_only or event.key in ("ctrl+c", "ctrl+d", "tab", "shift+tab"):
@@ -425,9 +399,7 @@ class AttachApp(App[None]):
                 self._pane(self.focus_task).stop(self.picked[self.focus_task])
                 self._refresh_picked()
             return
-        seq = _KEY_TO_SEQ.get(event.key)
-        if seq is None and event.character and event.is_printable:
-            seq = event.character
+        seq = key_sequence(event)
         if seq is None:
             return
         event.stop()
@@ -467,16 +439,13 @@ class AttachApp(App[None]):
         self.focus_task = ids[(index + step) % len(ids)]
         self._expects_until = time.monotonic() + EXPECTED_SECONDS
         self._refresh_tasks()
-        self._redraw()
-        self._refresh_agents()
+        self._show_task()
 
     def action_next_task(self) -> None:
         self._switch(1)
-        self._refresh_bottom()
 
     def action_previous_task(self) -> None:
         self._switch(-1)
-        self._refresh_bottom()
 
     def action_detach(self) -> None:
         self._detached = True

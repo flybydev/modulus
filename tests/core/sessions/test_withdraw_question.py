@@ -24,7 +24,7 @@ from modulus.core.resources.human import BatchItem, NoOneToAsk, QuestionWithdraw
 from modulus.core.resources.inbox import TaskInbox, with_inbox
 from modulus.core.sessions import reports
 from modulus.core.sessions.bus import AttachConnection, with_session_context
-from modulus.terminal.screen import textual_app
+from modulus.terminal.screen import bottom_dock
 from tests.support.questions import ask, coordinator, pending_ids, the_question
 from tests.support.sessions import BOSS, WORKER, chat_as, running
 from tests.support.waiting import wait_for
@@ -321,7 +321,7 @@ class Key:
 
 
 def test_a_key_doesnt_answer_the_next_question_when_its_own_is_withdrawn_while_its_handled(monkeypatch):
-    monkeypatch.setattr(textual_app, "KEPT_QUESTION_PAUSE", 0.0)
+    monkeypatch.setattr(bottom_dock, "KEPT_QUESTION_PAUSE", 0.0)
     said = []
 
     def one(question):
@@ -519,7 +519,7 @@ def answer_from_elsewhere(question_id, answer="yes"):
 @pytest.mark.parametrize("waits", [False, True], ids=["arrives after", "waits already"])
 @pytest.mark.parametrize("how", ["withdrawn", "answered elsewhere"])
 def test_a_key_doesnt_answer_a_question_that_takes_the_place_of_one_that_just_went(monkeypatch, how, waits):
-    monkeypatch.setattr(textual_app, "KEPT_QUESTION_PAUSE", 3600.0)
+    monkeypatch.setattr(bottom_dock, "KEPT_QUESTION_PAUSE", 3600.0)
     worker, got = worker_that(lambda: None)
 
     async def _run():
@@ -552,7 +552,7 @@ def test_a_key_answers_a_question_at_once_when_none_just_went(monkeypatch, befor
     # As on a machine that has just started, where the clock is still near 0
     clock, started = time.monotonic, time.monotonic()
     monkeypatch.setattr(time, "monotonic", lambda: clock() - started)
-    monkeypatch.setattr(textual_app, "KEPT_QUESTION_PAUSE", 0.0 if before == "went long ago" else 3600.0)
+    monkeypatch.setattr(bottom_dock, "KEPT_QUESTION_PAUSE", 0.0 if before == "went long ago" else 3600.0)
     worker, got = worker_that(lambda: None)
 
     async def _run():

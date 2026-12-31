@@ -38,11 +38,9 @@ from modulus.terminal.dashboard.textual_screen import DashboardApp
 from modulus.terminal.screen import activity as activity_mod
 from modulus.terminal.screen.activity import Activity, Running
 from modulus.terminal.screen.formatting import HELP
-from modulus.terminal.screen.textual_app import (
-    _KEY_TO_SEQ,
-    ModulusTerminalApp,
-    _SelectableRichLog,
-)
+from modulus.terminal.screen.keys import _KEY_TO_SEQ
+from modulus.terminal.screen.selectable import _SelectableRichLog
+from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from modulus.terminal.tasks import task as task_mod
 from tests.support.golden import SIZES, assert_golden
 from tests.support.tool_parts import shell

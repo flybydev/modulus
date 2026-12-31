@@ -211,10 +211,7 @@ class TaskRunnerMixin(ChatHost):
                 self._update_task_reports()
         finally:
             if self._textual_app is not None:
-                try:
-                    self._textual_app.post_message(self._textual_app._RefreshBottom())
-                except Exception:
-                    pass
+                self._textual_app.refresh_soon()
 
     def _print_queued(self, task: Task, text: str) -> None:
         """Show a message that a background task goes on with, as the person's own or as an automatic one."""
