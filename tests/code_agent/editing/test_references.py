@@ -250,6 +250,7 @@ def test_other_languages_are_searched_without_other_languages_comments_or_string
     ("gopls", "a.go", "package a\nfunc greet() {\n}\n", "b.go"),
     ("rust-analyzer", "src/a.rs", "pub fn greet() {\n}\n", "src/b.rs"),
     ("clangd", "a.cpp", "int greet() {\n}\n", "b.h"),
+    ("clangd", "a.c", "int greet(void) { return 1; }\n", "b.c"),
 ])
 def test_every_language_asks_its_server(server, repo, name, definer, code, user):
     write(repo, {definer: code, user: "greet()\n", f"other{user[user.rindex('.'):]}": "x.greet()\n"})
@@ -270,12 +271,6 @@ def test_every_language_asks_its_server(server, repo, name, definer, code, user)
 def test_a_c_function_on_one_line_is_a_definition_and_a_prototype_is_not(servers, line, defined):
     names = [name for _, _, name in symbols.extract("a.c", line)]
     assert [name.split("::")[-1] for name in names] == (["greet"] if defined else [])
-
-
-def test_a_c_function_on_one_line_is_asked_about_at_its_definition(server, repo):
-    write(repo, {"a.c": "int greet(void) { return 1; }\n", "b.c": "int x = greet();\n"})
-    server("clangd", push=True, found=[["b.c", 1]])
-    assert references("greet").splitlines()[0] == "1 line(s) in 1 file(s) use greet, by clangd, defined at a.c:1"
 
 
 def asked_at(server, repo):

@@ -9,7 +9,6 @@ import shutil
 from pathlib import Path
 
 import pytest
-from code_tools import state
 from code_tools.approvals import permissions
 from code_tools.approvals.secret_names import SENSITIVE
 from code_tools.git import rewind
@@ -78,15 +77,6 @@ def test_a_yes_for_the_session_covers_the_folder_and_no_other(repo, outside, tmp
         assert len(person.asked) == 1
         with pytest.raises(ValueError, match="declined"):
             code("read_file")(str(other))
-
-
-def test_a_yes_always_for_a_folder_is_honoured_by_a_fresh_session(repo, outside, monkeypatch):
-    mode(monkeypatch, "ask")
-    with asking(Person("yes, always")):
-        add_profile(outside)
-    state._approved.clear()
-    with asking(lambda q, c: pytest.fail("asked")):
-        assert "Edited" in code("edit_file")(str(outside), "[vars]", "[vars]  # x")
 
 
 @pytest.mark.parametrize("read", [

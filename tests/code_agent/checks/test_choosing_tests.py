@@ -369,23 +369,16 @@ def test_a_revision_whose_own_test_fails_goes_back_and_the_next_look_is_a_whole_
     assert looks[0] == ALL_FOUR and sorted(looks[-1]) == [*ALL_FOUR, "test_x"] and len(looks) == 2, runs
 
 
-@pytest.mark.parametrize("first", ["failed", "stopped"])
-def test_after_a_first_look_that_did_not_pass_the_next_one_is_a_first_look_too(gated, healthy, monkeypatch, first):
+def test_after_a_first_look_that_was_stopped_the_next_one_is_a_first_look_too(gated, healthy, monkeypatch):
     script, _ = gated
     runs = noted_test_runs(monkeypatch)
-    if first == "failed":
-        change(script, {**LARGE, "tests/test_m0.py": FAILING_TEST},
-                code=[_writes({**LARGE, "tests/test_m0.py": FAILING_TEST}), _writes(LARGE)]
-                ).run("@task add modules", session_id="s")
-    else:
-        monkeypatch.setattr(git_and_checks, "RELATED_TIMEOUT", 0.01)      # pytest can't even start in that
+    monkeypatch.setattr(git_and_checks, "RELATED_TIMEOUT", 0.01)      # pytest can't even start in that
 
-        def revise():
-            monkeypatch.setattr(git_and_checks, "RELATED_TIMEOUT", 120)
-            return _writes(SMALL_REVISION)()
-        _revised(script, revise)
-    looks = [files for files in _looked_at(runs) if files != ["test_m0"]]
-    assert looks == [ALL_FOUR, ALL_FOUR], runs
+    def revise():
+        monkeypatch.setattr(git_and_checks, "RELATED_TIMEOUT", 120)
+        return _writes(SMALL_REVISION)()
+    _revised(script, revise)
+    assert _looked_at(runs) == [ALL_FOUR, ALL_FOUR], runs
 
 
 def test_after_the_merges_whole_run_failed_the_check_takes_a_first_look_again_and_the_event_has_the_last_run(

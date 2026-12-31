@@ -18,7 +18,7 @@ from code_tools.editing import files
 from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 from modulus.core.resources.human import asking
 from modulus.core.sessions.bus import with_session_context
-from tests.support.tool_parts import refused, shell
+from tests.support.tool_parts import misjudged, refused, shell
 
 PROGRAMS = ["git status", "pytest -q", "python -m pytest", "python -m unittest", "mypy .", "npm test", "npx tsc", "npx eslint .",
             "tsc", "go test ./...", "go build", "cargo test", "uv run pytest", "pyright", "modulus verify",
@@ -88,16 +88,7 @@ OUTSIDE = [
 
 
 def test_naming_a_place_outside_the_workspace_asks(out):
-    wrong = []
-    for command in OUTSIDE:
-        shell._approved.clear()
-        try:
-            safe = shell.command_is_safe(command.replace("OUT", str(out)))
-        except Exception as e:
-            safe = repr(e)
-        if safe:
-            wrong.append(f"{command!r}: {safe}")
-    assert not wrong, "should ask (command_is_safe False):\n" + "\n".join(wrong)
+    assert not misjudged([command.replace("OUT", str(out)) for command in OUTSIDE], safe=False)
 
 
 @pytest.mark.parametrize("command", [

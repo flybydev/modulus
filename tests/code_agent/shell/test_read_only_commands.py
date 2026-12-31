@@ -13,7 +13,7 @@ from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
 from modulus.core.resources.human import asking
-from tests.support.tool_parts import refused, shell
+from tests.support.tool_parts import misjudged, refused, shell
 
 # The fixtures only set up a folder and an empty home, the same for every example
 PROPERTY = settings(deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
@@ -134,29 +134,11 @@ ASKS = [
 
 
 def test_a_command_that_only_reads_runs_without_a_question(repo):
-    wrong = []
-    for command in READS:
-        shell._approved.clear()
-        try:
-            safe = shell.command_is_safe(command)
-        except Exception as e:
-            safe = repr(e)
-        if safe is not True:
-            wrong.append(f"{command!r}: {safe}")
-    assert not wrong, "should run without a question (command_is_safe True):\n" + "\n".join(wrong)
+    assert not misjudged(READS, safe=True)
 
 
 def test_a_command_that_looks_like_reading_and_isnt_asks(repo):
-    wrong = []
-    for command in ASKS:
-        shell._approved.clear()
-        try:
-            safe = shell.command_is_safe(command)
-        except Exception as e:
-            safe = repr(e)
-        if safe:
-            wrong.append(f"{command!r}: {safe}")
-    assert not wrong, "should ask (command_is_safe False):\n" + "\n".join(wrong)
+    assert not misjudged(ASKS, safe=False)
 
 
 def test_a_loop_runs_through_the_tool_in_ask_mode_and_its_near_miss_asks(repo, monkeypatch):

@@ -12,7 +12,7 @@ from code_tools.shell.commands import _only_reads
 
 from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 from modulus.core.resources.human import asking
-from tests.support.tool_parts import code, refused, shell
+from tests.support.tool_parts import code, misjudged, refused, shell
 
 
 @pytest.mark.parametrize("command, safe", [
@@ -81,16 +81,7 @@ HARMFUL_SUBSTITUTIONS = [
 
 
 def test_a_substitution_that_could_do_harm_still_asks(repo):
-    wrong = []
-    for command in HARMFUL_SUBSTITUTIONS:
-        code("_approved").clear()
-        try:
-            safe = code("command_is_safe")(command)
-        except Exception as e:
-            safe = repr(e)
-        if safe:
-            wrong.append(f"{command!r}: {safe}")
-    assert not wrong, "should ask (command_is_safe False):\n" + "\n".join(wrong)
+    assert not misjudged(HARMFUL_SUBSTITUTIONS, safe=False)
 
 
 def test_a_saved_approval_does_not_cover_what_a_substitution_adds(repo, tmp_path, monkeypatch):

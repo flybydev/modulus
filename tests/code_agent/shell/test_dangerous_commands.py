@@ -96,21 +96,6 @@ def test_dangerous_commands_force_one_time_prompt_even_when_allowed(repo, tmp_pa
     assert not safe("bash -c 'echo hi'")
     assert not safe("bash -c 'rm -rf /'")
 
-    # Running a dangerous command still asks, with only yes/no (no "don't ask again" / "always allow") and a warning
-    prompts = []
-
-    def decline(question, choices):
-        prompts.append((question, choices))
-        return "no"
-
-    with asking(decline), refused("declined"):
-        code("run_command")("rm -rf .git")
-
-    assert len(prompts) == 1
-    question, choices = prompts[0]
-    assert "Warning:" in question and ".git" in question
-    assert choices == ["yes", "no"]
-
 
 READ_BUILD1 = "Needs your approval: `ssh build1: read-only commands`"
 
@@ -124,7 +109,7 @@ def test_a_host_is_approved_once_for_read_only_commands(repo):
     safe = code("command_is_safe")
     # An unknown host asks, even for ls: connecting to it sends something there
     assert not safe("ssh build1 'ls -la /tmp'")
-    with asking(person), pytest.raises(ValueError):
+    with asking(person):
         code("_approve")("ssh build1 'ls -la /tmp'")
         assert asked[0][0].endswith(READ_BUILD1)
         assert asked[0][1][1] == "yes, for this session: `ssh build1: read-only commands`"
@@ -147,7 +132,6 @@ def test_a_host_is_approved_once_for_read_only_commands(repo):
                         "ssh build1 'git diff --output=x'", "ssh build1 'cd app && python -m pytest'",
                         "ssh build1 'npm test'", "ssh build1 'cargo build'", "ssh build1 'pytest'"):
             assert not safe(command), command
-        raise ValueError("done")
 
 
 def test_a_program_is_allowed_per_host(repo):

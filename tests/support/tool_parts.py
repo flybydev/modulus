@@ -13,6 +13,7 @@ imported it, without a word. Here a name is read from whichever part has it and 
 import importlib
 import pkgutil
 from collections import ChainMap
+from collections.abc import Iterable
 from contextlib import contextmanager
 from types import ModuleType
 from typing import Any
@@ -86,6 +87,20 @@ def deleted_outside(command: str) -> list[Any]:
 
     parts = targets._parts(command)
     return targets._deletes(parts, command, targets._places(parts, command, ()), targets._makes_links(parts))
+
+
+def misjudged(commands: Iterable[str], safe: bool) -> list[str]:
+    """The commands `command_is_safe` says something else of than `safe`, each asked with nothing approved before it."""
+    wrong = []
+    for command in commands:
+        shell._approved.clear()
+        try:
+            said = shell.command_is_safe(command)
+        except Exception as e:
+            said = repr(e)
+        if said is not safe:
+            wrong.append(f"{command!r}: {said}")
+    return wrong
 
 
 def code(name: str) -> Any:

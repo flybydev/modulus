@@ -484,7 +484,8 @@ def test_it_asks_before_a_terminal_pane_runs_it(tree, monkeypatch):
     assert asked == [["yes", "no"]] * 3
 
 
-@pytest.mark.parametrize("command", ["git push origin main", "git tag v1", "git -C .. status", "git fetch"])
+@pytest.mark.parametrize("command", ["git push origin main", "git tag v1", "git -C .. status", "git fetch",
+                                     "git stash pop -q"])
 def test_in_the_persons_own_checkout_a_rule_for_git_allows_it_as_before(origin, ran, command):
     write_rules('allow = ["git *"]\n')
     with asking(never_asked):
@@ -599,11 +600,3 @@ def test_in_the_persons_own_checkout_it_asks_as_before(stashed, command):
         shell.run_command(command)
     assert len(asked) == 1 and len(git(stashed, "stash", "list").splitlines()) == 1
 
-
-def test_in_the_persons_own_checkout_a_rule_for_git_allows_a_stash_as_before(stashed):
-    write_rules('allow = ["git"]\n')
-    command = "git stash pop -q; git revert --no-commit HEAD; touch x"
-    assert shell.command_action(command).keys == ("touch x",)
-    with asking(never_asked):
-        assert shell.run_command("git stash pop -q").startswith("exit code 0")
-    assert (stashed / "pkg/calc.py").read_text() == "the person's\n"

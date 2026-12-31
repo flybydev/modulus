@@ -31,7 +31,6 @@ from tests.support.approvals import (
     decisions,
     mode,
     says,
-    write_rules,
 )
 from tests.support.fakes import tool_call
 from tests.support.tool_parts import code, deleted_outside, shell
@@ -90,13 +89,6 @@ def test_a_destructive_command_is_the_persons_in_allow_wherever_it_deletes(allow
     with with_inbox(TaskInbox(lambda *args, **kwargs: None)), unattended():
         assert "waiting" in (shell._approve("rm ~/x") or "")
     assert model.asked == [] and len(person.asked) == 2
-
-
-def test_a_broad_rule_still_counts_in_allow_and_a_deny_rule_wins(allow, classifier):
-    model = classifier(says("ask"))
-    write_rules('allow = ["python3"]\ndeny = ["cp *"]\n')
-    assert shell._approve("python3 -c 'print(1)'") is None and all_decisions()[-1]["by"] == "rule"
-    assert "forbids" in (shell._approve("cp a b") or "") and model.asked == []
 
 
 @pytest.mark.parametrize("policy", ["", "classifier", "deny"])

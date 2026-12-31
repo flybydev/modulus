@@ -117,14 +117,14 @@ def test_a_broad_rule_settles_nothing_in_an_automatic_turn_either(ran, monkeypat
 def test_outside_auto_mode_broad_rules_count_and_deny_rules_always_do(ran, monkeypatch, classifier):
     model = classifier(says("allow"))
     write_rules('allow = ["python3"]\ndeny = ["make"]\n')
-    for value in ("ask", "allow"):
+    for value in ("ask", "allow", "auto"):
         mode(monkeypatch, value)
-        with asking(Person("no")):
-            run("python3 x.py")
-        assert all_decisions()[-1]["rules"] == ["python3"]
-    mode(monkeypatch, "auto")
-    with pytest.raises(ValueError, match="forbids"):
-        run("make x")
+        if value != "auto":
+            with asking(Person("no")):
+                run("python3 -c 'print(1)'")    # not sure to stay inside, so mode allow alone doesn't cover it
+            assert (all_decisions()[-1]["by"], all_decisions()[-1]["rules"]) == ("rule", ["python3"]), value
+        with pytest.raises(ValueError, match="forbids"):
+            run("make x")
     assert not model.asked and len(ran) == 2
 
 
