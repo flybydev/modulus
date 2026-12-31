@@ -6,7 +6,7 @@
 from modulus.core.resources.agent import CLEARED, Agent
 from modulus.core.resources.memory import LocalConversationMemory
 from modulus.core.resources.tool import Function
-from tests.support.fakes import ScriptedLLM, look
+from tests.support.fakes import PRICE, ScriptedLLM, look
 
 
 class Growing(ScriptedLLM):
@@ -199,6 +199,61 @@ def test_a_cheaper_model_writes_the_summary_from_a_plain_transcript():
     sent = summarizer.messages[0]
     assert len(sent) == 1 and "will be shortened" in sent[0].content and "[called look(" in sent[0].content
     assert not any("will be shortened" in m[-1].content for m in a.llm.messages)
+
+
+def test_a_summary_is_paid_for_and_reported_whichever_model_writes_it():
+    for by in ("itself", "compact_llm"):
+        summarizer = Growing("a summary")
+        # The request reaches compact_at on the fifth call (older results are cleared), and still does on the sixth
+        a = agent(*[look(n) for n in range(6)], *(["a summary"] if by == "itself" else []), look(6), "done")
+        if by == "compact_llm":
+            a.compact_llm = summarizer
+        a.llm.price = summarizer.price = PRICE
+        events = []
+        a.on_event = events.append
+        assert a.message("investigate") == "done"
+        assert any("summarized the work so far" in w for w in a.last_warnings), by
+        calls = [*a.llm.messages, *summarizer.messages]
+        done = [e for e in events if e["event"] == "turn_done"]
+        # Every call is reported, the summary's among them, and what they cost adds up to what the request spent
+        assert len(done) == len(calls) == len(a.last_turns) + 1, by
+        paid = sum(1000 * len(messages) * PRICE["input"] / 1_000_000 for messages in calls)
+        assert abs(a.last_cost - paid) < 1e-9 and abs(sum(e["cost"] for e in done) - paid) < 1e-9, by
+
+
+def test_a_summary_gets_the_time_the_request_has_left():
+    class Timed(Growing):
+        def __init__(self, *responses):
+            super().__init__(*responses)
+            self.summary_timeouts = []
+
+        def chat(self, messages, system=None, tools=None, on_delta=None, timeout=None):
+            if "will be shortened" in messages[-1].content:
+                self.summary_timeouts.append(timeout)
+            return super().chat(messages, system, tools, on_delta)
+
+    for by in ("itself", "compact_llm"):
+        a = agent()
+        summary = ["a summary"] if by == "itself" else []
+        a.llm = Timed(*[look(n) for n in range(6)], *summary, look(6), "done")
+        summarizer = a.llm
+        if by == "compact_llm":
+            summarizer = a.compact_llm = Timed("a summary")
+        assert a.message("investigate", timeout=60) == "done"
+        assert len(summarizer.summary_timeouts) == 1 and 0 < (summarizer.summary_timeouts[0] or 0) <= 60, by
+
+
+def test_a_request_that_nearly_fills_the_models_context_warns_once():
+    def warnings(sizes):
+        a = sized_agent(sizes)
+        a.compact_at = None
+        a.llm.context_window = lambda: 10_000
+        assert a.message("investigate") == "done"
+        return a.last_warnings
+
+    assert warnings([5000, 7999]) == []
+    [warning] = warnings([5000, 8000, 9000])
+    assert "fills 80% of the model's context" in warning and "num_ctx = 10000" in warning
 
 
 def test_a_persisted_conversation_survives_a_restart(tmp_path):
