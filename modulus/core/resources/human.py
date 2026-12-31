@@ -164,7 +164,7 @@ class NoOneToAsk(Exception):
 
 
 class Unattended(NoOneToAsk):
-    """The request is running unattended (automatic wake-up, agent-started task, or background helper)."""
+    """The request is running unattended (automatic wake-up or background helper)."""
 
     def __init__(self, question: str = ""):
         self.question = question

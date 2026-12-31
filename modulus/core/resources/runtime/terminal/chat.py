@@ -80,7 +80,8 @@ GATHER_SECONDS = 0.25
 MAX_OUTPUT_CHARS = 20_000
 # How many withdrawn questions are remembered, to tell someone who answers one late
 MAX_WITHDRAWN = 50
-# How a message starts that the person (or, in a worker, the session it reports to) didn't send
+# How a message starts that the person (or, in a worker, the session it reports to) didn't send. Up to 0.74
+# agents could start tasks: saved conversations still have those messages
 NOT_THE_PERSONS = ("[automatic]", "[agent-started", "[from session ")
 
 
@@ -479,10 +480,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             val = os.environ.get(name)
         return None if val is None else str(val)
 
-    def _auto_limits(self) -> tuple[int, float, int]:
-        """Return (max_turns_per_hour, max_auto_cost_usd, max_agent_tasks) from [vars] or env."""
+    def _auto_limits(self) -> tuple[int, float]:
+        """Return (max_turns_per_hour, max_auto_cost_usd) from [vars] or env."""
         from modulus.core.resources.inbox import (
-            DEFAULT_MAX_AGENT_TASKS,
             DEFAULT_MAX_AUTO_COST_USD,
             DEFAULT_MAX_AUTO_TURNS_PER_HOUR,
         )
@@ -498,8 +498,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
 
         turns = int(_get("AUTO_MAX_TURNS_PER_HOUR", DEFAULT_MAX_AUTO_TURNS_PER_HOUR))
         cost = float(_get("AUTO_MAX_COST", DEFAULT_MAX_AUTO_COST_USD))
-        tasks = int(_get("MAX_AGENT_TASKS", DEFAULT_MAX_AGENT_TASKS))
-        return turns, cost, tasks
+        return turns, cost
 
     def _get_notifier(self) -> Any:
         """Return the per-chat Notifier, configured from [vars] or env."""
@@ -524,7 +523,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         from modulus.core.resources.inbox import TaskInbox
 
         if task.inbox is None:
-            max_turns, max_cost, _ = self._auto_limits()
+            max_turns, max_cost = self._auto_limits()
             task.inbox = TaskInbox(
                 lambda msg, t=task: self._deliver_automatic(t, msg),
                 max_turns_per_hour=max_turns,
@@ -603,9 +602,6 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
 
         entry = claude_peer.inbox_listener(task.inbox) if task.inbox is not None else None
         return entry["listener"].address if entry is not None else None
-
-    def _make_task_spawner(self, task: Task):
-        return lambda prompt, title="": self.start_agent_task(prompt, title=title, parent_task_id=task.id)
 
     def _deliver_automatic(self, task: Task, text: str) -> None:
         if task.inbox is not None:
@@ -1301,10 +1297,6 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         task_list: list[dict[str, Any]] = []
         for t in tasks_snapshot:
             entry: dict[str, Any] = {"id": t.id, "title": t.title, "session_id": t.session_id}
-            if t.started_by_task is not None:
-                entry["started_by_task"] = t.started_by_task
-            if t.started_prompt:
-                entry["started_prompt"] = t.started_prompt
             if t.inbox is not None:
                 inbox_state = t.inbox.export_state()
                 if inbox_state.get("watchers"):
@@ -1489,13 +1481,13 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         from contextlib import nullcontext
 
         from modulus.core.resources.human import unattended, unattended_reporter
-        from modulus.core.resources.inbox import with_inbox, with_spawner
+        from modulus.core.resources.inbox import with_inbox
         from modulus.core.resources.notify import with_notifier
 
         text, images, problems = self._images.resolve(text, Path(os.environ.get("MODULUS_CWD") or os.getcwd()))
         for problem in problems:
             task_console.print(Text(f"  {problem}", style="yellow"))
-        is_auto_turn = is_automatic(text) or task.started_by_task is not None
+        is_auto_turn = is_automatic(text)
         if is_auto_turn:
             auto_inbox = self._ensure_task_inbox(task)
             reason = auto_inbox.check_auto_limit()
@@ -1581,14 +1573,12 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         ask = self._make_task_asker(task)
         drain = lambda: self._drain_task_interjections(task)  # noqa: E731
         inbox = self._ensure_task_inbox(task) if self._on_inbox_deliver is not None else None
-        spawner = self._make_task_spawner(task) if self._on_inbox_deliver is not None else None
         task.steer_now.clear()
         try:
             with (
                 asking(ask),
                 steering(drain, task.steer_now), answering_workers(self, task),
                 with_inbox(inbox),
-                with_spawner(spawner),
                 with_notifier(self._get_notifier()),
                 self._session_context(task.id),
                 unattended_reporter(reporter),

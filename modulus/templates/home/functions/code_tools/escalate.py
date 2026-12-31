@@ -44,8 +44,8 @@ CARRIED_CHARS = 3000
 # What's kept of each conversation (_Kept), in the home project: until nothing has touched it for this long
 ESCALATED = Path(".modulus") / "escalated"
 KEPT_SECONDS = 30 * 24 * 3600
-# Only the coder's lead agent starts tasks and background helpers
-_CODERS = ("[agent-started", "[automatic] helper ")
+# Only the coder's lead agent starts background helpers
+_CODERS = "[automatic] helper "
 # Messages from and about other sessions, which only an agent with the session tools can act on
 _SESSIONS = re.compile(r"^\[from session |^\[automatic\] session |^\[automatic\] [^\n]*\bsessions that report to this one")
 
@@ -205,7 +205,7 @@ def start_request(text: str, ctx) -> str:
     session = getattr(ctx, "session_id", None)
     rewind.begin_request(time.time(), session)
     kept = _kept(session, ctx.root)
-    person = not is_automatic(text) and not text.lstrip().startswith(_CODERS)
+    person = not is_automatic(text)
     job_open = person and _job_open(session, kept.escalated)
     to = waiting_for(text, kept.escalated, kept.unfinished, job_open)
     carried = str(kept.unfinished.get(to, {}).get("task") or "") if person and to else ""

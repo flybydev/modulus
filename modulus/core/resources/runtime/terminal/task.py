@@ -106,8 +106,6 @@ class Task:
     brief: Work | None = None
     # The person's own last messages here, for judging what an automatic turn wants to do (scope.person_said)
     said: list[str] = field(default_factory=list)
-    started_by_task: int | None = None
-    started_prompt: str = ""
     # Earlier requests for /rewind: {"started": time, "text": first line of the request}
     requests: list[dict[str, Any]] = field(default_factory=list)
     # Whether restoring the session has drawn this task's earlier requests and answers

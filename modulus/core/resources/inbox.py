@@ -4,13 +4,11 @@
 
 """
 Delivering automatic wake-up messages back to the interactive task that started a background
-watcher or scheduled a timer, and spawning agent-started background tasks, from another thread.
+watcher or scheduled a timer, from another thread.
 
 The runtime that owns the task (the interactive terminal chat) binds a ``TaskInbox`` with
-``with_inbox(...)`` and a task spawner callback with ``with_spawner(...)``; tools capture them
-on the calling thread with ``require_inbox()`` and ``require_spawner()``. Requests without an
-interactive terminal chat (``--print``, HTTP API, piped input) have neither, and calling them
-raises ``NoInbox`` or ``NoTaskSpawner``.
+``with_inbox(...)``; tools capture it on the calling thread with ``require_inbox()``, which raises
+``NoInbox`` in requests without an interactive terminal chat (``--print``, HTTP API, piped input).
 
 The inbox also keeps the questions an unattended turn leaves for the person (``human.ask_later``): the
 chat puts them to the person once they're back, and the answer is delivered as an automatic message.
@@ -38,12 +36,8 @@ MAX_ENDED = 20
 # 0: no limit. A session that coordinates several workers needs many, and DEFAULT_MAX_AUTO_COST_USD bounds the spending
 DEFAULT_MAX_AUTO_TURNS_PER_HOUR = 0
 DEFAULT_MAX_AUTO_COST_USD = 2.0
-DEFAULT_MAX_AGENT_TASKS = 4
-
-TaskSpawner = Callable[[str, str], int]
 
 _inbox: contextvars.ContextVar[TaskInbox | None] = contextvars.ContextVar("modulus_inbox", default=None)
-_spawner: contextvars.ContextVar[TaskSpawner | None] = contextvars.ContextVar("modulus_spawner", default=None)
 
 _watcher_seq_lock = threading.Lock()
 _watcher_seq = 0
@@ -61,13 +55,6 @@ class NoInbox(Exception):
 
     def __init__(self) -> None:
         super().__init__("no task inbox here: wake-ups are only available in an interactive terminal session")
-
-
-class NoTaskSpawner(Exception):
-    """The request didn't come from an interactive terminal chat that can spawn background tasks."""
-
-    def __init__(self) -> None:
-        super().__init__("no task spawner here: starting background tasks is only available in an interactive terminal session")
 
 
 def is_automatic(text: str) -> bool:
@@ -739,21 +726,3 @@ def with_inbox(inbox: TaskInbox | None) -> Iterator[None]:
         yield
     finally:
         _inbox.reset(token)
-
-
-def require_spawner() -> TaskSpawner:
-    """Return the active chat's task spawner, or raise NoTaskSpawner when none is bound."""
-    spawner = _spawner.get()
-    if spawner is None:
-        raise NoTaskSpawner()
-    return spawner
-
-
-@contextmanager
-def with_spawner(spawner: TaskSpawner | None) -> Iterator[None]:
-    """Bind ``spawner`` for the duration of a request (None: task spawning unavailable)."""
-    token = _spawner.set(spawner)
-    try:
-        yield
-    finally:
-        _spawner.reset(token)

@@ -1654,7 +1654,7 @@
     },
     {
       "command": "/watchers",
-      "help": "list notify watchers, scheduled wake-ups, agent-started tasks, and questions waiting for you (/watchers ask, /watchers stop <id|all>)"
+      "help": "list notify watchers, scheduled wake-ups, and questions waiting for you (/watchers ask, /watchers stop <id|all>)"
     },
     {
       "command": "/hooks",

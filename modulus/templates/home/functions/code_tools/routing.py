@@ -44,10 +44,9 @@ def route_rules(text: str) -> str:
     stripped = persons_words(text).strip()
     if (
         stripped.startswith("[automatic]")
-        or stripped.startswith("[agent-started")
         or stripped.startswith("[from session ")
     ):
-        return json.dumps({"route": "task", "how": "automatic, agent-started, or inter-session message"})
+        return json.dumps({"route": "task", "how": "automatic or inter-session message"})
     first = stripped.split(maxsplit=1)[0].lower() if stripped else ""
     if first in PREFIXES:
         return json.dumps({"route": PREFIXES[first], "how": f"the request starts with {first}"})

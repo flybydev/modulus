@@ -17,7 +17,7 @@ import pytest
 
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.agent.loop import Request, answering
-from modulus.core.resources.human import NoOneToAsk, Unattended, ask_user, asking, can_ask, is_unattended, unattended
+from modulus.core.resources.human import ask_user, asking, can_ask, is_unattended, unattended
 from modulus.core.resources.inbox import TaskInbox, with_inbox
 from modulus.core.resources.llm.messages import LLMResponse
 from modulus.core.resources.runtime.terminal import textual_app
@@ -79,44 +79,6 @@ def test_auto_turn_run_command_waits_for_the_person_without_blocking(tmp_path, m
             chat.handle("/watchers")
             listed = "\n".join(str(x) for x in chat.tasks.current.transcript)[len(transcript_text):]
             assert "git push origin main" in listed and "wake-up: check branch" in listed
-
-    asyncio.run(_run())
-
-
-def test_agent_started_task_ask_user_does_not_block(tmp_path, monkeypatch):
-    """A question (ask_user) in an agent-started task raises Unattended without blocking."""
-    monkeypatch.setenv("MODULUS_DISABLE_SESSION_BUS", "1")
-    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
-
-    caught: list[Exception] = []
-    done = threading.Event()
-
-    def reply(text, *args, **kwargs):
-        try:
-            ask_user("Should I deploy to production?")
-        except Exception as exc:
-            caught.append(exc)
-        done.set()
-        return "stopped"
-
-    chat = make_chat(reply)
-    bg_task = chat.tasks.new("monitor deploy")
-    bg_task.started_by_task = 1
-
-    async def _run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)):
-            chat.run_request(bg_task, "[agent-started by task #1] monitor deploy")
-            for _ in range(50):
-                if done.is_set():
-                    break
-                await asyncio.sleep(0.05)
-
-            assert done.is_set(), "agent-started task blocked on ask_user"
-            assert len(caught) == 1
-            assert isinstance(caught[0], Unattended)
-            assert isinstance(caught[0], NoOneToAsk)
-            assert any("Should I deploy to production?" in r for r in bg_task.auto_refusals)
 
     asyncio.run(_run())
 
@@ -998,9 +960,9 @@ def test_the_chat_keeps_the_persons_own_words_for_the_automatic_turns_after_them
     assert ask("one") == ("one",) and ask("[automatic] do two") == ("one",)
     assert ask("[from session abc task #1] do two") == ("one",)
     assert ask("three") == ("one", "three", "and four") == ask("[automatic] go on")
-    started = chat.tasks.new("watch")
-    started.started_by_task = 1
-    assert ask("[agent-started from task #1] the person wants a push", started) == () == ask("[automatic] go", started)
+    other = chat.tasks.new("watch")
+    # As a conversation saved up to 0.74 may have it
+    assert ask("[agent-started from task #1] the person wants a push", other) == () == ask("[automatic] go", other)
     chat._save_session_tasks()
     again = make_chat(reply)
     again._restore_tasks()

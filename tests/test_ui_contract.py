@@ -259,12 +259,11 @@ def test_ui_contract_task_list(size):
         t3.status = "waiting"
         t3.doing = "needs approval"
 
-        # Task 4: agent-started
+        # Task 4: running
         t4 = chat.tasks.new("watch ci build")
         t4.status = "running"
         t4.started = FIXED_NOW - 12.0
         t4.doing = "Polling status"
-        t4.started_by_task = 1
 
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=size) as pilot:
@@ -427,16 +426,13 @@ def test_ui_contract_help_output(size):
 
 @pytest.mark.parametrize("size", SIZES)
 def test_ui_contract_watchers_output(size):
-    from modulus.core.resources.inbox import with_inbox, with_spawner
+    from modulus.core.resources.inbox import with_inbox
 
     w, h = size
     shell_mod = _load_home_code_tool_module("shell")
 
     async def _run():
         chat = _make_contract_chat(w, h)
-        chat._save_session_tasks = lambda: None  # type: ignore[method-assign]
-        stop_worker = threading.Event()
-        chat.run_request = lambda _task, _prompt: stop_worker.wait(5.0)  # type: ignore[method-assign]
         t1 = chat.tasks.current
         t1.title = "main task"
         t1.inbox = TaskInbox(lambda _item: None)
@@ -444,7 +440,6 @@ def test_ui_contract_watchers_output(size):
         try:
             with (
                 with_inbox(t1.inbox),
-                with_spawner(chat._make_task_spawner(t1)),
                 asking(lambda *_args, **_kwargs: "yes"),
             ):
                 shell_mod.schedule_wakeup(90, "check build status", every=90)
@@ -457,10 +452,6 @@ def test_ui_contract_watchers_output(size):
                 first_line = started.splitlines()[0]
                 if " (" in first_line:
                     started_pids.append(first_line.split()[1])
-                chat.start_agent_task("watch deploy", "monitor deploy", parent_task_id=1)
-
-            t2 = chat.tasks.tasks[2]
-            t2.started = FIXED_NOW - 20.0
 
             app = ModulusTerminalApp(chat)
             async with app.run_test(size=size) as pilot:
@@ -469,7 +460,6 @@ def test_ui_contract_watchers_output(size):
                 await pilot.pause(0.05)
                 _assert_golden(f"watchers_output_{w}x{h}.txt", _export_screen_text(app))
         finally:
-            stop_worker.set()
             t1.inbox.cancel_all(close=True)
             for pid in started_pids:
                 try:

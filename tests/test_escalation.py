@@ -223,8 +223,7 @@ def test_waiting_for_picks_one_place_for_each_message(waiting_for):
     for before in ([], ["coder"], ["coordinator"], ["coder", "coordinator"]):
         # The person's own words always reach the first agent
         assert waiting_for("what does [automatic] mean?", before) is None
-        # Only the coder's lead starts tasks and background helpers
-        assert waiting_for("[agent-started from task #1] watch CI", before) == "coder"
+        # Only the coder's lead starts background helpers
         assert waiting_for("[automatic] helper h1 (explore) finished: found it", before) == "coder"
     assert waiting_for(ended, []) is None
     assert waiting_for(ended, ["coder"]) == "coder"

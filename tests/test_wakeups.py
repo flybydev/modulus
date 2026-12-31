@@ -252,66 +252,6 @@ def test_inbox_auto_turn_and_cost_limits():
     assert reason2 is not None and "$1.5 automatic cost cap reached" in reason2
 
 
-def test_start_agent_task_marks_message_keeps_focus_and_enforces_cap(monkeypatch):
-    from rich.console import Console
-
-    from modulus.core.resources.runtime.terminal.chat import TerminalChat
-    from modulus.core.resources.runtime.terminal.task import TaskManager
-
-    chat = object.__new__(TerminalChat)
-    chat.tasks = TaskManager("s1")
-    chat.tasks.new("main")
-    chat._input_lock = threading.RLock()
-    chat._piped = False
-    chat._on_inbox_deliver = lambda _t: None
-    chat._textual_app = None
-    chat.reports = None
-    chat.console = Console(record=True, width=100)
-    chat.source = type(
-        "_S",
-        (),
-        {"deployment": type("_D", (), {"project": type("_P", (), {"vars": {"MAX_AGENT_TASKS": "2"}})()})()},
-    )()
-
-    started_prompts: list[tuple[int, str]] = []
-    started_ev = threading.Event()
-    release_ev = threading.Event()
-
-    def _fake_run_request(task, text: str):
-        started_prompts.append((task.id, text))
-        started_ev.set()
-        release_ev.wait(timeout=3.0)
-        with chat._input_lock:
-            task.status = "done"
-
-    chat.run_request = _fake_run_request
-
-    try:
-        tid1 = chat.start_agent_task("monitor CI", title="CI watch", parent_task_id=1)
-        assert tid1 == 2
-        # Does not steal focus from task 1
-        assert chat.tasks.focused == 1
-        t2 = chat.tasks.tasks[tid1]
-        assert t2.started_by_task == 1
-        assert t2.title == "CI watch"
-        assert started_ev.wait(timeout=2.0)
-        assert started_prompts[0][0] == 2
-        assert started_prompts[0][1].startswith("[agent-started from task #1]")
-        assert "monitor CI" in started_prompts[0][1]
-
-        tid2 = chat.start_agent_task("monitor server", title="Server", parent_task_id=1)
-        assert tid2 == 3
-
-        # Third concurrent agent-started task hits MAX_AGENT_TASKS=2
-        with pytest.raises(ValueError, match="too many agent-started tasks running"):
-            chat.start_agent_task("monitor logs", title="Logs", parent_task_id=1)
-    finally:
-        release_ev.set()
-        for t in list(chat.tasks.tasks.values()):
-            if t.thread is not None:
-                t.thread.join(timeout=2.0)
-
-
 def test_watchers_command_lists_and_stops():
     from rich.console import Console
 
@@ -321,9 +261,6 @@ def test_watchers_command_lists_and_stops():
     chat = object.__new__(TerminalChat)
     chat.tasks = TaskManager("s1")
     t1 = chat.tasks.new("main")
-    t2 = chat.tasks.new("CI watch")
-    t2.started_by_task = 1
-    t2.status = "running"
     chat._input_lock = threading.RLock()
     chat._piped = False
     chat._on_inbox_deliver = lambda _t: None
@@ -353,18 +290,16 @@ def test_watchers_command_lists_and_stops():
     out = chat.console.export_text()
     assert w_notify in out and "notify" in out and "pytest -q" in out
     assert w_wakeup in out and "wakeup" in out and "check deploy" in out
-    assert "Task #2" in out and "CI watch" in out
 
     # Stop one watcher by id
     chat.watchers_command(f"stop {w_notify}")
     assert cancelled == ["notify"]
     assert len(inbox.list_watchers()) == 1
 
-    # Stop all cancels remaining watchers and stops running agent-started tasks
+    # Stop all cancels remaining watchers
     chat.watchers_command("stop all")
     assert set(cancelled) == {"notify", "wakeup"}
     assert len(inbox.list_watchers()) == 0
-    assert t2.status == "stopped"
 
 
 def test_auto_limits_reads_deployment_vars():
@@ -377,17 +312,17 @@ def test_auto_limits_reads_deployment_vars():
         DeploymentConfig(name="d"),
         {},
         {},
-        vars={"AUTO_MAX_TURNS_PER_HOUR": "12", "AUTO_MAX_COST": "0.75", "MAX_AGENT_TASKS": "2"},
+        vars={"AUTO_MAX_TURNS_PER_HOUR": "12", "AUTO_MAX_COST": "0.75"},
     )
     chat = object.__new__(TerminalChat)
     chat.source = type("_S", (), {"deployment": dep})()
-    assert chat._auto_limits() == (12, 0.75, 2)
+    assert chat._auto_limits() == (12, 0.75)
 
     # Also supports fallback to deployment.project.vars as VarsConfig
     dep2 = type("_D", (), {"project": type("_P", (), {"vars": VarsConfig(values={"AUTO_MAX_COST": "1.25"})})()})()
     chat.source = type("_S", (), {"deployment": dep2})()
-    turns, cost, tasks = chat._auto_limits()
-    assert turns == 0 and cost == 1.25 and tasks == 4
+    turns, cost = chat._auto_limits()
+    assert turns == 0 and cost == 1.25
 
 
 def _flow_chat(llm, vars=None):
@@ -595,7 +530,7 @@ def test_task_runner_queued_message_formatting():
     done = threading.Event()
 
     def _fake_run(task, text):
-        if text.startswith("[agent-started"):
+        if text == "watch ci":
             with chat._input_lock:
                 task.queued.append("follow up from user")
                 task.queued.append("[automatic] wake-up: tick")
@@ -607,9 +542,9 @@ def test_task_runner_queued_message_formatting():
 
     chat.run_request = _fake_run
     chat.handle = _fake_handle
-    tid = chat.start_agent_task("watch ci", title="CI", parent_task_id=1)
+    chat.parallel_command("watch ci")
     assert done.wait(timeout=3.0)
-    task = chat.tasks.tasks[tid]
+    task = chat.tasks.current
     rendered = [getattr(item, "plain", str(item)) for item in task.transcript]
     assert any(line.startswith("> follow up from user") for line in rendered)
     assert any(line.startswith("auto> [automatic] wake-up: tick") for line in rendered)
