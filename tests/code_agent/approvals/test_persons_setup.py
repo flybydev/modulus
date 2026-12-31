@@ -10,7 +10,7 @@ from code_tools.shell.rules import settings_changed
 
 from modulus.core.resources.human import asking, unattended
 from tests.support.approvals import ORDINARY, Person, mode, says, write_rules
-from tests.support.tool_parts import code, shell
+from tests.support.tool_parts import code, refused, shell
 
 SETUP = """[auto]
 # mine
@@ -85,7 +85,7 @@ def test_the_setup_reaches_no_deny_rule_hard_limit_or_secret(repo, classifier):
     with asking(person):
         assert "forbids" in (shell._approve("make deploy") or "") and person.asked == []
         assert "declined" in (shell._approve("git reset --hard") or "")
-        with pytest.raises(ValueError, match="may hold secrets"):
+        with refused("may hold secrets"):
             code("run_command")("cat .env")
     assert len(person.asked) == 2 and model.asked == []
 
@@ -112,7 +112,7 @@ def test_the_agent_changes_the_persons_rules_only_with_their_yes(repo, monkeypat
     with asking(person):
         for change in (lambda: code("write_file")(str(file), before + SETUP),
                        lambda: code("run_command")(f"echo '[auto]' >> {file}")):
-            with pytest.raises(ValueError, match="declined"):
+            with refused("declined"):
                 change()
     assert [choices for _, choices in person.asked] == [["yes", "no"]] * 2 and "+[auto]" in person.asked[0][0]
     assert model.asked == [] and file.read_text() == before
@@ -177,7 +177,7 @@ def test_a_question_names_the_persons_own_rules_as_theirs(repo, monkeypatch, cla
     model.asked.clear()    # reading it is an ordinary question for the model
     with asking(person):
         for change in (lambda: code("write_file")(str(file), SETUP), lambda: code("run_command")(f"echo '[auto]' >> {file}")):
-            with pytest.raises(ValueError, match="declined"):
+            with refused("declined"):
                 change()
     assert model.asked == [] and len(person.asked) == 2
     typed = rex.open_action(f"echo '[auto]' >> {file}", "right")

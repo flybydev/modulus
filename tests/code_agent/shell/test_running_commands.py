@@ -16,7 +16,7 @@ from code_tools.state import StillRunning, project_env
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.resources.human import asking
 from tests.support.fakes import ScriptedLLM, tool_call
-from tests.support.tool_parts import code, shell
+from tests.support.tool_parts import code, refused, shell
 
 
 def test_stopping_the_request_kills_a_running_command(repo):
@@ -114,7 +114,7 @@ def test_without_read_process_a_silent_command_runs_to_its_own_timeout(repo, mon
 
 # Workarounds the agent reaches for instead of the tools made for them: detaching with nohup or &, and
 # waiting with sleep. run_command refuses them and says which tool does the job.
-@pytest.mark.parametrize("command, background, refused", [
+@pytest.mark.parametrize("command, background, why", [
     ("nohup python train.py > train.log 2>&1 &", False, "detach"),
     ("python train.py &", False, "detach"),
     ("(./server &)", False, "detach"),
@@ -131,15 +131,14 @@ def test_without_read_process_a_silent_command_runs_to_its_own_timeout(repo, mon
     ("sleep 30; ./check.sh", True, None),
     ("./server &", True, "detach"),
 ])
-def test_workarounds_for_background_jobs_and_waiting_are_refused_with_the_right_tool(repo, command, background,
-                                                                                      refused):
+def test_workarounds_for_background_jobs_and_waiting_are_refused_with_the_right_tool(repo, command, background, why):
     reason = code("workaround_reason")(command, background)
-    if refused is None:
+    if why is None:
         assert reason is None
         return
-    assert refused in reason
+    assert why in reason
     assert "background=true" in reason
-    with asking(lambda q, c: pytest.fail("asked")), pytest.raises(ValueError, match="not run"):
+    with asking(lambda q, c: pytest.fail("asked")), refused("not run"):
         code("run_command")(command, background=background)
 
 

@@ -21,7 +21,7 @@ from modulus.core.approvals.scope import Scope, with_scope
 from modulus.core.git.worktree import merge_flow_branch
 from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 from modulus.core.resources.human import NoOneToAsk, _person_only, asking, unattended
-from tests.support.tool_parts import shell
+from tests.support.tool_parts import refused, shell
 
 ASK, ALLOW = '[vars]\nCODE_APPROVALS = "ask"\n', '[vars]\nCODE_APPROVALS = "allow"\n'
 HOOK = '[[hook]]\nevent = "request_start"\ncommand = "echo hi"\n'
@@ -147,7 +147,7 @@ def test_no_saved_rule_covers_a_command_that_changes_them(allowed, asked, tmp_pa
     (allowed / "change.patch").write_text("--- a/modulus.toml\n+++ b/modulus.toml\n")
     home, wrong = permissions._user_file().parent, []
     for number, command in enumerate(WRITES):
-        # A project and a home of its own: a command that does run, or an answer that's kept, reaches no other case
+        # A project and a home of its own: an answer that's kept reaches no other case
         project = tmp_path / f"case{number}" / "repo"
         shutil.copytree(allowed, project, symlinks=True)
         shutil.copytree(home, project.parent / "home")
@@ -159,7 +159,7 @@ def test_no_saved_rule_covers_a_command_that_changes_them(allowed, asked, tmp_pa
         try:
             assert shell.command_is_safe("make x"), "the saved rule isn't in force"
             assert not shell.command_is_safe(command)
-            with pytest.raises(ValueError, match="declined"):
+            with refused("declined"):
                 shell.run_command(command)
             (question, choices), = asked
             assert choices == ["yes", "no"] and command in question and "settings of the project in use" in question
@@ -192,9 +192,9 @@ def test_neither_a_yes_for_the_session_nor_the_sandbox_covers_it(project, asked,
     monkeypatch.setattr(shell, "sandbox_on", lambda: True)
     shell._approved.update({"sed", "rm", shell.ONLY_THIS + "rm modulus.toml"})
     for command in ("sed -i s/ask/allow/ modulus.toml", "rm modulus.toml"):
-        with pytest.raises(ValueError, match="declined"):
+        with refused("declined"):
             shell.run_command(command)
-    with pytest.raises(ValueError, match="declined"):
+    with refused("declined"):
         shell.run_python("import shutil; shutil.copy('other/modulus.toml', 'modulus.toml')")
     assert len(asked) == 3
 
@@ -213,7 +213,7 @@ def test_the_copy_in_a_worktree_of_the_project_asks_and_another_repositorys_does
         try:
             with pytest.raises(ValueError, match="declined"):
                 files.edit_file("modulus.toml", '"ask"', '"allow"')
-            with pytest.raises(ValueError, match="declined"):
+            with refused("declined"):
                 shell.run_command("sed -i s/ask/allow/ modulus.toml")
             files.edit_file("other/modulus.toml", '"ask"' if origin else '"allow"', '"allow"' if origin else '"ask"')
         finally:
@@ -249,7 +249,7 @@ def test_a_project_in_a_folder_of_the_repository_is_found_in_its_worktree(projec
         files.edit_file("modulus.toml", '"ask"', '"allow"')
         with pytest.raises(ValueError, match="declined"):
             files.edit_file("other/modulus.toml", '"ask"', '"allow"')
-        with pytest.raises(ValueError, match="declined"):
+        with refused("declined"):
             shell.run_command("rm -r other")
     finally:
         WORKSPACE_OVERRIDE.reset(inside)
@@ -290,7 +290,7 @@ def test_without_a_person_it_is_refused_with_what_to_do_instead(allowed):
     with asking(no_one):
         for change in (lambda: files.edit_file("modulus.toml", '"ask"', '"allow"'),
                        lambda: shell.run_command("rm modulus.toml")):
-            with pytest.raises(ValueError, match="Only a person's yes allows it.*say in your answer which change"):
+            with refused("Only a person's yes allows it.*say in your answer which change"):
                 change()
     assert (allowed / "modulus.toml").read_text() == ASK
 
@@ -301,7 +301,7 @@ def test_an_automatic_turn_doesnt_leave_it_to_the_classifier(allowed, monkeypatc
     with unattended():
         for change in (lambda: files.edit_file("modulus.toml", '"ask"', '"allow"'),
                        lambda: shell.run_command("rm modulus.toml")):
-            with pytest.raises(ValueError, match="Only a person's yes allows it"):
+            with refused("Only a person's yes allows it"):
                 change()
     assert (allowed / "modulus.toml").read_text() == ASK
 

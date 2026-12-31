@@ -19,7 +19,7 @@ from code_tools.coordination.sessions import _opened_here
 from modulus.core.resources.human import asking, question_summary, unattended
 from modulus.core.resources.inbox import TaskInbox, with_inbox
 from tests.support.approvals import CONNECT_LINE, Person, mode, says, write_rules
-from tests.support.tool_parts import shell
+from tests.support.tool_parts import refused, shell
 
 
 @pytest.mark.parametrize("use", [
@@ -516,7 +516,7 @@ def test_a_connect_question_that_waits_is_marked_as_only_the_persons(repo, chat_
     with with_inbox(inbox), unattended():
         for ask in (lambda: rex.send_terminal("block:9", CONNECT_LINE), lambda: shell.run_command(f"rex send '{CONNECT_LINE}'"),
                     lambda: rex.open_terminal(f"modulus -m '{CONNECT_LINE}'")):
-            with pytest.raises(ValueError, match="waiting"):
+            with refused("waiting"):
                 ask()
     assert [kept.info.get("person_only") for kept in inbox.kept_questions()] == [True] * 3
 

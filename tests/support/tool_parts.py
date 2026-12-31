@@ -13,8 +13,11 @@ imported it, without a word. Here a name is read from whichever part has it and 
 import importlib
 import pkgutil
 from collections import ChainMap
+from contextlib import contextmanager
 from types import ModuleType
 from typing import Any
+
+import pytest
 
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
@@ -55,6 +58,25 @@ git_and_checks = Parts("git.merge_step", "stopping", "checks.static_checks", "gi
                        "checks.weakened_tests", "checks.choosing_tests", "checks.running_tests", "git.change_report", "routing",
                        "git.commit_step", "checks.verify_merged", "git.commit_intent", "checks.check_step")
 shell = Parts("shell.commands", "shell.parsing", "shell.dangers", "shell.git_calls", "shell.rules", "shell.approval")
+
+
+@contextmanager
+def only_recorded():
+    """No command given to run_command or run_python is started in here: they're only put in the list this gives."""
+    ran: list[str] = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(shell, "run_process", lambda command, *args, **options: ran.append(command) or (0, ""))
+        patch.setattr(shell, "_start_background", lambda command, **options: ran.append(command) or "Started")
+        yield ran
+
+
+@contextmanager
+def refused(why: str | None = None):
+    """What's called in here is refused with these words, and starts nothing: not even when the refusal is broken."""
+    with only_recorded() as ran:
+        with pytest.raises(ValueError, match=why) as error:
+            yield error
+        assert not ran, f"refused, but started: {ran}"
 
 
 def deleted_outside(command: str) -> list[Any]:

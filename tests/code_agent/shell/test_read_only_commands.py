@@ -13,7 +13,7 @@ from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
 from modulus.core.resources.human import asking
-from tests.support.tool_parts import shell
+from tests.support.tool_parts import refused, shell
 
 # The fixtures only set up a folder and an empty home, the same for every example
 PROPERTY = settings(deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
@@ -166,7 +166,7 @@ def test_a_loop_runs_through_the_tool_in_ask_mode_and_its_near_miss_asks(repo, m
         out = shell.run_command('for f in pkg/calc.py; do FOO=bar grep -c def "$f"; done')
         out += shell.run_command('d=$(mktemp -d) && cd "$d" && pwd && rm -rf "$d" && ls "$d" 2>&1 || echo gone')
         assert not asked and "exit code 0" in out and "gone" in out
-        with pytest.raises(ValueError):
+        with refused():
             shell.run_command('for f in pkg/calc.py; do rm "$f"; done')
     assert len(asked) == 1 and (repo / "pkg/calc.py").exists()
 

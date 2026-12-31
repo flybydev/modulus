@@ -23,7 +23,7 @@ from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
 from modulus.core.resources.human import asking
 from tests.support.approvals import write_rules
-from tests.support.tool_parts import deleted_outside
+from tests.support.tool_parts import deleted_outside, refused
 
 run_command = load_function(f"{HOME_TEMPLATE}/functions/code.run_command")
 
@@ -176,7 +176,7 @@ def test_rules_hold_for_a_command_with_a_very_long_word(repo, word):
     def nobody(question, choices):
         raise AssertionError("asked about what a rule forbids")
 
-    with asking(nobody), pytest.raises(ValueError, match="deny"):
+    with asking(nobody), refused("deny"):
         run_command(f"touch made.txt {word}")
     assert not (repo / "made.txt").exists()
 

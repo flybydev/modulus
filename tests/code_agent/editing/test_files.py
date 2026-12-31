@@ -6,7 +6,7 @@
 import pytest
 
 from modulus.core.resources.human import asking
-from tests.support.tool_parts import code
+from tests.support.tool_parts import code, refused
 
 
 def test_edits_need_a_fresh_read(repo):
@@ -59,7 +59,7 @@ def test_files_that_hold_secrets_need_the_persons_ok(repo):
     (repo / ".env").write_text("TOKEN=abc\n")
     with pytest.raises(ValueError, match="may hold secrets"):
         code("read_file")(".env")
-    with pytest.raises(ValueError, match="may hold secrets"):
+    with refused("may hold secrets"):
         code("run_command")("cat .env")
     with asking(lambda q, c: "yes"):
         assert "TOKEN=abc" in code("read_file")(".env")

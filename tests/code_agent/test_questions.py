@@ -18,6 +18,7 @@ from modulus.core.runs import RunStore
 from tests.support.coding_flow import facts_in
 from tests.support.fakes import tool_call
 from tests.support.git_repos import content_on_origin, flow_branches, git
+from tests.support.tool_parts import only_recorded
 
 
 def test_a_question_is_answered_in_the_checkout_without_a_worktree(gated, repo, tmp_path, monkeypatch):
@@ -77,11 +78,11 @@ def test_a_question_cannot_change_the_checkout_whatever_was_approved(gated, repo
     # The same again after a refused hand-over
     flow = script(code_ask=[*commands, HAND_OVER, tool_call("write_file", path="made.txt", content="x"), *commands, "Done"],
                   code_quick=["should not run"])
-    with asking(lambda q, c: asked.append(q) or ("no" if "Hand it over" in q else "yes")):
+    with only_recorded() as ran, asking(lambda q, c: asked.append(q) or ("no" if "Hand it over" in q else "yes")):
         result = flow.run("@ask change something", session_id="s")
     calls = [c for step in result.trace for c in step.get("tool_calls") or []]
     assert [c["is_error"] for c in calls] == [True, True, True, False, True, True, True, True, True, False]
-    assert "the person's own checkout" in calls[0]["result"]
+    assert "the person's own checkout" in calls[0]["result"] and ran == ["git log --oneline -1"] * 2
     assert "call hand_over" in calls[2]["result"] and "@quick" not in calls[2]["result"]
     assert ["Hand it over" in q for q in asked] == [True] and git(repo, "status", "--porcelain") == ""
     assert _steps(result) == ["rules", "route", "ask"] and agents["code_quick"].llm.messages == []
@@ -236,7 +237,9 @@ def test_a_deny_rule_still_stops_a_reading_command_in_a_question(gated, repo):
     Path("permissions.toml").write_text('deny = ["git log*"]\n')   # the home project's: the fixture works from it
     commands = ["git log -1", "git status && git log -1", "git status"]
     flow = script(code_ask=[*[tool_call("run_command", command=c) for c in commands], "Done"])
-    result = flow.run("@ask what changed?", session_id="s")
+    with only_recorded() as ran:
+        result = flow.run("@ask what changed?", session_id="s")
+    assert ran == ["git status"]
     calls = [c for step in result.trace for c in step.get("tool_calls") or []]
     assert [c["is_error"] for c in calls] == [True, True, False]
     assert all("deny = 'git log*'" in c["result"] for c in calls[:2])

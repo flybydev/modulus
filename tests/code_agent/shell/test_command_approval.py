@@ -12,7 +12,7 @@ from code_tools.shell.commands import _only_reads
 
 from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 from modulus.core.resources.human import asking
-from tests.support.tool_parts import code, shell
+from tests.support.tool_parts import code, refused, shell
 
 
 @pytest.mark.parametrize("command, safe", [
@@ -104,7 +104,7 @@ def test_a_saved_approval_does_not_cover_what_a_substitution_adds(repo, tmp_path
                                      "git log $(git merge-base main HEAD)"])
 def test_deny_rules_reach_into_substitutions(repo, tmp_path, monkeypatch, command):
     _allow(repo, tmp_path, monkeypatch, allow="[]", deny='["git log"]')
-    with pytest.raises(ValueError, match="forbids this command"):
+    with refused("forbids this command"):
         code("run_command")(command)
 
 
@@ -118,9 +118,8 @@ def test_deny_rules_hold_beside_a_substitution_that_cannot_be_read(repo, tmp_pat
 def test_a_secret_file_in_a_substitution_asks(repo, command):
     (repo / ".env").write_text("KEY=hidden\n")
     asked = []
-    with asking(lambda question, choices: asked.append(question) or "no"):
-        with pytest.raises(ValueError):
-            code("run_command")(command)
+    with asking(lambda question, choices: asked.append(question) or "no"), refused():
+        code("run_command")(command)
     assert len(asked) == 1 and ".env" in asked[0] and "Run this command" not in asked[0]
 
 
@@ -134,9 +133,9 @@ def test_other_commands_ask_and_can_be_allowed_for_the_session(repo):
         assert code("run_command")("touch a.txt").startswith("exit code 0")
         assert code("run_command")("touch b.txt").startswith("exit code 0")
     assert len(asked) == 1 and "$ touch a.txt" in asked[0]
-    with pytest.raises(ValueError, match="no one can approve it here"):
+    with refused("no one can approve it here"):
         code("run_command")("mkdir new")
-    with asking(lambda q, c: "no, use git mv"), pytest.raises(ValueError, match="said: no, use git mv"):
+    with asking(lambda q, c: "no, use git mv"), refused("said: no, use git mv"):
         code("run_command")("mkdir new")
 
 
@@ -171,9 +170,9 @@ def test_permission_rules_allow_and_deny_commands_and_always_allow_saves_one(rep
     # A team's own rules in the repository count too
     (repo / ".modulus").mkdir()
     (repo / ".modulus/permissions.toml").write_text('deny = ["make deploy*"]\n')
-    with pytest.raises(ValueError, match="forbids this command"):
+    with refused("forbids this command"):
         code("run_command")("git status; git push --force origin main")
-    with pytest.raises(ValueError, match="make deploy"):
+    with refused("make deploy"):
         code("run_command")("make deploy")
 
     # "yes, always" saves the rule for the person, and keeps what was in the file
@@ -250,15 +249,14 @@ def test_shell_behavior_variable_assignments_are_kept(repo, tmp_path, monkeypatc
 
 def test_deny_rules_and_dangerous_commands_beat_heredoc_and_redirect_allowance(repo, tmp_path, monkeypatch):
     _allow(repo, tmp_path, monkeypatch, allow='["python3 *", "rm *"]', deny='["python3 evil*"]')
-    with pytest.raises(ValueError, match="forbids this command"):
+    with refused("forbids this command"):
         code("run_command")("python3 evil.py > out.txt")
-    with pytest.raises(ValueError, match="forbids this command"):
+    with refused("forbids this command"):
         code("run_command")("python3 evil.py <<'E'\nx\nE")
     assert not code("command_is_safe")("rm -rf / > out.txt")
     asked = []
-    with asking(lambda q, c: asked.append(q) or "no"):
-        with pytest.raises(ValueError):
-            code("run_command")("rm -rf / > out.txt")
+    with asking(lambda q, c: asked.append(q) or "no"), refused():
+        code("run_command")("rm -rf / > out.txt")
     assert asked
 
 
@@ -295,17 +293,15 @@ def test_a_chained_command_asks_about_each_part_that_needs_approval(repo):
     code("_approved").clear()
     code("_approved").add("git add")
     asked.clear()
-    with asking(lambda q, c: asked.append((q, c)) or "no"):
-        with pytest.raises(ValueError, match="declined"):
-            code("run_command")("git add pkg/calc.py && git commit -qm three --allow-empty")
+    with asking(lambda q, c: asked.append((q, c)) or "no"), refused("declined"):
+        code("run_command")("git add pkg/calc.py && git commit -qm three --allow-empty")
     assert asked[0][0].endswith("Needs your approval: `git commit`")
     assert asked[0][1][1] == "yes, for this session: `git commit` with any arguments"
     # A part that can't be approved for good (a risky environment setting) is allowed for the session at most, with
     # that very setting
     asked.clear()
-    with asking(lambda q, c: asked.append((q, c)) or "no"):
-        with pytest.raises(ValueError):
-            code("run_command")("PATH=/tmp/evil:$PATH git status")
+    with asking(lambda q, c: asked.append((q, c)) or "no"), refused():
+        code("run_command")("PATH=/tmp/evil:$PATH git status")
     assert asked[0][1] == ["yes", "yes, for this session: `PATH=/tmp/evil:$PATH git status` with any arguments", "no"]
 
 

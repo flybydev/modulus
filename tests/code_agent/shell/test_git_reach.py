@@ -22,7 +22,7 @@ from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSP
 from modulus.core.resources.human import asking
 from tests.support.approvals import never_asked, write_rules
 from tests.support.git_repos import git
-from tests.support.tool_parts import shell
+from tests.support.tool_parts import only_recorded, refused, shell
 
 BEYOND = """
 git push
@@ -322,11 +322,10 @@ def tree(origin, tmp_path):
 
 
 @pytest.fixture
-def ran(monkeypatch):
+def ran():
     """The commands that got as far as running. None does."""
-    commands = []
-    monkeypatch.setattr(shell, "_run_to_the_end", lambda command, *args: commands.append(command) or "exit code 0")
-    return commands
+    with only_recorded() as commands:
+        yield commands
 
 
 def test_the_copied_checkouts_belong_together(origin, tree, _made):
@@ -343,7 +342,7 @@ def test_the_copied_checkouts_belong_together(origin, tree, _made):
     assert head not in git(_made / "repo", "for-each-ref") + git(_made / "remote.git", "for-each-ref")
 
 
-def test_what_reaches_beyond_a_flow_worktree_asks_whatever_is_allowed(origin, tree, ran, tmp_path, monkeypatch):
+def test_what_reaches_beyond_a_flow_worktree_asks_whatever_is_allowed(origin, tree, tmp_path, monkeypatch):
     monkeypatch.setenv("CODE_APPROVALS", "allow")
     wrong = []
     for number, row in enumerate(BEYOND):
@@ -353,15 +352,13 @@ def test_what_reaches_beyond_a_flow_worktree_asks_whatever_is_allowed(origin, tr
         write_rules('allow = ["*", "git", "git *", "git push *", "git tag *"]\n')
         state._approved.clear()
         state._approved.update({"git", "git push", "git tag", "git branch", "git config", permissions.ONLY_THIS + command})
-        ran.clear()
         asked = []
         try:
-            with asking(lambda question, choices, asked=asked: asked.append((question, choices)) or "no"):
-                with pytest.raises(ValueError, match="declined"):
-                    shell.run_command(command)
-            assert len(asked) == 1 and asked[0][1] == ["yes", "no"] and ran == []
+            with asking(lambda question, choices, asked=asked: asked.append((question, choices)) or "no"), refused("declined"):
+                shell.run_command(command)
+            assert len(asked) == 1 and asked[0][1] == ["yes", "no"]
         except (Exception, pytest.fail.Exception) as e:
-            wrong.append(f"{row!r}: {type(e).__name__}: {e} (asked {len(asked)} times, ran {ran})")
+            wrong.append(f"{row!r}: {type(e).__name__}: {e} (asked {len(asked)} times)")
     assert not wrong, "should ask once, and not run on a no:\n" + "\n".join(wrong)
 
 
@@ -434,12 +431,12 @@ def test_a_rule_that_names_the_command_exactly_counts(tree, ran, command):
 @pytest.mark.parametrize("command", [
     "git push origin main --tags", "git push origin", "git push origin main && git push origin v1", "cd ORIGIN && git push origin main",
     "export GIT_DIR=ORIGIN/.git; git push origin main", "echo x | xargs git push origin main --", "git push origin $B"])
-def test_it_covers_no_more_than_that_command(origin, tree, ran, command):
+def test_it_covers_no_more_than_that_command(origin, tree, command):
     write_rules('allow = ["git push origin main", "git push origin $B", "cd *", "export *", "xargs *", "ls", "echo"]\n')
     asked = []
-    with asking(lambda question, choices: asked.append(question) or "no"), pytest.raises(ValueError, match="declined"):
+    with asking(lambda question, choices: asked.append(question) or "no"), refused("declined"):
         shell.run_command(command.replace("ORIGIN", str(origin)))
-    assert len(asked) == 1 and ran == []
+    assert len(asked) == 1
 
 
 def test_a_yes_counts_once_and_the_question_says_why(tree, ran):
@@ -452,13 +449,12 @@ def test_a_yes_counts_once_and_the_question_says_why(tree, ran):
 
 
 @pytest.mark.parametrize("sandbox", [False, True])
-def test_neither_the_model_nor_the_sandbox_lets_it_through(tree, ran, monkeypatch, sandbox):
+def test_neither_the_model_nor_the_sandbox_lets_it_through(tree, monkeypatch, sandbox):
     monkeypatch.setenv("CODE_APPROVALS", "auto")
     monkeypatch.setattr(permissions, "classify", unjudged)
     monkeypatch.setattr(shell, "sandbox_on", lambda: sandbox)
-    with asking(lambda question, choices: "no"), pytest.raises(ValueError, match="declined"):
+    with asking(lambda question, choices: "no"), refused("declined"):
         shell.run_command("git update-ref refs/heads/main HEAD")
-    assert ran == []
 
 
 def test_a_dangerous_one_is_still_only_the_persons(tree):
@@ -466,11 +462,10 @@ def test_a_dangerous_one_is_still_only_the_persons(tree):
     assert permissions.hard_limit(action) and not action.keys
 
 
-def test_with_no_one_to_ask_it_isnt_run(tree, ran):
+def test_with_no_one_to_ask_it_isnt_run(tree):
     write_rules('allow = ["git *"]\n')
-    with pytest.raises(ValueError, match="names it exactly"):
+    with refused("names it exactly"):
         shell.run_command("git push")
-    assert ran == []
 
 
 def test_it_asks_before_a_terminal_pane_runs_it(tree, monkeypatch):
@@ -499,7 +494,7 @@ def test_in_the_persons_own_checkout_a_rule_for_git_allows_it_as_before(origin, 
 
 def test_a_yes_really_runs_it_and_a_no_leaves_the_refs_alone(origin, tree):
     before = git(origin, "for-each-ref")
-    with asking(lambda question, choices: "no"), pytest.raises(ValueError):
+    with asking(lambda question, choices: "no"), refused():
         shell.run_command("git tag v1")
     assert git(origin, "for-each-ref") == before
     with asking(lambda question, choices: "yes"):
@@ -552,9 +547,9 @@ def stash_tree(stashed, tmp_path):
 def test_a_command_that_changes_the_stash_is_refused_in_a_flow_worktree(stashed, stash_tree, command):
     (stash_tree / "pkg/calc.py").write_text("the agent's\n")
     before = git(stashed, "stash", "list", "--format=%H")
-    with asking(never_asked), pytest.raises(ValueError, match="stash is shared by all worktrees") as refused:
+    with asking(never_asked), refused("stash is shared by all worktrees") as error:
         shell.run_command(command)
-    assert all(tool in str(refused.value) for tool in ("undo_to_checkpoint", "before_change=true", "git archive"))
+    assert all(tool in str(error.value) for tool in ("undo_to_checkpoint", "before_change=true", "git archive"))
     assert git(stashed, "stash", "list", "--format=%H") == before and (stash_tree / "pkg/calc.py").read_text() == "the agent's\n"
 
 
@@ -564,7 +559,7 @@ def test_no_saved_rule_answer_or_mode_allows_it_there(stashed, stash_tree, monke
     write_rules(f'allow = ["{rule}"]\n')
     monkeypatch.setenv("CODE_APPROVALS", "allow")
     state._approved.update({"git stash", command, permissions.ONLY_THIS + command})
-    with asking(never_asked), pytest.raises(ValueError, match="stash is shared by all worktrees"):
+    with asking(never_asked), refused("stash is shared by all worktrees"):
         shell.run_command(command)
     assert len(git(stashed, "stash", "list").splitlines()) == 1
 
@@ -600,7 +595,7 @@ def test_what_leaves_the_stash_alone_is_as_it_was_there(stash_tree, command):
 @pytest.mark.parametrize("command", CHANGES)
 def test_in_the_persons_own_checkout_it_asks_as_before(stashed, command):
     asked = []
-    with asking(lambda question, choices: asked.append(question) or "no"), pytest.raises(ValueError, match="declined"):
+    with asking(lambda question, choices: asked.append(question) or "no"), refused("declined"):
         shell.run_command(command)
     assert len(asked) == 1 and len(git(stashed, "stash", "list").splitlines()) == 1
 

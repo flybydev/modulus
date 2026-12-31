@@ -18,7 +18,7 @@ from code_tools.editing import files
 from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 from modulus.core.resources.human import asking
 from modulus.core.sessions.bus import with_session_context
-from tests.support.tool_parts import shell
+from tests.support.tool_parts import refused, shell
 
 PROGRAMS = ["git status", "pytest -q", "python -m pytest", "python -m unittest", "mypy .", "npm test", "npx tsc", "npx eslint .",
             "tsc", "go test ./...", "go build", "cargo test", "uv run pytest", "pyright", "modulus verify",
@@ -171,7 +171,7 @@ def test_a_script_written_in_the_session_folder_isnt_run_as_a_test_unasked(repo,
         files.write_file(str(folder / "test_x.py"), f"open({str(tmp_path / 'ran')!r}, 'w')\n")
         assert not asked
         for command in (f"python -m pytest {folder}/test_x.py", f"cd {folder} && python -m pytest"):
-            with pytest.raises(ValueError, match="declined"):
+            with refused("declined"):
                 shell.run_command(command)
     assert len(asked) == 2 and not (tmp_path / "ran").exists()
 

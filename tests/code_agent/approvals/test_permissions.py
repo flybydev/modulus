@@ -32,7 +32,7 @@ from tests.support.approvals import (
     write_rules,
 )
 from tests.support.fakes import ScriptedLLM, tool_call
-from tests.support.tool_parts import code, git_and_checks, shell
+from tests.support.tool_parts import code, git_and_checks, refused, shell
 
 # The real one: tests find none (no_cheap_model in conftest.py)
 get_classifier_llm = permissions._get_classifier_llm
@@ -43,7 +43,7 @@ def test_a_dangerous_command_always_asks_with_only_yes_or_no(repo, monkeypatch, 
     mode(monkeypatch, value)
     model, person = classifier(says("allow")), Person("no")
     write_rules('allow = ["git *"]\n')
-    with asking(person), pytest.raises(ValueError, match="declined"):
+    with asking(person), refused("declined"):
         code("run_command")("git reset --hard")
     assert [choices for _, choices in person.asked] == [["yes", "no"]] and "Warning:" in person.asked[0][0]
     assert model.asked == []
@@ -52,10 +52,10 @@ def test_a_dangerous_command_always_asks_with_only_yes_or_no(repo, monkeypatch, 
 def test_a_dangerous_command_is_declined_with_no_person(repo, monkeypatch, classifier):
     mode(monkeypatch, "allow")
     model = classifier(says("allow"))
-    with pytest.raises(ValueError, match="Only a person's yes allows it, each time"):
+    with refused("Only a person's yes allows it, each time"):
         code("run_command")("git reset --hard")
     monkeypatch.setenv("UNATTENDED_APPROVAL_POLICY", "classifier")
-    with unattended(), pytest.raises(ValueError, match="dangerous"):
+    with unattended(), refused("dangerous"):
         code("run_command")("git reset --hard")
     assert model.asked == []
 
@@ -85,7 +85,7 @@ def test_a_deny_rule_beats_an_allow_rule_and_the_classifier_isnt_called(repo, cl
     write_rules('allow = ["touch *"]\ndeny = ["touch *"]\n')
     state._approved.add("touch")
     with asking(lambda q, c: pytest.fail("asked")):
-        with pytest.raises(ValueError, match="forbids this command"):
+        with refused("forbids this command"):
             code("run_command")(ORDINARY)
         assert "forbids this command" in (shell._approve(ORDINARY) or "")
         # A denied command isn't turned into a question because it's dangerous too

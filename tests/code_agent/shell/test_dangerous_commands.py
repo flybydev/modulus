@@ -9,7 +9,7 @@ import pytest
 from code_tools import state
 
 from modulus.core.resources.human import asking
-from tests.support.tool_parts import code, shell
+from tests.support.tool_parts import code, refused, shell
 
 DANGEROUS = [
     ("rm -rf /", True),
@@ -103,7 +103,7 @@ def test_dangerous_commands_force_one_time_prompt_even_when_allowed(repo, tmp_pa
         prompts.append((question, choices))
         return "no"
 
-    with asking(decline), pytest.raises(ValueError, match="declined"):
+    with asking(decline), refused("declined"):
         code("run_command")("rm -rf .git")
 
     assert len(prompts) == 1
@@ -235,7 +235,7 @@ def test_pkill_over_ssh_that_would_end_its_own_session(repo, command, trap):
     assert bool(reason) is trap
     if trap:
         assert "[t]rain" in reason
-        with asking(lambda q, c: pytest.fail("asked")), pytest.raises(ValueError, match="end its own session"):
+        with asking(lambda q, c: pytest.fail("asked")), refused("end its own session"):
             code("run_command")(command)
 
 
