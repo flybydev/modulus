@@ -119,10 +119,25 @@ def _signed(client, discord, payload: dict, good: bool = True):
                                 "Content-Type": "application/json"})
 
 
-def _command(name: str, description: str, channel: str = "c1") -> dict:
-    return {"type": 2, "id": "i1", "application_id": "app1", "token": "itok", "guild_id": "g1",
-            "channel_id": channel, "member": {"user": {"id": "u1", "username": "sam"}},
-            "data": {"name": name, "type": 1, "options": [{"name": "description", "type": 3, "value": description}]}}
+def _interaction(kind: int, data: dict, channel: str = "c1", user: tuple[str, str] = ("u1", "sam"), **fields) -> dict:
+    """What Discord sends when someone gives a command (kind 2), presses a button (3) or sends a form (5)."""
+    return {"type": kind, "id": "i1", "application_id": "app1", "token": "itok", "guild_id": "g1",
+            "channel_id": channel, "member": {"user": {"id": user[0], "username": user[1]}}, "data": data, **fields}
+
+
+def _command(name: str, description: str, channel: str = "c1", option: str = "description") -> dict:
+    options = [{"name": option, "type": 3, "value": description}]
+    return _interaction(2, {"name": name, "type": 1, "options": options}, channel)
+
+
+def _press(question: dict, label: str, **fields) -> dict:
+    button = next(b for b in _buttons(question) if b.get("label") == label)
+    return _interaction(3, {"custom_id": button["custom_id"], "component_type": 2}, **fields)
+
+
+def _form(custom_id: str, field_id: str, answer: str, **fields) -> dict:
+    rows = [{"type": 1, "components": [{"type": 4, "custom_id": field_id, "value": answer}]}]
+    return _interaction(5, {"custom_id": custom_id, "components": rows}, **fields)
 
 
 def _request_message(discord, channel: str = "c1") -> dict:
@@ -237,11 +252,9 @@ def test_commands_from_other_channels_are_turned_away(project, discord):
 
 def test_send_to_modulus_starts_a_run_from_an_existing_message(project, discord):
     _, llm, client = serve_scripted(project, "Fixed it")
-    payload = {"type": 2, "id": "i2", "application_id": "app1", "token": "itok", "guild_id": "g1",
-               "channel_id": "c1", "member": {"user": {"id": "u1", "username": "sam"}},
-               "data": {"type": 3, "name": "Send to Modulus", "target_id": "m9",
-                        "resolved": {"messages": {"m9": {"id": "m9", "content": "the sign-in page is broken",
-                                                          "author": {"id": "u2", "username": "ana"}}}}}}
+    message = {"id": "m9", "content": "the sign-in page is broken", "author": {"id": "u2", "username": "ana"}}
+    payload = _interaction(2, {"type": 3, "name": "Send to Modulus", "target_id": "m9",
+                               "resolved": {"messages": {"m9": message}}})
     assert _signed(client, discord, payload).status_code == 200
     wait_until(lambda: llm.messages)
     assert "the sign-in page is broken" in str(llm.messages[0])
@@ -264,94 +277,44 @@ def _buttons(message: dict) -> list[dict]:
 
 
 def test_a_question_has_a_button_per_choice_and_a_button_answers_it(project, discord):
-    deployment, llm, client, thread, question = _ask_flow(project, discord, "Sign-out with a PIN")
+    # Discord sends the clicked message with the interaction; the updated message must still
+    # say what was asked, so someone reading the thread later sees the question and its answer.
+    _, llm, client, thread, question = _ask_flow(project, discord, "Sign-out with a PIN")
     labels = [b.get("label") for b in _buttons(question)]
     assert "Yes" in labels and "No" in labels and "Answer" in labels
     assert "<@u1>" in question["content"]
     yes = next(b for b in _buttons(question) if b.get("label") == "Yes")
     assert len(yes["custom_id"]) <= 100
-    press = {"type": 3, "id": "i3", "application_id": "app1", "token": "itok2", "guild_id": "g1",
-             "channel_id": thread, "member": {"user": {"id": "u1", "username": "sam"}},
-             "message": {"id": question["id"]}, "data": {"custom_id": yes["custom_id"], "component_type": 2}}
-    response = _signed(client, discord, press)
+    response = _signed(client, discord, _press(question, "Yes", channel=thread, user=("u2", "kim"), message=question))
     assert response.status_code == 200 and response.json()["type"] == 7
-    assert "Yes" in response.json()["data"]["content"]
+    updated = response.json()["data"]
+    assert "<@u2>" in updated["content"]
+    assert updated["content"].index("Should sign-out need a PIN?") < updated["content"].index("Yes")
+    assert updated["components"] == []
     wait_until(lambda: "Sign-out with a PIN" in _thread_text(discord, thread))
     assert "Yes" in str(llm.messages[1][-1].content)
 
 
 def test_the_answer_button_opens_a_form_for_a_written_answer(project, discord):
-    deployment, llm, client, thread, question = _ask_flow(project, discord, "Sign-out with a badge tap")
-    other = next(b for b in _buttons(question) if b.get("label") == "Answer")
-    press = {"type": 3, "id": "i4", "application_id": "app1", "token": "itok3", "guild_id": "g1",
-             "channel_id": thread, "member": {"user": {"id": "u1", "username": "sam"}},
-             "message": {"id": question["id"]}, "data": {"custom_id": other["custom_id"], "component_type": 2}}
-    modal = _signed(client, discord, press).json()
+    _, llm, client, thread, question = _ask_flow(project, discord, "Sign-out with a badge tap")
+    modal = _signed(client, discord, _press(question, "Answer", channel=thread, message=question)).json()
     assert modal["type"] == 9
     field = modal["data"]["components"][0]["components"][0]
-    submit = {"type": 5, "id": "i5", "application_id": "app1", "token": "itok4", "guild_id": "g1",
-              "channel_id": thread, "member": {"user": {"id": "u1", "username": "sam"}},
-              "data": {"custom_id": modal["data"]["custom_id"],
-                       "components": [{"type": 1, "components": [{"type": 4, "custom_id": field["custom_id"],
-                                                                  "value": "No PIN, a badge tap"}]}]}}
-    assert _signed(client, discord, submit).status_code == 200
+    form = _form(modal["data"]["custom_id"], field["custom_id"], "No PIN, a badge tap", channel=thread, message=question)
+    response = _signed(client, discord, form)
+    assert response.status_code == 200 and response.json()["type"] == 7
+    content = response.json()["data"]["content"]
+    assert content.index("Should sign-out need a PIN?") < content.index("No PIN, a badge tap")
     wait_until(lambda: "badge tap" in _thread_text(discord, thread) and len(llm.messages) == 2)
     assert "No PIN, a badge tap" in str(llm.messages[1][-1].content)
 
 
-def test_a_button_answer_keeps_the_question_in_the_thread(project, discord):
-    # Discord sends the clicked message with the interaction; the updated message must still
-    # say what was asked, so someone reading the thread later sees the question and its answer.
-    deployment, llm, client, thread, question = _ask_flow(project, discord, "ok")
-    yes = next(b for b in _buttons(question) if b.get("label") == "Yes")
-    press = {"type": 3, "id": "i8", "application_id": "app1", "token": "itok8", "guild_id": "g1",
-             "channel_id": thread, "member": {"user": {"id": "u2", "username": "kim"}},
-             "message": {"id": question["id"], "content": question["content"]},
-             "data": {"custom_id": yes["custom_id"], "component_type": 2}}
-    body = _signed(client, discord, press).json()
-    assert body["type"] == 7
-    content = body["data"]["content"]
-    assert "Should sign-out need a PIN?" in content
-    assert "<@u2>" in content and "Yes" in content
-    assert content.index("Should sign-out need a PIN?") < content.index("Yes")
-    assert body["data"]["components"] == []
-    assert len(content) <= 2000
-
-
-def test_a_written_answer_keeps_the_question_in_the_thread(project, discord):
-    deployment, llm, client, thread, question = _ask_flow(project, discord, "ok")
-    other = next(b for b in _buttons(question) if b.get("label") == "Answer")
-    press = {"type": 3, "id": "i9", "application_id": "app1", "token": "itok9", "guild_id": "g1",
-             "channel_id": thread, "member": {"user": {"id": "u1", "username": "sam"}},
-             "message": {"id": question["id"], "content": question["content"]},
-             "data": {"custom_id": other["custom_id"], "component_type": 2}}
-    modal = _signed(client, discord, press).json()
-    field = modal["data"]["components"][0]["components"][0]
-    submit = {"type": 5, "id": "i10", "application_id": "app1", "token": "itok10", "guild_id": "g1",
-              "channel_id": thread, "member": {"user": {"id": "u1", "username": "sam"}},
-              "message": {"id": question["id"], "content": question["content"]},
-              "data": {"custom_id": modal["data"]["custom_id"],
-                       "components": [{"type": 1, "components": [{"type": 4, "custom_id": field["custom_id"],
-                                                                  "value": "Only after 6pm"}]}]}}
-    body = _signed(client, discord, submit).json()
-    assert body["type"] == 7
-    content = body["data"]["content"]
-    assert "Should sign-out need a PIN?" in content and "Only after 6pm" in content
-    assert content.index("Should sign-out need a PIN?") < content.index("Only after 6pm")
-    assert len(content) <= 2000
-
-
 def test_a_long_question_and_answer_stay_under_discords_limit(project, discord):
-    deployment, llm, client, thread, question = _ask_flow(project, discord, "ok")
-    other = next(b for b in _buttons(question) if b.get("label") == "Answer")
-    long_question = "Should sign-out need a PIN? " + "x" * 1990
-    submit = {"type": 5, "id": "i11", "application_id": "app1", "token": "itok11", "guild_id": "g1",
-              "channel_id": thread, "member": {"user": {"id": "u1", "username": "sam"}},
-              "message": {"id": question["id"], "content": long_question},
-              "data": {"custom_id": f"m:{other['custom_id'][2:]}",
-                       "components": [{"type": 1, "components": [{"type": 4, "custom_id": "answer",
-                                                                  "value": "y" * 900}]}]}}
-    body = _signed(client, discord, submit).json()
+    _, _, client, thread, question = _ask_flow(project, discord, "ok")
+    wait_key = next(b for b in _buttons(question) if b.get("label") == "Answer")["custom_id"][2:]
+    message = {**question, "content": "Should sign-out need a PIN? " + "x" * 1990}
+    form = _form(f"m:{wait_key}", "answer", "y" * 900, channel=thread, message=message)
+    body = _signed(client, discord, form).json()
     content = body["data"]["content"]
     assert len(content) <= 2000
     # The answer is what the run acts on: it survives whole, and the question is shortened instead
@@ -360,12 +323,9 @@ def test_a_long_question_and_answer_stay_under_discords_limit(project, discord):
 
 
 def test_a_question_answered_twice_is_answered_once(project, discord):
-    deployment, llm, client, thread, question = _ask_flow(project, discord, "ok")
-    yes = next(b for b in _buttons(question) if b.get("label") == "Yes")
-    press = {"type": 3, "id": "i6", "application_id": "app1", "token": "t", "guild_id": "g1", "channel_id": thread,
-             "member": {"user": {"id": "u1", "username": "sam"}}, "message": {"id": question["id"]},
-             "data": {"custom_id": yes["custom_id"], "component_type": 2}}
-    _signed(client, discord, press)
+    _, llm, client, thread, question = _ask_flow(project, discord, "ok")
+    press = _press(question, "Yes", channel=thread)      # without the message, only the answer can be shown
+    assert _signed(client, discord, press).json()["data"]["content"] == "Answered by <@u1>: Yes"
     second = _signed(client, discord, press).json()
     assert second["type"] == 4 and second["data"]["flags"] & 64
     wait_until(lambda: len(llm.messages) == 2)
@@ -378,17 +338,11 @@ def test_a_question_answered_twice_is_answered_once(project, discord):
 # ----------------------------
 
 def test_status_lists_runs_and_cancel_stops_one(project, discord):
-    deployment, llm, client, thread, question = _ask_flow(project, discord, "never")
+    _, _, client, _, _ = _ask_flow(project, discord, "never")
     run_id = RunStore(project, "main").list()[0].id
-    status = _signed(client, discord, {"type": 2, "id": "i7", "application_id": "app1", "token": "t",
-                                       "guild_id": "g1", "channel_id": "c1",
-                                       "member": {"user": {"id": "u1", "username": "sam"}},
-                                       "data": {"name": "status", "type": 1}}).json()
+    status = _signed(client, discord, _interaction(2, {"name": "status", "type": 1})).json()
     assert run_id[:6] in status["data"]["content"] and "waiting" in status["data"]["content"]
-    _signed(client, discord, {"type": 2, "id": "i8", "application_id": "app1", "token": "t", "guild_id": "g1",
-                              "channel_id": "c1", "member": {"user": {"id": "u1", "username": "sam"}},
-                              "data": {"name": "cancel", "type": 1,
-                                       "options": [{"name": "run", "type": 3, "value": run_id}]}})
+    _signed(client, discord, _command("cancel", run_id, option="run"))
     wait_until(lambda: RunStore(project, "main").get(run_id).status in ("paused", "stopped", "failed"))
 
 
