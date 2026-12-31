@@ -61,7 +61,8 @@ class Shell:
         """As data, for the snapshot: without its output."""
         code = self.poll()
         return {"id": self.id, "command": one_line(self.command, COMMAND_CHARS),
-                "status": "running" if code is None else "exited", "code": code, "since": self.since, "ended_at": self.ended_at, "log": self.log}
+                "status": "running" if code is None else "exited", "code": code, "since": self.since,
+                "ended_at": self.ended_at, "log": self.log}
 
 
 @dataclass

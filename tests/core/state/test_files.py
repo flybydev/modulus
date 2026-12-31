@@ -120,9 +120,9 @@ def test_holding_waits_for_another_thread(tmp_path):
 
 def test_a_file_isnt_held_any_more_when_its_process_is_killed(tmp_path):
     path = tmp_path / "file.lock"
-    process = start_python("-c", "import sys, time; from pathlib import Path; from modulus.core.state.files import hold_file; "
-                           "held = hold_file(Path(sys.argv[1])); print('held', flush=True); time.sleep(60)", str(path),
-                           stdout=subprocess.PIPE)
+    process = start_python("-c", "import sys, time; from pathlib import Path; "
+                           "from modulus.core.state.files import hold_file; held = hold_file(Path(sys.argv[1])); "
+                           "print('held', flush=True); time.sleep(60)", str(path), stdout=subprocess.PIPE)
     try:
         assert process.stdout is not None and process.stdout.readline() == "held\n" and is_held(path)
     finally:

@@ -12,7 +12,7 @@ from pathlib import Path
 
 
 def is_pid_alive(pid: object) -> bool:
-    """Whether a process runs, someone else's too. What a file has in place of a pid may be anything: then it's False."""
+    """Whether a process runs, someone else's too. What a file has for a pid may be anything: then it's False."""
     if not isinstance(pid, int) or pid <= 0:
         return False
     try:

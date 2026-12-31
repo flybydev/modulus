@@ -24,6 +24,6 @@ def git(folder: str | Path, *args: str, env: dict[str, str] | None = None, timeo
 
 def git_bytes(folder: str | Path, *args: str, input: bytes | None = None, env: dict[str, str] | None = None,
               timeout: float | None = None) -> subprocess.CompletedProcess[bytes]:
-    """As git(), for the contents of files and patches: nothing decoded, no line ending changed. `input` is its stdin."""
+    """As git(), for the contents of files and patches: nothing decoded, no line ending changed. `input` is stdin."""
     return subprocess.run(["git", "-C", str(folder), *args], input=input, capture_output=True,
                           env={**os.environ, **env} if env else None, timeout=timeout)

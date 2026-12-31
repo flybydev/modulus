@@ -346,7 +346,8 @@ class LocalConversationMemory(ConversationMemory):
             file = self._file(key)
             if file is not None:
                 file.parent.mkdir(parents=True, exist_ok=True)
-                write_atomic(file, json.dumps({"session_id": session_id, "turns": [self._write_turn(t) for t in self._turns[key]]}))
+                turns = [self._write_turn(t) for t in self._turns[key]]
+                write_atomic(file, json.dumps({"session_id": session_id, "turns": turns}))
 
     def sessions(self) -> list[dict[str, Any]]:
         with self.lock:

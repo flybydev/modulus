@@ -176,6 +176,7 @@ def _answered_content(payload: dict[str, Any], user_id: str, answer: str) -> str
     available = _DISCORD_LIMIT - len(answer_line) - 2
     if available <= 3:
         return answer_line[:_DISCORD_LIMIT]
+    # As clip() of core/text.py does, but packs import only the public modules
     return f"{question[: available - 3]}...\n\n{answer_line}"
 
 

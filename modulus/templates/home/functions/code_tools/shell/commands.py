@@ -905,7 +905,7 @@ def stop_process(id: Annotated[str, "The id run_command gave, like p1"]) -> str:
     code = _stop(entry)
     output = _new_output(entry)
     _processes.pop(id, None)
-    return f"Stopped {id} (exit code {code}): {entry['command']}\n{clip_middle(output, 4000) if output else ''}".rstrip()
+    return f"Stopped {id} (exit code {code}): {entry['command']}\n{clip_middle(output, 4000)}".rstrip()
 
 
 def _stop(entry: dict) -> int | None:

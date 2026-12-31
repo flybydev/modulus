@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from modulus.core.git.run import git, git_bytes
+from modulus.core.git.worktree import _git_until_stopped
 
 
 @pytest.fixture
@@ -39,6 +40,13 @@ def test_text_that_is_not_utf8_comes_back_whole_or_fit_to_show_and_bytes_untouch
     assert git_bytes(repo, "cat-file", "blob", blob).stdout == content
     assert git(repo, "cat-file", "blob", blob).stdout == "caf\udce9\n"
     assert git(repo, "cat-file", "blob", blob, errors="replace").stdout == "caf\ufffd\n"
+
+
+def test_a_merge_that_can_be_stopped_reads_what_git_says_the_same_way(repo):
+    """A hook may print anything."""
+    blob = git_bytes(repo, "hash-object", "-w", "--stdin", input=b"caf\xe9\n").stdout.decode().strip()
+    for stopped in (None, lambda: False):
+        assert _git_until_stopped(str(repo), "cat-file", "blob", blob, stopped=stopped).stdout == "caf\udce9\n"
 
 
 def test_it_ends_git_after_the_timeout(repo):

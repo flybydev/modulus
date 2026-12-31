@@ -670,6 +670,7 @@ def _read_events(request: _Request) -> None:
     request.events.put(None)
 
 
+# These two shorten by themselves: an LLM adapter doesn't import core/text.py (see test_import_boundaries)
 def _ends(problem: str) -> str:
     """What a long error output starts and ends with: a traceback names its exception last."""
     return problem if len(problem) <= 900 else f"{problem[:300]}\n[...]\n{problem[-600:]}"

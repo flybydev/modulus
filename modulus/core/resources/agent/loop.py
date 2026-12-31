@@ -2036,7 +2036,7 @@ def _accepts(fn, name: str) -> bool:
 
 
 def _clip(text: str, limit: int) -> str:
-    """Not start_of() from core/text.py: tool results end in line breaks, which would put the mark on a line of its own."""
+    """Not start_of() of core/text.py: tool results end in line breaks, which would put the mark on its own line."""
     return text if len(text) <= limit else text[:limit].rstrip() + "…"
 
 

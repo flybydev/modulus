@@ -121,7 +121,7 @@ def _git_merge_lock(repo_root: str, stopped: Callable[[], bool] | None = None):
 
     def wait_for(take: Callable[[bool], Any]) -> Any:
         """
-        What `take` got. `take(True)` waits by itself; `take(False)` only tries, so that a stop is seen between two tries.
+        What `take` got. `take(True)` waits by itself; `take(False)` only tries, so a stop is seen between two tries.
         """
         from modulus.core.resources.agent import Stopped
 
@@ -430,7 +430,7 @@ def _git_until_stopped(folder: str, *args: str, stopped: Callable[[], bool] | No
         return git(folder, *args)
     command = ["git", "-C", folder, *args]
     process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               text=True, start_new_session=True)
+                               text=True, errors="surrogateescape", start_new_session=True)
     while True:
         try:
             out, err = process.communicate(timeout=0.1)

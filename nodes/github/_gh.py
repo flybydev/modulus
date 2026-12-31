@@ -169,7 +169,10 @@ def checks(repo: str, head: str) -> Checks:
 
 
 def one_line(text: Any, limit: int = 300) -> str:
-    """A title or a name from GitHub: one line, and not longer than `limit`."""
+    """
+    A title or a name from GitHub: one line, and not longer than `limit`. Here and in shorten() without
+    core/text.py, which packs don't import: they keep to the public modules.
+    """
     line = scrub(" ".join(visible(str(text or "")).split()))
     return line if len(line) <= limit else line[:limit - 1] + "…"
 

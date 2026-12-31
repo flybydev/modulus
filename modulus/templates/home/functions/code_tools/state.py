@@ -295,7 +295,7 @@ def _rel(path: Path) -> str:
 
 
 def _run(args: list[str], timeout: float = 30, env: dict[str, str] | None = None) -> tuple[int, str]:
-    """Any program in the workspace, as text to show: (its exit code, both its outputs). Never raises when it can't run."""
+    """Any program in the workspace, as text to show: (exit code, both its outputs). Never raises when it can't run."""
     try:
         done = subprocess.run(args, cwd=workspace(), capture_output=True, text=True, errors="replace", timeout=timeout,
                               env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", **(env or {})})

@@ -53,11 +53,11 @@ def _permissions(path: Path) -> int | None:
 def hold_file(path: Path, *, shared: bool = False, wait: bool = True, private: bool = False) -> IO[bytes]:
     """
     Hold the file at `path`, made when it isn't there (its folder has to be), until what this returns is closed. The
-    system lets go of it when the process ends, however it ends, and when it becomes another one (os.execv): unlike a pid,
-    it's never taken for someone else's. Two threads of one process keep each other out too.
+    system lets go of it when the process ends, however it ends, and when it becomes another one (os.execv): unlike a
+    pid, it's never taken for someone else's. Two threads of one process keep each other out too.
 
-    Several can hold it `shared`, and none alone then. Without `wait`, BlockingIOError when it can't be had now. `private`
-    makes a new file one only its owner can open, and so hold.
+    Several can hold it `shared`, and none alone then. Without `wait`, BlockingIOError when it can't be had now.
+    `private` makes a new file one only its owner can open, and so hold.
     """
     held = open(path, "ab", opener=lambda name, flags: os.open(name, flags, 0o600 if private else 0o666))
     try:
