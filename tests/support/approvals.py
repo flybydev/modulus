@@ -10,7 +10,7 @@ import tomllib
 from types import SimpleNamespace
 
 import pytest
-from code_tools.approvals import decision_log, saved_rules
+from code_tools.approvals import classifier, decision_log, saved_rules
 
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.insights import decision_logs, load_decisions
@@ -140,3 +140,19 @@ def write_log(lines):
     file = decision_log.decisions_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+
+def scripted_classifier(monkeypatch, decision, reason="because"):
+    """Make the classifier answer `decision` to everything. Returned: the list of what it's asked."""
+    asked: list[str] = []
+
+    class Fake:
+        def chat(self, messages, system=None, tools=None, timeout=None):
+            asked.append(messages[-1].content)
+            return LLMResponse(text=json.dumps({"decision": decision, "reason": reason}))
+    monkeypatch.setattr(classifier, "get_classifier_llm", lambda: Fake())
+    return asked
+
+
+def tool_results(llm) -> list[str]:
+    return [r.content for m in llm.messages[-1] for r in (m.tool_results or [])]

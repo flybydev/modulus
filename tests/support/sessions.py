@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Iterator
 from io import StringIO
 from pathlib import Path
@@ -20,7 +21,9 @@ import pytest
 from rich.console import Console
 
 from modulus.core.sessions import bus, messages, reports
-from modulus.core.sessions.bus import AttachConnection, list_live_sessions, live_dir
+from modulus.core.sessions.bus import AttachConnection, list_live_sessions, live_dir, send_session_message
+from modulus.core.sessions.messages import Message
+from modulus.core.sessions.server import SessionBusServer
 from modulus.terminal.chat import TerminalChat
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from modulus.terminal.sessions import reporting
@@ -209,3 +212,59 @@ def transcript(chat):
     """What the focused task shows, as rendered, in one line."""
     return " ".join(" ".join(chat.render_ansi(getattr(item, "renderable", item), 500).split())
                     for item in chat.tasks.current.transcript)
+
+
+OTHER = "oooo55556666"
+
+
+def send_message(text, id="", session=WORKER, priority=""):
+    """Send a message to a live session and wait for how it stands, which the reply says."""
+    connection = AttachConnection(session)
+    try:
+        return connection.send_and_wait(1, text, id=id, priority=priority)
+    finally:
+        connection.close()
+
+
+def take_notes(chat):
+    """The running agent is given the notes that wait, and its model replies to them."""
+    task = chat.tasks.tasks[1]
+    assert chat._drain_task_interjections(task) == []       # not as messages of the person's
+    text, read = chat.sent.notes(task, reporting.ON_THE_WAY_CHARS)
+    assert read() == text
+    return text
+
+
+class Receiver:
+    """A session that keeps messages, and answers after `slow` seconds; `lose` of them never reach it."""
+
+    def __init__(self, home, slow=0.0, keeps=True):
+        self.home, self.slow, self.got = home, slow, []
+        self.server = SessionBusServer(
+            session_id=WORKER, deployment="code", folder=str(home), home=home, keeps=keeps, snapshot=dict,
+            on_message=lambda task, _from, text, **id: self.take("message", task or 1, text, **id),
+            on_input=lambda task, text, sender="", **id: self.take("input", task, text, **id))
+
+    def take(self, kind, task, text, id=""):
+        there = messages.keep(WORKER, Message(id, kind, task, text), self.home) if id else None
+        if there is None:
+            self.got.append((text, id))
+        time.sleep(self.slow)
+        stands = {"id": id, "state": "queued"} if id else {}
+        return {"queued": True, **stands} if kind == "input" else {"task": task, **stands}
+
+    def __enter__(self):
+        self.server.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.server.stop()
+
+    def send(self, kind, text="go", **more):
+        if kind == "message":
+            return send_session_message(WORKER, text, home=self.home, **more)
+        connection = AttachConnection(WORKER, home=self.home)
+        try:
+            return connection.send_and_wait(1, text, **more)
+        finally:
+            connection.close()
