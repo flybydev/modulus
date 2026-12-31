@@ -6,6 +6,9 @@
 import subprocess
 from pathlib import Path
 
+# For a repository without an author of its own
+AUTHOR = ("-c", "user.name=t", "-c", "user.email=t@t")
+
 
 def git(cwd, *args) -> str:
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
@@ -28,15 +31,19 @@ def commit_texts(cwd, message, **files) -> str:
         path = Path(cwd) / f"{stem}.txt"
         path.unlink() if text is None else path.write_text(text)
         git(cwd, "add", "-A", "--", path.name)
-    git(cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message)
+    git(cwd, *AUTHOR, "commit", "-qm", message)
     return git(cwd, "rev-parse", "HEAD")
+
+
+def commit_all(cwd, message: str) -> None:
+    git(cwd, "add", "-A")
+    git(cwd, *AUTHOR, "commit", "-qm", message)
 
 
 def commit_on_origin(repo: Path, path: str, content: str, message: str) -> None:
     (repo / path).parent.mkdir(parents=True, exist_ok=True)
     (repo / path).write_text(content)
-    git(repo, "add", "-A")
-    git(repo, "commit", "-qm", message)
+    commit_all(repo, message)
 
 
 def flow_branches(repo: Path) -> list[str]:

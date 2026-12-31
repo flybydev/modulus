@@ -14,7 +14,7 @@ from modulus.core.evals.runner import function_runner, load_eval, run_eval
 from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 from modulus.core.resources.llm.messages import LLMResponse
 from tests.support.coding_flow import merge_worktree
-from tests.support.git_repos import add_worktree, commit_texts, git
+from tests.support.git_repos import add_worktree, commit_all, commit_texts, git
 from tests.support.paths import ROOT
 from tests.support.tool_parts import code, git_and_checks
 
@@ -50,8 +50,7 @@ def test_detached_head_commit_is_merged_not_stranded(repo, tmp_path):
     wt = add_worktree(repo, tmp_path)
     git(wt, "checkout", "-q", "--detach")
     (wt / "new.txt").write_text("x\n")
-    git(wt, "add", "-A")
-    git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "detached work")
+    commit_all(wt, "detached work")
     sha = git(wt, "rev-parse", "HEAD")
     result = merge_worktree(repo, wt)
     assert "failed" not in result.lower(), result
@@ -61,8 +60,7 @@ def test_detached_head_commit_is_merged_not_stranded(repo, tmp_path):
 
 def test_moved_main_with_broken_merge_is_undone(repo, tmp_path):
     (repo / "a.toml").write_text('name = "a"\n\n\n\n\n\n\n\n')
-    git(repo, "add", "-A")
-    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a")
+    commit_all(repo, "a")
     wt = add_worktree(repo, tmp_path)
     # Each side adds the same key on a different line: each is valid, the merge has a duplicate.
     (wt / "a.toml").write_text('name = "a"\nhooks = true\n\n\n\n\n\n\n')
@@ -79,11 +77,9 @@ def test_moved_main_with_broken_merge_is_undone(repo, tmp_path):
 def _diverge(repo, tmp_path):
     wt = add_worktree(repo, tmp_path)
     (wt / "b.txt").write_text("b\n")
-    git(wt, "add", "-A")
-    git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "branch")
+    commit_all(wt, "branch")
     (repo / "c.txt").write_text("c\n")
-    git(repo, "add", "-A")
-    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "main moved")
+    commit_all(repo, "main moved")
     return wt
 
 
@@ -175,8 +171,7 @@ def test_fast_forward_skips_the_check(repo, tmp_path):
     from modulus.core.git.worktree import merge_flow_branch
     wt = add_worktree(repo, tmp_path)
     (wt / "b.txt").write_text("b\n")
-    git(wt, "add", "-A")
-    git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "branch")
+    commit_all(wt, "branch")
 
     def boom(folder, changed):
         raise AssertionError("verify must not run when main did not move")
@@ -226,8 +221,7 @@ def test_a_merge_stopped_while_git_writes_the_files_leaves_none_of_them(repo, tm
     (wt / "new").mkdir()
     (wt / "new" / "a.txt").write_text("a\n")
     (wt / "new" / "z.slow").write_text("z\n")
-    git(wt, "add", "-A")
-    git(wt, "commit", "-qm", "the work")
+    commit_all(wt, "the work")
     # Git writes new/a.txt, then waits on the filter for new/z.slow, before it writes its index or moves the branch
     git(repo, "config", "filter.slow.smudge", "sleep 30; cat")
     (repo / "staged.txt").write_text("the person's\n")
@@ -403,11 +397,9 @@ def test_a_snapshot_commit_is_never_merged_even_when_no_base_is_given(repo, tmp_
     (repo / "IDEAS.md").write_text("my notes\n")            # untracked in the person's checkout
     wt = add_worktree(repo, tmp_path)
     (wt / "IDEAS.md").write_text("my notes\n")
-    git(wt, "add", "-A")
-    git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", SNAPSHOT_MESSAGE)
+    commit_all(wt, SNAPSHOT_MESSAGE)
     (wt / "new.txt").write_text("the work\n")
-    git(wt, "add", "-A")
-    git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "the work")
+    commit_all(wt, "the work")
     ok, message = merge_flow_branch(str(repo), git(repo, "branch", "--show-current"), "flow", worktree=str(wt))
     assert ok, message
     assert (repo / "new.txt").exists()
@@ -847,8 +839,7 @@ def _earlier_work(repo, tmp_path):
     """A worktree with an earlier request's work, left unmerged on its branch."""
     wt = add_worktree(repo, tmp_path)
     (wt / "earlier.txt").write_text("from an earlier request\n")
-    git(wt, "add", "-A")
-    git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "earlier work")
+    commit_all(wt, "earlier work")
     return wt
 
 

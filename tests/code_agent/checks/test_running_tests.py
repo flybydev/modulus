@@ -16,7 +16,7 @@ import time
 import pytest
 
 from tests.support.coding_flow import BIG, FAILING_TEST, GUARD, LARGE, change, full_runs, noted_test_runs
-from tests.support.git_repos import commit_on_origin, content_on_origin
+from tests.support.git_repos import commit_all, commit_on_origin, content_on_origin
 from tests.support.tool_parts import code, git_and_checks
 
 
@@ -104,8 +104,7 @@ def test_run_tests_before_change_works_in_a_folder_inside_the_repository(repo, m
     (app / "tests").mkdir(parents=True)
     (app / "pyproject.toml").write_text('[tool.pytest.ini_options]\npythonpath = ["."]\n')
     (app / "price.py").write_text("def total(a, b):\n    return a - b\n")
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "app"], cwd=repo, check=True)
+    commit_all(repo, "app")
     monkeypatch.setenv("CODE_WORKSPACE", str(app))
     _start_request()
     (app / "price.py").write_text("def total(a, b):\n    return a + b\n")
@@ -157,8 +156,7 @@ def test_run_tests_handles_slow_marker(repo):
         "import pytest\nfrom pkg.slow_mod import val\n\n"
         "@pytest.mark.slow\ndef test_slow_only():\n    assert val() == 1\n"
     )
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "slow"], cwd=repo, check=True)
+    commit_all(repo, "slow")
 
     # Explicit paths run @pytest.mark.slow tests
     explicit = code("run_tests")(paths=["tests/test_slow_mod.py"])

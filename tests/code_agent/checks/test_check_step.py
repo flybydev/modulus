@@ -11,6 +11,7 @@ import pytest
 from code_tools.checks import impact
 from code_tools.state import _tree_state
 
+from tests.support.git_repos import commit_all
 from tests.support.tool_parts import code, git_and_checks
 
 
@@ -76,8 +77,7 @@ def test_the_changed_modules_tests_run_first_and_a_failure_there_is_reported_at_
 
     (repo / "pkg/other.py").write_text("def two():\n    return 2\n")
     (repo / "tests/test_other.py").write_text("from pkg.other import two\n\n\ndef test_two():\n    assert two() == 2\n")
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "other"], cwd=repo, check=True)
+    commit_all(repo, "other")
     assert code("related_tests")(["pkg/other.py", "tests/test_calc.py", "README.md"]) == \
         ["tests/test_other.py", "tests/test_calc.py"]
 
@@ -111,8 +111,7 @@ def test_a_quick_change_is_checked_by_its_modules_tests_alone_when_they_pass(rep
 
     (repo / "pkg/other.py").write_text("def two():\n    return 2\n")
     (repo / "tests/test_other.py").write_text("from pkg.other import two\n\n\ndef test_two():\n    assert two() == 2\n")
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "other"], cwd=repo, check=True)
+    commit_all(repo, "other")
 
     quick = SimpleNamespace(outputs={"route": '{"route": "quick"}', "quick": "done"}, step="check_quick")
     code("baseline")("tidy two", quick)
@@ -145,8 +144,7 @@ def test_a_test_that_passes_when_run_again_does_not_send_the_change_back(repo):
         "from pathlib import Path\n\n\ndef test_timing():\n"
         f"    mark = Path({str(mark)!r})\n"
         "    if not mark.exists():\n        mark.write_text('x')\n        assert False\n")
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "timing"], cwd=repo, check=True)
+    commit_all(repo, "timing")
     settings.set_var("TEST_SCOPE", "full")
     lead = SimpleNamespace(outputs={"route": '{"route": "task"}', "lead": "done"}, step="check")
     code("baseline")("fix add", lead)
@@ -165,8 +163,7 @@ def test_only_the_failing_tests_run_on_the_files_from_before_the_change(repo, mo
     # test_calc fails before the change and after it: an old failure, settled without a second whole suite
     (repo / "pkg/other.py").write_text("def two():\n    return 2\n")
     (repo / "tests/test_other.py").write_text("from pkg.other import two\n\n\ndef test_two():\n    assert two() == 2\n")
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "other"], cwd=repo, check=True)
+    commit_all(repo, "other")
     settings.set_var("TEST_SCOPE", "full")
     # Real workers here, as in a project: the failures below are read from what a parallel run prints
     monkeypatch.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", "2")
@@ -192,8 +189,7 @@ def test_only_the_failing_tests_run_on_the_files_from_before_the_change(repo, mo
 @pytest.mark.parametrize("broken", ["every git command", "git status", "no commit yet"])
 def test_a_change_where_git_fails_is_still_tested(repo, broken):
     (repo / "tests/test_old.py").write_text("def test_old():\n    assert False\n")
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "old"], cwd=repo, check=True)
+    commit_all(repo, "old")
     if broken == "every git command":
         shutil.rmtree(repo / ".git")
         (repo / ".git").write_text("gitdir: /nowhere\n")
@@ -219,8 +215,7 @@ def test_files_with_accents_in_their_names_are_seen(repo):
     (repo / "docs").mkdir()
     (repo / "docs/léeme.md").write_text("hola\n")
     (repo / "tests/test_año.py").write_text("from pkg import calc\n\n\ndef test_x():\n    pass\n")
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
-    subprocess.run(["git", "commit", "-qm", "accents"], cwd=repo, check=True)
+    commit_all(repo, "accents")
     lead = SimpleNamespace(outputs={"lead": "done"}, step="check")
     code("baseline")("write docs", lead)
     (repo / "docs/léeme.md").write_text("adiós\n")

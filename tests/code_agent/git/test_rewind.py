@@ -23,7 +23,7 @@ from modulus.core.serving.deployment import Deployment
 from modulus.terminal.chat import TerminalChat
 from tests.support.deployments import parse_deployment
 from tests.support.fakes import ScriptedLLM
-from tests.support.git_repos import git
+from tests.support.git_repos import commit_all, git
 from tests.support.tool_parts import code
 
 
@@ -166,8 +166,7 @@ class _Task:
 
     def merge(self):
         with self.active():
-            git(self.wt, "add", "-A")
-            git(self.wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", self.name)
+            commit_all(self.wt, self.name)
             assert "erged" in code("merge_to_origin")()
         git(self.repo, "worktree", "remove", "--force", str(self.wt))
 
@@ -184,8 +183,7 @@ def _worktree_request(repo, tmp_path, name, session, task, edits):
 
 def _two_file_repo(repo):
     (repo / "pkg/other.py").write_text("v = 1\n")
-    git(repo, "add", "-A")
-    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "other")
+    commit_all(repo, "other")
 
 
 def test_chat_undo_and_rewind_use_the_deployments_real_hook(repo, tmp_path, monkeypatch):
