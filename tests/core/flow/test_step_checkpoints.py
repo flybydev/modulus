@@ -22,6 +22,7 @@ from modulus.core.resources.llm.messages import (
     message_from_dict,
     message_to_dict,
 )
+from modulus.core.resources.memory import LocalConversationMemory
 from modulus.core.resources.tool import Function
 from modulus.core.runs import Checkpoint, RunStore
 from tests.support.fakes import PricedLLM, tool_call
@@ -73,6 +74,15 @@ def test_a_finished_run_gives_its_answer_again_without_running():
     second = Flow(both, team).run("go", checkpoint=checkpoint)
     assert second.output == first.output == "## a\n\nA\n\n## b\n\nB" and len(second.trace) == 2
     assert not team["a"].llm.messages and not team["b"].llm.messages
+
+
+def test_a_run_stopped_between_two_steps_keeps_what_its_agents_answered():
+    team, cancel = agents(a=["A"], b=["never"]), threading.Event()
+    team["a"].memories = [LocalConversationMemory("chat")]
+    flow = Flow(FlowConfig("f", steps={"a": StepConfig("a", "a", next=["b"]), "b": StepConfig("b", "b")}), team)
+    with pytest.raises(FlowError, match="Stopped before step 'b'"):
+        flow.run("go", session_id="s", cancel=cancel, on_event=lambda e: cancel.set() if e["event"] == "step_done" else None)
+    assert [(t.user, t.reply) for t in team["a"].memories[0].history("s", "a")] == [("go", "A")]
 
 
 GRANTS_MORE_ROUNDS = """
