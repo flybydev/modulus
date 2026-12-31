@@ -162,17 +162,32 @@ def _merge_with_message(script, *messages, answer="Added twenty numbered functio
                   code_commit=messages).run(request, session_id="s").output
 
 
-def test_a_commit_message_unusable_twice_is_replaced_by_one_from_the_diff_and_says_why(gated, repo):
-    """Unusable as the request's own first words; tests/test_commit_message.py has the other reasons."""
+def _no_model():
+    raise ValueError("no such model")
+
+
+# The request's own first words; tests/test_commit_message.py has the other reasons
+REQUEST_START = "Next task, as 0.47.3: under the claude_code provider, the agent"
+
+
+@pytest.mark.parametrize("messages, calls, why", [
+    ([REQUEST_START, REQUEST_START, "Never asked a third time"], 2, "cut off"), ([_no_model], 1, "no such model")])
+def test_without_a_usable_commit_message_one_is_made_from_the_diff_and_the_answer_says_why(gated, repo, messages, calls, why):
     script, agents = gated
-    message = "Next task, as 0.47.3: under the claude_code provider, the agent"
-    output = _merge_with_message(script, message, message, "Never asked a third time")
+    output = _merge_with_message(script, *messages)
     assert _git(repo, "log", "-1", "--format=%s") == "Add f0, f1 and f2 to more.py"
     # The body is about the diff: nothing of what the lead said in the chat
     body = _git(repo, "log", "-1", "--format=%b")
     assert "pkg/more.py: new; adds f0, f1" in body and "Each returns its number" not in body
-    assert "Commit message: the commit agent's was rejected" in output and "cut off" in output
-    assert len(agents["code_commit"].llm.messages) == 2
+    assert "Commit message: the commit agent's was rejected" in output and why in output
+    assert len(agents["code_commit"].llm.messages) == calls
+
+
+def test_a_long_subject_is_cut_at_a_clause_when_the_second_try_fails(gated, repo):
+    script, _ = gated
+    first = "Make a merge conflict with main go back to the lead as a conflict, not as PERSON_SIDE"
+    _merge_with_message(script, first, _no_model)
+    assert _git(repo, "log", "-1", "--format=%s") == "Make a merge conflict with main go back to the lead as a conflict"
 
 
 @pytest.mark.parametrize("route, merge_step", [("task", "merge"), ("quick", "merge_quick")])
@@ -191,16 +206,6 @@ def test_a_rejected_commit_message_goes_back_once_and_the_run_keeps_it_and_why(g
     again = agents["code_commit"].llm.messages[1][-1].content
     # All it had the first time, with the message and its problem
     assert "characters, more than 72" in again and long in again and "pkg/more.py (new file" in again
-
-
-def test_a_long_subject_is_cut_at_a_clause_when_the_second_try_fails(gated, repo):
-    script, _ = gated
-
-    def broken():
-        raise ValueError("no such model")
-    first = "Make a merge conflict with main go back to the lead as a conflict, not as PERSON_SIDE"
-    _merge_with_message(script, first, broken)
-    assert _git(repo, "log", "-1", "--format=%s") == "Make a merge conflict with main go back to the lead as a conflict"
 
 
 def test_nothing_is_merged_during_a_review_and_the_commit_agent_gets_the_whole_change_after_it(gated, repo):
@@ -305,16 +310,6 @@ def test_many_rounds_between_stay_small_for_the_commit_agent():
     assert between(["one"]) == between(["one", "two"]) == []
 
 
-def test_a_failed_commit_step_is_said_and_the_message_comes_from_the_change(gated, repo):
-    script, _ = gated
-
-    def broken():
-        raise ValueError("no such model")
-    output = _merge_with_message(script, broken)
-    assert _git(repo, "log", "-1", "--format=%s") == "Add f0, f1 and f2 to more.py"
-    assert "was rejected" in output and "no such model" in output
-
-
 def test_a_type_prefix_and_a_long_subject_stay_where_the_repository_has_them(gated, repo):
     script, agents = gated
     for n in range(4):
@@ -365,7 +360,6 @@ PREFIXED, PLAIN = ["feat(api): add a", "fix: b"], ["Add a", "Fix b"]
     ("", PLAIN, False),
 ])
 def test_whether_a_repository_uses_type_prefixes(rules, recent, uses):
-    from modulus.core.build import load_function
     prepare = load_function(f"{HOME_TEMPLATE}/functions/code.prepare_commit")
     assert prepare.__globals__["_uses_prefixes"](rules, recent) is uses
 
@@ -602,18 +596,22 @@ def test_only_nodes_that_cannot_edit_do_without_the_worktree(_template_home):
 
 
 def test_a_question_cannot_change_the_checkout_whatever_was_approved(gated, repo, monkeypatch):
-    script, _ = gated
+    script, agents = gated
     monkeypatch.setenv("CODE_APPROVALS", "allow")
     asked = []
-    commands = ["touch made.txt", "echo x > made.txt", "python -m pytest -q", "git log --oneline -1"]
-    flow = script(code_ask=[*[tool_call("run_command", command=c) for c in commands], "Done"])
-    with asking(lambda q, c: asked.append(q) or "yes"):
+    commands = [tool_call("run_command", command=c) for c in (
+        "touch made.txt", "echo x > made.txt", "python -m pytest -q", "git log --oneline -1")]
+    # The same again after a refused hand-over
+    flow = script(code_ask=[*commands, HAND_OVER, tool_call("write_file", path="made.txt", content="x"), *commands, "Done"],
+                  code_quick=["should not run"])
+    with asking(lambda q, c: asked.append(q) or ("no" if "Hand it over" in q else "yes")):
         result = flow.run("@ask change something", session_id="s")
     calls = [c for step in result.trace for c in step.get("tool_calls") or []]
-    assert [c["is_error"] for c in calls] == [True, True, True, False]
+    assert [c["is_error"] for c in calls] == [True, True, True, False, True, True, True, True, True, False]
     assert "the person's own checkout" in calls[0]["result"]
     assert "call hand_over" in calls[2]["result"] and "@quick" not in calls[2]["result"]
-    assert asked == [] and _git(repo, "status", "--porcelain") == ""
+    assert ["Hand it over" in q for q in asked] == [True] and _git(repo, "status", "--porcelain") == ""
+    assert _steps(result) == ["rules", "route", "ask"] and agents["code_quick"].llm.messages == []
 
 
 # ----------------------------
@@ -709,47 +707,23 @@ def test_an_answer_that_only_claims_a_hand_over_hands_nothing_over(gated, repo, 
     assert agents["code_quick"].llm.messages == []
 
 
-@pytest.mark.parametrize("call", [
-    tool_call("hand_over", what=" . "), tool_call("hand_over", what="x" * 301), tool_call("hand_over"),
-    tool_call("hand_over", what="run the tests", then="commit")])
-def test_a_hand_over_that_fails_before_it_asks_hands_nothing_over(gated, repo, call):
+@pytest.mark.parametrize("call, asks", [
+    (tool_call("hand_over", what=" . "), 0), (tool_call("hand_over", what="x" * 301), 0), (tool_call("hand_over"), 0),
+    (tool_call("hand_over", what="run the tests", then="commit"), 0), (HAND_OVER, 1)])
+def test_a_hand_over_that_fails_hands_nothing_over(gated, repo, call, asks):
     script, agents = gated
     flow = script(code_ask=[call, "From reading: it subtracts"], code_quick=["should not run"])
     asked = []
-    with asking(lambda q, c: asked.append(q) or "yes"):
-        result = flow.run("@ask do the tests pass?", session_id="s")
-    assert asked == [] and _steps(result) == ["rules", "route", "ask"]
-    assert agents["code_ask"].llm.messages[1][-1].tool_results[0].is_error
-    assert agents["code_quick"].llm.messages == [] and _flow_branches(repo) == []
-
-
-def test_a_hand_over_whose_question_breaks_hands_nothing_over(gated, repo):
-    script, agents = gated
 
     def broken(question, choices):
+        asked.append(question)
         raise RuntimeError("the terminal went away")
-    flow = script(code_ask=[HAND_OVER, "From reading: it subtracts"], code_quick=["should not run"])
     with asking(broken):
         result = flow.run("@ask do the tests pass?", session_id="s")
-    assert result.output == "From reading: it subtracts" and _steps(result) == ["rules", "route", "ask"]
+    assert len(asked) == asks and _steps(result) == ["rules", "route", "ask"]
+    assert result.output == "From reading: it subtracts"
+    assert agents["code_ask"].llm.messages[1][-1].tool_results[0].is_error
     assert agents["code_quick"].llm.messages == [] and _flow_branches(repo) == []
-
-
-def test_after_a_refused_hand_over_a_question_still_changes_nothing(gated, repo, monkeypatch):
-    script, agents = gated
-    monkeypatch.setenv("CODE_APPROVALS", "allow")
-    flow = script(code_ask=[HAND_OVER, tool_call("run_command", command="touch made.txt"),
-                            tool_call("run_command", command="python -m pytest -q"),
-                            tool_call("write_file", path="made.txt", content="x"),
-                            tool_call("run_command", command="git log --oneline -1"), "Done"],
-                  code_quick=["should not run"])
-    asked = []
-    with asking(lambda q, c: asked.append(q) or "no"):
-        result = flow.run("@ask do the tests pass?", session_id="s")
-    calls = [c for step in result.trace for c in step.get("tool_calls") or []]
-    assert [c["is_error"] for c in calls] == [True, True, True, True, False] and len(asked) == 1
-    assert _git(repo, "status", "--porcelain") == "" and _steps(result) == ["rules", "route", "ask"]
-    assert agents["code_quick"].llm.messages == []
 
 
 def test_print_mode_declines_a_hand_over_and_names_quick(gated, repo, monkeypatch, capsys):
@@ -982,28 +956,6 @@ def _was_updated(agents) -> bool:
                for call in agents["code"].llm.messages for message in call for r in message.tool_results)
 
 
-def test_a_full_run_from_before_update_branch_does_not_count_for_the_updated_files(gated, healthy, monkeypatch):
-    from modulus.core import settings
-
-    settings.set_var("TEST_SCOPE", "full")
-    script, agents = gated
-    runs, before_update = _test_runs(monkeypatch), []
-
-    def revise_while_origin_moves():
-        before_update.extend(_full_runs(runs))
-        _commit_on_origin(healthy, "pkg/other.py", "def o():\n    return 1\n", "Add other")
-        return '{"verdict": "revise", "problems": [{"where": "pkg/m0.py:2", "problem": "Update it", "fix": "Update"}], ' \
-               '"checked": "the diff"}'
-    result = _change(script, LARGE, code=[lambda: _write_in_worktree(LARGE), *UPDATE,
-                                          "Brought it up to date", "I can't fix that"],
-                     code_review=[revise_while_origin_moves, APPROVED]).run("@task add modules", session_id="s")
-    assert _on_origin(healthy, "pkg/m0.py") == BIG, result.output
-    assert before_update == ["check"]
-    assert _was_updated(agents)
-    # The second run is on the updated files, which are the ones that land
-    assert _full_runs(runs) == ["check", "check"], runs
-
-
 def test_a_large_change_already_on_the_origin_branch_ends_as_merged_without_a_full_run(gated, healthy, monkeypatch):
     script, _ = gated
     runs, landed = _test_runs(monkeypatch), []
@@ -1210,14 +1162,6 @@ def test_a_first_look_whose_failures_could_not_be_compared_is_left_to_the_merge(
     assert _on_origin(healthy, "pkg/m0.py") == BIG, result.output
 
 
-def test_new_failing_tests_do_not_run_the_whole_suite_on_the_files_from_before(gated, healthy, monkeypatch):
-    script, agents = gated
-    runs = _test_runs(monkeypatch)
-    _change(script, {**LARGE, "tests/test_x.py": FAILING_TEST}, rounds=2).run("@task add modules", session_id="s")
-    assert "tests/test_x.py::test_broken" in str(agents["code"].llm.messages[1][-1].content)
-    assert _full_runs(runs) == [], runs
-
-
 def test_related_tests_that_end_without_naming_a_failure_say_how_they_ended(gated, healthy, monkeypatch):
     from tests.tool_parts import git_flow
 
@@ -1253,15 +1197,20 @@ def _cut_short(monkeypatch, output: str) -> list[str]:
     return cut
 
 
-def test_a_run_cut_short_does_not_settle_a_small_change(gated, healthy, monkeypatch):
+@pytest.mark.parametrize("so_far, said", [
+    ("tests/test_calc.py::test_add PASSED      [ 50%]\ntests/test_calc.py::test_more ",
+     "stopped after 120s, so far 1 passed"),
+    ("tests/test_calc.py::test_add FAILED      [ 50%]\n", "passed when run again: tests/test_calc.py::test_add"),
+])
+def test_a_run_cut_short_does_not_settle_a_small_change(gated, healthy, monkeypatch, so_far, said):
     script, _ = gated
     runs = _test_runs(monkeypatch)
-    cut = _cut_short(monkeypatch, "tests/test_calc.py::test_add PASSED      [ 50%]\ntests/test_calc.py::test_more ")
+    cut = _cut_short(monkeypatch, so_far)
     content = "def add(a, b):\n    return b + a\n"
     result = _change(script, {"pkg/calc.py": content}).run("@task swap them", session_id="s")
     assert len(cut) == 1 and _full_runs(runs) == ["merge"], runs
     assert _on_origin(healthy, "pkg/calc.py") == content, result.output
-    assert "stopped after 120s, so far 1 passed" in result.output and "Checked at the merge" in result.output
+    assert said in result.output and "Checked at the merge" in result.output
 
 
 def test_a_failure_found_before_a_run_was_cut_short_goes_back_with_its_reason(gated, healthy, monkeypatch):
@@ -1273,16 +1222,6 @@ def test_a_failure_found_before_a_run_was_cut_short_goes_back_with_its_reason(ga
     assert "tests/test_x.py::test_broken" in told and "so far 1 failed, 1 passed" in told
     assert "assert False" in told           # from running it once more: a run cut short doesn't get to say why
     assert _full_runs(runs) == [] and _on_origin(healthy, "pkg/m0.py") is None
-
-
-def test_a_failure_in_a_run_cut_short_that_passes_when_run_again_is_left_to_the_merge(gated, healthy, monkeypatch):
-    script, _ = gated
-    runs = _test_runs(monkeypatch)
-    _cut_short(monkeypatch, "tests/test_calc.py::test_add FAILED      [ 50%]\n")
-    content = "def add(a, b):\n    return b + a\n"
-    result = _change(script, {"pkg/calc.py": content}).run("@task swap them", session_id="s")
-    assert "passed when run again: tests/test_calc.py::test_add" in result.output
-    assert _full_runs(runs) == ["merge"] and _on_origin(healthy, "pkg/calc.py") == content, result.output
 
 
 def test_a_first_look_runs_the_changed_tests_and_the_nearest_others_up_to_its_share(gated, healthy, monkeypatch):
@@ -1580,20 +1519,30 @@ def test_after_a_whole_run_by_the_lead_failed_the_check_takes_a_first_look_again
     assert looks[:2] == [ALL_FOUR, ALL_FOUR], runs
 
 
-def test_a_first_look_from_before_update_branch_does_not_count_for_the_updated_files(gated, healthy, monkeypatch):
+@pytest.mark.parametrize("scope, looks, before, full", [
+    ("auto", [ALL_FOUR, ALL_FOUR], [], ["merge"]),
+    # The second run is on the updated files, which are the ones that land
+    ("full", [], ["check"], ["check", "check"]),
+])
+def test_a_run_from_before_update_branch_does_not_count_for_the_updated_files(gated, healthy, monkeypatch, scope, looks,
+                                                                              before, full):
+    from modulus.core import settings
+
+    settings.set_var("TEST_SCOPE", scope)
     script, agents = gated
-    runs = _test_runs(monkeypatch)
+    runs, before_update = _test_runs(monkeypatch), []
 
     def revise_while_origin_moves():
+        before_update.extend(_full_runs(runs))
         _commit_on_origin(healthy, "pkg/other.py", "def o():\n    return 1\n", "Add other")
         return REVISE
     result = _change(script, LARGE, code=[lambda: _write_in_worktree(LARGE) or "Made it", *UPDATE, "Brought it up to date"],
                      code_review=[revise_while_origin_moves, APPROVED]).run("@task add modules", session_id="s")
-    assert _was_updated(agents)
-    assert _looked_at(runs) == [ALL_FOUR, ALL_FOUR], runs
+    assert _was_updated(agents) and before_update == before
+    assert _looked_at(runs) == looks, runs
     assert _on_origin(healthy, "pkg/m0.py") == BIG, result.output
     assert _on_origin(healthy, "pkg/other.py") is not None
-    assert _full_runs(runs) == ["merge"], runs
+    assert _full_runs(runs) == full, runs
 
 
 @pytest.mark.parametrize("case", ["not to commit", "related", "small"])
@@ -2244,9 +2193,6 @@ def test_merged_flow_branches_and_dead_worktrees_are_tidied_but_unmerged_work_is
 
 
 def test_a_flow_worktree_idle_for_a_day_is_removed_but_its_branch_kept(repo, tmp_path):
-    import os
-    import time
-
     from modulus.core.worktree import IDLE_WORKTREE_SECONDS, tidy_flow_branches
 
     def flow_worktree(name, idle):

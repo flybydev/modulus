@@ -423,7 +423,7 @@ def test_python_files_stay_within_their_size():
 
 # The most lines all the Python files of a folder may have together. A change that needs more removes something first: the
 # limit is raised only when the request asks for that
-TOTAL_LINES: dict[str, int] = {"modulus/": 80_500, "tests/": 76_500}
+TOTAL_LINES: dict[str, int] = {"modulus/": 80_500, "tests/": 76_446}
 # How far under its limit a folder may get before the limit has to come down too, so what a trim removed stays removed
 TOTAL_LINES_SPARE = 1500
 
