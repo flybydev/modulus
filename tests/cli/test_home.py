@@ -6,11 +6,14 @@
 The home project (~/.modulus), choosing a deployment, terminal nodes and the terminal chat, and
 Modulus Flow that the first run installs.
 """
+import contextlib
 import importlib
 import io
 import json
 import os
 import shutil
+import stat
+import threading
 import time
 import tomllib
 from pathlib import Path
@@ -560,9 +563,6 @@ def test_a_tools_diff_reaches_the_screen_but_not_the_model():
 
 def test_events_from_many_threads_never_deadlock_the_status_line():
     """A thread printing an event holds the activity's lock while the status line redraws: the redraw mustn't wait for it."""
-    import threading
-    import time
-
     from rich.live import Live
 
     from modulus.terminal import Activity
@@ -615,8 +615,6 @@ def test_modulus_flow_command_ensures_home_and_runs_flow(tmp_path, monkeypatch):
 
 
 def test_flow_undo_restores_modified_and_deletes_new_files(flow_home):
-    import time
-
     t = tools()
     # Write a file before the undo window, then modify it and create a new file inside the window
     t["write_file"]("prompts/demo.prompt", "original prompt")
@@ -1081,8 +1079,11 @@ class Stopped(BaseException):
     """The process ended here."""
 
 
-def _stop_at(monkeypatch, n):
-    """Stop at the nth change to a file: a write leaves half the data. Returns the changes made so far."""
+def _stop_at(monkeypatch, n, work):
+    """
+    Do `work`, stopped at its nth change to a file: a write leaves half the data. Returns its changes with the one it was
+    stopped at, so fewer than n when it got to its end.
+    """
     done = []
 
     def stopping(what, change, half=None):
@@ -1095,9 +1096,11 @@ def _stop_at(monkeypatch, n):
             return change(*args, **kwargs)
         return changed
     write = Path.write_bytes
-    monkeypatch.setattr(Path, "write_bytes", stopping("write", write, lambda path, data: write(path, data[:len(data) // 2])))
-    monkeypatch.setattr(Path, "unlink", stopping("unlink", Path.unlink))
-    monkeypatch.setattr(os, "replace", stopping("replace", os.replace))
+    with monkeypatch.context() as patch, contextlib.suppress(Stopped):
+        patch.setattr(Path, "write_bytes", stopping("write", write, lambda path, data: write(path, data[:len(data) // 2])))
+        patch.setattr(Path, "unlink", stopping("unlink", Path.unlink))
+        patch.setattr(os, "replace", stopping("replace", os.replace))
+        work()
     return done
 
 
@@ -1123,13 +1126,8 @@ def test_an_update_stopped_anywhere_is_finished_by_the_next_start(tmp_path, monk
                         init.refresh_home(home)
                         pending.write_text("notes\n")
                         (template / REL).write_text(new)
-                    with patch.context() as stop:
-                        done = _stop_at(stop, n)
-                        try:
-                            init.refresh_home(home)
-                            stopped = False
-                        except Stopped:
-                            pass
+                    done = _stop_at(patch, n, lambda: init.refresh_home(home))
+                    stopped = len(done) == n
                     assert file.read_text() in (mine, merged), case        # never half a file
                     expected = merged
                     if then == "next version":
@@ -1159,13 +1157,7 @@ def test_an_offer_stopped_anywhere_is_still_reported(tmp_path, monkeypatch):
             init, template, home, file, new = _edited_home(_folder(tmp_path, n), patch, MINE, new=COLLIDES)
             init.refresh_home(home)
             (template / REL).write_text(latest)
-            with patch.context() as stop:
-                _stop_at(stop, n)
-                try:
-                    init.refresh_home(home)
-                    stopped = False
-                except Stopped:
-                    pass
+            stopped = len(_stop_at(patch, n, lambda: init.refresh_home(home))) == n
             assert len(init.refresh_home(home)) == 1 and file.read_text() == MINE and new.read_text() == latest, n
     assert n > 4
 
@@ -1181,13 +1173,7 @@ def test_a_version_taken_after_its_offer_was_stopped_is_settled(tmp_path, monkey
                 init, template, home, file, new = _edited_home(_folder(tmp_path, then, n), patch, MINE, new=COLLIDES)
                 init.refresh_home(home)
                 (template / REL).write_text(second)
-                with patch.context() as stop:
-                    _stop_at(stop, n)
-                    try:
-                        init.refresh_home(home)
-                        stopped = False
-                    except Stopped:
-                        pass
+                stopped = len(_stop_at(patch, n, lambda: init.refresh_home(home))) == n
                 if new.read_text() != second:
                     continue
                 taken += 1
@@ -1207,13 +1193,7 @@ def test_a_moved_default_stopped_anywhere_is_moved_and_said_once(tmp_path, monke
         n += 1
         root = _folder(tmp_path, n)
         (root / "modulus.toml").write_text(before)
-        with monkeypatch.context() as stop:
-            _stop_at(stop, n)
-            try:
-                init.refresh_home(root)
-                stopped = False
-            except Stopped:
-                pass
+        stopped = len(_stop_at(monkeypatch, n, lambda: init.refresh_home(root))) == n
         assert (root / "modulus.toml").read_text() in (before, after), n
         init.refresh_home(root)
         assert (root / "modulus.toml").read_text() == after, n
@@ -1229,13 +1209,7 @@ def test_a_new_home_stopped_anywhere_has_no_files_that_look_edited(tmp_path, mon
         n += 1
         root = tmp_path / str(n)
         (template / REL).write_text(CODING)
-        with monkeypatch.context() as stop:
-            _stop_at(stop, n)
-            try:
-                init.init_home(root, quiet=True)
-                stopped = False
-            except Stopped:
-                pass
+        stopped = len(_stop_at(monkeypatch, n, lambda: init.init_home(root, quiet=True))) == n
         (template / REL).write_text(CODING_NEXT)
         init.init_home(root, quiet=True)
         init.refresh_home(root)
@@ -1360,13 +1334,7 @@ def test_a_removal_stopped_anywhere_is_finished_and_loses_no_edit(tmp_path, monk
             case = ("same" if mine == NEIGHBOURS else "edited", n)
             with monkeypatch.context() as patch:
                 init, _, home, file = _home_with_a_departed_file(_folder(tmp_path, *case), patch, mine)
-                with patch.context() as stop:
-                    _stop_at(stop, n)
-                    try:
-                        init.refresh_home(home)
-                        stopped = False
-                    except Stopped:
-                        pass
+                stopped = len(_stop_at(patch, n, lambda: init.refresh_home(home))) == n
                 copy = home / init.REPLACED / GONE
                 assert file.is_file() and file.read_text() == mine or mine == NEIGHBOURS or copy.read_text() == mine, case
                 init.refresh_home(home)
@@ -1394,6 +1362,21 @@ def test_a_read_only_file_left_by_a_stopped_write_doesnt_block_the_next(tmp_path
     part.chmod(0o444)
     init.refresh_home(home)
     assert file.read_text() == CODING_NEXT and not part.exists()
+
+
+def test_a_private_file_is_never_open_to_others_while_it_is_updated(tmp_path, monkeypatch):
+    init, _, home, file, _ = _edited_home(tmp_path, monkeypatch, CODING)
+    file.chmod(0o600)
+    write, during = Path.write_bytes, []
+
+    def looking(path, data):
+        write(path, data)
+        if path.name == file.name + ".part" and path.parent == file.parent:
+            during.append(stat.S_IMODE(path.stat().st_mode))
+        return len(data)
+    monkeypatch.setattr(Path, "write_bytes", looking)
+    init.refresh_home(home)
+    assert during == [0o600] and stat.S_IMODE(file.stat().st_mode) == 0o600 and file.read_text() == CODING_NEXT
 
 
 def test_a_merge_that_cant_be_written_leaves_the_persons_file_whole(tmp_path, monkeypatch):

@@ -471,8 +471,11 @@ def _replace_file(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(path.name + ".part")
     part.unlink(missing_ok=True)    # a stopped write's, which may be read-only
+    kept = path.exists()
+    if kept:
+        part.touch(mode=0o600)      # until it has the file's own permissions, for nobody else to read
     part.write_bytes(data)
-    if path.exists():
+    if kept:
         shutil.copymode(path, part)
     os.replace(part, path)
 
