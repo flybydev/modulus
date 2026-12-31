@@ -8,6 +8,7 @@ from the step it was on.
 """
 import io
 import json
+import os
 import re
 import threading
 from types import SimpleNamespace
@@ -18,12 +19,12 @@ from rich.console import Console
 
 from modulus.core.parser import TomlParser
 from modulus.core.resources.flow import Flow, FlowError
-from modulus.core.runs import RunStore
+from modulus.core.runs import RunRecord, RunStore
 from modulus.core.serving.deployment import Deployment
 from modulus.core.state import locks
 from modulus.terminal import TerminalChat
 from tests.support.deployments import CHAIN, deployment_with, new_run, parse_deployment, stop_at
-from tests.support.projects import agents, last_input
+from tests.support.projects import agents, last_input, write_files
 
 
 def test_a_stopped_flow_carries_on_from_the_step_it_was_on(tmp_path):
@@ -155,9 +156,8 @@ def test_a_run_that_ctrl_c_ends_is_paused_and_resumes_from_its_step(tmp_path, en
 
 def test_a_runs_tokens_and_cost_are_saved_as_it_goes_and_carried_on_when_it_resumes(tmp_path, monkeypatch):
     from modulus.core.resources.llm.llm import LLMResponse
-    from modulus.core.serving import deployment as deployment_module
 
-    monkeypatch.setattr(deployment_module, "USAGE_SAVE_INTERVAL", 0)
+    monkeypatch.setattr("modulus.core.runs.USAGE_SAVE_INTERVAL", 0)
     team = agents(a=[LLMResponse(text="A", input_tokens=1200, output_tokens=30)],
                   b=[LLMResponse(text="B", input_tokens=2000, output_tokens=50)],
                   c=[LLMResponse(text="C", input_tokens=500, output_tokens=7)])
@@ -233,7 +233,7 @@ def test_a_resumed_run_keeps_its_max_cost_and_counts_what_it_spent_before(tmp_pa
 
 @pytest.mark.parametrize("before", ["a finished subflow", "a call after the last checkpoint"])
 def test_a_resumed_run_counts_what_no_checkpoint_says_it_spent(tmp_path, monkeypatch, a_cent_a_call, before):
-    monkeypatch.setattr("modulus.core.serving.deployment.USAGE_SAVE_INTERVAL", 0)
+    monkeypatch.setattr("modulus.core.runs.USAGE_SAVE_INTERVAL", 0)
     team: dict[str, Any] = agents(a=["A", "A again"], b=["B"], c=["C"])
     parser = TomlParser()
     flows: dict[str, Flow] = {}
@@ -346,10 +346,8 @@ def test_max_cost_has_to_be_an_amount_and_nothing_starts_without_one(tmp_path, m
 
 
 def test_a_run_saved_without_its_totals_resumes_from_its_cost_or_from_zero():
-    from modulus.core.serving.deployment import carried_usage
-
-    assert carried_usage({"cost": 4.22}) == {"cost": 4.22, "input_tokens": 0, "output_tokens": 0}
-    assert carried_usage({}) == {"cost": 0.0, "input_tokens": 0, "output_tokens": 0}
+    assert RunRecord("r", {"cost": 4.22}).usage() == {"cost": 4.22, "input_tokens": 0, "output_tokens": 0}
+    assert RunRecord("r", {}).usage() == {"cost": 0.0, "input_tokens": 0, "output_tokens": 0}
 
 
 def test_the_status_line_always_shows_tokens_and_cost_a_phone_too():
@@ -425,6 +423,32 @@ def test_a_waiting_run_that_another_process_takes_first_is_left_to_it(tmp_path, 
     assert locks.peek_queue(runs.store, "door") == ([] if runs.get("r1").status == "paused" else ["r1"])
 
 
+def test_a_claim_takes_only_a_run_that_waits_for_that_and_gives_it_to_this_process(tmp_path):
+    runs = RunStore(tmp_path, "d")
+    door = {"kind": "lock", "lock": "door"}
+    for run_id, wait in (("r1", door), ("r2", {"kind": "budget"})):
+        runs.create(run_id, "chat", "go", None).set(status="waiting", wait=wait, pid=1, error="an earlier one")
+    runs.create("r3", "chat", "go", None).set(status="failed", wait=door)
+    runs.store.put("runs/d/apart/r4.json", runs.store.get("runs/d/r1.json").data)   # isn't a run of this flow
+    assert sorted(r.id for r in runs.list()) == ["r1", "r2", "r3"]
+
+    assert runs.claim_lock_wait("r1", "window") is None and runs.claim_budget_wait("r1") is None
+    assert runs.claim_lock_wait("r3", "door") is None and runs.claim_lock_wait("gone", "door") is None
+    assert runs.stop_waiting("r2") == ["r2"] and runs.get("r1").status == "waiting"
+    assert runs.claim_lock_wait("r1", "door")
+    assert runs.get("r1").data["pid"] == os.getpid() and runs.get("r1").data["error"] is None
+
+
+def test_removing_a_run_leaves_the_worktree_another_run_works_in_now(tmp_path):
+    folder = tmp_path / "worktree"
+    folder.mkdir()
+    runs = RunStore(tmp_path, "d")
+    left = runs.create("r1", "chat", "go", None)
+    left.set(worktree={"path": str(folder), "branch": "work"})
+    runs.create("r2", "chat", "go on", None).own_worktree(str(folder))
+    assert runs.get("r1").data["worktree"] == {"branch": "work"}
+
+
 def test_the_terminal_chat_lists_and_resumes_runs(tmp_path):
     team = agents(a=["A"], b=["B"], c=["C"])
     deployment = deployment_with(team, tmp_path)
@@ -453,7 +477,7 @@ def test_modulus_runs_and_resume(tmp_path, monkeypatch):
 
     from modulus.cli.main import app
 
-    files = {
+    write_files(tmp_path, {
         "modulus.toml": "",
         "functions/steps.py": "import os\n\ndef check(text):\n    if not os.path.exists('ready'):\n"
                               "        raise RuntimeError('not ready yet')\n    return text + ' checked'\n",
@@ -462,15 +486,11 @@ def test_modulus_runs_and_resume(tmp_path, monkeypatch):
         "flows/d.toml": '[node.go]\ntype = "api.request"\nport = 8999\nnext = ["f"]\n[node.f]\nflow = "f"\n'
                         'next = ["out", "answer"]\n[node.out]\ntype = "write_file"\npath = "out.txt"\n'
                         '[node.answer]\ntype = "api.response"',
-    }
-    for path, text in files.items():
-        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / path).write_text(text)
+    })
     monkeypatch.chdir(tmp_path)
     runner = CliRunner()
     from modulus.core.serving.live import LiveDeployment
     assert LiveDeployment("d", tmp_path).start().push("go", "data").error is not None
-    import re
     listing = re.sub(r"\x1b\[[0-9;]*m", "", runner.invoke(app, ["runs"]).output)
     assert "d\n  1. " in listing and "failed at f" in listing
 
@@ -500,14 +520,11 @@ def test_finished_runs_are_kept_as_history_up_to_keep_runs(tmp_path):
 def test_runs_lists_shows_and_replays_kept_runs(tmp_path, monkeypatch, capsys):
     from modulus.cli.commands.runs import replay, runs
 
-    files = {
+    write_files(tmp_path, {
         "modulus.toml": "",
         "flows/echo.toml": '[node.chat]\ntype = "terminal.chat"\nnext = ["say"]\n\n[node.say]\ntype = "template"\n'
                            'template = "You said: {input}"\nnext = ["answer"]\n\n[node.answer]\ntype = "terminal.reply"\n',
-    }
-    for path, text in files.items():
-        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / path).write_text(text)
+    })
     monkeypatch.chdir(tmp_path)
     from modulus.core.serving.live import LiveDeployment
     event = LiveDeployment("echo", tmp_path).start().push("chat", "hello")
@@ -570,7 +587,7 @@ def test_run_record_cost_rounding_and_error_clearing(tmp_path):
     rec.record_outcome(0.1234567, [{"step": "a"}])
     assert rec.data["cost"] == 0.123457
     rec.set(status="running")
-    rec.finish("ok", 0.2345678, [{"step": "a"}], keep=True)
+    rec.finish("ok", 0.2345678, [{"step": "a"}])
     reloaded = store.get("r1")
     assert reloaded.status == "done"
     assert reloaded.data["cost"] == 0.234568

@@ -51,6 +51,9 @@ KEEP_RUNS = 50
 KEEP_DAYS = 14
 # Finished runs kept per deployment, unless its keep_runs says otherwise
 KEEP_FINISHED = 200
+# How often a running run's file is rewritten just to keep its token and cost totals current (seconds): a
+# crash loses at most this much of the count, and a large run file isn't rewritten after every model call
+USAGE_SAVE_INTERVAL = 5.0
 # The newest record format this version of Modulus understands
 FORMAT = 1
 
@@ -67,6 +70,7 @@ class RunRecord:
         self.name = str(path)
         self.data = data
         self._lock = threading.Lock()
+        self._usage_saved = time.monotonic()
 
     @property
     def path(self) -> Path:
@@ -132,22 +136,35 @@ class RunRecord:
         """This run works in the worktree at `path` now: removing the run that left it must not remove the folder."""
         prefix = self.name.rpartition("/")[0]
         for name in self.store.list(prefix + "/" if prefix else ""):
-            entry = self.store.get(name) if name != self.name and name.endswith(".json") else None
-            try:
-                data = json.loads(entry.data.decode("utf-8")) if entry else None
-            except ValueError:
-                continue
-            if not isinstance(data, dict):
-                continue
-            left = data.get("worktree")
-            if isinstance(left, dict) and left.get("path") == path:
-                RunRecord(name, data, self.store).set(worktree={k: v for k, v in left.items() if k != "path"})
+            found = _read_record(self.store, name) if name != self.name and name.endswith(".json") else None
+            left = found[0].data.get("worktree") if found else None
+            if found and isinstance(left, dict) and left.get("path") == path:
+                found[0].set(worktree={k: v for k, v in left.items() if k != "path"})
 
-    def finish(self, output: str | None, cost: float, trace: list[dict[str, Any]], keep: bool = True) -> None:
-        """Done: kept as history with its answer, cost and trace (the checkpoints aren't needed any more), or removed."""
-        if not keep:
-            self.remove()
-            return
+    def usage(self) -> dict[str, Any]:
+        """The run's saved totals: {"cost", "input_tokens", "output_tokens"}, zero for what wasn't saved."""
+        saved = self.data.get("usage")
+        usage: dict[str, Any] = saved if isinstance(saved, dict) else {}
+        return {"cost": float(usage.get("cost") or self.data.get("cost") or 0.0),
+                "input_tokens": int(usage.get("input_tokens") or 0), "output_tokens": int(usage.get("output_tokens") or 0)}
+
+    def add_usage(self, turn: dict[str, Any]) -> None:
+        """Add one model call (a "turn_done" event) to the totals, saving the file at most every USAGE_SAVE_INTERVAL."""
+        with self._lock:
+            usage = self.usage()
+            usage["cost"] = round(usage["cost"] + float(turn.get("cost") or 0), 6)
+            for tokens in ("input_tokens", "output_tokens"):
+                usage[tokens] += int(turn.get(tokens) or 0)
+            self.data["usage"] = usage
+        if time.monotonic() - self._usage_saved >= USAGE_SAVE_INTERVAL:
+            self._usage_saved = time.monotonic()
+            try:
+                self.save()
+            except OSError:
+                pass
+
+    def finish(self, output: str | None, cost: float, trace: list[dict[str, Any]]) -> None:
+        """Done: kept as history with its answer, cost and trace (the checkpoints aren't needed any more)."""
         self.data.pop("flows", None)
         self.data.pop("agent_steps", None)
         self.data.pop("wait", None)
@@ -167,6 +184,18 @@ class RunRecord:
                 "started": self.data.get("started"), "updated": self.data.get("updated"),
                 "step": self.data.get("step"), "error": self.data.get("error"), "cost": self.data.get("cost"),
                 "wait": self.data.get("wait")}
+
+
+def _read_record(store: StateStore, name: str) -> tuple[RunRecord, Any] | None:
+    """The run saved as `name`, and the generation to save it over if nobody else has since. None if it isn't a run."""
+    entry = store.get(name)
+    try:
+        data = json.loads(entry.data.decode("utf-8")) if entry else None
+    except ValueError:
+        return None
+    if entry is None or not isinstance(data, dict) or "id" not in data:
+        return None
+    return RunRecord(name, data, store), entry.generation
 
 
 class Checkpoint:
@@ -200,9 +229,8 @@ class Checkpoint:
         used up its limit and nobody is there to raise it, else "".
         """
         from modulus.core.resources.human import can_ask_now
-        from modulus.core.serving.deployment import carried_usage
         if outermost:
-            budget.resume(carried_usage(self.record.data)["cost"])
+            budget.resume(self.record.usage()["cost"])
         budget.carry(sum(float(entry.get("cost") or 0.0) for entry in saved.get("trace", [])))
         if not outermost or can_ask_now() or budget.exceeded() is not budget:
             return ""
@@ -273,26 +301,19 @@ class RunStore:
             record.remove()
 
     def get(self, run_id: str) -> RunRecord | None:
-        name = f"{self.prefix}{run_id}.json"
         try:
-            entry = self.store.get(name)
-            data = json.loads(entry.data.decode("utf-8")) if entry else None
-        except (OSError, ValueError):
+            found = _read_record(self.store, f"{self.prefix}{run_id}.json")
+        except OSError:
             return None
-        if not isinstance(data, dict) or "id" not in data:
-            return None
-        return RunRecord(name, data, self.store)
+        return found[0] if found else None
+
+    def _ids(self) -> builtins.list[str]:
+        names = [name[len(self.prefix):] for name in self.store.list(self.prefix)]
+        return [name[:-len(".json")] for name in names if name.endswith(".json") and "/" not in name]
 
     def list(self) -> list[RunRecord]:
         """Every run with a file, newest first."""
-        records = []
-        for name in self.store.list(self.prefix):
-            rest = name[len(self.prefix):]
-            if "/" in rest or not rest.endswith(".json"):
-                continue
-            record = self.get(rest[:-len(".json")])
-            if record is not None:
-                records.append(record)
+        records = [record for run_id in self._ids() if (record := self.get(run_id)) is not None]
         return sorted(records, key=lambda r: r.data.get("started", 0), reverse=True)
 
     def resumable(self) -> builtins.list[RunRecord]:
@@ -300,147 +321,64 @@ class RunStore:
 
     def claim_wait(self, wait_key: str, answer: str) -> RunRecord:
         """
-        Atomically claim a waiting run by its wait_key using StateStore compare-and-swap.
-        Records the answer, clears the wait, transitions status to "running", and returns the record.
+        Claim the run waiting for an answer under `wait_key`, and record the answer.
         Raises KeyError if no waiting run has that key or another caller claimed it first.
         """
-        for name in self.store.list(self.prefix):
-            rest = name[len(self.prefix):]
-            if "/" in rest or not rest.endswith(".json"):
-                continue
-            entry = self.store.get(name)
-            if entry is None:
-                continue
-            try:
-                data = json.loads(entry.data.decode("utf-8"))
-            except ValueError:
-                continue
-            if not isinstance(data, dict):
-                continue
-            wait = data.get("wait")
-            if data.get("status") != "waiting" or not isinstance(wait, dict) or wait.get("key") != wait_key:
-                continue
-            data["status"] = "running"
-            data["pid"] = os.getpid()
-            data["error"] = None
-            data["updated"] = time.time()
-            data.pop("wait", None)
-            data.setdefault("wait_answers", {})[wait_key] = answer
-            payload = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
-            try:
-                self.store.put(name, payload, if_generation=entry.generation)
-            except Conflict:
-                raise KeyError(wait_key) from None
-            return RunRecord(name, data, self.store)
+        for run_id in self._ids():
+            if found := self._waiting(run_id, key=wait_key):
+                found[0].data.setdefault("wait_answers", {})[wait_key] = answer
+                if record := self._claim(*found):
+                    return record
         raise KeyError(wait_key)
 
     def claim_lock_wait(self, run_id: str, lock_name: str) -> RunRecord | None:
-        """
-        Atomically claim a run waiting on `lock_name`: mark it running and clear its wait.
-        Returns the updated RunRecord, or None if the run is no longer waiting on that lock or
-        another process claimed it first.
-        """
-        name = f"{self.prefix}{run_id}.json"
-        entry = self.store.get(name)
-        if entry is None:
-            return None
-        try:
-            data = json.loads(entry.data.decode("utf-8"))
-        except ValueError:
-            return None
-        if not isinstance(data, dict):
-            return None
-        wait = data.get("wait")
-        if (
-            data.get("status") != "waiting"
-            or not isinstance(wait, dict)
-            or wait.get("kind") != "lock"
-            or wait.get("lock") != lock_name
-        ):
-            return None
-        data["status"] = "running"
-        data["pid"] = os.getpid()
-        data["error"] = None
-        data["updated"] = time.time()
-        data.pop("wait", None)
-        payload = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
-        try:
-            self.store.put(name, payload, if_generation=entry.generation)
-        except Conflict:
-            return None
-        return RunRecord(name, data, self.store)
+        """Claim a run waiting for the lock `lock_name`, or None if it isn't any more or another process claimed it first."""
+        found = self._waiting(run_id, kind="lock", lock=lock_name)
+        return self._claim(*found) if found else None
 
     def claim_budget_wait(self, run_id: str) -> RunRecord | None:
-        """
-        Atomically claim a run waiting on the monthly budget: mark it running and clear its wait.
-        Returns the updated RunRecord, or None if the run is no longer waiting on the budget or
-        another process claimed it first.
-        """
-        name = f"{self.prefix}{run_id}.json"
-        entry = self.store.get(name)
-        if entry is None:
+        """Claim a run waiting for the monthly budget, or None if it isn't any more or another process claimed it first."""
+        found = self._waiting(run_id, kind="budget")
+        return self._claim(*found) if found else None
+
+    def _waiting(self, run_id: str, **wanted: str) -> tuple[RunRecord, Any] | None:
+        """A run that waits with these values in its wait, and the generation of its file."""
+        found = _read_record(self.store, f"{self.prefix}{run_id}.json")
+        if found is None or found[0].data.get("status") != "waiting":
             return None
+        wait = found[0].data.get("wait")
+        wait = wait if isinstance(wait, dict) else {}
+        return found if all(wait.get(name) == value for name, value in wanted.items()) else None
+
+    def _claim(self, record: RunRecord, generation: Any) -> RunRecord | None:
+        return self._end_wait(record, generation, status="running", pid=os.getpid(), error=None)
+
+    def _end_wait(self, record: RunRecord, generation: Any, **values: Any) -> RunRecord | None:
+        """Save a waiting run without its wait, or None when another process changed its file since it was read."""
+        record.data.update(values)
+        record.data.pop("wait", None)
         try:
-            data = json.loads(entry.data.decode("utf-8"))
-        except ValueError:
-            return None
-        if not isinstance(data, dict):
-            return None
-        wait = data.get("wait")
-        if (
-            data.get("status") != "waiting"
-            or not isinstance(wait, dict)
-            or wait.get("kind") != "budget"
-        ):
-            return None
-        data["status"] = "running"
-        data["pid"] = os.getpid()
-        data["error"] = None
-        data["updated"] = time.time()
-        data.pop("wait", None)
-        payload = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
-        try:
-            self.store.put(name, payload, if_generation=entry.generation)
+            record.save(if_generation=generation)
         except Conflict:
             return None
-        return RunRecord(name, data, self.store)
+        return record
 
     def stop_waiting(self, run_id: str | None = None) -> builtins.list[str]:
         """Mark waiting run(s) as stopped ("paused") and clear their wait. Returns stopped run IDs."""
         from modulus.core.state import locks
 
         stopped: builtins.list[str] = []
-        for name in self.store.list(self.prefix):
-            rest = name[len(self.prefix):]
-            if "/" in rest or not rest.endswith(".json"):
+        for waiting_id in self._ids():
+            found = self._waiting(waiting_id) if run_id in (None, waiting_id) else None
+            if found is None:
                 continue
-            rid = rest[:-len(".json")]
-            if run_id is not None and rid != run_id:
-                continue
-            entry = self.store.get(name)
-            if entry is None:
-                continue
-            try:
-                data = json.loads(entry.data.decode("utf-8"))
-            except ValueError:
-                continue
-            if not isinstance(data, dict) or data.get("status") != "waiting":
-                continue
-            wait = data.get("wait")
+            wait = found[0].data.get("wait")
             lock_name = wait.get("lock") if isinstance(wait, dict) and wait.get("kind") == "lock" else None
-            data["status"] = "paused"
-            data["error"] = "Stopped"
-            data["updated"] = time.time()
-            data.pop("wait", None)
-            payload = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
-            try:
-                self.store.put(name, payload, if_generation=entry.generation)
-            except Conflict:
+            if self._end_wait(*found, status="paused", error="Stopped") is None:
                 continue
-            stopped_id = data.get("id", rid)
             if isinstance(lock_name, str) and lock_name:
-                locks.dequeue(self.store, lock_name, stopped_id)
-            stopped.append(stopped_id)
+                locks.dequeue(self.store, lock_name, waiting_id)
+            stopped.append(waiting_id)
         return stopped
 
     def lookup(self, wanted: str, records: builtins.list[RunRecord] | None = None) -> RunRecord | None:
@@ -455,9 +393,7 @@ class RunStore:
         runs = self.resumable()
         if not wanted:
             return runs[0] if runs else None
-        if wanted.isdigit() and 1 <= int(wanted) <= len(runs) and len(wanted) < 4:
-            return runs[int(wanted) - 1]
-        found = next((r for r in runs if r.id.startswith(wanted)), None)
+        found = self.lookup(wanted, runs)
         if found is None:
             newer = next((r for r in self.list() if r.format > FORMAT and r.id.startswith(wanted)), None)
             if newer is not None:

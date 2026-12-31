@@ -5,10 +5,7 @@ modulus.core.git.worktree
 modulus.core.resources.agent
 modulus.core.resources.agent.agent
 modulus.core.resources.agent.subagent
-modulus.core.resources.flow
-modulus.core.resources.flow.engine
 modulus.core.runs
-modulus.core.serving.deployment
 modulus.core.sessions.addresses
 modulus.core.sessions.bus
 modulus.core.sessions.messages

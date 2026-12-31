@@ -41,36 +41,8 @@ from modulus.core.state.store import Conflict, LocalStateStore, StateStore
 CONVERSATION_HOOKS = ("ask", "progress", "failed", "notify")
 
 
-# How often a running run's file is rewritten just to keep its token and cost totals current (seconds): a
-# crash loses at most this much of the count, and a large run file isn't rewritten after every model call
-USAGE_SAVE_INTERVAL = 5.0
 # How much of a question nobody could answer is kept in the run's record
 REFUSED_LENGTH = 1000
-
-
-def carried_usage(data: dict[str, Any]) -> dict[str, Any]:
-    """A run's saved totals: {"cost", "input_tokens", "output_tokens"}, zero for what wasn't saved."""
-    saved = data.get("usage")
-    usage: dict[str, Any] = saved if isinstance(saved, dict) else {}
-    return {"cost": float(usage.get("cost") or data.get("cost") or 0.0),
-            "input_tokens": int(usage.get("input_tokens") or 0), "output_tokens": int(usage.get("output_tokens") or 0)}
-
-
-def _record_usage(record: Any, progress: dict[str, Any], last_save: list[float]) -> None:
-    """Add one model call to the run's saved totals, saving the file at most every USAGE_SAVE_INTERVAL."""
-    with record._lock:
-        usage = record.data.get("usage")
-        if not isinstance(usage, dict):
-            usage = record.data["usage"] = carried_usage(record.data)
-        usage["cost"] = round(float(usage.get("cost") or 0) + float(progress.get("cost") or 0), 6)
-        usage["input_tokens"] = int(usage.get("input_tokens") or 0) + int(progress.get("input_tokens") or 0)
-        usage["output_tokens"] = int(usage.get("output_tokens") or 0) + int(progress.get("output_tokens") or 0)
-    if time.monotonic() - last_save[0] >= USAGE_SAVE_INTERVAL:
-        last_save[0] = time.monotonic()
-        try:
-            record.save()
-        except OSError:
-            pass
 
 
 @dataclass
@@ -427,7 +399,7 @@ class Deployment:
         record.set(status="running", pid=os.getpid(), error=None)
         # What the run spent before, for the chat to show the whole run's totals. The flow charges the cost
         # to its own budget (Checkpoint.carry).
-        usage = carried_usage(record.data)
+        usage = record.usage()
         if on_event is not None and any(usage.values()):
             on_event({"event": "usage_carried", **usage})
         return self.push(record.data["node"], record.data["text"], record.data.get("session_id"), on_event, event,
@@ -471,13 +443,11 @@ class Deployment:
             from modulus.core.telemetry import RunTrace
             traced = RunTrace(self.telemetry, self.name, event.id, text, session_id)
 
-        last_usage_save = [time.monotonic()]
-
         def track(progress: dict[str, Any]) -> None:
             if traced is not None:
                 traced.on_event(progress)
             if progress.get("event") == "turn_done" and event.record is not None:
-                _record_usage(event.record, progress, last_usage_save)
+                event.record.add_usage(progress)
             if progress.get("event") == "step":
                 event.step = progress.get("step")
                 if event.record is not None and not progress.get("depth"):
@@ -616,8 +586,7 @@ class Deployment:
                                         waiting_info = None
                     elif event.error is None:
                         # Done: nothing to resume, kept as history (see modulus.core.runs)
-                        event.record.finish(event.response, event.cost, event.trace,
-                                            keep=self.config.params.get("keep_runs") != 0)
+                        event.record.finish(event.response, event.cost, event.trace)
                         self.run_store.prune()
                     else:
                         event.record.record_outcome(event.cost, event.trace)
@@ -635,8 +604,6 @@ class Deployment:
 
     def resume_waiting(self, wait_key: str, answer: str) -> str:
         """Deliver `answer` to a waiting run by `wait_key`, resume it in the background, and return its run_id."""
-        if self.run_store is None:
-            raise KeyError(wait_key)
         record = self.run_store.claim_wait(wait_key, answer)
         node = record.data["node"]
         text = record.data.get("text", "")
@@ -832,11 +799,7 @@ class Deployment:
         for event in targets:
             event.cancel.set()
             stopped.append(event.id)
-        if self.run_store is not None:
-            for rid in self.run_store.stop_waiting(run_id):
-                if rid not in stopped:
-                    stopped.append(rid)
-        return stopped
+        return stopped + [rid for rid in self.run_store.stop_waiting(run_id) if rid not in stopped]
 
     def run_text_nodes(self) -> None:
         """Send each text node's text through once, and each file node without an input its file's text."""

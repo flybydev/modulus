@@ -24,20 +24,18 @@ from modulus.core.resources.llm.messages import (
 )
 from modulus.core.resources.memory import LocalConversationMemory
 from modulus.core.resources.tool import Function
-from modulus.core.runs import Checkpoint, RunStore
+from modulus.core.runs import Checkpoint, RunRecord, RunStore
 from tests.support.fakes import PricedLLM, tool_call
 from tests.support.projects import agents, node_functions
 
 
-class Record:
+class Record(RunRecord):
+    """A run's record without a file."""
     def __init__(self):
-        self.data = {}
+        super().__init__("run.json", {})
 
-    def get(self, section, key):
-        return self.data.get(section, {}).get(key)
-
-    def put(self, section, key, state):
-        self.data.setdefault(section, {})[key] = state
+    def save(self, if_generation=None):
+        pass
 
 
 class Crash(Exception):
