@@ -493,6 +493,11 @@ def test_in_the_persons_own_checkout_a_rule_for_git_allows_it_as_before(origin, 
     assert ran == [command]
 
 
+def test_in_the_persons_own_checkout_a_rule_for_git_leaves_only_the_rest_of_a_line_to_ask_about(origin):
+    write_rules('allow = ["git"]\n')
+    assert shell.command_action("git stash pop -q; git revert --no-commit HEAD; touch x").keys == ("touch x",)
+
+
 def test_a_yes_really_runs_it_and_a_no_leaves_the_refs_alone(origin, tree):
     before = git(origin, "for-each-ref")
     with asking(lambda question, choices: "no"), refused():

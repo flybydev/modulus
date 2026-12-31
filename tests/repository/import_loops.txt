@@ -16,7 +16,6 @@ modulus.templates.home.functions.code_tools.coordination.ownership
 modulus.templates.home.functions.code_tools.editing.diagnostics
 modulus.templates.home.functions.code_tools.editing.files
 modulus.templates.home.functions.code_tools.editing.symbols
-
 modulus.terminal.dashboard
 modulus.terminal.dashboard.textual_screen
 modulus.terminal.dashboard.view
