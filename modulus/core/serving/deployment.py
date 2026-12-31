@@ -3,12 +3,13 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-Runs a deployment: a graph of input/output nodes and flows.
+Runs a deployment: a flow's triggers, the flow behind each one, and what hears about its runs (Project.flow_service).
 
-A value starts at a source node (a text node when the deployment starts, an api, web or terminal
-node when a request arrives) and is passed to every node whose `input` is that node. Flow nodes run
-their flow on it and pass the output on; console and file nodes write it out; when it gets back to
-the api, web or terminal node the request came in on, it becomes the response.
+A value starts at the node a request came in on (an api, web or terminal node, or a trigger node type) and is passed to
+every node whose `input` is that node. Flow nodes run their flow on it and pass the output on; reply nodes send it; when
+it gets back to the api, web or terminal node it started at, it becomes the response.
+
+`Deployment.push` is one request from start to end. What happens without a request is in sweeper.py.
 """
 import json
 import os
@@ -160,7 +161,6 @@ class Deployment:
         # deployment's earlier versions too, which may still be finishing a request.
         self.runs: dict[str, Event] = runs if runs is not None else {}
         self._runs_lock = threading.Lock()
-        self._file_lock = threading.Lock()
         self._routes_lock = threading.Lock()
         self._source_routes_cache: dict[str, list[tuple[str, str, Callable[..., Any]]]] = {}
         self.poller = Poller(self)
@@ -602,30 +602,6 @@ class Deployment:
             stopped.append(event.id)
         return stopped + [rid for rid in self.run_store.stop_waiting(run_id) if rid not in stopped]
 
-    def run_text_nodes(self) -> None:
-        """Send each text node's text through once, and each file node without an input its file's text."""
-        from modulus.core.documents import DocumentError, read_document
-        for node in self.nodes_of("text", "file"):
-            if node.type == "file":
-                if node.inputs or not self.consumers.get(node.name):
-                    continue
-                try:
-                    text = read_document(self.file_path(node))
-                except DocumentError as e:
-                    print(f"[modulus] {node.name}: {e}", file=sys.stderr)
-                    continue
-            else:
-                text = str(node.params.get("text", ""))
-            print(f"[modulus] {node.name}: running")
-            event = self.push(node.name, text)
-            if event.error:
-                print(f"[modulus] {node.name}: {event.error['message']}", file=sys.stderr)
-
-    def file_path(self, node: NodeConfig) -> Path:
-        """A file node's file: its path (~ is your home folder), relative to the project unless it's absolute."""
-        path = Path(str(node.params.get("path") or f"{node.name}.txt")).expanduser()
-        return path if path.is_absolute() else self.root / path
-
     def _deliver_from(self, source: str, value: str, event: Event, depth: int) -> None:
         if depth > 50:
             raise RuntimeError(f"Deployment {self.name}: nodes are connected in a loop")
@@ -636,19 +612,6 @@ class Deployment:
         if node.type in REPLY_NODES:
             if node.name == event.origin and not event.responded:
                 event.response, event.responded = value, True
-            return
-
-        if node.type == "console":
-            print(f"[{node.name}] {value}", flush=True)
-            return
-
-        if node.type == "file":
-            path = self.file_path(node)
-            with self._file_lock:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with path.open("a" if node.params.get("append") else "w", encoding="utf-8") as f:
-                    f.write(value + ("\n" if node.params.get("append") else ""))
-            print(f"[modulus] {node.name}: wrote {path}")
             return
 
         if node.type == "node":

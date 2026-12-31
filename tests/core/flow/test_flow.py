@@ -215,29 +215,6 @@ def test_plain_text_requests_and_bare_responses():
     assert last_input(team["echo"]) == "ping"
 
 
-def test_text_nodes_run_through_chained_flows_to_outputs(tmp_path, capsys):
-    team = agents(a=["first"], b=["second"])
-    flows = {
-        "one": Flow(FlowConfig("one", steps={"a": StepConfig("a", "a")}), team),
-        "two": Flow(FlowConfig("two", steps={"b": StepConfig("b", "b")}), team),
-    }
-    config = DeploymentConfig("batch", nodes={
-        "question": NodeConfig("question", "text", params={"text": "Why is the sky blue?"}),
-        "one": NodeConfig("one", "flow", ["question"]),
-        "two": NodeConfig("two", "flow", ["one"]),
-        "print": NodeConfig("print", "console", ["two"]),
-        "save": NodeConfig("save", "file", ["two"], {"path": "out/answer.md"}),
-    })
-    deployment = Deployment(config, flows, root=tmp_path)
-    assert not deployment.serves_http
-
-    deployment.run_text_nodes()
-    assert last_input(team["a"]) == "Why is the sky blue?"
-    assert last_input(team["b"]) == "first"
-    assert "[print] second" in capsys.readouterr().out
-    assert (tmp_path / "out/answer.md").read_text() == "second"
-
-
 # ----------------------------
 # Verify
 # ----------------------------

@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-Reading documents (text, PDF, Word): in read_file steps, as a deployment's file input, and as tools.
+Reading documents (text, PDF, Word): in read_file steps and as tools.
 """
 import sys
 import zipfile
@@ -14,8 +14,6 @@ from modulus.core.documents import DocumentError, read_document
 from modulus.core.nodes import NodeContext, NodeError, load_node_types
 from modulus.core.parser import TomlParser
 from modulus.core.resources.flow import Flow
-from modulus.core.serving.deployment import Deployment
-from tests.support.deployments import parse_deployment
 from tests.support.pdf import write_pdf
 from tests.support.projects import agents, last_input
 
@@ -87,25 +85,6 @@ agent = "analyst"'''), team, load_node_types(), root=tmp_path)
     assert flow.run("what is the main theme?").output == "It's about water."
     assert last_input(team["analyst"]) == ("## Request\n\nwhat is the main theme?\n\n"
                                            "## From doc\n\n[Page 1]\nThe main theme is water.")
-
-
-def test_a_file_node_without_input_sends_its_file_when_the_deployment_starts(tmp_path):
-    (tmp_path / "in.txt").write_text("summarize me")
-    team = agents(summarizer=["short"])
-    flows = {"s": Flow(TomlParser().parse_flow_text("s", '[node.summarizer]\nagent = "summarizer"'), team)}
-    config = parse_deployment("d", '''
-[file.source]
-path = "in.txt"
-
-[flow.s]
-input = "source"
-
-[file.out]
-path = "out/summary.txt"
-input = "s"''')
-    Deployment(config, flows, root=tmp_path).run_text_nodes()
-    assert last_input(team["summarizer"]) == "summarize me"
-    assert (tmp_path / "out/summary.txt").read_text() == "short"
 
 
 def test_the_document_tools(tmp_path, monkeypatch):

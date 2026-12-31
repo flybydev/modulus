@@ -13,9 +13,7 @@ from typing import Any
 
 import pytest
 
-from modulus.core.models.deployment import DeploymentConfig, NodeConfig
 from modulus.core.runs import RunRecord
-from modulus.core.serving.deployment import Deployment, Event
 from modulus.terminal.screen.terminal_status import TerminalReports
 from tests.support.faults import (
     FaultyLLM,
@@ -127,36 +125,6 @@ def test_run_record_concurrent_saves_leave_valid_json(tmp_path):
     loaded = json.loads(path.read_text(encoding="utf-8"))
     assert loaded["id"] == "abc"
     assert loaded["status"] == "running"
-
-
-def test_deployment_file_node_concurrent_writes_lose_no_lines(tmp_path):
-    out_file = tmp_path / "out.log"
-    file_node = NodeConfig(
-        name="log",
-        type="file",
-        params={"path": str(out_file), "append": True},
-    )
-    config = DeploymentConfig(name="dep", nodes={"log": file_node})
-    dep = Deployment(config=config, flows={}, root=tmp_path)
-    barrier = threading.Barrier(10)
-
-    def worker(idx: int) -> None:
-        barrier.wait()
-        for j in range(20):
-            ev = Event(origin="api")
-            dep._receive(file_node, f"t{idx}-m{j}", ev, 0)
-
-    def run_all() -> None:
-        with ThreadPoolExecutor(max_workers=10) as pool:
-            futs = [pool.submit(worker, i) for i in range(10)]
-            for f in futs:
-                f.result()
-
-    assert_returns_within(run_all, 5.0)
-    lines = out_file.read_text(encoding="utf-8").splitlines()
-    expected = {f"t{idx}-m{j}" for idx in range(10) for j in range(20)}
-    assert len(lines) == 200
-    assert set(lines) == expected
 
 
 def test_parallel_approval_questions_are_queued_not_lost():
