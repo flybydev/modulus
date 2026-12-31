@@ -18,6 +18,7 @@ from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 from modulus.core.skills import SkillError, SkillSet, available, read_skill
 from tests.support.fakes import ScriptedLLM
 from tests.support.paths import ROOT
+from tests.support.projects import project_problems, write_files
 
 
 def load(name):
@@ -120,7 +121,6 @@ def test_an_agent_sees_names_and_descriptions_and_loads_a_skill_when_it_needs_on
 
 
 def test_verify_checks_skill_folders_and_the_agents_that_use_them(tmp_path, home, monkeypatch):
-    from tests.support.projects import project_problems
 
     project = tmp_path / "project"
     skill(project / "skills", "release")
@@ -146,11 +146,9 @@ def test_an_agent_file_with_skills_builds_an_agent_that_can_load_them(tmp_path, 
     from modulus.core.project import load_project
 
     skill(home / "skills", "release")
-    for path, text in {"modulus.toml": "", "flows/f.toml": '[node.a]\nagent = "x"',
-                       "agents/x.toml": '[agent]\nllm = "m"\nskills = "all"\n[provider.p]\ntype = "ollama"\n'
-                                        '[llm.m]\nprovider = "p"\nmodel = "x"\n'}.items():
-        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / path).write_text(text)
+    write_files(tmp_path, {"modulus.toml": "", "flows/f.toml": '[node.a]\nagent = "x"',
+                           "agents/x.toml": '[agent]\nllm = "m"\nskills = "all"\n[provider.p]\ntype = "ollama"\n'
+                                            '[llm.m]\nprovider = "p"\nmodel = "x"\n'})
     monkeypatch.chdir(tmp_path)
     flows, _, _ = build_flows(load_project(tmp_path), ["f"])
     agent = flows["f"].agents["x"]

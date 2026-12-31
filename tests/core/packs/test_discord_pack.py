@@ -24,6 +24,7 @@ from tests.support.deployments import serve_scripted
 from tests.support.discord import FakeDiscord
 from tests.support.fakes import tool_call
 from tests.support.paths import ROOT
+from tests.support.projects import write_files
 from tests.support.waiting import wait_until
 
 REPO_NODES = ROOT / "nodes"
@@ -92,15 +93,12 @@ type = "discord.thread"
 @pytest.fixture
 def project(tmp_path, monkeypatch, discord):
     root = tmp_path / "app"
-    for name, text in {
+    write_files(root, {
         "modulus.toml": "[vars]\n",
         "functions/tools.py": TOOLS_PY,
         "agents/helper.toml": AGENT_TOML,
         "flows/main.toml": FLOW_TOML,
-    }.items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text.lstrip("\n"))
+    })
     monkeypatch.chdir(root)
     monkeypatch.setenv("MODULUS_REGISTRY", str(REPO_NODES))
     result = CliRunner().invoke(app, ["install", "discord"])

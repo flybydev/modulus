@@ -13,6 +13,7 @@ from modulus.core.project import load_project
 from modulus.core.serving import schedule
 from modulus.core.serving.live import LiveDeployment
 from modulus.core.verify import verify_project
+from tests.support.projects import write_files
 
 UTC = datetime.UTC
 
@@ -70,12 +71,9 @@ model = "qwen3:8b"
 
 
 def project(root: Path, trigger: str) -> Path:
-    files = {"modulus.toml": "", "agents/reporter.toml": AGENT,
-             "flows/nightly.toml": f'[node.tick]\ntype = "schedule.cron"\n{trigger}\nnext = ["report"]\n\n'
-                                   f'[node.report]\nagent = "reporter"\n'}
-    for path, text in files.items():
-        (root / path).parent.mkdir(parents=True, exist_ok=True)
-        (root / path).write_text(text)
+    write_files(root, {"modulus.toml": "", "agents/reporter.toml": AGENT,
+                       "flows/nightly.toml": f'[node.tick]\ntype = "schedule.cron"\n{trigger}\nnext = ["report"]\n\n'
+                                             f'[node.report]\nagent = "reporter"\n'})
     return root
 
 

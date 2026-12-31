@@ -32,6 +32,7 @@ from modulus.terminal import TerminalChat
 from modulus.terminal.input.hidden_field import HiddenField
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from tests.support.fakes import ScriptedLLM, tool_call
+from tests.support.projects import write_files
 from tests.support.tool_parts import shell
 from tests.support.tui import until
 
@@ -69,15 +70,13 @@ for line in sys.stdin:
 def home(repo, monkeypatch, tmp_path):
     """A home project with a chat and one agent that takes connections, for a chat started in `repo`."""
     root = Path(os.environ["MODULUS_HOME"])
-    for path, text in {
+    write_files(root, {
         "modulus.toml": "", "server.py": SERVER,
         "agents/lead.toml": f'[agent]\nprompt = "hi"\nllm = "m"\nconnections = "{PERMIT}"\n'
                             f'[provider.p]\ntype = "ollama"\n[llm.m]\nprovider = "p"\nmodel = "x"\n',
         "flows/talk.toml": '[node.chat]\ntype = "terminal.chat"\nnext = ["lead"]\n[node.lead]\nagent = "lead"\n'
                            'next = ["answer"]\n[node.answer]\ntype = "terminal.reply"\n',
-    }.items():
-        (root / path).parent.mkdir(parents=True, exist_ok=True)
-        (root / path).write_text(text)
+    })
     monkeypatch.chdir(root)
     monkeypatch.setenv("MODULUS_CWD", str(repo))
     monkeypatch.setenv("OTHER_API_KEY", "standin-other-key")

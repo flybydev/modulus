@@ -17,6 +17,7 @@ from modulus.cli.main import app
 from modulus.core.build import build_flows
 from modulus.core.project import load_project
 from tests.support.fakes import ScriptedLLM, tool_call
+from tests.support.projects import write_files
 
 PACK_FILES = {
     "pack.toml": """
@@ -92,28 +93,21 @@ function = "functions/tools.finish"
 @pytest.fixture
 def registry(tmp_path, monkeypatch):
     reg = tmp_path / "registry"
-    for name, text in PACK_FILES.items():
-        path = reg / "helper-0.1.0" / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text.lstrip("\n"))
+    write_files(reg / "helper-0.1.0", PACK_FILES)
     (reg / "index.toml").write_text('[[pack]]\nname = "helper"\nversion = "0.1.0"\nsource = "helper-0.1.0"\n')
     monkeypatch.setenv("MODULUS_REGISTRY", str(reg))
     return reg
 
 
 def _project(root: Path, modulus_toml: str = "[vars]\n") -> Path:
-    files = {
+    write_files(root, {
         "modulus.toml": modulus_toml,
         # The project's own agent with the same bare name as one of the pack's
         "agents/greeter.toml": '[agent]\nllm = "m"\n\n[provider.local]\ntype = "ollama"\n\n'
                                '[llm.m]\nprovider = "local"\nmodel = "project-model"\n',
         "flows/main.toml": '[flow]\nstart = "inner"\n\n[node.inner]\nflow = "helper.greet"\nnext = ["mine"]\n\n'
                            '[node.mine]\nagent = "greeter"\n',
-    }
-    for name, text in files.items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
+    })
     return root
 
 

@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 
 from modulus.cli.main import app
 from tests.support.paths import ROOT
+from tests.support.projects import write_files
 
 HELLO_NODE_TOML = """
 [node]
@@ -45,7 +46,7 @@ def routes(config, ctx):
 
 
 def _pack(folder: Path, version: str, modulus: str = ">=0.1") -> None:
-    files = {
+    write_files(folder, {
         "pack.toml": f'[pack]\nname = "greet"\nversion = "{version}"\ndescription = "Greetings"\n'
                      f'modulus = "{modulus}"\n\n[dependencies]\npython = []\n',
         "nodes/hello/node.toml": HELLO_NODE_TOML.replace("{version}", version),
@@ -54,11 +55,7 @@ def _pack(folder: Path, version: str, modulus: str = ">=0.1") -> None:
         "nodes/inbox/node.py": INBOX_NODE_PY,
         "functions/tools.py": 'def wave(name: str) -> str:\n    """Wave."""\n    return "*waves at* " + name\n',
         "README.md": "# greet\n",
-    }
-    for name, text in files.items():
-        path = folder / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text.lstrip("\n"))
+    })
 
 
 @pytest.fixture

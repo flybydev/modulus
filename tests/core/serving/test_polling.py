@@ -19,6 +19,7 @@ from modulus.core.state.store import LocalStateStore
 from modulus.core.verify import verify_project
 from tests.support.deployments import deployment_of
 from tests.support.fakes import ScriptedLLM, tool_call
+from tests.support.projects import write_files
 from tests.support.waiting import wait_until
 
 MINUTE, DAY = 60.0, 86400.0
@@ -107,9 +108,7 @@ def root(tmp_path, monkeypatch):
                              ("outbox", "reply", SEND)):
         files[f"nodes/{name}/node.toml"] = f'[node]\nname = "{name}"\nkind = "{kind}"\n'
         files[f"nodes/{name}/node.py"] = code
-    for name, text in files.items():
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_text(text)
+    write_files(tmp_path, files)
     monkeypatch.chdir(tmp_path)
     write_flow(tmp_path)
     found(tmp_path)

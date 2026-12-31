@@ -18,6 +18,7 @@ from modulus.core.resources.flow import Flow
 from modulus.core.resources.llm.messages import LLMResponse
 from modulus.core.resources.tool import Function
 from tests.support.fakes import ScriptedLLM, tool_call
+from tests.support.projects import write_files
 
 
 class Collector:
@@ -157,14 +158,12 @@ def test_an_unreachable_collector_warns_once_and_never_fails_the_run(capsys):
 def test_a_served_flow_sends_each_run_as_a_trace(tmp_path, monkeypatch, collector):
     from modulus.core.serving.live import LiveDeployment
 
-    files = {"modulus.toml": f'[telemetry]\nendpoint = "{collector.endpoint}"\nservice_name = "shop"\n',
-             "agents/helper.toml": '[agent]\nllm = "m"\nprompt = "Help."\n\n[provider.p]\ntype = "ollama"\n\n'
-                                   '[llm.m]\nprovider = "p"\nmodel = "qwen3:8b"\n',
-             "flows/f.toml": '[node.api]\ntype = "api.request"\nport = 8199\nnext = ["helper"]\n\n'
-                             '[node.helper]\nagent = "helper"\nnext = ["out"]\n\n[node.out]\ntype = "api.response"\n'}
-    for path, text in files.items():
-        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / path).write_text(text)
+    write_files(tmp_path, {
+        "modulus.toml": f'[telemetry]\nendpoint = "{collector.endpoint}"\nservice_name = "shop"\n',
+        "agents/helper.toml": '[agent]\nllm = "m"\nprompt = "Help."\n\n[provider.p]\ntype = "ollama"\n\n'
+                              '[llm.m]\nprovider = "p"\nmodel = "qwen3:8b"\n',
+        "flows/f.toml": '[node.api]\ntype = "api.request"\nport = 8199\nnext = ["helper"]\n\n'
+                        '[node.helper]\nagent = "helper"\nnext = ["out"]\n\n[node.out]\ntype = "api.response"\n'})
     monkeypatch.chdir(tmp_path)
     deployment = LiveDeployment("f", Path(tmp_path)).start()
     for flow in deployment.flows.values():

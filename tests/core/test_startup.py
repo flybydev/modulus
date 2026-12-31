@@ -19,7 +19,7 @@ from modulus.core.resources import provider as providers
 from modulus.core.resources.registry import BACKENDS, get_backend
 from modulus.core.serving.live import LiveDeployment, ReloadError
 from modulus.core.verify.resources import verify_provider
-from tests.support.projects import chat_project
+from tests.support.projects import chat_project, write_files
 from tests.support.python_process import run_python
 
 SDKS = {"anthropic", "openai", "google.genai", "ollama"}
@@ -129,7 +129,7 @@ def test_a_missing_sdk_is_a_problem_that_names_the_package_also_when_its_import_
 def _chat_project(root: Path, *providers: str, settings: str = "") -> Path:
     """A project with a terminal chat and an agent on each of `providers` ([provider.p]'s settings), one after the other."""
     names = [f"helper{n}" for n in range(len(providers))]
-    texts = {
+    write_files(root, {
         "modulus.toml": settings,
         **{f"agents/{name}.toml": f'[agent]\nprompt = "Help."\nllm = "m"\n[provider.p]\n{provider}\n'
                                   '[llm.m]\nprovider = "p"\nmodel = "some-model"\n'
@@ -138,10 +138,7 @@ def _chat_project(root: Path, *providers: str, settings: str = "") -> Path:
                         + "".join(f'[node.{name}]\nagent = "{name}"\nnext = ["{after}"]\n'
                                   for name, after in zip(names, [*names[1:], "reply"], strict=True))
                         + '[node.reply]\ntype = "terminal.reply"\n',
-    }
-    for path, text in texts.items():
-        (root / path).parent.mkdir(parents=True, exist_ok=True)
-        (root / path).write_text(text)
+    })
     return root
 
 

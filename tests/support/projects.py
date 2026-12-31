@@ -78,20 +78,30 @@ next = ["reply"]
 [node.reply]
 type = "web.reply"
 """
+# A terminal chat that says what it heard, without a model
+ECHO_CHAT = """[node.chat]
+type = "terminal.chat"
+next = ["say"]
+
+[node.say]
+type = "template"
+template = "heard {input}"
+next = ["answer"]
+
+[node.answer]
+type = "terminal.reply"
+"""
 
 
 def chat_project(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.chdir(tmp_path)
-    files = {
+    write_files(tmp_path, {
         "modulus.toml": "",
         "agents/helper.toml": HELPER,
         "prompts/helper.prompt": "Be helpful.",
         "flows/f.toml": '[node.helper]\nagent = "helper"\n',
         "flows/default.toml": CHAT_APP,
-    }
-    for path, text in files.items():
-        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / path).write_text(text)
+    })
     return tmp_path
 
 
