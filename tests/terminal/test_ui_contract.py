@@ -33,7 +33,7 @@ from modulus.core.resources.inbox import TaskInbox
 from modulus.core.resources.memory.notes import NotesMemory
 from modulus.core.resources.tool import with_purpose
 from modulus.terminal import TerminalChat
-from modulus.terminal import dashboard as dashboard_mod
+from modulus.terminal.dashboard import view as dashboard_view_mod
 from modulus.terminal.dashboard.textual_screen import DashboardApp
 from modulus.terminal.screen import activity as activity_mod
 from modulus.terminal.screen.activity import Activity, Running
@@ -146,10 +146,10 @@ def _deterministic_ui(monkeypatch):
     monkeypatch.setattr(task_mod, "time", fake_time)
     monkeypatch.setattr(activity_mod, "time", fake_time)
     monkeypatch.setattr(inbox_mod, "time", fake_time)
-    monkeypatch.setattr(dashboard_mod, "time", fake_time)
+    monkeypatch.setattr(dashboard_view_mod, "time", fake_time)
 
     monkeypatch.setattr(inbox_mod, "_watcher_seq", 0)
-    monkeypatch.setattr(dashboard_mod, "collect_machine_info", lambda: dict(STUB_MACHINE_INFO))
+    monkeypatch.setattr(dashboard_view_mod, "collect_machine_info", lambda: dict(STUB_MACHINE_INFO))
 
 
 @pytest.mark.parametrize("size", SIZES)

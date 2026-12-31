@@ -12,53 +12,22 @@ item's chat view directly.
 """
 from __future__ import annotations
 
-import subprocess
-import sys
-import time
-
 from modulus.terminal.dashboard.inspector import (
     DashboardChatProtocol,
-    _agent_model,
-    _iter_deployment_agents,
-    _provider_name,
     apply_dashboard_action,
     collect_dashboard_items,
     collect_provider_model_info,
 )
-from modulus.terminal.dashboard.telemetry import (
-    _bar,
-    _battery_stats,
-    _fmt_bytes,
-    _fmt_rate,
-    _gpu_stats,
-    _memory_stats,
-    _network_stats,
-    _sparkline,
-    collect_machine_info,
-)
+from modulus.terminal.dashboard.telemetry import collect_machine_info
 from modulus.terminal.dashboard.textual_screen import run_dashboard
 from modulus.terminal.dashboard.view import DashboardState
 
 __all__ = [
     "DashboardChatProtocol",
     "DashboardState",
-    "_agent_model",
-    "_bar",
-    "_battery_stats",
-    "_fmt_bytes",
-    "_fmt_rate",
-    "_gpu_stats",
-    "_iter_deployment_agents",
-    "_memory_stats",
-    "_network_stats",
-    "_provider_name",
-    "_sparkline",
     "apply_dashboard_action",
     "collect_dashboard_items",
     "collect_machine_info",
     "collect_provider_model_info",
     "run_dashboard",
-    "subprocess",
-    "sys",
-    "time",
 ]

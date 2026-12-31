@@ -211,50 +211,33 @@ def test_dashboard_subagents_subflows_and_idle_parallel_view(monkeypatch):
 
 
 def test_dashboard_machine_alignment_and_live_network_rates(monkeypatch):
-    from modulus.terminal import dashboard as dash_mod
+    from modulus.terminal.dashboard import view
 
-    samples = iter([
-        {
-            "host": "workstation",
-            "os": "Darwin 24.0.0 (arm64)",
-            "python": "3.12.0",
-            "cpus": 8,
-            "load": (1.6, 1.4, 1.2),
-            "cpu_pct": 20.0,
-            "ram_used": 8 * 1024**3,
-            "ram_total": 16 * 1024**3,
-            "ram_pct": 50.0,
-            "disk_used": 100 * 1024**3,
-            "disk_total": 500 * 1024**3,
-            "disk_pct": 20.0,
-            "ip": "192.168.1.42",
-            "rx_bytes": 1_000_000,
-            "tx_bytes": 500_000,
-        },
-        {
-            "host": "workstation",
-            "os": "Darwin 24.0.0 (arm64)",
-            "python": "3.12.0",
-            "cpus": 8,
-            "load": (1.6, 1.4, 1.2),
-            "cpu_pct": 20.0,
-            "ram_used": 8 * 1024**3,
-            "ram_total": 16 * 1024**3,
-            "ram_pct": 50.0,
-            "disk_used": 100 * 1024**3,
-            "disk_total": 500 * 1024**3,
-            "disk_pct": 20.0,
-            "ip": "192.168.1.42",
-            "rx_bytes": 1_000_000 + 204_800,  # +200 KB in 2s -> 100.0 KB/s
-            "tx_bytes": 500_000 + 51_200,     # +50 KB in 2s -> 25.0 KB/s
-        },
-    ])
+    first = {
+        "host": "workstation",
+        "os": "Darwin 24.0.0 (arm64)",
+        "python": "3.12.0",
+        "cpus": 8,
+        "load": (1.6, 1.4, 1.2),
+        "cpu_pct": 20.0,
+        "ram_used": 8 * 1024**3,
+        "ram_total": 16 * 1024**3,
+        "ram_pct": 50.0,
+        "disk_used": 100 * 1024**3,
+        "disk_total": 500 * 1024**3,
+        "disk_pct": 20.0,
+        "ip": "192.168.1.42",
+        "rx_bytes": 1_000_000,
+        "tx_bytes": 500_000,
+    }
+    # +200 KB in 2s -> 100.0 KB/s, and +50 KB in 2s -> 25.0 KB/s
+    samples = iter([first, {**first, "rx_bytes": 1_000_000 + 204_800, "tx_bytes": 500_000 + 51_200}])
     now = [100.0]
-    monkeypatch.setattr(dash_mod, "collect_machine_info", lambda: dict(next(samples)))
-    monkeypatch.setattr(dash_mod.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(view, "collect_machine_info", lambda: dict(next(samples)))
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
 
     chat, _ = _chat()
-    state = dash_mod.DashboardState(chat, machine_ttl=1.0)
+    state = view.DashboardState(chat, machine_ttl=1.0)
     assert state._machine["rx_bps"] is None
     assert state._machine["tx_bps"] is None
 
@@ -281,11 +264,11 @@ def test_dashboard_machine_alignment_and_live_network_rates(monkeypatch):
 
 
 def test_dashboard_graphs_cpu_gpu_battery_and_network(monkeypatch):
-    from modulus.terminal import dashboard as dash_mod
+    from modulus.terminal.dashboard import telemetry, view
 
     # Sparkline helper: empty, partial, and full-range
-    assert dash_mod._sparkline([], width=6) == "······"
-    s = dash_mod._sparkline([0.0, 50.0, 100.0], width=6, min_val=0.0, max_val=100.0)
+    assert telemetry._sparkline([], width=6) == "······"
+    s = telemetry._sparkline([0.0, 50.0, 100.0], width=6, min_val=0.0, max_val=100.0)
     assert len(s) == 6
     assert s.startswith("···")
     assert s[3] == "▁"
@@ -315,11 +298,11 @@ def test_dashboard_graphs_cpu_gpu_battery_and_network(monkeypatch):
         "tx_bytes": 5_000,
     }
     now = [200.0]
-    monkeypatch.setattr(dash_mod, "collect_machine_info", lambda: dict(base_sample))
-    monkeypatch.setattr(dash_mod.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(view, "collect_machine_info", lambda: dict(base_sample))
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
 
     chat, _ = _chat()
-    state = dash_mod.DashboardState(chat, machine_ttl=1.0)
+    state = view.DashboardState(chat, machine_ttl=1.0)
     buf = io.StringIO()
     c = Console(file=buf, force_terminal=False, color_system=None, width=100)
     c.print(state._render_graphs_panel(100))
@@ -367,10 +350,10 @@ def test_dashboard_graphs_cpu_gpu_battery_and_network(monkeypatch):
             "tx_bytes": 50_000 + 204_800,
         },
     ])
-    monkeypatch.setattr(dash_mod, "collect_machine_info", lambda: dict(next(hw_samples)))
+    monkeypatch.setattr(view, "collect_machine_info", lambda: dict(next(hw_samples)))
     now[0] = 300.0
     chat_hw, _ = _chat()
-    state_hw = dash_mod.DashboardState(chat_hw, machine_ttl=1.0)
+    state_hw = view.DashboardState(chat_hw, machine_ttl=1.0)
     now[0] = 302.0
     state_hw.refresh()
 
@@ -382,7 +365,7 @@ def test_dashboard_graphs_cpu_gpu_battery_and_network(monkeypatch):
 
     # Reopening DashboardState(chat_hw) preserves prior history and _prev_net
     now[0] = 304.0
-    state_hw2 = dash_mod.DashboardState(chat_hw, machine_ttl=1.0)
+    state_hw2 = view.DashboardState(chat_hw, machine_ttl=1.0)
     assert list(state_hw2._history["cpu"]) == [30.0, 65.0, 100.0]
     assert list(state_hw2._history["gpu"]) == [40.0, 75.0, 100.0]
     assert list(state_hw2._history["battery"]) == [85.0, 84.0, 83.0]
@@ -408,16 +391,16 @@ def test_dashboard_graphs_cpu_gpu_battery_and_network(monkeypatch):
     assert "█" in net_rx_line
 
     # 3. macOS _battery_stats() handles "not charging" as AC/not-charging rather than "chg"
-    monkeypatch.setattr(dash_mod.sys, "platform", "darwin")
+    monkeypatch.setattr(telemetry.sys, "platform", "darwin")
     monkeypatch.setattr(
-        dash_mod.subprocess,
+        telemetry.subprocess,
         "check_output",
         lambda *a, **kw: (
             b"Now drawing from 'AC Power'\n"
             b" -InternalBattery-0 (id=123)\t80%; AC attached; not charging present: true\n"
         ),
     )
-    batt = dash_mod._battery_stats()
+    batt = telemetry._battery_stats()
     assert batt == {"pct": 80.0, "charging": False, "status": "ac"}
 
 

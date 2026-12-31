@@ -69,17 +69,17 @@ def _sparkline(
     return pad + "".join(chars)
 
 
+def _output(*command: str, timeout: float = 0.5) -> str:
+    """What a probe's command prints. Raises when it's missing, fails or takes too long."""
+    return subprocess.check_output(command, stderr=subprocess.DEVNULL, timeout=timeout).decode(errors="replace")
+
+
 def _memory_stats() -> tuple[int | None, int | None]:
     """Return (used_bytes, total_bytes) using OS-native probes with no third-party deps."""
     if sys.platform == "darwin":
         try:
-            total_out = subprocess.check_output(
-                ["sysctl", "-n", "hw.memsize"], stderr=subprocess.DEVNULL, timeout=1.0
-            ).decode().strip()
-            total = int(total_out)
-            vm_out = subprocess.check_output(
-                ["vm_stat"], stderr=subprocess.DEVNULL, timeout=1.0
-            ).decode()
+            total = int(_output("sysctl", "-n", "hw.memsize", timeout=1.0))
+            vm_out = _output("vm_stat", timeout=1.0)
             page_size = 4096
             pages: dict[str, int] = {}
             for line in vm_out.splitlines():
@@ -160,9 +160,7 @@ def _network_stats() -> dict[str, Any]:
             pass
     elif sys.platform == "darwin":
         try:
-            out = subprocess.check_output(
-                ["netstat", "-ibn"], stderr=subprocess.DEVNULL, timeout=1.0
-            ).decode()
+            out = _output("netstat", "-ibn", timeout=1.0)
             seen = set()
             rx_total = 0
             tx_total = 0
@@ -191,11 +189,7 @@ def _gpu_stats() -> dict[str, Any] | None:
     """Return GPU utilization percent and name when available, or None."""
     if shutil.which("nvidia-smi"):
         try:
-            out = subprocess.check_output(
-                ["nvidia-smi", "--query-gpu=utilization.gpu,name", "--format=csv,noheader,nounits"],
-                stderr=subprocess.DEVNULL,
-                timeout=0.5,
-            ).decode()
+            out = _output("nvidia-smi", "--query-gpu=utilization.gpu,name", "--format=csv,noheader,nounits")
             for line in out.splitlines():
                 if "," in line:
                     pct_s, name = line.split(",", 1)
@@ -205,11 +199,7 @@ def _gpu_stats() -> dict[str, Any] | None:
 
     if sys.platform == "darwin":
         try:
-            out = subprocess.check_output(
-                ["ioreg", "-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"],
-                stderr=subprocess.DEVNULL,
-                timeout=0.5,
-            ).decode(errors="replace")
+            out = _output("ioreg", "-r", "-d", "1", "-w", "0", "-c", "IOAccelerator")
             m = re.search(r'"(?:Device Utilization %|GPU Activity\(%\))"\s*=\s*(\d+)', out)
             if m:
                 pct = max(0.0, min(100.0, float(m.group(1))))
@@ -234,9 +224,7 @@ def _battery_stats() -> dict[str, Any] | None:
     """Return battery percentage and charging status when a battery is present, or None."""
     if sys.platform == "darwin":
         try:
-            out = subprocess.check_output(
-                ["pmset", "-g", "batt"], stderr=subprocess.DEVNULL, timeout=0.5
-            ).decode(errors="replace")
+            out = _output("pmset", "-g", "batt")
             for line in out.splitlines():
                 if "InternalBattery" in line or "%" in line:
                     m = re.search(r"(\d+)%", line)

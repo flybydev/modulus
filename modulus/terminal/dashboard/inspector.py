@@ -5,6 +5,7 @@
 """Deployment/chat inspection and action application for the TUI dashboard."""
 from __future__ import annotations
 
+import contextlib
 import time
 from typing import Any, Protocol
 
@@ -26,6 +27,11 @@ class DashboardChatProtocol(Protocol):
     _input_lock: Any
     tasks: Any
     _selected_task: Any
+
+
+def _locked(holder: Any, name: str = "lock") -> Any:
+    """The holder's lock to hold with `with`, or nothing to hold when it has none."""
+    return getattr(holder, name, None) or contextlib.nullcontext()
 
 
 def _provider_name(agent: Any) -> str:
@@ -66,14 +72,7 @@ def collect_provider_model_info(chat: DashboardChatProtocol | Any) -> dict[str, 
         if act is None or id(act) in seen_activities:
             return
         seen_activities.add(id(act))
-        alock = getattr(act, "lock", None)
-        if alock is not None:
-            with alock:
-                a_cost = float(getattr(act, "cost", 0.0) or 0.0)
-                a_in = int(getattr(act, "input_tokens", 0) or 0)
-                a_out = int(getattr(act, "output_tokens", 0) or 0)
-                a_by_agent = dict(getattr(act, "cost_by_agent", None) or {})
-        else:
+        with _locked(act):
             a_cost = float(getattr(act, "cost", 0.0) or 0.0)
             a_in = int(getattr(act, "input_tokens", 0) or 0)
             a_out = int(getattr(act, "output_tokens", 0) or 0)
@@ -88,14 +87,10 @@ def collect_provider_model_info(chat: DashboardChatProtocol | Any) -> dict[str, 
     _add_activity(active)
 
     live_activities: list[Any] = []
-    lock = getattr(chat, "_input_lock", None)
     tasks_mgr = getattr(chat, "tasks", None)
     if tasks_mgr is not None:
         focused_id = getattr(tasks_mgr, "focused", None)
-        if lock is not None:
-            with lock:
-                task_list = list(getattr(tasks_mgr, "tasks", {}).values())
-        else:
+        with _locked(chat, "_input_lock"):
             task_list = list(getattr(tasks_mgr, "tasks", {}).values())
         for task in task_list:
             if active is not None and task.id == focused_id:
@@ -152,11 +147,7 @@ def collect_dashboard_items(chat: DashboardChatProtocol | Any) -> list[dict[str,
     active = getattr(chat, "_active_activity", None)
     running_agents: list[Any] = []
     if active is not None:
-        alock = getattr(active, "lock", None)
-        if alock is not None:
-            with alock:
-                running_agents = list(getattr(active, "running", None) or [])
-        else:
+        with _locked(active):
             running_agents = list(getattr(active, "running", None) or [])
 
     # 1. Active agents & subagents
@@ -184,13 +175,9 @@ def collect_dashboard_items(chat: DashboardChatProtocol | Any) -> list[dict[str,
 
     # 2. Additional tasks (all tasks other than task 1)
     extra_tasks: list[dict[str, Any]] = []
-    lock = getattr(chat, "_input_lock", None)
     tasks_mgr = getattr(chat, "tasks", None)
     if tasks_mgr is not None:
-        if lock is not None:
-            with lock:
-                extra_tasks = [row for row in tasks_mgr.snapshot() if row["id"] != 1]
-        else:
+        with _locked(chat, "_input_lock"):
             extra_tasks = [row for row in tasks_mgr.snapshot() if row["id"] != 1]
 
     for t in extra_tasks:

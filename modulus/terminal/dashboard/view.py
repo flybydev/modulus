@@ -5,6 +5,7 @@
 """Interactive state and Rich panel renderer for /dashboard."""
 from __future__ import annotations
 
+import time
 from collections import deque
 from typing import Any
 
@@ -25,6 +26,7 @@ from modulus.terminal.dashboard.telemetry import (
     _fmt_bytes,
     _fmt_rate,
     _sparkline,
+    collect_machine_info,
 )
 from modulus.terminal.screen.formatting import (
     clip as _clip,
@@ -33,13 +35,14 @@ from modulus.terminal.screen.formatting import (
     duration as _fmt_duration,
 )
 
+# What the graphs show over time
+_MEASURED = ("cpu", "gpu", "battery", "net_rx", "net_tx")
+
 
 class DashboardState:
     """Interactive state and renderer for /dashboard."""
 
     def __init__(self, chat: DashboardChatProtocol | Any, machine_ttl: float = 1.0, history_len: int = 60):
-        import modulus.terminal.dashboard as _dash
-
         self.chat = chat
         self.machine_ttl = machine_ttl
         self.history_len = max(10, history_len)
@@ -47,33 +50,23 @@ class DashboardState:
         self._machine_at: float = 0.0
         self._prev_net: tuple[float, int, int] | None = getattr(chat, "_dashboard_prev_net", None)
         existing_hist = getattr(chat, "_dashboard_history", None)
-        if isinstance(existing_hist, dict) and all(
-            k in existing_hist for k in ("cpu", "gpu", "battery", "net_rx", "net_tx")
-        ):
+        if isinstance(existing_hist, dict) and all(k in existing_hist for k in _MEASURED):
             self._history: dict[str, deque[float]] = existing_hist
         else:
-            self._history = {
-                "cpu": deque(maxlen=self.history_len),
-                "gpu": deque(maxlen=self.history_len),
-                "battery": deque(maxlen=self.history_len),
-                "net_rx": deque(maxlen=self.history_len),
-                "net_tx": deque(maxlen=self.history_len),
-            }
+            self._history = {name: deque(maxlen=self.history_len) for name in _MEASURED}
             try:
                 setattr(chat, "_dashboard_history", self._history)
             except Exception:
                 pass
         self.selected: int = 0
-        self.started: float = _dash.time.monotonic()
+        self.started: float = time.monotonic()
         self.items: list[dict[str, Any]] = []
         self.refresh(force_machine=True)
 
     def refresh(self, force_machine: bool = False) -> None:
-        import modulus.terminal.dashboard as _dash
-
-        now = _dash.time.monotonic()
+        now = time.monotonic()
         if force_machine or self._machine is None or (now - self._machine_at) >= self.machine_ttl:
-            info = _dash.collect_machine_info()
+            info = collect_machine_info()
             rx = info.get("rx_bytes")
             tx = info.get("tx_bytes")
             rx_bps: float | None = None
@@ -95,16 +88,10 @@ class DashboardState:
             self._machine = info
             self._machine_at = now
 
-            if info.get("cpu_pct") is not None:
-                self._history["cpu"].append(float(info["cpu_pct"]))
-            if info.get("gpu_pct") is not None:
-                self._history["gpu"].append(float(info["gpu_pct"]))
-            if info.get("battery_pct") is not None:
-                self._history["battery"].append(float(info["battery_pct"]))
-            if rx_bps is not None:
-                self._history["net_rx"].append(float(rx_bps))
-            if tx_bps is not None:
-                self._history["net_tx"].append(float(tx_bps))
+            measured = (info.get("cpu_pct"), info.get("gpu_pct"), info.get("battery_pct"), rx_bps, tx_bps)
+            for name, value in zip(_MEASURED, measured, strict=True):
+                if value is not None:
+                    self._history[name].append(float(value))
         self.items = collect_dashboard_items(self.chat)
         if self.items:
             self.selected = max(0, min(self.selected, len(self.items) - 1))
@@ -160,9 +147,7 @@ class DashboardState:
         return None
 
     def _render_machine_panel(self) -> Panel:
-        import modulus.terminal.dashboard as _dash
-
-        m = self._machine or _dash.collect_machine_info()
+        m = self._machine or collect_machine_info()
         tbl = Table.grid(expand=True, padding=(0, 2))
         tbl.add_column(style="bold cyan", no_wrap=True)
         tbl.add_column(ratio=1)
@@ -248,26 +233,16 @@ class DashboardState:
             rows_spec.append(("Battery", "bold green", batt_hist, 0.0, 100.0, batt_style, batt_val, batt_style))
 
         # Network RX / TX over time (auto-scaled to peak, min 1 KB/s)
-        rx_hist = self._history["net_rx"]
-        tx_hist = self._history["net_tx"]
-        rx_peak = max(rx_hist) if rx_hist else 0.0
-        tx_peak = max(tx_hist) if tx_hist else 0.0
-        rx_max = max(rx_peak, 1024.0)
-        tx_max = max(tx_peak, 1024.0)
-        rx_label = _fmt_rate(m.get("rx_bps"))
-        tx_label = _fmt_rate(m.get("tx_bps"))
-        if rx_peak > 0:
-            rx_label = f"{rx_label} (pk {_fmt_rate(rx_peak)})"
-        if tx_peak > 0:
-            tx_label = f"{tx_label} (pk {_fmt_rate(tx_peak)})"
-        rows_spec.append((
-            "Net ↓", "bold green", rx_hist, 0.0, rx_max, "green",
-            rx_label, "green" if m.get("rx_bps") is not None else "dim",
-        ))
-        rows_spec.append((
-            "Net ↑", "bold cyan", tx_hist, 0.0, tx_max, "cyan",
-            tx_label, "cyan" if m.get("tx_bps") is not None else "dim",
-        ))
+        for label, color, hist, now in (
+            ("Net ↓", "green", self._history["net_rx"], m.get("rx_bps")),
+            ("Net ↑", "cyan", self._history["net_tx"], m.get("tx_bps")),
+        ):
+            peak = max(hist, default=0.0)
+            rate = _fmt_rate(now)
+            if peak > 0:
+                rate = f"{rate} (pk {_fmt_rate(peak)})"
+            rows_spec.append((label, f"bold {color}", hist, 0.0, max(peak, 1024.0), color,
+                              rate, color if now is not None else "dim"))
 
         max_label_len = max(len(r[0]) for r in rows_spec)
         max_val_len = max(len(r[6]) for r in rows_spec)
@@ -360,13 +335,11 @@ class DashboardState:
         )
 
     def render(self, width: int = 100, height: int = 30) -> Group:
-        import modulus.terminal.dashboard as _dash
-
         self.refresh()
         header = Text.assemble(
             (" Modulus Dashboard ", "bold black on cyan"),
             (f"  session {getattr(self.chat, 'session_id', '—')}", "dim"),
-            (f" · up {_fmt_duration(_dash.time.monotonic() - self.started)}", "dim"),
+            (f" · up {_fmt_duration(time.monotonic() - self.started)}", "dim"),
             ("  ·  ↑/↓ navigate · Enter open chat · r refresh · Esc/q exit", "dim"),
         )
         machine_panel = self._render_machine_panel()
