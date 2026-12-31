@@ -64,7 +64,8 @@ The less obvious files:
 - `core/flow/test_flow_properties.py`: Hypothesis property tests
 - `core/test_replays.py`: recorded replays, with `tests/support/replay.py` and `tests/replays/`
 - `core/llm/test_llm_golden.py`: golden files, with `tests/golden/`
-- `cli/test_home.py`: the home project and Flow
+- `cli/test_home.py`: which project a command uses, the home template and the terminal chat. `cli/test_home_updates.py`: a home
+  from an earlier version. `cli/test_flow_agent.py`: Modulus Flow
 - `code_agent/test_routing.py`: the code flow, from a request to the agent that does it. The tests that run the flow around a
   temporary git repository, here and in `code_agent/checks/` and `code_agent/git/`, share `tests/support/coding_flow.py`
 - `core/agent/test_watchdog.py`: the stall watchdog
