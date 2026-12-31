@@ -275,6 +275,19 @@ def test_a_failed_run_is_told_to_the_trigger_and_nothing_is_sent(served, project
     assert _of(project, "send") == []
 
 
+def test_a_run_stopped_before_its_turn_is_told_to_the_trigger(project):
+    edit_file(project, "flows/shout.toml", "[flow]\n", "[flow]\none_at_a_time = true\n")
+    live = LiveDeployment("shout", root=project)
+    live.start()
+    with live.deployment.locks.get(None):          # another request's turn
+        run_id = _post(_client(live), "hi").json()["accepted"]
+        wait_until(lambda: [e.id for e in live.deployment.active_runs()] == [run_id])
+        assert live.deployment.stop(run_id) == [run_id]
+        [told] = wait_until(lambda: _of(project, "failed"), "the trigger to be told", timeout=10)
+    assert told["error"] == "Stopped before it started" and told["reply_to"] == {"chat": "c1"}
+    assert _of(project, "send") == []
+
+
 def test_the_trigger_asks_the_question_and_the_answer_resumes_the_run(served, project):
     _, client = served
     run_id = _post(client, "ask me").json()["accepted"]

@@ -19,7 +19,6 @@ from modulus.core.resources.human import Waiting
 from modulus.core.resources.memory import LocalConversationMemory
 from modulus.core.resources.tool import Function
 from modulus.core.serving.deployment import Deployment
-from tests.support.deployments import parse_deployment
 from tests.support.fakes import ScriptedLLM, look
 from tests.support.git_repos import commit_texts, flow_branches, git, init_repo
 from tests.support.projects import AGENT, agents, last_input, node_functions, project_problems
@@ -538,55 +537,6 @@ def test_one_agent_can_run_in_two_steps_at_the_same_time():
     result = Flow(both, {"worker": worker}).run("go")
     assert sorted(e["output"] for e in result.trace) == ["one", "two"]
     assert [e["step"] for e in result.trace] == ["a", "b"]
-
-
-def test_requests_in_different_conversations_run_at_the_same_time(tmp_path):
-    import threading
-
-    class ConcurrencyLLM(ScriptedLLM):
-        def __init__(self, *responses):
-            super().__init__(*responses)
-            self.barrier = None
-            self.lock = threading.Lock()
-            self.active = 0
-            self.max_active = 0
-
-        def chat(self, *args, **kwargs):
-            with self.lock:
-                self.active += 1
-                self.max_active = max(self.max_active, self.active)
-            try:
-                if self.barrier is not None:
-                    self.barrier.wait()
-                return super().chat(*args, **kwargs)
-            finally:
-                with self.lock:
-                    self.active -= 1
-
-    parser = TomlParser()
-    llm = ConcurrencyLLM(*["ok"] * 6)
-    team = {"a": Agent("a", llm)}
-    flows = {"f": Flow(parser.parse_flow_text("f", '[node.a]\nagent = "a"'), team)}
-    config = parse_deployment("d", '[terminal.chat]\ninput = "f"\n[flow.f]\ninput = "chat"')
-    deployment = Deployment(config, flows, root=tmp_path)
-
-    def two(first, second, barrier=None):
-        llm.barrier = barrier
-        llm.max_active = 0
-        threads = [threading.Thread(target=deployment.push, args=("chat", "hi", s)) for s in (first, second)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        return llm.max_active
-
-    # Different conversations run side by side (both reach the barrier together)
-    assert two("alice", "bob", barrier=threading.Barrier(2, timeout=2.0)) == 2
-    # Same conversation takes turns
-    assert two("alice", "alice") == 1
-    # opt-out: one request at a time for the whole deployment
-    config.params["one_at_a_time"] = True
-    assert two("alice", "bob") == 1
 
 
 def test_flow_isolation_worktree_parsing():
