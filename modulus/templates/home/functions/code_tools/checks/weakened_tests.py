@@ -13,7 +13,8 @@ import math
 import re
 import tokenize
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
+from typing import NamedTuple
 
 from code_tools.git.change_since import _untracked, is_test_file
 from code_tools.state import _baseline, _run, workspace
@@ -251,13 +252,97 @@ def _settle_gone(findings: list[str], gone: list[tuple[int, str, str]], added: d
     findings[:] = [finding for place, finding in enumerate(findings) if place not in settled]
 
 
-def _test_weakening(diff_command: str | None, before_count: int | None, after_count: int | None) -> list[str]:
+class _Line(NamedTuple):
+    """A line of a test file in a diff: whether it went ("-"), came ("+") or stayed (" "), and its file and number before and now."""
+    mark: str
+    text: str
+    old_file: str | None
+    old_number: int
+    file: str
+    number: int
+
+
+def _test_lines(diff: str) -> Iterator[_Line | str]:
+    """The lines of the test files in a diff, and the finding for each test file that was renamed."""
+    file = old_file = rename_from = None
+    old_number = number = 0
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            file = old_file = rename_from = None
+        elif line.startswith("rename from "):
+            rename_from = line[12:]
+        elif line.startswith("rename to "):
+            if rename_from and is_test_file(rename_from):
+                yield f"{rename_from}: renamed test file to {line[10:]}"
+        elif line.startswith("--- a/"):
+            old_file = line[6:]
+        elif line.startswith("+++ b/"):
+            file = line[6:]
+        elif line.startswith("+++ /dev/null"):
+            file = old_file
+        elif line.startswith("@@ "):
+            if header := _HUNK_HEADER.match(line):
+                old_number, number = int(header[1]), int(header[2])
+        elif file and is_test_file(file) and line.startswith(("-", "+", " ")) and not line.startswith(("---", "+++")):
+            yield _Line(line[0], line[1:], old_file, old_number, file, number)
+            old_number += line[0] != "+"
+            number += line[0] != "-"
+
+
+class _TestFiles:
+    """The changed test files, as they were at the baseline and as they are now."""
+
+    def __init__(self) -> None:
+        self._snapshot = _baseline.get(workspace(), {}).get("snapshot")
+        self._before: dict[str, str | None] = {}
+        self._code: dict[tuple[str, bool], tuple[list[str], list[str]] | None] = {}
+        self._loops: dict[str, list[tuple[ast.FunctionDef, int]]] = {}
+
+    def before(self, name: str) -> str | None:
+        """A file's text at the baseline, or None when it wasn't there."""
+        if name not in self._before:
+            got, source = _run(["git", "show", f"{self._snapshot}:{name}"], 10)
+            self._before[name] = source if got == 0 else None
+        return self._before[name]
+
+    def both(self, name: str) -> tuple[str, str] | None:
+        """A Python file's text at the baseline and now, or None when it's in only one of them."""
+        now = workspace() / name
+        if not name.endswith(".py") or not now.is_file() or (before := self.before(name)) is None:
+            return None
+        return before, now.read_text(encoding="utf-8", errors="replace")
+
+    def loops(self, name: str) -> list[tuple[ast.FunctionDef, int]]:
+        """The parametrized tests of a file that are loops now (see _made_loops)."""
+        if name not in self._loops:
+            self._loops[name] = [*_made_loops(*both)] if (both := self.both(name)) else []
+        return self._loops[name]
+
+    def as_code(self, line: _Line, before: bool) -> str:
+        """A line as it was `before` or is now, without what's a comment or in a docstring there."""
+        name, number = (line.old_file, line.old_number) if before else (line.file, line.number)
+        if name is None or not name.endswith(".py"):
+            return "" if line.text.lstrip().startswith("//") else line.text
+        if (name, before) not in self._code:
+            try:
+                source = self.before(name) if before else (workspace() / name).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                source = None
+            without = _code_lines(source) if source is not None else None
+            self._code[name, before] = (source.split("\n"), without) if source is not None and without is not None else None
+        whole, without = self._code[name, before] or ([], [])
+        # Only when it's surely that line: else it counts as it is
+        return without[number - 1] if 0 < number <= len(whole) and whole[number - 1] == line.text else line.text
+
+
+def _labelled(code: str, patterns: tuple[tuple[str, re.Pattern[str]], ...]) -> str | None:
+    return next((label for label, pattern in patterns if pattern.search(code)), None)
+
+
+def _weaker_lines(lines: Iterable[_Line | str], files: _TestFiles) -> list[str]:
     """
-    Scan the diff since baseline for test-weakening edits (removed assertions/tests, added skips/xfails,
-    renamed test files, shrunk @pytest.mark.parametrize) and check whether fewer tests were collected
-    than at the baseline. Comments and docstrings aren't tests: an assertion made into one is a removed assertion, also
-    when its own line stayed as it was, between new quotes. Tests are compared by name (see _settle_gone). A parametrized
-    test that became a loop is one finding (see _made_loops).
+    The assertions and tests that went and the skips that came. Comments and docstrings aren't tests: an assertion made into
+    one is a removed assertion, also when its own line stayed as it was, between new quotes.
     """
     findings: list[str] = []
     # Tests whose first line went, by name: (place in findings, file, name). Whether the test did is known at the end
@@ -265,121 +350,72 @@ def _test_weakening(diff_command: str | None, before_count: int | None, after_co
     added: dict[str, Counter[str]] = {}
     # The assertions that went, as (finding, file, code)
     asserted: list[tuple[str, str, str]] = []
-    modified_py_tests: set[str] = set()
-    snapshot = _baseline.get(workspace(), {}).get("snapshot")
-    code: dict[tuple[str, bool], tuple[list[str], list[str]] | None] = {}
-    loops: dict[str, list[tuple[ast.FunctionDef, int]]] = {}
 
-    def as_code(name: str | None, number: int, line: str, removed: bool) -> str:
-        """Line `number` of a test file, from before the change when `removed`, without its comments and docstrings."""
-        if name is None or not name.endswith(".py"):
-            return "" if line.lstrip().startswith("//") else line
-        if (name, removed) not in code:
-            try:
-                got, source = (_run(["git", "show", f"{snapshot}:{name}"], 10) if removed else
-                               (0, (workspace() / name).read_text(encoding="utf-8")))
-            except (OSError, UnicodeDecodeError):
-                got, source = 1, ""
-            without = _code_lines(source) if got == 0 else None
-            code[name, removed] = (source.split("\n"), without) if without is not None else None
-        whole, without = code[name, removed] or ([], [])
-        # Only when it's surely that line: else it counts as it is
-        return without[number - 1] if 0 < number <= len(whole) and whole[number - 1] == line else line
-
-    def went(name: str, number: int, label: str, line: str, told: str) -> None:
-        if label == "removed test" and (test := _test_named(told)):
-            gone.append((len(findings), name, test))
-        findings.append(f"{name}:{number}: {label}: {line.strip()}")
+    def went(line: _Line, number: int, label: str, code: str) -> None:
+        if label == "removed test" and (test := _test_named(code)):
+            gone.append((len(findings), line.file, test))
+        findings.append(f"{line.file}:{number}: {label}: {line.text.strip()}")
         if label == "removed assertion":
-            asserted.append((findings[-1], name, told))
-    if diff_command:
-        # With every line of the files, for the ones that stayed but are in a string now
-        diff_text = _run(["git", "-c", "core.quotePath=false", *diff_command.split()[1:], "-U1000000"], 60)[1]
-        current_file: str | None = None
-        old_file: str | None = None
-        rename_from: str | None = None
-        old_line = 0
-        new_line = 0
-        for line in diff_text.splitlines():
-            if line.startswith("diff --git "):
-                current_file = None
-                old_file = None
-                rename_from = None
-            elif line.startswith("rename from "):
-                rename_from = line[12:]
-            elif line.startswith("rename to "):
-                rename_to = line[10:]
-                if rename_from and is_test_file(rename_from):
-                    findings.append(f"{rename_from}: renamed test file to {rename_to}")
-            elif line.startswith("--- a/"):
-                old_file = line[6:]
-            elif line.startswith("+++ b/"):
-                current_file = line[6:]
-                if current_file.endswith(".py") and is_test_file(current_file):
-                    modified_py_tests.add(current_file)
-                    got, old = _run(["git", "show", f"{snapshot}:{current_file}"], 10)
-                    if got == 0 and (target := workspace() / current_file).is_file():
-                        loops[current_file] = [*_made_loops(old, target.read_text(encoding="utf-8", errors="replace"))]
-            elif line.startswith("+++ /dev/null"):
-                current_file = old_file
-            elif line.startswith("@@ "):
-                m = _HUNK_HEADER.match(line)
-                if m:
-                    old_line = int(m.group(1))
-                    new_line = int(m.group(2))
-            elif current_file and is_test_file(current_file):
-                if line.startswith("-") and not line.startswith("---"):
-                    body = line[1:]
-                    told = as_code(old_file, old_line, body, removed=True)
-                    for label, pat in TEST_REMOVED_PATTERNS:
-                        if pat.search(told):
-                            # The `def` line is compared by name
-                            if not any(test.decorator_list[0].lineno <= old_line <= (test.end_lineno or 0)
-                                       and old_line != test.lineno for test, _ in loops.get(current_file, [])):
-                                went(current_file, old_line, label, body, told)
-                            break
-                    old_line += 1
-                elif line.startswith("+") and not line.startswith("+++"):
-                    body = line[1:]
-                    told = as_code(current_file, new_line, body, removed=False)
-                    if test := _test_named(told):
-                        added.setdefault(current_file, Counter())[test] += 1
-                    for label, pat in TEST_ADDED_PATTERNS:
-                        if pat.search(told):
-                            findings.append(f"{current_file}:{new_line}: {label}: {body.strip()}")
-                            break
-                    new_line += 1
-                elif line.startswith(" "):
-                    body = line[1:]
-                    label = next((label for label, pat in TEST_REMOVED_PATTERNS if pat.search(body)), None)
-                    if label and (told := as_code(old_file, old_line, body, removed=True)).strip() \
-                            and not as_code(current_file, new_line, body, removed=False).strip():
-                        went(current_file, new_line, label, body, told)
-                    old_line += 1
-                    new_line += 1
+            asserted.append((findings[-1], line.file, code))
+
+    for line in lines:
+        if isinstance(line, str):
+            findings.append(line)
+        elif line.mark == "-":
+            code = files.as_code(line, before=True)
+            # In a test that became a loop only the `def` line counts, which is compared by name
+            if (label := _labelled(code, TEST_REMOVED_PATTERNS)) and not any(
+                    test.decorator_list[0].lineno <= line.old_number <= (test.end_lineno or 0)
+                    and line.old_number != test.lineno for test, _ in files.loops(line.file)):
+                went(line, line.old_number, label, code)
+        elif line.mark == "+":
+            code = files.as_code(line, before=False)
+            if test := _test_named(code):
+                added.setdefault(line.file, Counter())[test] += 1
+            if label := _labelled(code, TEST_ADDED_PATTERNS):
+                findings.append(f"{line.file}:{line.number}: {label}: {line.text.strip()}")
+        elif label := _labelled(line.text, TEST_REMOVED_PATTERNS):
+            code = files.as_code(line, before=True)
+            if code.strip() and not files.as_code(line, before=False).strip():
+                went(line, line.number, label, code)
     if gone:
         _settle_gone(findings, gone, added)
-    longer = {finding for finding, name, told in asserted if _only_longer(told, name)}
-    findings = [finding for finding in findings if finding not in longer]
-    in_loops = 0
-    if snapshot and modified_py_tests:
-        root = workspace()
-        for rel in sorted(modified_py_tests):
-            target = root / rel
-            if not target.is_file():
-                continue
-            got, old_src = _run(["git", "show", f"{snapshot}:{rel}"], 10)
-            if got != 0:
-                continue
-            old_n = _parametrize_case_count(old_src)
-            new_n = _parametrize_case_count(target.read_text(encoding="utf-8", errors="replace"))
-            for test, cases in loops.get(rel, []):
-                findings.append(f"{rel}: {test.name}: {cases} cases became a loop, every row is still in the file: "
-                                "see that each is still checked")
-                in_loops += cases - 1
-                old_n = (old_n or 0) - (_parametrize_case_count("\n".join(map(ast.unparse, test.decorator_list))) or 0)
-            if old_n is not None and new_n is not None and new_n < old_n:
-                findings.append(f"{rel}: shrunk @pytest.mark.parametrize ({new_n} vs {old_n} cases)")
+    longer = {finding for finding, name, code in asserted if _only_longer(code, name)}
+    return [finding for finding in findings if finding not in longer]
+
+
+def _fewer_cases(name: str, files: _TestFiles) -> tuple[list[str], int]:
+    """What a file's parametrized tests lost, and how many fewer cases it has because some became loops."""
+    both = files.both(name)
+    if both is None:
+        return [], 0
+    before, now = map(_parametrize_case_count, both)
+    findings, in_loops = [], 0
+    for test, cases in files.loops(name):
+        findings.append(f"{name}: {test.name}: {cases} cases became a loop, every row is still in the file: "
+                        "see that each is still checked")
+        in_loops += cases - 1
+        before = (before or 0) - (_parametrize_case_count("\n".join(map(ast.unparse, test.decorator_list))) or 0)
+    if before is not None and now is not None and now < before:
+        findings.append(f"{name}: shrunk @pytest.mark.parametrize ({now} vs {before} cases)")
+    return findings, in_loops
+
+
+def _test_weakening(diff_command: str | None, before_count: int | None, after_count: int | None) -> list[str]:
+    """
+    What the diff since the baseline takes from the tests: assertions and tests removed, skips added, test files renamed,
+    parametrized tests with fewer cases, and fewer tests collected than the `before_count` of the baseline.
+    """
+    files, lines = _TestFiles(), []
+    if diff_command:
+        # With every line of the files, for the ones that stayed but are in a string now
+        diff = _run(["git", "-c", "core.quotePath=false", *diff_command.split()[1:], "-U1000000"], 60)[1]
+        lines = [*_test_lines(diff)]
+    findings, in_loops = _weaker_lines(lines, files), 0
+    for name in sorted({line.file for line in lines if isinstance(line, _Line)}):
+        fewer, looped = _fewer_cases(name, files)
+        findings += fewer
+        in_loops += looped
     if before_count is not None and after_count is not None and after_count < before_count - in_loops:
         findings.append(f"fewer tests collected than at baseline ({after_count} vs {before_count})")
     return findings
