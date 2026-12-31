@@ -14,27 +14,16 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+from code_tools.git import last_change
 
 from modulus.core.git import merge_queue
 from modulus.core.resources.flow import FlowError
-from tests.code_agent.git.test_merge_gate import (
-    APPROVED,
-    BIG,
-    FAILING_ROUNDS,
-    _flow_branches,
-    _git,
-    _on_origin,
-    _write_in_worktree,
-)
-from tests.code_agent.git.test_merge_gate import _template_home as _template_home
-from tests.code_agent.git.test_merge_gate import gated as gated
-from tests.code_agent.git.test_merge_gate import healthy as healthy
-from tests.core.git.test_merge_queue import Ahead, told, wait_for
-from tests.core.git.test_merge_queue import quick as quick
-from tests.core.git.test_merge_queue import worker as worker
-from tests.core.sessions.test_bus import short_home as short_home
-from tests.core.sessions.test_reports_to import live as live
-from tests.terminal.sessions.test_rounds import TEST, three_rounds
+from tests.support.coding_flow import APPROVED, BIG, FAILING_ROUNDS, TEST_OF_MORE, three_rounds, write_in_worktree
+from tests.support.git_repos import content_on_origin, flow_branches, git
+from tests.support.merge_queue import Ahead, told
+from tests.support.waiting import wait_until
+
+pytestmark = pytest.mark.usefixtures("quick_merge_queue")
 
 
 def ask(gated, text="@ask why did you do it this way?", session="s"):
@@ -55,7 +44,7 @@ def test_a_question_comes_with_what_each_round_of_the_last_change_said_and_its_c
     assert change is not None and change["request"] == "@task add twenty functions"
     assert [one["answer"] for one in change["answers"]] == ["Added twenty functions", "Fixed the test", "Fixed f0"]
     assert change["answers"][0]["then"].startswith("the checks failed") and "review" in change["answers"][1]["then"]
-    assert change["work"]["merged"] is True and _git(healthy, "rev-parse", "HEAD").startswith(change["work"]["commit"])
+    assert change["work"]["merged"] is True and git(healthy, "rev-parse", "HEAD").startswith(change["work"]["commit"])
     # What a provider caches stays the same, and what's remembered of the question is the person's words alone
     assert after == system
     _, again, _ = ask(gated, "@ask and why there?")
@@ -73,7 +62,7 @@ def test_a_question_after_a_stopped_or_given_up_change_says_where_the_work_is(ga
     script(code=FAILING_ROUNDS).run("@task add a test", session_id="s")
     change, _, _ = ask(gated)
     assert change is not None and change["answers"][0]["answer"] == "Added a test"
-    assert "the checks still fail" in change["work"]["why_not_merged"] and change["work"]["branch"] in _flow_branches(repo)
+    assert "the checks still fail" in change["work"]["why_not_merged"] and change["work"]["branch"] in flow_branches(repo)
 
     stop = threading.Event()
 
@@ -87,27 +76,26 @@ def test_a_question_after_a_stopped_or_given_up_change_says_where_the_work_is(ga
     assert change["work"]["merged"] is False and "still being checked" in change["work"]["why_not_merged"]
 
 
-def test_a_queued_merge_is_noted_when_it_ends(live, gated, healthy, worker):
+def test_a_queued_merge_is_noted_when_it_ends(live, gated, healthy, merging_worker):
     ahead = Ahead(healthy)
 
     def write():     # large enough to leave the whole suite to the merge, which is what queues it
-        _write_in_worktree({"pkg/more.py": BIG, "tests/test_more.py": TEST.format(0)})
+        write_in_worktree({"pkg/more.py": BIG, "tests/test_more.py": TEST_OF_MORE.format(0)})
         return "Added twenty functions"
     flow = gated[0](code=[write], code_review=[APPROVED], code_commit=["Add twenty functions"] * 2)
-    worker(flow, "r1", "@task add twenty functions")
+    merging_worker(flow, "r1", "@task add twenty functions")
     change, _, _ = ask(gated, session="wwww33334444")
-    assert change is not None and change["work"]["queued"] is True and _on_origin(healthy, "pkg/more.py") is None
+    assert change is not None and change["work"]["queued"] is True and content_on_origin(healthy, "pkg/more.py") is None
     ahead.go.set()
     told()
-    wait_for(lambda: not merge_queue.going())
+    wait_until(lambda: not merge_queue.going())
     change, _, _ = ask(gated, session="wwww33334444")
     assert change is not None and change["work"]["merged"] is True
-    assert _git(healthy, "rev-parse", "HEAD").startswith(change["work"]["commit"])
+    assert git(healthy, "rev-parse", "HEAD").startswith(change["work"]["commit"])
     assert [one["answer"] for one in change["answers"]] == ["Added twenty functions"]
 
 
 def test_what_is_kept_is_small_and_has_no_secrets_and_a_later_change_keeps_its_place(tmp_path, gated):
-    from code_tools.git import last_change
     ctx = SimpleNamespace(session_id="../s", root=tmp_path, request="r" * 9000)
     key = "sk-ant-" + "a1B2" * 12
     many = [{"answer": f"{n} {key} " + "x" * 9000, "why": "the checks failed"} for n in range(30)]
@@ -126,7 +114,6 @@ def test_what_is_kept_is_small_and_has_no_secrets_and_a_later_change_keeps_its_p
 
 
 def test_the_reason_a_change_did_not_merge_is_kept_short_and_without_secrets(tmp_path, gated):
-    from code_tools.git import last_change
     ctx = SimpleNamespace(session_id="s", root=tmp_path, request="r")
     key = "sk-ant-" + "a1B2" * 12
     work = {"merged": False, "branch": "modulus/one", "why_not_merged": f"the checks still fail: {key} " + "x" * 9000}
@@ -143,7 +130,6 @@ def test_the_reason_a_change_did_not_merge_is_kept_short_and_without_secrets(tmp
 
 
 def test_a_merge_that_ends_while_the_next_change_is_kept_does_not_put_the_old_one_back(tmp_path, gated, monkeypatch):
-    from code_tools.git import last_change
     ctx = SimpleNamespace(session_id="s", root=tmp_path, request="r")
     last_change.keep(ctx, [{"answer": "Old", "why": ""}], {"branch": "modulus/one"})
     read = last_change._read

@@ -21,6 +21,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from code_tools.approvals import permissions
+from code_tools.editing import files
+from code_tools.state import SENSITIVE, SENSITIVE_GLOBS, git_ignores
 
 from modulus.core.approvals import scope
 from modulus.core.insights import Report as InsightsReport
@@ -29,10 +32,11 @@ from modulus.core.resources.human import asking, unattended
 from modulus.core.resources.tool import Function
 from modulus.core.sessions.bus import SESSION_ENV, AttachConnection, with_session_context
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
-from tests.code_agent.approvals.test_permissions import Person, code, log
-from tests.core.sessions.test_bus import make_chat
-from tests.core.sessions.test_claude_peer import FakeClaude
+from tests.support.approvals import Person, decisions, never_asked
+from tests.support.claude_code import FakeClaude
 from tests.support.fakes import ScriptedLLM, tool_call
+from tests.support.sessions import make_chat
+from tests.support.tool_parts import code
 
 SECRET = "hunter2"
 
@@ -63,10 +67,6 @@ def claude():
             "pid": os.getpid(), "name": "Release lead", "cwd": "/work/release", "messagingSocketPath": fake.path}))
         yield fake
         fake.close()
-
-
-def nobody(question, choices=None):
-    pytest.fail(f"asked: {question}")
 
 
 def given(text, base):
@@ -112,14 +112,14 @@ def test_what_cant_be_granted_is_named_and_the_rest_is_granted(tmp_path, monkeyp
 @pytest.mark.parametrize("away", [False, True])
 def test_the_file_tools_read_a_scoped_folder_without_asking(repo, notes, monkeypatch, away):
     monkeypatch.setenv("CODE_APPROVALS", "ask")
-    turn = unattended(lambda message: pytest.fail(message)) if away else asking(nobody)
+    turn = unattended(lambda message: pytest.fail(message)) if away else asking(never_asked)
     with given(f"@scope read:{notes} Do it", repo), turn:
         assert "Ship the parser" in code("read_file")(str(notes / "brief.md"))
         found = code("search")("parser|TOKEN", path=str(notes))
         assert "brief.md\n1:" in found and "next.md\n1:" in found and SECRET not in found
         assert "plans/next.md" in code("list_files")("**/*.md", str(notes))
         code("outline")(str(notes / "brief.md"))
-    lines = log()
+    lines = decisions()
     assert len(lines) == 4
     for line in lines:
         assert (line["outcome"], line["person"], line["classifier"]) == ("allowed", None, None)
@@ -157,11 +157,10 @@ def test_secrets_in_a_scoped_folder_are_still_only_the_persons(repo, notes):
 
 
 def test_a_deny_rule_beats_a_scope(repo, notes):
-    from code_tools.approvals import permissions
     file = permissions._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(f'deny = ["read: {notes}"]\n')
-    with given(f"@scope read:{notes} Do it", repo), asking(nobody), pytest.raises(ValueError, match="forbids"):
+    with given(f"@scope read:{notes} Do it", repo), asking(never_asked), pytest.raises(ValueError, match="forbids"):
         code("read_file")(str(notes / "brief.md"))
 
 
@@ -169,23 +168,22 @@ def test_a_deny_rule_beats_a_scope(repo, notes):
 @pytest.mark.parametrize("away", [False, True])
 def test_a_scoped_claude_session_is_messaged_without_asking(repo, claude, named, away):
     named = named.format(pid=os.getpid(), socket=claude.path)
-    with given(f"@scope claude:{named} Do it", repo), unattended(pytest.fail) if away else asking(nobody):
+    with given(f"@scope claude:{named} Do it", repo), unattended(pytest.fail) if away else asking(never_asked):
         assert "Sent to Claude session" in code("send_to_claude")("Release lead", "the parser is done")
     [frame] = claude.frames()
     assert "the parser is done" in frame["message"]["content"]
-    [line] = log()
+    [line] = decisions()
     assert line["kind"] == "message" and line["scope"].startswith("claude:") and "Release lead" in line["action"]
     assert "the parser is done" not in line["action"]
 
 
 def test_a_deny_rule_beats_a_scoped_claude_session(repo, claude):
-    from code_tools.approvals import permissions
     file = permissions._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('deny = ["message: claude *"]\n')
-    with given('@scope claude:"release lead" Do it', repo), asking(nobody):
+    with given('@scope claude:"release lead" Do it', repo), asking(never_asked):
         assert "forbids" in code("send_to_claude")("Release lead", "hi")
-    assert not claude.got.is_set() and log() == []
+    assert not claude.got.is_set() and decisions() == []
 
 
 @pytest.mark.parametrize("what", ["read", "message"])
@@ -197,17 +195,17 @@ def test_what_was_allowed_for_the_session_counts_before_the_scope(repo, notes, c
         if what == "read":
             return code("read_file")(str(notes / "brief.md"))
         return code("send_to_claude")("Release lead", "hi")
-    with given(text, repo), asking(nobody):
+    with given(text, repo), asking(never_asked):
         use()
-    assert [line.get("scope", "") != "" for line in log()] == [True]
+    assert [line.get("scope", "") != "" for line in decisions()] == [True]
     person = Person("yes, for this session")
     with asking(person):
         use()                       # the scope is over, so it asks
-    with given(text, repo), asking(nobody):
+    with given(text, repo), asking(never_asked):
         use()
-    with asking(nobody):
+    with asking(never_asked):
         use()
-    assert len(person.asked) == 1 and len([line for line in log() if "scope" in line]) == 1
+    assert len(person.asked) == 1 and len([line for line in decisions() if "scope" in line]) == 1
 
 
 @pytest.mark.parametrize("name, how", [(".env", "path"), ("server.key", "path"), (".env", "glob"), ("server.key", "glob"),
@@ -244,7 +242,7 @@ def test_search_reads_the_secrets_the_person_allows(repo, named, ignored):
 def test_search_finds_what_is_in_an_ignored_file_named_by_path(repo):
     (repo / ".gitignore").write_text("notes.txt\n")
     (repo / "notes.txt").write_text("Parser first\n")
-    with asking(nobody):
+    with asking(never_asked):
         assert "Parser first" in code("search")("Parser", path="notes.txt")
         assert "notes.txt" not in code("search")("Parser")
 
@@ -261,7 +259,7 @@ def test_search_of_an_allowed_secret_folder_finds_what_git_ignores_in_it(repo):
 
 def test_search_of_an_ignored_folder_shows_context_and_no_secrets(design):
     (design / "plan.txt").write_text("before\nParser TOKEN\nafter\n")
-    with asking(nobody):
+    with asking(never_asked):
         found = code("search")("TOKEN", path="design", context=1)
         assert "before" in found and "after" in found and SECRET not in found
         assert code("search")("TOKEN", path="design", output_mode="count") == "design/plan.txt:1"
@@ -271,7 +269,7 @@ def test_a_glob_out_of_the_workspace_doesnt_reach_secrets_in_the_repository_abov
     (repo / ".env").write_text(f"TOKEN={SECRET}\n")
     token = WORKSPACE_OVERRIDE.set(str(repo / "pkg"))
     try:
-        with asking(nobody), pytest.raises(ValueError, match="can't lead out"):
+        with asking(never_asked), pytest.raises(ValueError, match="can't lead out"):
             code("search")("TOKEN", glob="../.env")
     finally:
         WORKSPACE_OVERRIDE.reset(token)
@@ -309,7 +307,7 @@ def test_a_workspace_inside_a_folder_like_docker_is_searched_as_any_other(tmp_pa
     (root / "server.key").write_text(f"TOKEN={SECRET}\n")
     token = WORKSPACE_OVERRIDE.set(str(root))
     try:
-        with asking(nobody):
+        with asking(never_asked):
             found = code("search")("TOKEN")
     finally:
         WORKSPACE_OVERRIDE.reset(token)
@@ -319,14 +317,11 @@ def test_a_workspace_inside_a_folder_like_docker_is_searched_as_any_other(tmp_pa
 @pytest.mark.parametrize("path, glob, answer", [(".", "", None), (".", ".env", None), ("pkg", "*.py", None), (".env", "", "yes")])
 def test_ripgrep_is_told_to_leave_secret_files_out(repo, monkeypatch, path, glob, answer):
     """Without the program: what it's run with. A glob of its own comes first, as the last one that matches wins."""
-    from code_tools.editing import files
-    from code_tools.state import SENSITIVE_GLOBS
-
     (repo / ".env").write_text(f"TOKEN={SECRET}\n")
     ran = []
     monkeypatch.setattr(files.shutil, "which", lambda name: f"/bin/{name}")
     monkeypatch.setattr(files, "_run", lambda args, timeout: ran.append(args) or (1, ""))
-    with asking(Person(answer) if answer else nobody):
+    with asking(Person(answer) if answer else never_asked):
         code("search")("TOKEN", path=path, glob=glob)
     [args] = [args for args in ran if args[0] == "rg"]
     left_out = [args[i + 1] for i, arg in enumerate(args) if arg == "--iglob"]
@@ -338,8 +333,6 @@ def test_ripgrep_is_told_to_leave_secret_files_out(repo, monkeypatch, path, glob
 
 
 def test_the_globs_for_secret_files_match_what_the_pattern_does(repo):
-    from code_tools.state import SENSITIVE, SENSITIVE_GLOBS
-
     secret = [".env", ".ENV", "a/.env.local", ".netrc", "a/.npmrc", ".pypirc", ".pgpass", ".ssh/config", "a/.aws/b/c", ".secrets/x",
               "act/.secrets",
               ".gnupg/x", ".azure/x", ".kube/config", ".docker/config.json", ".config/gcloud/x", "a/.config/anthropic/x",
@@ -511,7 +504,7 @@ def test_a_helper_inside_the_request_has_its_scope(repo, notes, monkeypatch, bac
     explore = AgentTool("explore", "explore", "Search", background=True)
     explore.agent = helper
     lead = Agent("code", llm, "p", tools={"explore": explore})
-    with given(f"@scope read:{notes} Do it", repo), asking(nobody):
+    with given(f"@scope read:{notes} Do it", repo), asking(never_asked):
         lead.message("Go")
         for _ in range(200):
             if len(helper_llm.messages) == 2:
@@ -613,8 +606,8 @@ def test_a_headless_request_that_is_only_a_granted_scope_still_runs(notes, monke
 @pytest.mark.parametrize("by", ["person", "agent"])
 @pytest.mark.parametrize("max_cost", [None, 0.5])
 def test_a_headless_request_takes_a_scope_only_from_a_person(tmp_path, notes, monkeypatch, capsys, by, max_cost):
+    from modulus.cli.commands.init import init_home
     from modulus.core.resources.llm.gemini_llm import GeminiLLM
-    from tests.cli.test_setup import init_home
 
     home = tmp_path / "home"
     home.mkdir()
@@ -689,15 +682,14 @@ def test_ignored_files_are_read_searched_and_listed_without_asking(repo, design,
             assert "design/plan.txt" in listed and "design/tasks/t1.md" in listed
             for command in (f"cat {design}/plan.txt", f"wc -l < {design}/plan.txt", f"cd {design} && ls tasks"):
                 assert code("run_command")(command)
-    assert log() == []
+    assert decisions() == []
 
 
 def test_a_deny_rule_covers_ignored_files_in_the_checkout(repo, design, tmp_path):
-    from code_tools.approvals import permissions
     file = permissions._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(f'deny = ["read: {design}"]\n')
-    with worktree_of(repo, tmp_path / "wt"), asking(nobody):
+    with worktree_of(repo, tmp_path / "wt"), asking(never_asked):
         for use in (lambda: code("read_file")(str(design / "plan.txt")), lambda: code("search")("Parser", path=str(design)),
                     lambda: code("list_files")("**/*", str(design))):
             with pytest.raises(ValueError, match="forbids"):
@@ -706,8 +698,6 @@ def test_a_deny_rule_covers_ignored_files_in_the_checkout(repo, design, tmp_path
 
 def test_only_what_git_ignores_counts_as_ignored(repo, design, tmp_path):
     """A name in another case is the same folder on macOS and Windows, and git doesn't look into a submodule."""
-    from code_tools.state import git_ignores
-
     other = tmp_path / "other"
     (other / "src").mkdir(parents=True)
     (other / "src" / "a.py").write_text("a\n")
@@ -726,7 +716,6 @@ def test_only_what_git_ignores_counts_as_ignored(repo, design, tmp_path):
 @pytest.mark.parametrize("away", [True, False])
 def test_an_ignored_credentials_file_is_never_read_from_a_worktree_without_a_question(
         repo, tmp_path, monkeypatch, name, away):
-    from code_tools.approvals import permissions
     monkeypatch.setattr(permissions, "classify", lambda action: pytest.fail("the classifier was asked"))
     (repo / ".gitignore").write_text(f"{name}\nkept/\n")
     (repo / "kept").mkdir()

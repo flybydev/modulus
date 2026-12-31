@@ -18,23 +18,7 @@ from modulus.core.resources.human import QuestionWithdrawn, asking
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 from modulus.core.resources.llm.prices import cost, money, price_for
 from modulus.core.resources.tool import Function
-from tests.support.fakes import ScriptedLLM
-
-PRICE = {"input": 1.0, "output": 10.0, "cached_input": 0.1}
-
-
-class PricedLLM(ScriptedLLM):
-    """Every reply used 1M input tokens (half of them cached) and 100k output tokens: $0.55 + $1.00."""
-    price = PRICE
-
-    def chat(self, *args, **kwargs):
-        response = super().chat(*args, **kwargs)
-        response.input_tokens, response.cached_input_tokens, response.output_tokens = 1_000_000, 500_000, 100_000
-        return response
-
-
-def call(name="look"):
-    return LLMResponse(text="", tool_calls=[ToolCall(id="1", name=name, arguments={})])
+from tests.support.fakes import PRICE, PricedLLM, ScriptedLLM, tool_call
 
 
 def test_prices_come_from_the_llm_block_then_the_project_then_the_defaults():
@@ -64,7 +48,7 @@ def test_a_call_on_claude_fable_5_2_is_priced():
 
 def test_an_agent_adds_up_its_calls_and_stops_when_its_budget_is_spent():
     tool = Function("look", lambda: "seen")
-    agent = Agent("a", PricedLLM(call(), call(), "wrapped up"), tools={"look": tool}, max_iter=10,
+    agent = Agent("a", PricedLLM(tool_call("look"), tool_call("look"), "wrapped up"), tools={"look": tool}, max_iter=10,
                   max_cost=2.0)
     events = []
     agent.on_event = events.append
@@ -134,7 +118,6 @@ class BadRequest(Exception):
 
 def test_a_model_that_is_overloaded_hands_the_turn_to_its_fallback():
     from modulus.core.resources.agent import Agent
-    from tests.support.fakes import ScriptedLLM
 
     primary, backup = Failing(Overloaded("overloaded")), ScriptedLLM("answered by the backup")
     primary.fallback = backup
@@ -151,7 +134,7 @@ def test_a_model_that_is_overloaded_hands_the_turn_to_its_fallback():
 
 
 def test_fallbacks_are_checked_and_linked_when_built(tmp_path):
-    from tests.core.flow.test_flow import project_problems
+    from tests.support.projects import project_problems
 
     agent = ('[agent]\nllm = "main"\n[provider.p]\ntype = "ollama"\n'
              '[llm.main]\nprovider = "p"\nmodel = "a"\nfallback = "{}"\n[llm.backup]\nprovider = "p"\nmodel = "b"\n')
@@ -240,7 +223,7 @@ def test_monthly_budget_notify_falls_back_to_stderr_without_sink(tmp_path, capsy
 
 def _lead_and_worker(worker_calls, worker_cap, lead_cap=None):
     look = {"look": Function("look", lambda: "seen")}
-    worker = Agent("worker", PricedLLM(*[call()] * worker_calls, "worked"), tools=look, max_cost=worker_cap, max_iter=20)
+    worker = Agent("worker", PricedLLM(*[tool_call("look")] * worker_calls, "worked"), tools=look, max_cost=worker_cap, max_iter=20)
     tool = AgentTool("delegate", "worker")
     tool.agent = worker
     lead = Agent("lead", PricedLLM(LLMResponse(text="", tool_calls=[ToolCall("1", "delegate", {"task": "t"})]), "finished"),
@@ -323,7 +306,7 @@ def test_an_agent_that_cant_start_asks_first():
 
 
 def test_raising_the_chats_budget_adds_its_whole_size_and_lasts():
-    from tests.core.sessions.test_bus import make_chat
+    from tests.support.sessions import make_chat
 
     chat = make_chat()
     chat.session_limit, chat.spent["cost"] = 10.0, 9.99
@@ -404,7 +387,7 @@ def test_a_retry_wait_honours_retry_after_and_stops_when_cancelled(monkeypatch):
 def test_an_agent_whose_tool_calls_keep_failing_is_told_it_may_be_stuck_unless_one_succeeds():
     from modulus.core.resources.agent import Agent, loop
     from modulus.core.resources.tool import Function
-    from tests.support.fakes import ScriptedLLM, tool_call
+    from tests.support.fakes import tool_call
 
     def edit(path: str) -> str:
         if path == "ok.py":

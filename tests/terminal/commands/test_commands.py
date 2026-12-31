@@ -625,9 +625,6 @@ def test_memory_command_lists_and_forgets_with_confirm(tmp_path, monkeypatch):
     assert mem.read("use_uv") is None
 
 
-
-
-
 def test_hook_runs_show_in_the_activity():
     chat, buf = _chat()
     activity = Activity(chat.console)

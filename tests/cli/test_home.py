@@ -31,10 +31,10 @@ from modulus.core.resources.flow import Flow
 from modulus.core.resources.tool import Function, function
 from modulus.core.serving.deployment import Deployment
 from modulus.terminal import TerminalChat, short_args
-from tests.core.flow.test_flow import AGENT, project_problems
 from tests.support.deployments import parse_deployment
 from tests.support.fakes import ScriptedLLM, tool_call
 from tests.support.paths import ROOT
+from tests.support.projects import AGENT, project_problems
 
 # ----------------------------
 # Where the project is
@@ -907,7 +907,8 @@ def test_the_next_chat_says_once_that_a_default_moved(tmp_path, monkeypatch):
 
 
 def test_the_chat_shows_the_lines_it_was_started_with(tmp_path):
-    from tests.core.test_runs import agents, deployment_with
+    from tests.support.deployments import deployment_with
+    from tests.support.projects import agents
     out = io.StringIO()
     chat = TerminalChat(SimpleNamespace(deployment=deployment_with(agents(a=["A"], b=["B"], c=["C"]), tmp_path)), "chat",
                         console=Console(file=out, width=200, color_system=None), notes=lambda: ["X was 1 and is now 2"])

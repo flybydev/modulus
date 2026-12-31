@@ -4,7 +4,6 @@
 
 """What a test run leaves behind is ended with it, with real processes: other processes, and run_command's, aren't touched."""
 import contextlib
-import importlib
 import json
 import os
 import re
@@ -15,12 +14,13 @@ import time
 from pathlib import Path
 
 import pytest
+from code_tools.editing import line_matcher
 
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
 from modulus.core.resources.agent import Stopped
-from tests.support.paths import ROOT
-from tests.support.tool_parts import git_flow
+from tests.support.python_process import start_python
+from tests.support.tool_parts import git_and_checks
 
 run_tests = load_function(f"{HOME_TEMPLATE}/functions/code.run_tests")
 run_command = load_function(f"{HOME_TEMPLATE}/functions/code.run_command")
@@ -86,23 +86,22 @@ def test_what_a_test_run_leaves_is_ended_when_it_signals_its_whole_group(left, n
 
 def test_what_a_test_run_leaves_is_ended_when_its_time_is_up_or_its_request_is_stopped(repo, left, neighbour, monkeypatch):
     run = f"{LEAVES_ONE} sleep 120"
-    assert git_flow._run_tests_now(repo, run, "", 1, False)["code"] == 124
+    assert git_and_checks._run_tests_now(repo, run, "", 1, False)["code"] == 124
     first = left()
     assert within(10, lambda: not alive(first))
     (repo / "left.pid").unlink()
-    monkeypatch.setattr(git_flow, "_stopping", lambda: lambda: (repo / "left.pid").is_file())
+    monkeypatch.setattr(git_and_checks, "_stopping", lambda: lambda: (repo / "left.pid").is_file())
     with pytest.raises(Stopped):
-        git_flow._run_tests_now(repo, run, "", 60, False)
+        git_and_checks._run_tests_now(repo, run, "", 60, False)
     assert within(10, lambda: not alive(left())) and neighbour.poll() is None
 
 
 @pytest.mark.parametrize("how", [signal.SIGKILL, signal.SIGHUP, signal.SIGTERM])
 def test_a_test_run_ends_with_its_session_however_that_ends(repo, left, neighbour, how):
-    session = subprocess.Popen(
-        [sys.executable, "-c", "import sys\nfrom modulus.core.build import load_function\nload_function(sys.argv[1])()",
-         f"{HOME_TEMPLATE}/functions/code.run_tests"],
-        env={**os.environ, "CODE_TEST_COMMAND": f"{LEAVES_ONE} echo $$ > run.pid; sleep 120",
-             "PYTHONPATH": str(ROOT)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    session = start_python(
+        "-c", "import sys\nfrom modulus.core.build import load_function\nload_function(sys.argv[1])()",
+         f"{HOME_TEMPLATE}/functions/code.run_tests",
+        env={**os.environ, "CODE_TEST_COMMAND": f"{LEAVES_ONE} echo $$ > run.pid; sleep 120"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         assert alive(left()) and within(10, lambda: (repo / "run.pid").is_file() and (repo / "run.pid").read_text().strip())
         main = int((repo / "run.pid").read_text())
@@ -122,8 +121,7 @@ def test_a_command_may_still_leave_a_process_running(repo, left, monkeypatch):
 
 def test_the_line_matcher_ends_without_its_timer(monkeypatch, tmp_path):
     """The mistake that left three of them running for hours: the timer was gone, and so was the one that asked."""
-    matcher = importlib.import_module("code_tools.editing.line_matcher")
-    source = Path(str(matcher.__file__)).read_text()
+    source = Path(str(line_matcher.__file__)).read_text()
     broken = tmp_path / "line_matcher.py"
     broken.write_text(re.sub(r"signal\.setitimer\(.*\)", "pass", source))
     assert "setitimer" in source and "setitimer" not in broken.read_text()
@@ -138,7 +136,7 @@ def test_the_line_matcher_ends_without_its_timer(monkeypatch, tmp_path):
         process.kill()
         process.wait()
     # What it says then is what the timer says
-    monkeypatch.setattr(matcher, "__file__", str(broken))
-    monkeypatch.setattr(matcher, "SLOW_SECONDS", 1)
-    with matcher.LineMatcher(re.compile("(a+)+$")) as lines, pytest.raises(matcher.TooSlow):
+    monkeypatch.setattr(line_matcher, "__file__", str(broken))
+    monkeypatch.setattr(line_matcher, "SLOW_SECONDS", 1)
+    with line_matcher.LineMatcher(re.compile("(a+)+$")) as lines, pytest.raises(line_matcher.TooSlow):
         lines.matching(["a" * 60 + "!"])

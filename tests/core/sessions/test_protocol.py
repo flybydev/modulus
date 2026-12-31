@@ -9,22 +9,20 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
-import os
 import re
 import socket
 from dataclasses import fields
 
 import pytest
+from code_tools.coordination.sessions import answer_session, list_sessions
 
 from modulus.core.sessions import bus, messages, protocol, reports
 from modulus.core.sessions.bus import AttachConnection, SessionBusServer, list_live_sessions
 from modulus.core.sessions.reports import Report
 from modulus.terminal.sessions import jobs, outcomes, reporting, sent
-from tests.core.sessions.test_bus import _wait_for
-from tests.core.sessions.test_reports_to import BOSS, WORKER, chat_as, running
-from tests.core.sessions.test_reports_to import live as live
-from tests.core.sessions.test_reports_to import short_home as short_home
 from tests.support.paths import ROOT
+from tests.support.sessions import BOSS, WORKER, chat_as, old_report, put_report, running, transcript
+from tests.support.waiting import wait_for
 
 PAGE = (ROOT / "docs" / "protocol.md").read_text(encoding="utf-8")
 
@@ -217,30 +215,13 @@ def quick(live, monkeypatch):
     return live
 
 
-def old_report(**more):
-    return {"id": "outcome-1", "kind": "outcome", "coordinator": BOSS, "worker": WORKER,
-            "text": f"--- Report from session {WORKER}, task #1 ---\nfinished (done)", "summary": '"finished (done)"',
-            "standing": False, "left": False, "pane": "", "pid": os.getpid(), "created": 1.0, "data": {"task": 1}, **more}
-
-
-def put(report):
-    mailbox = reports.folder() / BOSS
-    mailbox.mkdir(parents=True, exist_ok=True)
-    (mailbox / f"{report['id']}.json").write_text(json.dumps(report))
-
-
 def coordinator(turns):
     return chat_as(BOSS, None, lambda text: turns.append(text) or "ok")
 
 
-def transcript(chat):
-    return " ".join(" ".join(chat.render_ansi(getattr(item, "renderable", item), 500).split())
-                    for item in chat.tasks.current.transcript)
-
-
 def test_a_report_says_its_version(live):
     reports.post(Report("new", protocol.OUTCOME, BOSS, WORKER, "x"))
-    put(old_report(protocol=9))
+    put_report(old_report(protocol=9))
     other, new = reports.pending(BOSS)
     assert (new.protocol, new.capabilities) == (protocol.VERSION, list(protocol.CAPABILITIES))
     # Leaving one to the person writes it again: it still says what its worker speaks
@@ -249,27 +230,25 @@ def test_a_report_says_its_version(live):
 
 def test_a_report_reaches_the_coordinator_as_it_is(quick):
     turns = []
-    put(old_report())
+    put_report(old_report())
 
     async def _run():
         async with running(coordinator(turns)):
-            assert await _wait_for(lambda: turns and reports.pending(BOSS) == [])
+            assert await wait_for(lambda: turns and reports.pending(BOSS) == [])
     asyncio.run(_run())
     [told] = turns
     assert told.endswith(f"--- Report from session {WORKER}, task #1 ---\nfinished (done)")
 
 
 def test_a_report_of_an_unknown_kind_reaches_the_coordinator_with_the_reason(quick):
-    from code_tools.coordination.sessions import answer_session, list_sessions
-
     turns = []
     # Not a short one: list_sessions also shows the folder, whose random name can have that in it
     unknown = "handover-of-the-parser"
-    put(old_report(id=unknown, kind="handover", text="Take over the parser.", standing=True, protocol=9, goal="parser"))
+    put_report(old_report(id=unknown, kind="handover", text="Take over the parser.", standing=True, protocol=9, goal="parser"))
 
     async def _run():
         async with running(coordinator(turns)):
-            assert await _wait_for(lambda: turns)
+            assert await wait_for(lambda: turns)
             with bus.with_session_context(BOSS, 1, str(quick)):
                 refused = await asyncio.to_thread(answer_session, WORKER, unknown, "yes")
                 assert "can't be answered" in refused and "unknown report type: 'handover'" in refused
@@ -290,14 +269,14 @@ def test_a_report_of_an_unknown_kind_reaches_the_coordinator_with_the_reason(qui
 def test_a_report_that_cant_be_read_is_skipped_with_the_reason_and_holds_up_no_other(quick, change, why):
     turns = []
     broken = {k: v for k, v in old_report(**{"id": "broken", "protocol": 9, **change}).items() if v is not ...}
-    put(broken)
-    put(old_report())
+    put_report(broken)
+    put_report(old_report())
     chat = coordinator(turns)
 
     async def _run():
         async with running(chat):
-            assert await _wait_for(lambda: turns and reports.pending(BOSS) == [])
-            assert await _wait_for(lambda: why in transcript(chat))
+            assert await wait_for(lambda: turns and reports.pending(BOSS) == [])
+            assert await wait_for(lambda: why in transcript(chat))
             assert transcript(chat).count("was skipped") == 1
     asyncio.run(_run())
     assert len(turns) == 1 and "finished (done)" in turns[0]

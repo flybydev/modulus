@@ -28,15 +28,15 @@ from modulus.core.verify import verify_project
 from modulus.editor.document import read_blocks, write_blocks
 from modulus.terminal import Activity, TerminalChat
 from modulus.terminal.dashboard.inspector import collect_dashboard_items
-from tests.code_agent.test_working_flow import _home, _worker  # noqa: F401
 from tests.support.fakes import ScriptedLLM, tool_call
+from tests.support.working_flow import live_worker
 
 
 @pytest.fixture
-def chat_of(tmp_path, repo, monkeypatch, _home):  # noqa: F811
+def chat_of(tmp_path, repo, monkeypatch, home_template):
     """A chat of the home project with scripted models: say(text, agent=[replies]) returns what it printed."""
     home = tmp_path / "home"
-    shutil.copytree(_home, home)
+    shutil.copytree(home_template, home)
     monkeypatch.chdir(home)
     build._shared_conversations.clear()
 
@@ -79,7 +79,7 @@ def test_the_modulus_chat_shows_one_name_for_each_role(chat_of):
                 code=[tool_call("write_file", path="README.md", content="# Calc\n"), "Fixed the parser"]),
             say("do it all", modulus=[tool_call("escalate", to="coordinator", task="Two parts"), "Two"],
                 coordinator=["Started a worker"])]
-    with _worker():
+    with live_worker():
         seen += [say("how is it?", coordinator=["The first is testing"]), say("@modulus where is add?", modulus=["In calc.py"])]
     seen.append(say("thanks", modulus=["Sure thing"]))
     assert [_named(lines) for lines in seen] == [
@@ -191,7 +191,7 @@ def test_the_name_of_who_listens_is_the_one_the_next_steps_go_by(chat_of):
     assert _named(say("the old one", code=["Nothing to change"]))[-1] == f"⏺ {who}" == "⏺ coder"
     say("do it all", modulus=[tool_call("escalate", to="coordinator", task="Two parts"), "Two"],
         coordinator=["Started a worker"])
-    with _worker():
+    with live_worker():
         who = listening("s")
         assert _named(say("how is it?", coordinator=["The first is testing"]))[-1] == f"⏺ {who}" == "⏺ coordinator"
 

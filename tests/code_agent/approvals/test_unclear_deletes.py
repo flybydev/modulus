@@ -5,20 +5,19 @@
 """A delete whose targets can't all be read is the person's, never the classifier's (code_tools/approvals/unclear_deletes.py)."""
 
 import pytest
+from code_tools.approvals.unclear_deletes import unclear_delete
 
 from modulus.core.resources.human import asking, question_info, unattended
 from modulus.core.resources.inbox import TaskInbox, with_inbox
-from tests.code_agent.approvals.test_permissions import Person, classifier, mode, places, rules, says  # noqa: F401
+from tests.support.approvals import mode, says, write_rules
 from tests.support.tool_parts import shell
-
-from code_tools.approvals.unclear_deletes import unclear_delete  # noqa: E402  # isort: skip
 
 UNCLEAR = 'rm -r "$OLD_DATA" ~/datasets/2023'
 WHY = "It can't be told from the command what `$OLD_DATA` will delete."
 
 
 @pytest.mark.parametrize("value", ["auto", "allow"])
-def test_the_person_is_asked_about_an_unclear_delete_and_told_why(places, monkeypatch, classifier, value):    # noqa: F811
+def test_the_person_is_asked_about_an_unclear_delete_and_told_why(places, monkeypatch, classifier, value):
     mode(monkeypatch, value)
     model, seen = classifier(says("allow")), []
 
@@ -30,7 +29,7 @@ def test_the_person_is_asked_about_an_unclear_delete_and_told_why(places, monkey
     assert model.asked == [] and len(seen) == 1 and WHY in seen[0][0] and seen[0][1] == WHY
 
 
-def test_a_delete_that_can_be_read_still_reaches_the_classifier(places, classifier):    # noqa: F811
+def test_a_delete_that_can_be_read_still_reaches_the_classifier(places, classifier):
     model = classifier(says("allow"))
     with asking(lambda question, choices: pytest.fail(question)):
         assert shell._approve("rm -r ~/datasets/2023") is None
@@ -38,9 +37,9 @@ def test_a_delete_that_can_be_read_still_reaches_the_classifier(places, classifi
     assert len(model.asked) == 2
 
 
-def test_the_persons_own_rules_come_before_an_unclear_delete(places, monkeypatch, classifier):    # noqa: F811
+def test_the_persons_own_rules_come_before_an_unclear_delete(places, monkeypatch, classifier):
     model = classifier(says("allow"))
-    rules('allow = ["git branch -D $OLD"]\ndeny = ["rm *"]\n')
+    write_rules('allow = ["git branch -D $OLD"]\ndeny = ["rm *"]\n')
     with asking(lambda question, choices: pytest.fail(question)):
         assert shell._approve('git branch -D "$OLD"') is None
         assert "forbids" in (shell._approve(UNCLEAR) or "")
@@ -49,7 +48,7 @@ def test_the_persons_own_rules_come_before_an_unclear_delete(places, monkeypatch
 
 @pytest.mark.parametrize(("value", "policy"), [("auto", ""), ("allow", "classifier"), ("auto", "deny")])
 def test_an_unclear_delete_waits_for_the_person_and_is_declined_where_nobody_comes_back(
-        places, monkeypatch, classifier, value, policy):    # noqa: F811
+        places, monkeypatch, classifier, value, policy):
     mode(monkeypatch, value)
     monkeypatch.setenv("UNATTENDED_APPROVAL_POLICY", policy)
     model, inbox = classifier(says("allow")), TaskInbox(lambda *args, **kwargs: None)

@@ -19,12 +19,10 @@ from modulus.core.resources.inbox import TaskInbox
 from modulus.core.sessions import bus, messages, reports
 from modulus.core.sessions.bus import send_session_message
 from modulus.terminal.tasks.held import MAX_HELD, Held
-from tests.core.sessions.test_messages import chat_of
-from tests.core.sessions.test_messages import quick as quick
-from tests.core.sessions.test_reports_to import BOSS, WORKER, running
-from tests.core.sessions.test_reports_to import live as live
-from tests.core.sessions.test_reports_to import short_home as short_home
-from tests.terminal.sessions.test_outcomes import Gate, soon
+from tests.support.sessions import BOSS, WORKER, Gate, chat_of, first_task_transcript, running
+from tests.support.waiting import soon
+
+pytestmark = pytest.mark.usefixtures("quick_messages")
 
 
 @pytest.fixture(autouse=True)
@@ -45,10 +43,6 @@ def an_hour_later(inbox):
         inbox._auto_turn_times.clear()
 
 
-def shown(chat):
-    return "\n".join(map(str, chat.tasks.tasks[1].transcript))
-
-
 def matched(n, process="p1"):
     return f"[automatic] background {process} (make (all) x) matched /ERR/ ({n} match{'es' * (n > 1)}):\n> ERR {n}"
 
@@ -66,7 +60,7 @@ def test_wakeups_at_a_limit_wait_and_run_as_one_turn_when_it_allows(live):
             await asyncio.sleep(0.3)
             assert turns == []
             chat.watchers_command("")
-            assert "1 per hour reached, 3 waiting" in shown(chat) and shown(chat).count("they wait until") == 1
+            assert "1 per hour reached, 3 waiting" in first_task_transcript(chat) and first_task_transcript(chat).count("they wait until") == 1
             # They're no work of the task: its coordinator doesn't wait for it
             assert chat._session_bus_tasks()[0]["state"] == "idle"
             an_hour_later(inbox)
@@ -114,7 +108,7 @@ def test_a_wakeup_queued_before_the_limit_was_reached_waits_too(live):
             inbox.record_auto_turn()
             gate.go.set()
             assert await soon(lambda: chat.tasks.tasks[1].held)
-            assert await soon(lambda: "they wait until" in shown(chat))
+            assert await soon(lambda: "they wait until" in first_task_transcript(chat))
             an_hour_later(inbox)
             assert await soon(lambda: len(turns) == 2)
     asyncio.run(_run())
@@ -303,7 +297,7 @@ def test_a_refused_session_message_doesnt_use_up_the_word_that_wakeups_wait(live
                 chat.deliver_session_message(1, {"session": BOSS}, "by the way")
             inbox.deliver("[automatic] wake-up: look at CI")
             await asyncio.sleep(0.2)
-            assert shown(chat).count("they wait until") == 1
+            assert first_task_transcript(chat).count("they wait until") == 1
     asyncio.run(_run())
     assert sum("automatic wake-ups are paused" in r.text for r in reports.pending(BOSS)) == 1
 

@@ -16,9 +16,8 @@ from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 from modulus.core.resources.tool import Function, function
 from modulus.core.serving.deployment import Deployment
 from modulus.terminal import TerminalChat
-from tests.core.test_cost import PricedLLM
 from tests.support.deployments import parse_deployment
-from tests.support.fakes import ScriptedLLM
+from tests.support.fakes import PricedLLM, ScriptedLLM
 
 
 @function("Read slowly", read_only=True)
@@ -86,10 +85,10 @@ def test_budget_replaces_the_flows_limit_and_the_session_cap_stops_new_requests(
 
 def test_budget_off_lifts_the_flows_limit_and_default_brings_it_back(monkeypatch):
     # Each model call costs $1.55; the flow allows $1 a run, so a second call in one reply is stopped
-    from tests.core.test_cost import call
+    from tests.support.fakes import tool_call
 
     def two_calls() -> list:
-        return [call("noop"), "done"]
+        return [tool_call("noop"), "done"]
 
     flow_text = '[flow]\nmax_cost = 1.0\n[node.a]\nagent = "a"'
     c, out = chat(*two_calls(), *two_calls(), *two_calls(), flow_text=flow_text)

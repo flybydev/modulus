@@ -9,12 +9,12 @@ reply answers the person waiting on it. They're used in flows like any pack's no
 """
 import json
 import time
-from pathlib import Path
 
 import pytest
 
 from modulus.core.nodes import load_node_types
 from modulus.core.serving.live import LiveFlow
+from tests.support.projects import edit_file, problems_of, write_files
 
 STEPS_PY = """
 def shout(text):
@@ -73,16 +73,9 @@ type = "terminal.reply"
 """
 
 
-def _write(root: Path, files: dict[str, str]) -> None:
-    for name, text in files.items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text.lstrip("\n"))
-
-
 @pytest.fixture
 def project(tmp_path, monkeypatch):
-    _write(tmp_path, {
+    write_files(tmp_path, {
         "modulus.toml": "[vars]\n",
         "functions/steps.py": STEPS_PY,
         "flows/api.toml": API_FLOW,
@@ -93,24 +86,11 @@ def project(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _problems(root: Path) -> list[str]:
-    from modulus.core.project import load_project
-    from modulus.core.verify import verify_project
-    return verify_project(load_project(root))
-
-
 def _client(live, port):
     from fastapi.testclient import TestClient
 
     from modulus.core.serving.fastapi_runtime import build_app
     return TestClient(build_app(live, port=port))
-
-
-def _edit(root: Path, name: str, old: str, new: str) -> None:
-    path = root / name
-    text = path.read_text()
-    assert old in text, f"test setup: {old!r} isn't in {name}"
-    path.write_text(text.replace(old, new, 1))
 
 
 @pytest.mark.parametrize("name, kind", [
@@ -141,7 +121,7 @@ def test_an_api_request_is_answered_by_its_reply_on_its_own_port(project):
 
 
 def test_an_api_request_with_trace_gets_what_ran(project):
-    _edit(project, "flows/api.toml", 'path = "/ask"', 'path = "/ask"\ntrace = true')
+    edit_file(project, "flows/api.toml", 'path = "/ask"', 'path = "/ask"\ntrace = true')
     live = LiveFlow("api", root=project)
     live.start()
     body = _client(live, 8811).post("/ask", json={"message": "hi"}).json()
@@ -160,8 +140,8 @@ def test_a_web_chat_is_answered_by_its_reply_whole_or_streamed(project):
 
 
 def test_a_chat_that_no_reply_can_answer_is_a_problem(project):
-    _edit(project, "flows/api.toml", 'next = ["answer"]', "")
-    problems = _problems(project)
+    edit_file(project, "flows/api.toml", 'next = ["answer"]', "")
+    problems = problems_of(project)
     assert any("flows/api.toml" in p and "Node 'ask'" in p and "api.response" in p for p in problems), problems
 
 
@@ -172,8 +152,8 @@ def test_a_terminal_chat_flow_answers_one_request_with_p(project, capsys):
 
 
 def test_a_print_reply_writes_to_the_terminal(project, capfd):
-    _edit(project, "flows/api.toml", 'next = ["answer"]', 'next = ["answer", "log"]')
-    _write(project, {"flows/api.toml": (project / "flows/api.toml").read_text() + '\n[node.log]\ntype = "terminal.print"\n'})
+    edit_file(project, "flows/api.toml", 'next = ["answer"]', 'next = ["answer", "log"]')
+    write_files(project, {"flows/api.toml": (project / "flows/api.toml").read_text() + '\n[node.log]\ntype = "terminal.print"\n'})
     live = LiveFlow("api", root=project)
     live.start()
     assert _client(live, 8811).post("/ask", json={"message": "hi"}).json() == "HI"
@@ -191,13 +171,13 @@ def test_the_terminal_chat_takes_over_the_terminal(project):
     service = project_config.flow_service("term")
     from modulus.core.serving.deployment import Deployment
     assert [n.name for n in Deployment(service, {}, root=project).nodes_of("terminal")] == ["chat"]
-    _edit(project, "flows/term.toml", "[node.shout]",
+    edit_file(project, "flows/term.toml", "[node.shout]",
           '[node.other]\ntype = "terminal.chat"\nnext = ["shout"]\n\n[node.shout]')
-    assert any("chat" in p and "other" in p and "terminal" in p for p in _problems(project))
+    assert any("chat" in p and "other" in p and "terminal" in p for p in problems_of(project))
 
 
 def test_a_chat_is_answered_only_by_its_own_packs_reply(project):
-    _write(project, {"flows/both.toml": """
+    write_files(project, {"flows/both.toml": """
 [node.ask]
 type = "api.request"
 path = "/ask"

@@ -18,9 +18,8 @@ from functools import cache
 from pathlib import Path
 
 import pytest
+from code_tools.state import GUIDE_CHARS
 
-from modulus.cli.commands.init import HOME_TEMPLATE
-from modulus.core.build import load_function
 from tests.support.paths import ROOT, TESTS
 
 HASH_HEADER = [
@@ -538,9 +537,6 @@ def test_the_code_agents_functions_file_has_only_what_is_named():
 
 
 def test_the_guide_reaches_agents_whole():
-    load_function(f"{HOME_TEMPLATE}/functions/code.environment")    # puts the code agent's functions folder on sys.path
-    from code_tools.state import GUIDE_CHARS
-
     size = len((ROOT / "AGENTS.md").read_text(encoding="utf-8"))
     assert size < GUIDE_CHARS, (
         f"AGENTS.md has {size} characters, and agents get only the first {GUIDE_CHARS}. Put explanations and details in a page "

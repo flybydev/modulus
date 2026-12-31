@@ -39,7 +39,10 @@ class BrokenEmbedder(FakeEmbedder):
 
 
 class ScriptedLLM:
-    """Replies with queued responses (text or tool calls) and records the system prompts it saw."""
+    """
+    Replies with queued responses (text or tool calls) and records the system prompts it saw. A response may be a function,
+    called for the reply when its turn comes: for what should happen meanwhile.
+    """
 
     def __init__(self, *responses):
         self.responses = list(responses)
@@ -53,8 +56,44 @@ class ScriptedLLM:
         self.systems.append(system or "")
         self.messages.append(list(messages))
         response = self.responses.pop(0) if self.responses else "ok"
+        if callable(response):
+            response = response()
         return response if isinstance(response, LLMResponse) else LLMResponse(text=response)
 
 
 def tool_call(name, **arguments):
     return LLMResponse(text="", tool_calls=[ToolCall(id="1", name=name, arguments=arguments)])
+
+
+def look(n):
+    """A reply that calls the tool `look` with n, under an id of its own."""
+    return LLMResponse(text="", tool_calls=[ToolCall(id=f"c{n}", name="look", arguments={"n": n})])
+
+
+class RepliesToNewest:
+    """A model whose replies are made from the newest message's text, which it keeps."""
+
+    def __init__(self, *steps):
+        self.steps, self.saw = list(steps), []
+
+    def get_model(self):
+        return "scripted"
+
+    def chat(self, messages, system=None, tools=None, on_delta=None):
+        newest = messages[-1]
+        self.saw.append("".join(r.content for r in newest.tool_results) if newest.role == "tool" else newest.content)
+        step = self.steps.pop(0)
+        return step(self.saw[-1]) if callable(step) else step if isinstance(step, LLMResponse) else LLMResponse(text=step)
+
+
+PRICE = {"input": 1.0, "output": 10.0, "cached_input": 0.1}
+
+
+class PricedLLM(ScriptedLLM):
+    """Every reply used 1M input tokens (half of them cached) and 100k output tokens: $0.55 + $1.00."""
+    price = PRICE
+
+    def chat(self, *args, **kwargs):
+        response = super().chat(*args, **kwargs)
+        response.input_tokens, response.cached_input_tokens, response.output_tokens = 1_000_000, 500_000, 100_000
+        return response

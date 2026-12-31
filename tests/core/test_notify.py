@@ -6,9 +6,7 @@
 
 from __future__ import annotations
 
-import importlib.util
 import io
-import sys
 
 from rich.console import Console
 
@@ -16,20 +14,7 @@ from modulus.core.resources import notify
 from modulus.core.resources.notify import Notifier, with_notifier
 from modulus.terminal.chat import TerminalChat
 from modulus.terminal.screen.terminal_status import TerminalReports
-from tests.support.paths import FUNCTIONS
-
-
-def _load_code_tools():
-    home_funcs = FUNCTIONS
-    if str(home_funcs) not in sys.path:
-        sys.path.insert(0, str(home_funcs))
-    spec = importlib.util.spec_from_file_location("modulus_home_code", home_funcs / "code.py")
-    assert spec is not None and spec.loader is not None
-    code_mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(code_mod)
-    from code_tools import session_tools as meta_mod
-
-    return code_mod, meta_mod
+from tests.support.tool_parts import code
 
 
 class _FakeTTY(io.StringIO):
@@ -49,13 +34,13 @@ def test_notify_person_delivers_title_subtitle_text_and_osc(monkeypatch):
         return "fake"
 
     monkeypatch.setattr(notify, "deliver_notification", fake_deliver)
-    code_mod, _ = _load_code_tools()
+    notify_person = code("notify_person")
 
     tty = _FakeTTY()
     reports = TerminalReports(tty)
     notifier = Notifier(subtitle="my-repo", reports=reports, enabled=True, max_per_hour=10)
     with with_notifier(notifier):
-        res = code_mod.notify_person("Build finished with 2 failures", urgency="high")
+        res = notify_person("Build finished with 2 failures", urgency="high")
 
     assert res.startswith("Notified (high):")
     assert len(calls) == 1
@@ -73,13 +58,13 @@ def test_notify_person_cap_refuses(monkeypatch):
         "deliver_notification",
         lambda title, subtitle, text, urgency="normal", *, reports=None: calls.append({"text": text}) or "fake",
     )
-    code_mod, _ = _load_code_tools()
+    notify_person = code("notify_person")
 
     notifier = Notifier(subtitle="my-repo", enabled=True, max_per_hour=2)
     with with_notifier(notifier):
-        r1 = code_mod.notify_person("First")
-        r2 = code_mod.notify_person("Second")
-        r3 = code_mod.notify_person("Third")
+        r1 = notify_person("First")
+        r2 = notify_person("Second")
+        r3 = notify_person("Third")
 
     assert r1.startswith("Notified")
     assert r2.startswith("Notified")
@@ -94,12 +79,12 @@ def test_notify_person_switch_turns_it_off(monkeypatch):
         "deliver_notification",
         lambda title, subtitle, text, urgency="normal", *, reports=None: calls.append({"text": text}) or "fake",
     )
-    code_mod, meta_mod = _load_code_tools()
+    notify_person = code("notify_person")
 
     # Via Notifier(enabled=False)
     notifier = Notifier(subtitle="my-repo", enabled=False, max_per_hour=10)
     with with_notifier(notifier):
-        res = code_mod.notify_person("Should not send")
+        res = notify_person("Should not send")
     assert "disabled" in res.lower()
     assert calls == []
 
@@ -112,7 +97,7 @@ def test_notify_person_switch_turns_it_off(monkeypatch):
 
     chat = TerminalChat(_OffSource(), "term", console=Console(file=io.StringIO(), highlight=False))
     with with_notifier(chat._get_notifier()):
-        res2 = code_mod.notify_person("Also should not send")
+        res2 = notify_person("Also should not send")
     assert "disabled" in res2.lower()
     assert calls == []
 
@@ -124,13 +109,13 @@ def test_notify_person_scrubs_secrets_and_clips(monkeypatch):
         "deliver_notification",
         lambda title, subtitle, text, urgency="normal", *, reports=None: calls.append({"text": text}) or "fake",
     )
-    code_mod, _ = _load_code_tools()
+    notify_person = code("notify_person")
 
     secret_token = "sk-ant-api03-SECRETVALUE1234567890ABCDEF"
     long_msg = f"Failed with token={secret_token} " + ("x" * 300)
     notifier = Notifier(subtitle="my-repo", enabled=True, max_per_hour=10)
     with with_notifier(notifier):
-        code_mod.notify_person(long_msg)
+        notify_person(long_msg)
 
     assert len(calls) == 1
     sent = calls[0]["text"]

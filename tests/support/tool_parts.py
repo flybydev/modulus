@@ -3,11 +3,11 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-`git_flow` and `shell` of the code agent's tools, for tests, however many modules each is in.
+`git_and_checks` and `shell` of the code agent's tools, for tests, however many modules each is in.
 
 A name is looked up where the code that uses it is, so a patch on the module it's defined in misses the others that
 imported it, without a word. Here a name is read from whichever part has it and set in every part that has it:
-`monkeypatch.setattr(git_flow, "run_process", fake)` stays right when code moves to a module of its own. List that here.
+`monkeypatch.setattr(git_and_checks, "run_process", fake)` stays right when code moves to a module of its own. List that here.
 """
 
 import importlib
@@ -18,8 +18,6 @@ from typing import Any
 
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
-
-load_function(f"{HOME_TEMPLATE}/functions/code.check")      # puts code_tools within reach
 
 
 class Parts:
@@ -53,9 +51,9 @@ class Parts:
             setattr(part, name, value)
 
 
-git_flow = Parts("git.merge_step", "stopping", "checks.static_checks", "git.change_since", "git.held_back",
-                 "checks.weakened_tests", "checks.choosing_tests", "checks.running_tests", "git.change_report", "routing",
-                 "git.commit_step", "checks.verify_merged", "git.commit_intent", "checks.check_step")
+git_and_checks = Parts("git.merge_step", "stopping", "checks.static_checks", "git.change_since", "git.held_back",
+                       "checks.weakened_tests", "checks.choosing_tests", "checks.running_tests", "git.change_report", "routing",
+                       "git.commit_step", "checks.verify_merged", "git.commit_intent", "checks.check_step")
 shell = Parts("shell.commands", "shell.parsing", "shell.dangers", "shell.git_calls", "shell.rules", "shell.approval")
 
 

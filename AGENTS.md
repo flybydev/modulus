@@ -75,8 +75,10 @@ tagging a release, how full runs take turns, the fakes, and the test files that 
   agent ends a full run where no test has finished for 720 (`checks/suite_watch.py`).
 - Tests never call a real model or network service (enforced by `tests/conftest.py::no_network`): use the fakes in
   `tests/support/`, and a temporary git repository for the code agent. Live model runs cost money: do them only when asked, against a copy of a repository, not the working tree.
-- To patch a name of the code agent's `git_flow` or `shell`, import those from `tests/support/tool_parts.py`, not `code_tools`: the
-  patch reaches every module their code is in, and a name none of them has is an error.
+- To patch a name of the code agent's git, check or shell modules, import `git_and_checks` or `shell` from
+  `tests/support/tool_parts.py`, not `code_tools`: the patch reaches every module that has the name, and a name none of them has
+  is an error.
+- Start another Python with `tests/support/python_process.py`: it imports this checkout's `modulus`, whatever is installed.
 - `tests/` mirrors the source: a module's tests are in the same folder there, in `test_<module>.py` or a file named for the
   behavior (`tests/code_agent/` for the code agent's `code_tools`). What several test files use is in `tests/support/`.
 - UI and command-surface goldens are in `tests/golden/ui/`. After an intentional UI, command, keybinding, route or tool-schema

@@ -7,11 +7,9 @@ Tests for show_change, the coordinator's look at what a worker changed (code_too
 change, before and after it's merged, whole in parts, and what a redone branch has that the one before it hadn't. The
 branches are made and merged by the code that does it for a worker.
 """
-
 import asyncio
 import io
 import json
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -28,22 +26,14 @@ from modulus.core.runs import RunStore
 from modulus.core.sessions import bus
 from modulus.core.sessions import store as session_store
 from modulus.terminal.chat import TerminalChat
-from tests.code_agent.test_code import _template_home as _template_home
-from tests.code_agent.test_working_flow import _home as _home
-from tests.code_agent.test_working_flow import working_flow as working_flow
-from tests.core.sessions.test_reports_to import live as live
-from tests.core.sessions.test_reports_to import running
-from tests.core.sessions.test_reports_to import short_home as short_home
+from tests.support.deployments import source_with
 from tests.support.fakes import ScriptedLLM
-from tests.terminal.sessions.test_outcomes import soon
-from tests.terminal.tasks.test_task import _make_dep
+from tests.support.git_repos import git
+from tests.support.sessions import running
+from tests.support.waiting import soon
 
 CHANGES = load_function(str(HOME_TEMPLATE / "functions/code.show_change")).__globals__
 LINES = "".join(f"line {n}\n" for n in range(1, 41))
-
-
-def _git(cwd, *args):
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
 
 
 @pytest.fixture
@@ -51,13 +41,13 @@ def repo(tmp_path, monkeypatch):
     """A checkout with a file of the person's that no commit has, seen from the home project."""
     folder = tmp_path / "repo"
     folder.mkdir()
-    _git(folder, "init", "-qb", "main")
-    _git(folder, "config", "user.name", "t")
-    _git(folder, "config", "user.email", "t@t")
+    git(folder, "init", "-qb", "main")
+    git(folder, "config", "user.name", "t")
+    git(folder, "config", "user.email", "t@t")
     (folder / "a.txt").write_text(LINES)
     (folder / "b.txt").write_text(LINES)
-    _git(folder, "add", "-A")
-    _git(folder, "commit", "-qm", "start")
+    git(folder, "add", "-A")
+    git(folder, "commit", "-qm", "start")
     (folder / "uv.lock").write_text("the person's\n")
     home = tmp_path / "project"
     home.mkdir()
@@ -70,20 +60,20 @@ def repo(tmp_path, monkeypatch):
 def _worktree(repo, name):
     """A worker's worktree and branch, started from the checkout as it is, uncommitted files included."""
     folder, branch = repo.parent / name, f"modulus/coding-{name}"
-    _git(repo, "worktree", "add", "-q", "-b", branch, str(folder), _snapshot_working_tree(str(repo)))
+    git(repo, "worktree", "add", "-q", "-b", branch, str(folder), _snapshot_working_tree(str(repo)))
     return folder, branch
 
 
 def _edit(folder, name="a.txt", old="line 3\n", new="line three\n", commit="work"):
     (folder / name).write_text((folder / name).read_text().replace(old, new))
     if commit:
-        _git(folder, "add", "-A")
-        _git(folder, "commit", "-qm", commit)
+        git(folder, "add", "-A")
+        git(folder, "commit", "-qm", commit)
 
 
 def _on_main(repo, name="b.txt", old="line 9\n", new="line nine\n"):
     (repo / name).write_text((repo / name).read_text().replace(old, new))
-    _git(repo, "commit", "-qm", "main moves", "--", name)
+    git(repo, "commit", "-qm", "main moves", "--", name)
 
 
 def _record(session, branch, landed=None, run="r1", address=""):
@@ -103,7 +93,7 @@ def test_only_the_workers_own_change_is_shown_after_main_was_merged_in(repo):
     folder, branch = _worktree(repo, "11112222")
     _edit(folder)
     _on_main(repo)
-    _git(folder, "merge", "-q", "--no-edit", "main")
+    git(folder, "merge", "-q", "--no-edit", "main")
     for name in (branch, "11112222"):
         listed = show(name)
         assert "1 file changed:\n- a.txt (+1 -1)" in listed and "not merged into main" in listed
@@ -116,21 +106,21 @@ def test_work_that_isnt_committed_yet_is_shown_and_left_as_it_is(repo):
     folder, branch = _worktree(repo, "11112222")
     _edit(folder, commit="")
     (folder / "new.txt").write_text("new\n")
-    before = _git(folder, "status", "--porcelain"), _git(repo, "for-each-ref")
+    before = git(folder, "status", "--porcelain"), git(repo, "for-each-ref")
     listed = show(branch)
     assert "2 of its files aren't committed yet" in listed and "- new.txt (new, +1 -0)" in listed and "- a.txt (+1 -1)" in listed
-    assert (_git(folder, "status", "--porcelain"), _git(repo, "for-each-ref")) == before
+    assert (git(folder, "status", "--porcelain"), git(repo, "for-each-ref")) == before
 
 
 def test_a_change_is_still_shown_once_it_has_landed_and_its_branch_is_gone(repo):
     folder, branch = _worktree(repo, "11112222")
-    base = _git(folder, "rev-parse", "HEAD")
+    base = git(folder, "rev-parse", "HEAD")
     _edit(folder, commit="part 1")
     _edit(folder, old="line 30\n", new="line thirty\n", commit="part 2")
     _on_main(repo)
     landed = []
     ok, said = merge_flow_branch(str(repo), "main", branch, worktree=str(folder), base=base, on_landed=landed.append)
-    assert ok and not _git(repo, "branch", "--list", branch), said
+    assert ok and not git(repo, "branch", "--list", branch), said
     _record("abcd12345678", branch, *landed)
     _on_main(repo, new="line 9, again\n", old="line nine\n")
     for name in (branch, "11112222", "abcd1234"):
@@ -141,7 +131,7 @@ def test_a_change_is_still_shown_once_it_has_landed_and_its_branch_is_gone(repo)
 
 def test_the_commit_a_change_landed_as_stands_for_all_of_it(repo):
     folder, branch = _worktree(repo, "11112222")
-    base = _git(folder, "rev-parse", "HEAD")
+    base = git(folder, "rev-parse", "HEAD")
     _edit(folder, commit="part 1")
     _edit(folder, old="line 30\n", new="line thirty\n", commit="part 2")
     _on_main(repo)
@@ -262,7 +252,7 @@ def test_a_short_name_is_found_and_the_start_of_an_id_needs_four_characters(repo
 
 def test_a_chats_runs_say_its_address_also_after_new(live):
     llm: Any = ScriptedLLM("did one", "did two")
-    dep = _make_dep(Agent("coder", llm=llm))
+    dep = source_with(Agent("coder", llm=llm))
     chat, runs = TerminalChat(dep, "term", session_id=FIRST, console=Console(file=io.StringIO(), width=100)), []
     session_store.record_session(dep.deployment.name, str(live), FIRST, address="s-aaaaaa")
 
@@ -338,7 +328,7 @@ def test_a_file_that_may_hold_secrets_is_named_but_not_shown(repo):
 
 def test_renamed_deleted_and_binary_files_are_listed_for_what_they_are(repo):
     folder, branch = _worktree(repo, "11112222")
-    _git(folder, "mv", "a.txt", "ä b.txt")
+    git(folder, "mv", "a.txt", "ä b.txt")
     (folder / "b.txt").unlink()
     (folder / "c.bin").write_bytes(b"\0\1\2" * 50)
     listed = show(branch)

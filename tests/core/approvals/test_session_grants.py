@@ -6,11 +6,13 @@
 
 import contextlib
 import json
-import os
 import subprocess
-import sys
 
 import pytest
+from code_tools import state
+from code_tools.approvals import permissions
+from code_tools.coordination.sessions import message_action
+from code_tools.editing import files
 
 from modulus.core.approvals import session_grants
 from modulus.core.git.worktree import _flow_worktree
@@ -18,24 +20,11 @@ from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 from modulus.core.resources.human import asking, unattended
 from modulus.core.resources.inbox import TaskInbox, with_inbox
 from modulus.core.sessions.bus import with_session_context
-from tests.core.approvals.test_approvals import (  # noqa: F401  (chat is a fixture)
-    answers,
-    chat,
-    permissions,
-    shell,
-    state,
-)
+from tests.support.approvals import SESSION, answers, never_asked
+from tests.support.python_process import run_python
+from tests.support.tool_parts import shell
 
-SESSION = "yes, for this session"
-
-
-@pytest.fixture(autouse=True)
-def ask_mode(monkeypatch):
-    monkeypatch.setenv("CODE_APPROVALS", "ask")
-
-
-def never(question, choices):
-    pytest.fail(f"asked: {question}")
+pytestmark = pytest.mark.usefixtures("ask_mode")
 
 
 @contextlib.contextmanager
@@ -67,7 +56,7 @@ def test_a_grant_that_names_the_worktree_holds_in_a_retrys_worktree(repo, worktr
     with request_in(first, repo), asking(person):
         assert shell._approve(command.format(first, first)) is None
     assert len(asked) == 1
-    with request_in(second, repo), asking(never):
+    with request_in(second, repo), asking(never_asked):
         assert shell._approve(command.format(second, second)) is None
 
     # The person's own checkout is another place, and so is a folder whose name only starts the same
@@ -86,18 +75,18 @@ def test_a_grant_from_one_flow_worktree_is_used_in_the_next(repo, monkeypatch):
     monkeypatch.setenv("MODULUS_CWD", str(repo))
     person, asked = answers(SESSION)
     seen = []
-    for ask in (person, never):
+    for ask in (person, never_asked):
         with _flow_worktree("coding"), asking(ask):
             seen.append(state.workspace())
             assert shell._approve(f"python3 {state.workspace()}/tools/x.py") is None
     assert len(asked) == 1 and seen[0] != seen[1]
 
 
-def test_a_session_grant_is_used_after_new_and_a_different_command_still_asks(repo, chat):  # noqa: F811
+def test_a_session_grant_is_used_after_new_and_a_different_command_still_asks(repo, approvals_chat):
     with asking(answers(SESSION)[0]):
         assert shell._approve("make x") is None
-    assert "New conversation" in chat("/new")
-    with asking(never):
+    assert "New conversation" in approvals_chat("/new")
+    with asking(never_asked):
         assert shell._approve("make x -j4") is None
     person, asked = answers("no")
     with asking(person):
@@ -114,12 +103,11 @@ def test_restart_hands_the_grants_over_and_a_new_process_starts_without_them(rep
     session_grants.granted.clear()
     new, _ = _chat()
     new.restore_session_settings(kept)
-    with asking(never):
+    with asking(never_asked):
         assert shell._approve("make x") is None
 
     code = "from modulus.core.approvals import session_grants as s; print(s.snapshot())"
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
-    fresh = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
+    fresh = run_python("-c", code, check=True)
     assert fresh.stdout.strip() == "[]"
 
 
@@ -145,7 +133,6 @@ def test_an_outside_file_offers_to_remember_its_folder_and_a_dangerous_command_n
 
 
 def message(target="aaaa1111", text="hello"):
-    from code_tools.coordination.sessions import message_action
     return message_action("session", target, f"session {target}", "/work", text)
 
 
@@ -163,7 +150,7 @@ def test_a_message_to_another_session_is_never_left_to_a_mode(repo, monkeypatch,
 def test_a_deny_rule_and_a_hard_limit_come_before_a_session_grant(repo):
     session_grants.granted.update(["message: session aaaa1111", "make", "git reset"])
     permissions._user_file().write_text('deny = ["message: session aaaa1111", "make"]\n')
-    with asking(never):
+    with asking(never_asked):
         assert "forbids" in (permissions.permit(message()) or "") and "forbids" in (shell._approve("make") or "")
     person, asked = answers("no")
     with asking(person):
@@ -172,7 +159,6 @@ def test_a_deny_rule_and_a_hard_limit_come_before_a_session_grant(repo):
 
 
 def test_a_session_known_only_by_its_socket_cant_be_allowed_for_good(repo):
-    from code_tools.coordination.sessions import message_action
     action = message_action("claude", "/tmp/1.sock", "Claude Code session pid 1", "/work", "hi", lasting=False)
     person, asked = answers("yes, always")       # typed: it isn't offered
     with asking(person):
@@ -192,7 +178,7 @@ def test_always_for_a_session_is_saved_for_that_session(repo):
     with asking(answers("yes, always in every project")[0]):
         assert permissions.permit(message()) is None
     session_grants.granted.clear()
-    with asking(never):
+    with asking(never_asked):
         assert permissions.permit(message()) is None
     person, asked = answers("no")
     with asking(person):
@@ -227,7 +213,6 @@ def test_a_message_in_an_automatic_turn_waits_for_the_person_and_isnt_left_to_th
 
 
 def test_changing_files_without_git_offers_to_remember_the_folder(tmp_path, monkeypatch):
-    from code_tools.editing import files
     folder = tmp_path / "plain"
     folder.mkdir()
     monkeypatch.setenv("CODE_WORKSPACE", str(folder))
@@ -240,12 +225,11 @@ def test_changing_files_without_git_offers_to_remember_the_folder(tmp_path, monk
     assert [c for _, c in asked] == [["yes", f"yes, always in this workspace: {covers}", "no",
                                       f"yes, always in every project: {covers}"]]
     session_grants.granted.clear()
-    with asking(never):
+    with asking(never_asked):
         files.write_file("c.txt", "c\n")
 
 
 def test_a_no_to_changing_files_without_git_holds(tmp_path, monkeypatch):
-    from code_tools.editing import files
     folder = tmp_path / "plain"
     folder.mkdir()
     monkeypatch.setenv("CODE_WORKSPACE", str(folder))
@@ -258,12 +242,11 @@ def test_a_no_to_changing_files_without_git_holds(tmp_path, monkeypatch):
 
 
 def test_a_deny_rule_for_a_folder_without_git_isnt_taken_for_a_no(tmp_path, monkeypatch):
-    from code_tools.editing import files
     folder = tmp_path / "plain"
     folder.mkdir()
     monkeypatch.setenv("CODE_WORKSPACE", str(folder))
     permissions._user_file().write_text(f'deny = ["write: {folder.resolve()}"]\n')
-    with asking(never), pytest.raises(ValueError, match="permission rule deny"):
+    with asking(never_asked), pytest.raises(ValueError, match="permission rule deny"):
         files.write_file("a.txt", "a\n")
     permissions._user_file().unlink()
     with asking(answers("yes")[0]):
@@ -272,7 +255,6 @@ def test_a_deny_rule_for_a_folder_without_git_isnt_taken_for_a_no(tmp_path, monk
 
 
 def test_a_question_left_in_an_automatic_turn_isnt_taken_for_a_no(tmp_path, monkeypatch):
-    from code_tools.editing import files
     folder = tmp_path / "plain"
     folder.mkdir()
     monkeypatch.setenv("CODE_WORKSPACE", str(folder))
@@ -286,32 +268,32 @@ def test_a_question_left_in_an_automatic_turn_isnt_taken_for_a_no(tmp_path, monk
 
 # --- /permissions session and forget ---
 
-def test_the_person_sees_and_drops_what_they_allowed(repo, chat):  # noqa: F811
-    assert "Nothing is allowed for this session" in chat("/permissions session")
+def test_the_person_sees_and_drops_what_they_allowed(repo, approvals_chat):
+    assert "Nothing is allowed for this session" in approvals_chat("/permissions session")
     with asking(answers(SESSION)[0]):
         assert shell._approve("make x") is None and shell._approve("npm install") is None
         assert permissions.permit(message()) is None
-    said = chat("/permissions session")
+    said = approvals_chat("/permissions session")
     assert "1. make x" in said and "2. message: session aaaa1111" in said and "3. npm install" in said
     session_grants.granted.add("a later one")          # the numbers stay those of the list the person saw
-    assert "from 1 to 3" in chat("/permissions forget 4") and "takes <n | all>" in chat("/permissions forget")
-    assert "Forgot `make x`" in chat("/permissions forget 1")
+    assert "from 1 to 3" in approvals_chat("/permissions forget 4") and "takes <n | all>" in approvals_chat("/permissions forget")
+    assert "Forgot `make x`" in approvals_chat("/permissions forget 1")
     worktree_key = f"python3 <worktree of {repo}>/x.py"
     session_grants.granted.add(worktree_key)
     number = sorted(session_grants.granted).index(worktree_key) + 1
-    assert f"{number}. python3 <worktree of" in chat("/permissions session")
-    chat(f"/permissions forget {number}")
+    assert f"{number}. python3 <worktree of" in approvals_chat("/permissions session")
+    approvals_chat(f"/permissions forget {number}")
     assert worktree_key not in session_grants.granted
     person, asked = answers("no")
     with asking(person):
         assert shell._approve("make x") and shell._approve("npm install") is None
     assert len(asked) == 1
-    assert "Forgot 3" in chat("/permissions forget all") and not session_grants.granted
-    assert "/permissions forget <n | all>" in chat("/permissions")
+    assert "Forgot 3" in approvals_chat("/permissions forget all") and not session_grants.granted
+    assert "/permissions forget <n | all>" in approvals_chat("/permissions")
 
 
-def test_a_number_of_the_list_shown_before_new_forgets_nothing(repo, chat):  # noqa: F811
+def test_a_number_of_the_list_shown_before_new_forgets_nothing(repo, approvals_chat):
     session_grants.granted.add("make x")
-    assert "1. make x" in chat("/permissions session")
-    chat("/new")
-    assert "run that first" in chat("/permissions forget 1") and "make x" in session_grants.granted
+    assert "1. make x" in approvals_chat("/permissions session")
+    approvals_chat("/new")
+    assert "run that first" in approvals_chat("/permissions forget 1") and "make x" in session_grants.granted

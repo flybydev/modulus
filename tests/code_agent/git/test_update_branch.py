@@ -2,34 +2,25 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """update_branch: a flow branch brought up to a main that moved, and what the rest of the flow sees afterwards."""
-
 import json
 import subprocess
 import sys
 from types import SimpleNamespace
 
 import pytest
+from code_tools.git import rewind, update_branch
+from code_tools.state import _baseline
 
 from modulus.core.git.worktree import LEFTOVER_MESSAGE, SNAPSHOT_MESSAGE, _commit_leftovers
 from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
-from tests.code_agent.test_code import code
+from tests.support.git_repos import commit_texts, git
+from tests.support.tool_parts import code
 
 START = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n"
 OURS = START.replace("seven", "seven by the branch")
 MAINS = START.replace("one", "one by main")
 BOTH = OURS.replace("one", "one by main")
 CLASH = START.replace("seven", "seven by main")
-
-
-def _git(cwd, *args):
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
-
-
-def _commit(cwd, message, **files):
-    for stem, text in files.items():
-        (cwd / f"{stem}.txt").write_text(text)
-        _git(cwd, "add", f"{stem}.txt")
-    _git(cwd, "commit", "-qm", message)
 
 
 class Request:
@@ -56,32 +47,32 @@ class Request:
 
     def state(self):
         """The branch, and every file git doesn't ignore."""
-        names = _git(self.wt, "ls-files", "--cached", "--others", "--exclude-standard").splitlines()
-        return _git(self.wt, "rev-parse", "HEAD"), {n: (self.wt / n).read_text() for n in names if (self.wt / n).exists()}
+        names = git(self.wt, "ls-files", "--cached", "--others", "--exclude-standard").splitlines()
+        return git(self.wt, "rev-parse", "HEAD"), {n: (self.wt / n).read_text() for n in names if (self.wt / n).exists()}
 
     def diff(self):
         command, new, _ = code("changes_since_baseline")()
-        return _git(self.wt, *command.split()[1:], "--name-only").split(), new
+        return git(self.wt, *command.split()[1:], "--name-only").split(), new
 
 
 @pytest.fixture
 def make(repo, tmp_path, monkeypatch):
     monkeypatch.setenv("CODE_CHECK_COMMANDS", "[]")
     monkeypatch.setenv("CODE_TEST_COMMAND", "true")
-    _git(repo, "config", "user.name", "t")
-    _git(repo, "config", "user.email", "t@t")
-    _commit(repo, "shared file", shared=START)
+    git(repo, "config", "user.name", "t")
+    git(repo, "config", "user.email", "t@t")
+    commit_texts(repo, "shared file", shared=START)
     tokens = []
 
     def started(snapshot=False):
         wt, base = tmp_path / "wt", None
-        _git(repo, "worktree", "add", "-q", "-b", "flow", str(wt))
+        git(repo, "worktree", "add", "-q", "-b", "flow", str(wt))
         if snapshot:
             (repo / "ideas.txt").write_text("my notes\n")
-            _commit(wt, SNAPSHOT_MESSAGE, ideas="my notes\n")
-            base = _git(wt, "rev-parse", "HEAD")
+            commit_texts(wt, SNAPSHOT_MESSAGE, ideas="my notes\n")
+            base = git(wt, "rev-parse", "HEAD")
         for var, value in ((ORIGIN_BASE, base), (ORIGIN_WORKSPACE, str(repo)), (WORKSPACE_OVERRIDE, str(wt)),
-                           (ORIGIN_BRANCH, _git(repo, "branch", "--show-current"))):
+                           (ORIGIN_BRANCH, git(repo, "branch", "--show-current"))):
             tokens.append((var, var.set(value)))
         request = Request(repo, wt, base)
         request.begin()
@@ -97,16 +88,16 @@ def _edit(request, name, text):
 
 
 def _assert_lands_as_one_clean_change(request, files, shared, snapshot):
-    before = _git(request.repo, "rev-parse", "HEAD")
+    before = git(request.repo, "rev-parse", "HEAD")
     assert request.check()["passed"]
     report = request.merge()
     assert report["merge"]["merged"], report
-    assert _git(request.repo, "rev-parse", "HEAD^@") == before
-    assert _git(request.repo, "diff", "--name-only", before, "HEAD").split() == files
+    assert git(request.repo, "rev-parse", "HEAD^@") == before
+    assert git(request.repo, "diff", "--name-only", before, "HEAD").split() == files
     assert (request.repo / "shared.txt").read_text() == shared
     assert "main.txt" not in report["answer"]                    # main's change isn't said to be this one's
-    assert _git(request.repo, "status", "--porcelain") == ("?? ideas.txt" if snapshot else "")
-    assert not _git(request.repo, "branch", "--list", "flow")
+    assert git(request.repo, "status", "--porcelain") == ("?? ideas.txt" if snapshot else "")
+    assert not git(request.repo, "branch", "--list", "flow")
 
 
 @pytest.mark.parametrize("snapshot", [False, True])
@@ -114,18 +105,18 @@ def _assert_lands_as_one_clean_change(request, files, shared, snapshot):
 def test_an_update_without_conflicts_keeps_the_work_and_lands_only_it(make, repo, snapshot, committed):
     request = make(snapshot)
     if committed:
-        _commit(request.wt, "Add the first part", first="first\n")
+        commit_texts(request.wt, "Add the first part", first="first\n")
     _edit(request, "shared.txt", OURS)
     _edit(request, "work.txt", "work\n")
-    _commit(repo, "main moved", shared=MAINS, main="main\n")
-    checkout = _git(repo, "status", "--porcelain"), _git(repo, "rev-parse", "HEAD")
+    commit_texts(repo, "main moved", shared=MAINS, main="main\n")
+    checkout = git(repo, "status", "--porcelain"), git(repo, "rev-parse", "HEAD")
 
     said = request.update()
 
     assert "No conflicts" in said and "baseline moved along" in said, said
     assert (request.wt / "shared.txt").read_text() == BOTH and (request.wt / "main.txt").read_text() == "main\n"
-    assert _git(request.wt, "status", "--porcelain").split("\n") == ["M shared.txt", "?? work.txt"]
-    assert (_git(repo, "status", "--porcelain"), _git(repo, "rev-parse", "HEAD")) == checkout
+    assert git(request.wt, "status", "--porcelain").split("\n") == ["M shared.txt", "?? work.txt"]
+    assert (git(repo, "status", "--porcelain"), git(repo, "rev-parse", "HEAD")) == checkout
     mine = [*(["first.txt"] if committed else []), "shared.txt"]
     assert request.diff() == (mine, ["work.txt"])
     assert code("changed_files_since_baseline")() == [*mine, "work.txt"]
@@ -136,11 +127,11 @@ def test_an_update_without_conflicts_keeps_the_work_and_lands_only_it(make, repo
 def _conflicting(make, repo, snapshot=False, committed=False):
     request = make(snapshot)
     if committed:
-        _commit(request.wt, "Change seven", shared=OURS)
+        commit_texts(request.wt, "Change seven", shared=OURS)
     else:
         _edit(request, "shared.txt", OURS)
     _edit(request, "work.txt", "work\n")
-    _commit(repo, "main moved", shared=CLASH, main="main\n")
+    commit_texts(repo, "main moved", shared=CLASH, main="main\n")
     return request
 
 
@@ -151,7 +142,7 @@ def test_conflicts_are_listed_and_block_the_check_until_they_are_settled(make, r
     said = request.update()
     assert "1 file in conflict" in said and "shared.txt" in said and "main.txt" not in said, said
     assert "<<<<<<<" in (request.wt / "shared.txt").read_text()
-    assert "<<<<<<<" not in _git(request.wt, "show", "HEAD:shared.txt")      # no commit holds the markers
+    assert "<<<<<<<" not in git(request.wt, "show", "HEAD:shared.txt")      # no commit holds the markers
     report = request.check()
     assert not report["passed"] and "shared.txt" in report["summary"] and report["verdict"] == "fix"
     with pytest.raises(ValueError, match="markers are left in shared.txt"):
@@ -168,8 +159,6 @@ def test_conflicts_are_listed_and_block_the_check_until_they_are_settled(make, r
 
 
 def test_a_search_for_conflict_markers_that_fails_does_not_read_as_none_left(make, repo, monkeypatch):
-    from code_tools.git import update_branch
-
     request = _conflicting(make, repo)
     request.update()
     real = update_branch.git
@@ -199,7 +188,7 @@ def test_put_back_restores_everything_and_keeps_what_was_settled(make, repo, sna
     said = request.update("put_back")
     assert request.state() == before and request.diff() == diff
     aside = said.partition("kept in commit ")[2].split()[0]
-    assert _git(request.wt, "show", f"{aside}:shared.txt") == "half settled"
+    assert git(request.wt, "show", f"{aside}:shared.txt") == "half settled"
     with pytest.raises(ValueError, match="no update is waiting"):
         request.update("put_back")
     code("undo_to_checkpoint")()                                  # /undo's contents are the old ones again too
@@ -209,8 +198,8 @@ def test_put_back_restores_everything_and_keeps_what_was_settled(make, repo, sna
 def test_a_file_deleted_on_main_and_changed_here_is_a_conflict_without_markers(make, repo):
     request = make()
     _edit(request, "shared.txt", OURS)
-    _git(repo, "rm", "-q", "shared.txt")
-    _git(repo, "commit", "-qm", "drop it")
+    git(repo, "rm", "-q", "shared.txt")
+    git(repo, "commit", "-qm", "drop it")
     said = request.update()
     assert "shared.txt deleted in" in said, said
     assert (request.wt / "shared.txt").read_text() == OURS
@@ -221,8 +210,6 @@ def test_a_file_deleted_on_main_and_changed_here_is_a_conflict_without_markers(m
 
 def test_an_update_stopped_before_it_is_finished_still_blocks_the_next_check(make, repo):
     """The worktree's closing commits what is there, and a new process has no memory of the update."""
-    from code_tools.git import update_branch
-
     request = _conflicting(make, repo)
     before = request.state()
     request.update()
@@ -237,9 +224,6 @@ def test_an_update_stopped_before_it_is_finished_still_blocks_the_next_check(mak
 @pytest.mark.parametrize("snapshot", [False, True])
 def test_an_update_put_back_by_a_later_request_leaves_nothing_of_main(make, repo, snapshot, restarted):
     """The baseline was taken again with main in the branch, and /undo's contents on disk had come along with main."""
-    from code_tools.git import rewind, update_branch
-    from code_tools.state import _baseline
-
     request = _conflicting(make, repo, snapshot)
     before, diff = request.state(), request.diff()
     request.update()
@@ -257,8 +241,6 @@ def test_an_update_put_back_by_a_later_request_leaves_nothing_of_main(make, repo
 
 
 def test_what_was_said_about_full_runs_goes_with_the_old_files_and_comes_back_with_them(make, repo):
-    from code_tools.state import _baseline
-
     request = _conflicting(make, repo)
     key = request.wt.resolve()
     full_runs = {"full_run_due": True, "full_tree": "a" * 40, "merge_run": "Checked at the merge: 3 passed",
@@ -272,8 +254,6 @@ def test_what_was_said_about_full_runs_goes_with_the_old_files_and_comes_back_wi
 
 def test_static_findings_main_brought_in_are_not_the_requests(make, repo, tmp_path, monkeypatch):
     """The findings known from before the update are dropped, and worked out again on the new base."""
-    from code_tools.state import _baseline
-
     request = make()
     lint = tmp_path / "lint.py"
     lint.write_text("import pathlib, sys\nfound = [f'{f}:1:1: F401 {w}' for f in ['shared.txt']\n"
@@ -285,7 +265,7 @@ def test_static_findings_main_brought_in_are_not_the_requests(make, repo, tmp_pa
     _edit(request, "shared.txt", START.replace("seven", "seven OURS"))
     assert request.check()["new_failures"] == ["shared.txt | F401 | OURS"]
     assert _baseline[request.wt.resolve()]["check_findings"] == []
-    _commit(repo, "main moved", shared=START.replace("one", "one MAINS"))
+    commit_texts(repo, "main moved", shared=START.replace("one", "one MAINS"))
     request.update()
     assert "check_findings" not in _baseline[request.wt.resolve()]
     assert request.check()["new_failures"] == ["shared.txt | F401 | OURS"]
@@ -297,7 +277,7 @@ def test_undo_takes_back_the_requests_change_and_not_mains(make, repo, conflict)
     request = make()
     _edit(request, "shared.txt", OURS)
     main = CLASH if conflict else MAINS
-    _commit(repo, "main moved", shared=main)
+    commit_texts(repo, "main moved", shared=main)
     request.update()
     if conflict:
         _edit(request, "shared.txt", "settled\n")
@@ -307,11 +287,9 @@ def test_undo_takes_back_the_requests_change_and_not_mains(make, repo, conflict)
 
 
 def test_undo_of_the_merged_request_leaves_mains_change_in_the_checkout(make, repo):
-    from code_tools.git import rewind
-
     request = make()
     _edit(request, "shared.txt", OURS)
-    _commit(repo, "main moved", shared=MAINS)
+    commit_texts(repo, "main moved", shared=MAINS)
     request.update()
     assert request.check()["passed"] and request.merge()["merge"]["merged"]
     assert (repo / "shared.txt").read_text() == BOTH
@@ -323,7 +301,7 @@ def test_the_persons_files_in_conflict_with_main_stop_the_update_before_it_start
     request = make(snapshot=True)
     _edit(request, "work.txt", "work\n")
     (repo / "ideas.txt").unlink()
-    _commit(repo, "other ideas", ideas="main's ideas\n")
+    commit_texts(repo, "other ideas", ideas="main's ideas\n")
     before = request.state()
     with pytest.raises(ValueError, match="own uncommitted files.*ideas.txt"):
         request.update()
@@ -336,8 +314,8 @@ def test_an_ignored_file_in_the_way_is_not_overwritten(make, repo):
     exclude.write_text(exclude.read_text() + "local.txt\n")
     (request.wt / "local.txt").write_text("mine\n")
     (repo / "local.txt").write_text("main's\n")
-    _git(repo, "add", "-f", "local.txt")
-    _git(repo, "commit", "-qm", "track it")
+    git(repo, "add", "-f", "local.txt")
+    git(repo, "commit", "-qm", "track it")
     before = request.state()
     with pytest.raises(ValueError, match="in the way: local.txt"):
         request.update()
@@ -352,8 +330,8 @@ def test_an_ignored_file_where_main_adds_a_folder_is_not_overwritten(make, repo)
     (request.wt / "local").write_text("mine\n")
     (repo / "local").mkdir()
     (repo / "local" / "x.txt").write_text("main's\n")
-    _git(repo, "add", "-f", "local/x.txt")
-    _git(repo, "commit", "-qm", "add a folder")
+    git(repo, "add", "-f", "local/x.txt")
+    git(repo, "commit", "-qm", "add a folder")
     with pytest.raises(ValueError, match="in the way: local"):
         request.update()
     assert (request.wt / "local").read_text() == "mine\n"
@@ -361,8 +339,6 @@ def test_an_ignored_file_where_main_adds_a_folder_is_not_overwritten(make, repo)
 
 @pytest.mark.parametrize("failing", ["reset", "baseline"])
 def test_an_update_cut_off_after_the_files_changed_can_only_be_put_back(make, repo, monkeypatch, failing):
-    from code_tools.git import update_branch
-
     request = _conflicting(make, repo, committed=True)
     before, diff, run = request.state(), request.diff(), update_branch._out
 
@@ -386,11 +362,11 @@ def test_updating_twice_still_shows_only_the_requests_change(make, repo):
     request = make(snapshot=True)
     _edit(request, "work.txt", "work\n")
     for text in ("main\n", "main again\n"):
-        _commit(repo, "main moved", main=text)
+        commit_texts(repo, "main moved", main=text)
         request.update()
     assert request.diff() == ([], ["work.txt"])
     # And for the conversation's next request, which carries on from the branch
-    _commit(request.wt, "Add the work", work="work\n")
+    commit_texts(request.wt, "Add the work", work="work\n")
     request.begin()
     assert request.diff() == (["work.txt"], [])
 
@@ -404,15 +380,14 @@ def test_a_test_main_broke_does_not_count_against_the_change(make, repo, monkeyp
     settings.set_var("TEST_SCOPE", "full")                       # the check runs them, not the merge
     monkeypatch.setenv("CODE_TEST_COMMAND", f"{sys.executable} -m pytest -q -p no:cacheprovider tests/test_main.py")
     (repo / "tests" / "test_main.py").write_text("def test_main():\n    pass\n")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "a test")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "a test")
     request = make()
-    from code_tools.state import _baseline
     _baseline[request.wt.resolve()].update(failing=[], ok=True, summary="1 passed")
     _edit(request, "work.txt", "work\n")
     _edit(request, "work.py", "x = 1\n")
     (repo / "tests" / "test_main.py").write_text("def test_main():\n    assert False\n")
-    _git(repo, "commit", "-qam", "main breaks it")
+    git(repo, "commit", "-qam", "main breaks it")
     request.update()
     report = request.check()
     assert report["passed"] and "1 failed" in report["summary"], report
@@ -426,7 +401,7 @@ def test_it_refuses_outside_a_flow_worktree_and_during_a_merge_by_hand(make, rep
             request.update()
     finally:
         WORKSPACE_OVERRIDE.reset(token)
-    subprocess.run(["git", "merge", "-q", _git(repo, "branch", "--show-current")], cwd=request.wt, capture_output=True)
+    subprocess.run(["git", "merge", "-q", git(repo, "branch", "--show-current")], cwd=request.wt, capture_output=True)
     with pytest.raises(ValueError, match="git merge is under way"):
         request.update()
 
@@ -435,26 +410,26 @@ def test_it_refuses_outside_a_flow_worktree_and_during_a_merge_by_hand(make, rep
 @pytest.mark.parametrize("snapshot, how", [(False, "merged"), (False, "squashed"), (True, "squashed")])
 def test_work_that_is_on_main_already_ends_as_merged(make, repo, snapshot, how):
     request = make(snapshot)
-    _commit(request.wt, "Add the work", work="work\n")
+    commit_texts(request.wt, "Add the work", work="work\n")
     if how == "merged":
-        _git(repo, "merge", "-q", "--ff-only", "flow")
+        git(repo, "merge", "-q", "--ff-only", "flow")
     else:
-        _commit(repo, "The work, landed another way", work="work\n")
-        _commit(repo, "main moved on", main="main\n")
-    head = _git(repo, "rev-parse", "HEAD")
+        commit_texts(repo, "The work, landed another way", work="work\n")
+        commit_texts(repo, "main moved on", main="main\n")
+    head = git(repo, "rev-parse", "HEAD")
     assert request.check()["passed"]
     report = request.merge()
     assert report["verdict"] == "merged" and "already on" in report["answer"], report
     # Merged by hand, nothing on the branch tells what the change was
     proof = {"tests": {"scope": "none"}, "files": {"count": 1, "paths": ["work.txt"]}} if how == "squashed" else {}
-    assert report["merge"] == {"merged": True, "branch": _git(repo, "branch", "--show-current"), "commit": head, **proof}
-    assert _git(repo, "rev-parse", "HEAD") == head                # no empty commit on top
-    assert _git(repo, "status", "--porcelain") == ("?? ideas.txt" if snapshot else "")
+    assert report["merge"] == {"merged": True, "branch": git(repo, "branch", "--show-current"), "commit": head, **proof}
+    assert git(repo, "rev-parse", "HEAD") == head                # no empty commit on top
+    assert git(repo, "status", "--porcelain") == ("?? ideas.txt" if snapshot else "")
 
 
 def test_a_request_that_only_updated_its_branch_changed_nothing(make, repo):
     request = make()
-    _commit(repo, "main moved", main="main\n")
+    commit_texts(repo, "main moved", main="main\n")
     request.update()
     assert request.check()["passed"]
     assert request.merge()["merge"] == {"merged": False, "why_not_merged": "nothing changed"}

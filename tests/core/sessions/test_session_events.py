@@ -10,10 +10,8 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
-import tempfile
 import threading
 import time
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -27,13 +25,6 @@ from modulus.core.sessions.bus import SessionBusServer
 
 APPROVAL = {"id": "q1", "task_id": 1, "question": "Run this command?\n$ rm -rf build",
             "choices": ["Yes", "Yes, and always allow", "No"], "kind": "approval"}
-
-
-@pytest.fixture
-def short_home() -> Iterator[Path]:
-    """Short temp directory so AF_UNIX socket paths stay under macOS's 104-byte limit."""
-    with tempfile.TemporaryDirectory(dir="/tmp", prefix="mev-") as d:
-        yield Path(d)
 
 
 @pytest.fixture(autouse=True)
@@ -204,12 +195,13 @@ def test_a_live_chat_streams_the_question_kind_and_task_done(tmp_path: Path, mon
     from modulus.core.resources.human import ask_user
     from modulus.core.sessions.bus import AttachConnection
     from modulus.terminal.screen.textual_app import ModulusTerminalApp
-    from tests.core.sessions.test_bus import _attach_live, _wait_for, make_chat
+    from tests.support.sessions import attach_live, make_chat
+    from tests.support.waiting import wait_for
 
     home = Path("/tmp") / f"mev-{tmp_path.name[-8:]}"
     home.mkdir(exist_ok=True)
     chat = make_chat(responder=lambda text: f"you said {ask_user('Run it?', ['Yes', 'No'])}")
-    _attach_live(chat, home, monkeypatch, "live-events")
+    attach_live(chat, home, monkeypatch, "live-events")
     fake_push = chat.deployment.push
 
     def push(node, text, session_id=None, on_event=None, event=None):
@@ -227,7 +219,7 @@ def test_a_live_chat_streams_the_question_kind_and_task_done(tmp_path: Path, mon
             seen: list[dict[str, Any]] = []
             try:
                 app._dispatch_text("go")
-                assert await _wait_for(lambda: chat.tasks.current.questions)
+                assert await wait_for(lambda: chat.tasks.current.questions)
                 qid = chat.tasks.current.questions[0]["id"]
                 answer = AttachConnection("live-events", home=home)
                 try:
@@ -264,7 +256,7 @@ def _send_from_a_program(name: str, *args: str) -> Any:
 
 
 def _asking_chat(ask, answers: list[str], sent: list[str]):
-    from tests.core.sessions.test_bus import make_chat
+    from tests.support.sessions import make_chat
 
     def responder(text: str) -> str:
         sent.append(text)
@@ -277,7 +269,8 @@ def _asking_chat(ask, answers: list[str], sent: list[str]):
 def test_send_waits_its_turn_and_never_answers_an_open_question(short_home: Path, monkeypatch: pytest.MonkeyPatch):
     from modulus.core.resources.human import ask_user, asking_as
     from modulus.terminal.screen.textual_app import ModulusTerminalApp
-    from tests.core.sessions.test_bus import _attach_live, _wait_for
+    from tests.support.sessions import attach_live
+    from tests.support.waiting import wait_for
 
     answers: list[str] = []
     sent: list[str] = []
@@ -287,14 +280,14 @@ def test_send_waits_its_turn_and_never_answers_an_open_question(short_home: Path
             return ask_user("Run this command?\n\n  $ rm -rf build", ["yes", "no"], danger="deletes files (rm)")
     chat = _asking_chat(ask, answers, sent)
     monkeypatch.setenv("MODULUS_HOME", str(short_home))
-    _attach_live(chat, short_home, monkeypatch, "live-send-1")
+    attach_live(chat, short_home, monkeypatch, "live-send-1")
 
     async def _run() -> None:
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(100, 30)):
             app._dispatch_text("work")
             task = chat.tasks.current
-            assert await _wait_for(lambda: task.questions)
+            assert await wait_for(lambda: task.questions)
             result = await asyncio.to_thread(_send_from_a_program, "live-send-1", "yes")
             assert result.exit_code == 0, result.output
             [line] = _lines(result.output)
@@ -316,18 +309,18 @@ def test_send_waits_its_turn_and_never_answers_an_open_question(short_home: Path
             assert asked["task_title"] == task.title and asked["task_title"]
 
             await asyncio.to_thread(_invoke, ["answer", "live-send-1", asked["id"], "no"])
-            assert await _wait_for(lambda: answers == ["no"])
-            assert await _wait_for(lambda: sent == ["work", "yes"])   # then the message, as the next request
+            assert await wait_for(lambda: answers == ["no"])
+            assert await wait_for(lambda: sent == ["work", "yes"])   # then the message, as the next request
     asyncio.run(_run())
 
 
 def test_send_reports_what_the_session_refuses(short_home: Path, monkeypatch: pytest.MonkeyPatch):
     from modulus.terminal.screen.textual_app import ModulusTerminalApp
-    from tests.core.sessions.test_bus import _attach_live, make_chat
+    from tests.support.sessions import attach_live, make_chat
 
     chat = make_chat()
     monkeypatch.setenv("MODULUS_HOME", str(short_home))
-    _attach_live(chat, short_home, monkeypatch, "live-send-2")
+    attach_live(chat, short_home, monkeypatch, "live-send-2")
 
     async def _run() -> None:
         app = ModulusTerminalApp(chat)

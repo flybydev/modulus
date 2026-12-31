@@ -11,12 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
-import subprocess
-import sys
 import threading
-import time
-from collections import Counter
 
 import pytest
 
@@ -25,59 +20,11 @@ from modulus.core.resources.human import ask_user
 from modulus.core.sessions import reports
 from modulus.core.sessions.bus import AttachConnection, list_live_sessions, live_dir
 from modulus.terminal.sessions import jobs, reporting
-from tests.core.sessions.test_bus import short_home as short_home
-from tests.core.sessions.test_reports_to import BOSS, WORKER, entry_of, running
-from tests.core.sessions.test_reports_to import live as live
-from tests.terminal.sessions.test_outcomes import Gate, boss_chat, send, soon, worker_chat
+from tests.support.jobs import LOOKS, manager_chat, read, settled, worker_of_manager
+from tests.support.sessions import BOSS, MANAGER, WORKER, Gate, boss_chat, crash, entry_of, running, send, worker_chat
+from tests.support.waiting import soon
 
-MANAGER = "mmmm77778888"
-# How often each session has looked at its jobs
-LOOKS = Counter()
-
-
-@pytest.fixture(autouse=True)
-def quick(monkeypatch):
-    monkeypatch.setattr(reporting, "POLL_SECONDS", 0.05)
-    monkeypatch.setattr(reporting, "SETTLE_SECONDS", 0.2)
-    monkeypatch.setattr(jobs, "LOOK_SECONDS", 0.1)
-    look = jobs.Jobs.look
-
-    def counted(self):
-        before = self._looked
-        look(self)
-        LOOKS[self.session] += self._looked != before
-    monkeypatch.setattr(jobs.Jobs, "look", counted)
-
-
-def read(text):
-    """
-    A manager reads `text` before it answers. A worker's report comes before its entry says that it's idle, and a model
-    takes far longer to answer than that does. One that answers at once has to wait for it.
-    """
-    told, until = set(re.findall(r"Report from session (\w+), task", text)), time.monotonic() + 10
-    while time.monotonic() < until and any(
-            e["session_id"] in told and e["tasks"][0].get("state") == "running" for e in list_live_sessions()):
-        time.sleep(0.02)
-
-
-def manager_chat(turns, parts=(), left=lambda: ""):
-    """A manager that hands `parts` to its worker, one per request it gets, and says what it was told."""
-    parts = list(parts)
-
-    def answer(text, _event, _on_event):
-        read(text)
-        turns.append(text)
-        if parts:
-            send(parts.pop(0))
-            return "handed out"
-        return "all checked"
-    chat = worker_chat(answer, reports_to=BOSS, session=MANAGER)
-    chat._hook = lambda name: (lambda _session: left()) if name == "job_left" else None
-    return chat
-
-
-def worker(answer):
-    return worker_chat(answer, reports_to=MANAGER)
+pytestmark = pytest.mark.usefixtures("quick_jobs")
 
 
 def gates(*names):
@@ -90,20 +37,13 @@ def job_of(session):
     return entry_of(session)["tasks"][0].get("job")
 
 
-async def settled(got, count):
-    """`got` has `count` messages, and the manager has nothing to add in several more looks at its jobs."""
-    enough = LOOKS[MANAGER] + 5
-    assert await soon(lambda: LOOKS[MANAGER] >= enough and not reports.pending(BOSS))
-    assert len(got) == count, got
-
-
 def test_a_job_is_open_while_a_worker_is_at_it_and_done_once(live):
     parts, answer = gates("part 1", "part 2")
     turns, (boss, got) = [], boss_chat()
     manager = manager_chat(turns, ["part 1", "part 2"])
 
     async def _run():
-        async with running(boss), running(manager), running(worker(answer)):
+        async with running(boss), running(manager), running(worker_of_manager(answer)):
             send("the job", MANAGER)
             assert await soon(lambda: got)
             assert await soon(lambda: job_of(MANAGER))
@@ -138,7 +78,7 @@ def test_the_fields_of_an_outcome_say_what_its_text_says(live):
     gate = Gate()
 
     async def _run():
-        async with running(manager_chat([], ["part 1"])), running(worker(gate)):
+        async with running(manager_chat([], ["part 1"])), running(worker_of_manager(gate)):
             send("the job", MANAGER)
             assert await soon(lambda: reports.pending(BOSS))
             [told] = reports.pending(BOSS)
@@ -209,7 +149,7 @@ def test_a_job_that_was_told_as_done_is_not_told_again_while_its_request_is_stil
     monkeypatch.setattr(reporting.Reporting, "turn_ended", late)
 
     async def _run():
-        async with running(boss), running(manager), running(worker(gate)):
+        async with running(boss), running(manager), running(worker_of_manager(gate)):
             send("the job", MANAGER)
             assert await soon(lambda: got)
             gate.go.set()
@@ -264,7 +204,7 @@ def test_a_look_that_began_before_a_job_was_told_as_done_doesnt_open_it_again(li
     monkeypatch.setattr(jobs.Jobs, "was_told", told)
 
     async def _run():
-        async with running(boss), running(manager_chat(turns, ["part 1"])), running(worker(gate)):
+        async with running(boss), running(manager_chat(turns, ["part 1"])), running(worker_of_manager(gate)):
             send("the job", MANAGER)
             assert await soon(lambda: got)
             gate.go.set()
@@ -312,7 +252,7 @@ def test_a_job_is_done_once_when_its_manager_restarts_in_between(live):
     first = manager_chat(turns, ["part 1"])
 
     async def _run():
-        async with running(boss), running(worker(gate)):
+        async with running(boss), running(worker_of_manager(gate)):
             async with running(first):
                 send("the job", MANAGER)
                 assert await soon(lambda: got)
@@ -335,7 +275,7 @@ def test_a_manager_that_closes_with_its_job_open_says_so(live):
     gate, (boss, got) = Gate(), boss_chat()
 
     async def _run():
-        async with running(boss), running(worker(gate)):
+        async with running(boss), running(worker_of_manager(gate)):
             async with running(manager_chat([], ["part 1"])):
                 send("the job", MANAGER)
                 assert await soon(lambda: got)
@@ -371,7 +311,7 @@ def test_a_manager_that_closes_on_a_full_disk_tells_of_its_job_when_it_is_back(l
     manager = manager_chat([], ["part 1"])
 
     async def _run():
-        async with running(boss), running(worker(gate)):
+        async with running(boss), running(worker_of_manager(gate)):
             async with running(manager):
                 send("the job", MANAGER)
                 assert await soon(lambda: got)
@@ -413,7 +353,7 @@ def test_a_worker_that_closes_while_it_works_does_not_make_the_job_done(live):
 
     async def _run():
         async with running(boss), running(manager_chat(turns, ["part 1"], left=lambda: "1 item of its plan not done")):
-            async with running(worker(gate)):
+            async with running(worker_of_manager(gate)):
                 send("the job", MANAGER)
                 assert await soon(lambda: got)
             assert await soon(lambda: len(got) == 2)
@@ -424,20 +364,8 @@ def test_a_worker_that_closes_while_it_works_does_not_make_the_job_done(live):
     assert "nothing is at work on it: 1 item of its plan not done" in got[1] and "Job done" not in got[1]
 
 
-def crash(session, reports_to, **task):
-    """What a session that crashed leaves behind: its registry entry."""
-    gone = subprocess.Popen([sys.executable, "-c", ""])
-    gone.wait()
-    file = live_dir() / f"{session}.json"
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(json.dumps({"session_id": session, "pid": gone.pid, "reports_to": reports_to, "socket": "/nowhere",
-                                "tasks": [{"id": 1, "title": "", **task}]}))
-    return file
-
-
 @pytest.mark.parametrize("found_by", ["the coordinator", "anyone"])
 def test_a_worker_that_crashes_is_told_to_its_coordinator_once(live, found_by):
-    from modulus.core.sessions.bus import list_live_sessions
 
     turns, (boss, got) = [], boss_chat()
 
@@ -456,7 +384,6 @@ def test_a_worker_that_crashes_is_told_to_its_coordinator_once(live, found_by):
 
 @pytest.mark.parametrize("found_by", ["the coordinator", "anyone"])
 def test_a_crash_that_cant_be_written_is_told_once_it_can(live, monkeypatch, found_by):
-    from modulus.core.sessions.bus import list_live_sessions
 
     look = list_live_sessions if found_by == "anyone" else lambda: reports.workers_by_task(MANAGER)
     file, post = crash(WORKER, MANAGER, state="running"), reports.post
@@ -485,7 +412,7 @@ def test_a_job_that_is_stalled_is_told_and_done_once_nothing_is_left(live):
     gate, left, (boss, got) = Gate(), ["2 items of its plan not done"], boss_chat()
 
     async def _run():
-        async with running(boss), running(manager_chat([], ["part 1"], left=lambda: left[0])), running(worker(gate)):
+        async with running(boss), running(manager_chat([], ["part 1"], left=lambda: left[0])), running(worker_of_manager(gate)):
             send("the job", MANAGER)
             assert await soon(lambda: got)
             gate.go.set()
@@ -504,7 +431,7 @@ def test_a_job_that_is_stalled_is_told_and_done_once_nothing_is_left(live):
 def test_a_worker_that_waits_for_an_answer_is_blocked_and_one_that_merges_holds_the_job_open(live, monkeypatch):
     turns, (boss, got), merges = [], boss_chat(), []
     manager = manager_chat(turns, ["part 1"])
-    asking = worker(lambda *_: ask_user("Which color?"))
+    asking = worker_of_manager(lambda *_: ask_user("Which color?"))
 
     async def _run():
         async with running(boss), running(manager):
@@ -533,7 +460,7 @@ def test_a_director_is_told_in_words(live):
     gate = Gate()
 
     async def _run():
-        async with running(manager_chat([], ["part 1"])), running(worker(gate)):
+        async with running(manager_chat([], ["part 1"])), running(worker_of_manager(gate)):
             send("the job", MANAGER)
             assert await soon(lambda: reports.pending(BOSS))
             file = next((reports.folder() / BOSS).glob("*.json"))
@@ -570,7 +497,7 @@ def test_a_job_without_a_coordinator_above_is_shown_and_told_to_no_one(live):
     alone.reports_to = None
 
     async def _run():
-        async with running(alone), running(worker(gate)):
+        async with running(alone), running(worker_of_manager(gate)):
             threading.Thread(target=send, args=("the job", MANAGER), daemon=True).start()
             assert await soon(lambda: job_of(MANAGER))
             gate.go.set()

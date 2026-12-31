@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 
 import pytest
+from code_tools.routing import route_rules
+from code_tools.shell.commands import schedule_wakeup
 
 from modulus.core.resources.inbox import (
     MAX_PENDING_WAKEUPS,
@@ -24,10 +26,7 @@ from modulus.core.resources.inbox import (
     with_inbox,
 )
 from tests.support.deployments import parse_deployment
-from tests.support.paths import FUNCTIONS
-
-if str(FUNCTIONS) not in sys.path:
-    sys.path.insert(0, str(FUNCTIONS))
+from tests.support.tool_parts import shell
 
 
 def test_require_inbox_raises_without_binding():
@@ -76,22 +75,16 @@ def test_is_automatic():
 
 
 def test_route_rules_sends_automatic_to_lead():
-    from code_tools.routing import route_rules
-
     res = json.loads(route_rules("[automatic] wake-up: check CI"))
     assert res["route"] == "task"
 
 
 def test_schedule_wakeup_requires_inbox():
-    from code_tools.shell.commands import schedule_wakeup
-
     with pytest.raises(NoInbox):
         schedule_wakeup(1.0, "check status")
 
 
 def test_schedule_wakeup_delivers_and_cancels():
-    from code_tools.shell.commands import schedule_wakeup
-
     got: list[str] = []
     done = threading.Event()
 
@@ -119,8 +112,6 @@ def test_schedule_wakeup_delivers_and_cancels():
 
 
 def test_schedule_wakeup_respects_20_cap():
-    from code_tools.shell.commands import schedule_wakeup
-
     inbox = TaskInbox(lambda _m: None)
     try:
         with with_inbox(inbox):
@@ -133,8 +124,6 @@ def test_schedule_wakeup_respects_20_cap():
 
 
 def test_run_command_notify_validation_and_delivery(tmp_path, monkeypatch):
-    from tests.support.tool_parts import shell
-
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
     monkeypatch.setattr(shell, "_approve", lambda _cmd: None)
 
@@ -394,7 +383,7 @@ def test_an_hourly_limit_that_is_set_pauses_automatic_turns(monkeypatch, vars, e
 
 
 def _thirty_cents_a_call(*replies):
-    from tests.core.test_cost import PricedLLM
+    from tests.support.fakes import PricedLLM
 
     llm = PricedLLM(*replies)
     llm.price = {"input": 0.3, "output": 0.0}
@@ -556,34 +545,30 @@ def test_task_runner_queued_message_formatting():
 
 
 def test_notify_on_validation_errors(tmp_path, monkeypatch):
-    from tests.support.tool_parts import shell as shell_mod
-
     monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
-    monkeypatch.setattr(shell_mod, "_approved", {"python3 -c"})
+    monkeypatch.setattr(shell, "_approved", {"python3 -c"})
     delivered: list[str] = []
     inbox = TaskInbox(delivered.append)
 
     with pytest.raises(ValueError, match="background=true"):
-        shell_mod.run_command("python3 -c 'print(1)'", background=False, notify_on="1")
+        shell.run_command("python3 -c 'print(1)'", background=False, notify_on="1")
 
     with pytest.raises(ValueError, match="notify_cooldown"):
-        shell_mod.run_command("python3 -c 'print(1)'", background=True, notify_on="1", notify_cooldown=-1.0)
+        shell.run_command("python3 -c 'print(1)'", background=True, notify_on="1", notify_cooldown=-1.0)
 
     with with_inbox(inbox):
-        before = len(shell_mod._processes)
+        before = len(shell._processes)
         with pytest.raises(ValueError, match="invalid notify_on regex"):
-            shell_mod.run_command("python3 -c 'print(1)'", background=True, notify_on="[unclosed")
-        assert len(shell_mod._processes) == before
+            shell.run_command("python3 -c 'print(1)'", background=True, notify_on="[unclosed")
+        assert len(shell._processes) == before
 
     with pytest.raises(NoInbox):
-        shell_mod.run_command("python3 -c 'print(1)'", background=True, notify_on="READY")
+        shell.run_command("python3 -c 'print(1)'", background=True, notify_on="READY")
 
 
 def test_notify_on_wakes_while_running_ignores_non_matching_and_stop_ends_it(tmp_path, monkeypatch):
-    from tests.support.tool_parts import shell as shell_mod
-
     monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
-    monkeypatch.setattr(shell_mod, "_approved", {f"{Path(sys.executable).name} -c"})
+    monkeypatch.setattr(shell, "_approved", {f"{Path(sys.executable).name} -c"})
     delivered: list[str] = []
     woke = threading.Event()
 
@@ -602,7 +587,7 @@ def test_notify_on_wakes_while_running_ignores_non_matching_and_stop_ends_it(tmp
     cmd = f'{sys.executable} -c "{script}"'
 
     with with_inbox(inbox):
-        out = shell_mod.run_command(cmd, background=True, notify_on="READY", notify_cooldown=0.2)
+        out = shell.run_command(cmd, background=True, notify_on="READY", notify_cooldown=0.2)
     pid = out.splitlines()[0].split()[1]
     try:
         assert woke.wait(timeout=3.0)
@@ -611,7 +596,7 @@ def test_notify_on_wakes_while_running_ignores_non_matching_and_stop_ends_it(tmp
         assert "SERVER READY on 8080" in delivered[0]
         assert "booting" in delivered[0]  # context line included
         # Process is still running
-        assert shell_mod._processes[pid]["process"].poll() is None
+        assert shell._processes[pid]["process"].poll() is None
 
         # /watchers lists the pattern and match count
         watchers = inbox.list_watchers()
@@ -621,20 +606,18 @@ def test_notify_on_wakes_while_running_ignores_non_matching_and_stop_ends_it(tmp
         assert "1 match" in watchers[0]["label"]
 
         # stop_process stops the process and unregisters the watcher
-        shell_mod.stop_process(pid)
+        shell.stop_process(pid)
         deadline = time.monotonic() + 2.0
         while inbox.list_watchers() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert inbox.list_watchers() == []
     finally:
-        shell_mod.stop_all()
+        shell.stop_all()
 
 
 def test_notify_on_cooldown_batches_matches_with_context(tmp_path, monkeypatch):
-    from tests.support.tool_parts import shell as shell_mod
-
     monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
-    monkeypatch.setattr(shell_mod, "_approved", {f"{Path(sys.executable).name} -c"})
+    monkeypatch.setattr(shell, "_approved", {f"{Path(sys.executable).name} -c"})
     delivered: list[str] = []
     second_delivery = threading.Event()
 
@@ -658,7 +641,7 @@ def test_notify_on_cooldown_batches_matches_with_context(tmp_path, monkeypatch):
     cmd = f'{sys.executable} -c "{script}"'
 
     with with_inbox(inbox):
-        shell_mod.run_command(cmd, background=True, notify_on=r"ERR \w+", notify_cooldown=0.3)
+        shell.run_command(cmd, background=True, notify_on=r"ERR \w+", notify_cooldown=0.3)
     try:
         assert second_delivery.wait(timeout=4.0)
         assert len(delivered) == 2
@@ -669,14 +652,12 @@ def test_notify_on_cooldown_batches_matches_with_context(tmp_path, monkeypatch):
         assert "ERR third" in delivered[1]
         assert "ctx-after" in delivered[1]
     finally:
-        shell_mod.stop_all()
+        shell.stop_all()
 
 
 def test_notify_and_notify_on_both_work(tmp_path, monkeypatch):
-    from tests.support.tool_parts import shell as shell_mod
-
     monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
-    monkeypatch.setattr(shell_mod, "_approved", {f"{Path(sys.executable).name} -c"})
+    monkeypatch.setattr(shell, "_approved", {f"{Path(sys.executable).name} -c"})
     delivered: list[str] = []
     both_done = threading.Event()
 
@@ -690,7 +671,7 @@ def test_notify_and_notify_on_both_work(tmp_path, monkeypatch):
     cmd = f'{sys.executable} -c "{script}"'
 
     with with_inbox(inbox):
-        shell_mod.run_command(cmd, background=True, notify=True, notify_on="PASS", notify_cooldown=0.1)
+        shell.run_command(cmd, background=True, notify=True, notify_on="PASS", notify_cooldown=0.1)
     try:
         assert both_done.wait(timeout=3.0)
         assert any("matched /PASS/" in m and "PASS suite" in m for m in delivered)
@@ -700,21 +681,19 @@ def test_notify_and_notify_on_both_work(tmp_path, monkeypatch):
             time.sleep(0.02)
         assert inbox.list_watchers() == []
     finally:
-        shell_mod.stop_all()
+        shell.stop_all()
 
 
 def test_notify_on_cancelled_with_task_inbox(tmp_path, monkeypatch):
-    from tests.support.tool_parts import shell as shell_mod
-
     monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
-    monkeypatch.setattr(shell_mod, "_approved", {f"{Path(sys.executable).name} -c"})
+    monkeypatch.setattr(shell, "_approved", {f"{Path(sys.executable).name} -c"})
     delivered: list[str] = []
     inbox = TaskInbox(delivered.append)
     script = "import time; time.sleep(1.0); print('ALERT late', flush=True)"
     cmd = f'{sys.executable} -c "{script}"'
 
     with with_inbox(inbox):
-        shell_mod.run_command(cmd, background=True, notify_on="ALERT", notify_cooldown=0.1)
+        shell.run_command(cmd, background=True, notify_on="ALERT", notify_cooldown=0.1)
     try:
         assert len(inbox.list_watchers()) == 1
         assert inbox.cancel_all() == 1
@@ -722,28 +701,26 @@ def test_notify_on_cancelled_with_task_inbox(tmp_path, monkeypatch):
         time.sleep(0.4)
         assert delivered == []
     finally:
-        shell_mod.stop_all()
+        shell.stop_all()
 
 
 def test_background_process_ids_are_monotonic(tmp_path, monkeypatch):
     """Stopping an earlier background process must not cause the next ID to collide with a running one."""
-    from tests.support.tool_parts import shell as shell_mod
-
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(shell_mod, "_approved", {"python3 -c"})
-    monkeypatch.setattr(shell_mod, "_process_seq", 0)
+    monkeypatch.setattr(shell, "_approved", {"python3 -c"})
+    monkeypatch.setattr(shell, "_process_seq", 0)
     try:
-        out1 = shell_mod.run_command("python3 -c 'import time; time.sleep(5)'", background=True)
-        out2 = shell_mod.run_command("python3 -c 'import time; time.sleep(5)'", background=True)
+        out1 = shell.run_command("python3 -c 'import time; time.sleep(5)'", background=True)
+        out2 = shell.run_command("python3 -c 'import time; time.sleep(5)'", background=True)
         assert out1.startswith("Started p1 ")
         assert out2.startswith("Started p2 ")
-        shell_mod.stop_process("p1")
-        out3 = shell_mod.run_command("python3 -c 'import time; time.sleep(5)'", background=True)
+        shell.stop_process("p1")
+        out3 = shell.run_command("python3 -c 'import time; time.sleep(5)'", background=True)
         assert out3.startswith("Started p3 ")
-        assert "p2" in shell_mod._processes
-        assert "p3" in shell_mod._processes
+        assert "p2" in shell._processes
+        assert "p3" in shell._processes
     finally:
-        shell_mod.stop_all()
+        shell.stop_all()
 
 
 # ---------------------------------------------------------------------------
@@ -927,15 +904,13 @@ def test_lost_notify_watcher_delivers_single_notice_on_restart(tmp_path, monkeyp
 
 def test_recurring_timer_fires_repeatedly_and_stops_on_watchers_stop(tmp_path, monkeypatch):
     """schedule_wakeup(..., every=...) re-arms after each delivery, shows interval in /watchers, and stops on /watchers stop."""
-    from tests.support.tool_parts import shell as shell_mod
-
     delivered: list[tuple[int, str]] = []
     chat = _make_persistent_chat(tmp_path, monkeypatch, "sess-recur", delivered)
     task1 = chat.tasks.tasks[1]
     inbox1 = chat._ensure_task_inbox(task1)
 
     with with_inbox(inbox1):
-        res = shell_mod.schedule_wakeup(0.08, "check health", every=0.08)
+        res = shell.schedule_wakeup(0.08, "check health", every=0.08)
     assert "recurring wake-up" in res and "every " in res
 
     # /watchers displays the recurring interval

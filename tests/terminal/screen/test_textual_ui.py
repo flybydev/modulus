@@ -10,63 +10,21 @@ import pathlib
 import sys
 import threading
 import time
-from types import SimpleNamespace
 
 import pytest
+from code_tools.approvals import permissions
+from code_tools.shell.commands import run_command
 from rich.console import Console
 
 from modulus.terminal import Activity, TerminalChat
 from modulus.terminal.dashboard import DashboardState
 from modulus.terminal.dashboard.textual_screen import DashboardApp, DashboardScreen
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
-from tests.support.paths import FUNCTIONS
-from tests.support.tui import at_last_line, resized, type_text, until
+from tests.support.python_process import python_command, python_env
+from tests.support.tool_parts import shell
+from tests.support.tui import at_last_line, make_demo_chat, resized, run_with_timeout, screen_text, type_text, until
 
 pytestmark = pytest.mark.slow
-
-
-def _make_demo_chat(width: int = 120, height: int = 36) -> TerminalChat:
-    agent = SimpleNamespace(llm=SimpleNamespace(get_model=lambda: "claude-sonnet-4-6"))
-    flow = SimpleNamespace(agent_names=lambda: ["coder"], agents={"coder": agent})
-    node_cfg = SimpleNamespace(params={"title": "Modulus Code"})
-    deployment = SimpleNamespace(
-        name="coder",
-        root=pathlib.Path.cwd(),
-        memories={},
-        flows={"code": flow},
-        config=SimpleNamespace(nodes={"chat": node_cfg}),
-        info=lambda: {"nodes": [{"name": "chat", "flows": ["code"]}]},
-    )
-    console = Console(width=width, height=height, force_terminal=True)
-    return TerminalChat(SimpleNamespace(deployment=deployment), "chat", session_id="sess1", console=console)
-
-
-def _run_with_timeout(coro_fn, timeout: float = 15.0) -> None:
-    """Run an async Textual test with a hard wall-clock timeout that catches OS-lock deadlocks."""
-    exc: list[BaseException] = []
-
-    def _target() -> None:
-        try:
-            asyncio.run(asyncio.wait_for(coro_fn(), timeout=timeout))
-        except BaseException as e:
-            exc.append(e)
-
-    t = threading.Thread(target=_target, daemon=True)
-    t.start()
-    t.join(timeout=timeout + 2.0)
-    if t.is_alive():
-        pytest.fail(f"Textual test deadlocked / timed out after {timeout}s")
-    if exc:
-        raise exc[0]
-
-
-def _export_screen_text(app) -> str:
-    """Capture the current Textual compositor screen as plain text lines."""
-    width = app.size.width
-    height = app.size.height
-    c = Console(width=width, height=height, record=True, force_terminal=True, file=open("/dev/null", "w"))
-    c.print(app.screen._compositor)
-    return c.export_text()
 
 
 def test_textual_btw_wheel_routing():
@@ -75,7 +33,7 @@ def test_textual_btw_wheel_routing():
     from textual.widgets import RichLog, Static
 
     async def _run():
-        chat = _make_demo_chat(100, 36)
+        chat = make_demo_chat(100, 36)
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(100, 36)) as pilot:
             await pilot.pause(0.05)
@@ -128,7 +86,7 @@ def test_textual_btw_wheel_routing():
             assert log.scroll_y > before
             assert scroll() == box
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 def _approvals_chat() -> TerminalChat:
@@ -137,7 +95,7 @@ def _approvals_chat() -> TerminalChat:
 
     from modulus.cli.commands.init import HOME_TEMPLATE
 
-    chat = _make_demo_chat(100, 30)
+    chat = make_demo_chat(100, 30)
     with open(f"{HOME_TEMPLATE}/flows/code.toml", "rb") as f:
         chat.deployment.config.nodes["chat"].params = tomllib.load(f)["node"]["chat"]
     return chat
@@ -157,30 +115,25 @@ def test_shift_tab_cycles_the_approval_mode_idle_and_leaves_the_draft():
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause(0.05)
-            assert "auto mode · enter sends" in _export_screen_text(app)
+            assert "auto mode · enter sends" in screen_text(app)
             await pilot.press("h", "e", "y", "left")
             for value in ("allow", "ask", "auto", "allow"):
                 await pilot.press("shift+tab")
                 await pilot.pause(0.05)
                 assert settings.var("CODE_APPROVALS") == value
-                assert f"{value} mode · enter sends" in _export_screen_text(app)
+                assert f"{value} mode · enter sends" in screen_text(app)
                 assert f"{value} mode for this chat, now" in _transcript(app)
                 assert (chat._draft, chat._cursor) == ("hey", 2)
                 assert rebuilt.acquire(timeout=5)
             chat.handle("/permissions mode ask")
             app._refresh_bottom()
             await pilot.pause(0.05)
-            assert "ask mode · enter sends" in _export_screen_text(app)
+            assert "ask mode · enter sends" in screen_text(app)
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 def test_shift_tab_reaches_the_request_that_is_running():
-    from modulus.cli.commands.init import HOME_TEMPLATE
-    from modulus.core.build import load_function
-
-    load_function(f"{HOME_TEMPLATE}/functions/code.check")    # puts code_tools on sys.path
-    from code_tools.approvals import permissions
 
     async def _run():
         chat = _approvals_chat()
@@ -206,17 +159,17 @@ def test_shift_tab_reaches_the_request_that_is_running():
                 await pilot.press("n", "e", "x", "t")
                 app._refresh_bottom()
                 await pilot.pause(0.05)
-                assert "auto mode · enter queues message" in _export_screen_text(app)
+                assert "auto mode · enter queues message" in screen_text(app)
                 await pilot.press("shift+tab")
                 await pilot.pause(0.05)
-                assert "allow mode · enter queues message" in _export_screen_text(app)
+                assert "allow mode · enter queues message" in screen_text(app)
                 assert chat._draft == "next" and not chat._queued
             finally:
                 go_on.set()
             assert await asyncio.to_thread(done.wait, 5)
             assert seen == ["auto", "allow"]
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 def test_shift_tab_in_a_question_keeps_the_answer_being_typed_and_doesnt_answer_an_approval():
@@ -238,7 +191,7 @@ def test_shift_tab_in_a_question_keeps_the_answer_being_typed_and_doesnt_answer_
             await pilot.press("o", "n", "shift+tab", "e")
             await pilot.pause(0.05)
             assert settings.var("CODE_APPROVALS") == "allow" and answer == []
-            assert "Which one?" in _export_screen_text(app)
+            assert "Which one?" in screen_text(app)
             await pilot.press("enter")
             await asyncio.to_thread(asking.join, 5)
             assert answer == ["one"]
@@ -251,7 +204,7 @@ def test_shift_tab_in_a_question_keeps_the_answer_being_typed_and_doesnt_answer_
             assert list(chat.tasks.current.questions) == [asked] and not asked["done"].is_set()
             chat.tasks.current.questions.clear()
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 def test_shift_tab_in_the_dashboard_changes_nothing():
@@ -278,7 +231,7 @@ def test_shift_tab_in_the_dashboard_changes_nothing():
             await pilot.press("shift+tab")
             assert settings.var("CODE_APPROVALS") == "allow"
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 def test_the_mode_command_typed_while_a_request_runs_is_not_queued():
@@ -306,35 +259,35 @@ def test_the_mode_command_typed_while_a_request_runs_is_not_queued():
                 await pilot.press("enter")
                 await pilot.pause(0.1)
                 assert settings.var("CODE_APPROVALS") == "ask" and not chat._queued and not done.is_set()
-                assert "ask mode · enter queues message" in _export_screen_text(app)
+                assert "ask mode · enter queues message" in screen_text(app)
             finally:
                 go_on.set()
             assert await asyncio.to_thread(done.wait, 5)
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 def test_a_flow_without_a_mode_shows_none_and_shift_tab_does_nothing():
     from modulus.core import settings
 
     async def _run():
-        chat = _make_demo_chat(100, 30)
+        chat = make_demo_chat(100, 30)
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause(0.05)
             before = _transcript(app)
             await pilot.press("shift+tab")
             await pilot.pause(0.05)
-            assert " mode ·" not in _export_screen_text(app)
+            assert " mode ·" not in screen_text(app)
             assert settings.all_vars() == {} and _transcript(app) == before
             chat.tasks.current.activity = Activity(chat.console)
             app._refresh_bottom()
             await pilot.pause(0.05)
-            busy = _export_screen_text(app)
+            busy = screen_text(app)
             assert "enter queues message" in busy and " mode ·" not in busy
             chat.tasks.current.activity = None
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 @pytest.mark.parametrize("size", [(80, 24), (120, 36), (160, 45)])
@@ -342,7 +295,7 @@ def test_textual_dashboard_matches_rich_baseline(size):
     w, h = size
 
     async def _run():
-        chat = _make_demo_chat(w, h)
+        chat = make_demo_chat(w, h)
         # Render Rich baseline at same size
         c = Console(width=w, height=h, record=True, force_terminal=True)
         c.print(DashboardState(chat).render(width=w, height=h))
@@ -352,7 +305,7 @@ def test_textual_dashboard_matches_rich_baseline(size):
         app = DashboardApp(chat)
         async with app.run_test(size=size) as pilot:
             await pilot.pause(0.1)
-            textual_txt = _export_screen_text(app)
+            textual_txt = screen_text(app)
             markers = [
                 "Modulus Dashboard",
                 "Machine",
@@ -370,13 +323,13 @@ def test_textual_dashboard_matches_rich_baseline(size):
             await pilot.press("q")
             await pilot.pause(0.05)
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 def test_textual_chat_resizes_banner_and_has_no_horizontal_scrollbar():
     """Shrinking and growing the terminal must reflow the top banner box and never show a horizontal scrollbar."""
     async def _run():
-        chat = _make_demo_chat(140, 40)
+        chat = make_demo_chat(140, 40)
         chat.deployment.root = pathlib.Path(
             "/tmp/modulus-workspace/projects/very-long-project-directory-name-for-resize-testing"
         )
@@ -387,9 +340,9 @@ def test_textual_chat_resizes_banner_and_has_no_horizontal_scrollbar():
             for target_w, target_h in [(140, 40), (80, 24), (60, 20), (120, 36)]:
                 await pilot.resize_terminal(target_w, target_h)
                 await resized(app, target_w, target_h)
-                await until(lambda: "╮" in _export_screen_text(app), f"the banner's top is shown at {target_w}x{target_h}")
+                await until(lambda: "╮" in screen_text(app), f"the banner's top is shown at {target_w}x{target_h}")
                 await pilot.pause(0.1)
-                txt = _export_screen_text(app)
+                txt = screen_text(app)
                 lines = txt.splitlines()
                 # Find the top border of the orange banner box
                 top_borders = [ln.strip() for ln in lines if "╭" in ln and "╮" in ln]
@@ -404,13 +357,13 @@ def test_textual_chat_resizes_banner_and_has_no_horizontal_scrollbar():
                 assert ">" in txt
             assert widths[60] < widths[80] <= widths[120]
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 def test_textual_resize_across_all_screens():
     """Resizing works cleanly across /btw, /parallel, ask_user, and /dashboard."""
     async def _run():
-        chat = _make_demo_chat(120, 36)
+        chat = make_demo_chat(120, 36)
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(120, 36)) as pilot:
             await pilot.pause(0.05)
@@ -421,11 +374,11 @@ def test_textual_resize_across_all_screens():
             app._refresh_bottom()
             await pilot.resize_terminal(70, 24)
             await pilot.pause(0.08)
-            txt = _export_screen_text(app)
+            txt = screen_text(app)
             assert "what port?" in txt and "Port 8000." in txt and "esc to dismiss" in txt
             await pilot.press("escape")
             await pilot.pause(0.05)
-            assert "what port?" not in _export_screen_text(app)
+            assert "what port?" not in screen_text(app)
 
             # 2. /parallel open + resize
             t = chat.tasks.new("refactor parser")
@@ -437,7 +390,7 @@ def test_textual_resize_across_all_screens():
             app._refresh_bottom()
             await pilot.resize_terminal(90, 28)
             await pilot.pause(0.08)
-            txt = _export_screen_text(app)
+            txt = screen_text(app)
             assert "refactor parser" in txt and "Running pytest" in txt and "tasks:" in txt
             app.focus_task(1)
             chat._selected_task = None
@@ -448,7 +401,7 @@ def test_textual_resize_across_all_screens():
             app.request_user_answer(asked)
             await pilot.resize_terminal(75, 24)
             await pilot.pause(0.08)
-            txt = _export_screen_text(app)
+            txt = screen_text(app)
             assert "Proceed with deploy?" in txt
             await pilot.press("1", "enter")
             await pilot.pause(0.05)
@@ -460,20 +413,20 @@ def test_textual_resize_across_all_screens():
             assert isinstance(app.screen, DashboardScreen)
             await pilot.resize_terminal(80, 24)
             await pilot.pause(0.1)
-            txt = _export_screen_text(app)
+            txt = screen_text(app)
             assert "Modulus Dashboard" in txt
             await pilot.press("escape")
             await pilot.pause(0.1)
             assert not isinstance(app.screen, DashboardScreen)
-            assert "Modulus Code" in _export_screen_text(app)
+            assert "Modulus Code" in screen_text(app)
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 def test_textual_worker_progress_events_do_not_deadlock():
     """Streaming many progress events from a worker thread while _tick refreshes must never deadlock."""
     async def _run():
-        chat = _make_demo_chat(120, 36)
+        chat = make_demo_chat(120, 36)
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(120, 36)) as pilot:
             await pilot.pause(0.05)
@@ -507,16 +460,16 @@ def test_textual_worker_progress_events_do_not_deadlock():
             assert done.is_set(), "Worker thread deadlocked while streaming progress events"
             assert not worker_exc, f"Worker raised: {worker_exc[0]}"
             chat._active_activity = None
-            await until(lambda: any(last in _export_screen_text(app) for last in ("file_39.py", "checked 39")),
+            await until(lambda: any(last in screen_text(app) for last in ("file_39.py", "checked 39")),
                         "the last of the worker's lines is shown")
 
-    _run_with_timeout(_run, timeout=10.0)
+    run_with_timeout(_run, timeout=10.0)
 
 
 def test_textual_ctrl_c_quits_without_toast_popups():
     """Pressing Ctrl+C twice must quit cleanly without Textual's stacking toast notifications."""
     async def _run():
-        chat = _make_demo_chat(120, 36)
+        chat = make_demo_chat(120, 36)
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(120, 36)) as pilot:
             await pilot.pause(0.05)
@@ -530,7 +483,7 @@ def test_textual_ctrl_c_quits_without_toast_popups():
                 assert chat._draft == ""
             assert len(app._notifications) == 0
             assert not app._user_quit
-            txt = _export_screen_text(app)
+            txt = screen_text(app)
             assert "Press Ctrl+C again to quit" in txt
 
             # Second Ctrl+C within 2s: exit cleanly
@@ -540,12 +493,12 @@ def test_textual_ctrl_c_quits_without_toast_popups():
             assert app._user_quit is True
             assert app.return_value is True
 
-    _run_with_timeout(_run, timeout=10.0)
+    run_with_timeout(_run, timeout=10.0)
 
 
 def test_textual_slash_q_quits():
     async def _run():
-        chat = _make_demo_chat(120, 36)
+        chat = make_demo_chat(120, 36)
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(120, 36)) as pilot:
             await pilot.pause(0.05)
@@ -554,7 +507,7 @@ def test_textual_slash_q_quits():
             assert app._user_quit is True
             assert app.return_value is True
 
-    _run_with_timeout(_run, timeout=10.0)
+    run_with_timeout(_run, timeout=10.0)
 
 
 def test_textual_question_single_key_number_selection():
@@ -562,7 +515,7 @@ def test_textual_question_single_key_number_selection():
     import threading
 
     async def _run():
-        chat = _make_demo_chat(120, 36)
+        chat = make_demo_chat(120, 36)
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(120, 36)) as pilot:
             await pilot.pause(0.05)
@@ -603,13 +556,13 @@ def test_textual_question_single_key_number_selection():
             assert asked2["done"].is_set()
             assert asked2["answer"] == "run 2"
 
-    _run_with_timeout(_run, timeout=10.0)
+    run_with_timeout(_run, timeout=10.0)
 
 
 def test_textual_mouse_scroll_scrolls_transcript_not_history():
     """Mouse wheel events scroll #transcript (even over the bottom dock) and never browse chat history."""
     async def _run():
-        chat = _make_demo_chat(120, 24)
+        chat = make_demo_chat(120, 24)
         chat._record_history("older prompt", persist=False)
         chat._record_history("latest prompt", persist=False)
         app = ModulusTerminalApp(chat)
@@ -671,7 +624,7 @@ def test_textual_mouse_scroll_scrolls_transcript_not_history():
             app.write_transcript("new output at bottom")
             await until(lambda: log.is_vertical_scroll_end and log.scroll_y > prev_bottom, "it follows the new line")
 
-    _run_with_timeout(_run, timeout=10.0)
+    run_with_timeout(_run, timeout=10.0)
 
 
 def test_textual_history_navigation_and_persistence(tmp_path, monkeypatch):
@@ -685,7 +638,7 @@ def test_textual_history_navigation_and_persistence(tmp_path, monkeypatch):
     )
 
     async def _run():
-        chat = _make_demo_chat(120, 24)
+        chat = make_demo_chat(120, 24)
         chat.handle = lambda text: True
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(120, 24)) as pilot:
@@ -730,10 +683,10 @@ def test_textual_history_navigation_and_persistence(tmp_path, monkeypatch):
             await pilot.pause(0.05)
             assert chat._draft == ""
 
-    _run_with_timeout(_run, timeout=10.0)
+    run_with_timeout(_run, timeout=10.0)
 
     # A fresh session loads the messages recorded above from disk
-    chat2 = _make_demo_chat(120, 24)
+    chat2 = make_demo_chat(120, 24)
     assert chat2._history[-3:] == ["from previous session", "first message", "second message"]
 
 
@@ -751,7 +704,7 @@ def test_textual_task_switching_repaints_transcript_and_restores_exact_text():
     from modulus.terminal.tasks.task import _TaskConsole
 
     async def _run():
-        chat = _make_demo_chat(120, 28)
+        chat = make_demo_chat(120, 28)
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(120, 28)) as pilot:
             await pilot.pause(0.05)
@@ -795,7 +748,7 @@ def test_textual_task_switching_repaints_transcript_and_restores_exact_text():
             assert chat.tasks.focused == 1
             assert _richlog_text(app) == t1_before
 
-    _run_with_timeout(_run, timeout=10.0)
+    run_with_timeout(_run, timeout=10.0)
 
 
 def test_textual_unfocused_task_output_never_reaches_richlog_until_focused():
@@ -806,7 +759,7 @@ def test_textual_unfocused_task_output_never_reaches_richlog_until_focused():
     from modulus.terminal.tasks.task import _TaskConsole
 
     async def _run():
-        chat = _make_demo_chat(120, 28)
+        chat = make_demo_chat(120, 28)
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(120, 28)) as pilot:
             await pilot.pause(0.05)
@@ -841,7 +794,7 @@ def test_textual_unfocused_task_output_never_reaches_richlog_until_focused():
             for i in range(5):
                 assert f"bg-stream-line-{i}" in rendered
 
-    _run_with_timeout(_run, timeout=10.0)
+    run_with_timeout(_run, timeout=10.0)
 
 
 def test_textual_dock_shows_focused_task_activity_spinner_and_status():
@@ -852,7 +805,7 @@ def test_textual_dock_shows_focused_task_activity_spinner_and_status():
     from modulus.terminal.tasks.task import _TaskConsole
 
     async def _run():
-        chat = _make_demo_chat(120, 28)
+        chat = make_demo_chat(120, 28)
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(120, 28)) as pilot:
             await pilot.pause(0.05)
@@ -893,7 +846,7 @@ def test_textual_dock_shows_focused_task_activity_spinner_and_status():
             assert "ctrl+c to stop" not in dock1_again
             assert "Working" not in dock1_again
 
-    _run_with_timeout(_run, timeout=10.0)
+    run_with_timeout(_run, timeout=10.0)
 
 
 def _calls_made(fn) -> int:
@@ -920,7 +873,7 @@ def test_focus_task_repaints_2000_items_quickly():
     from textual.widgets import RichLog
 
     async def _run():
-        chat = _make_demo_chat(120, 36)
+        chat = make_demo_chat(120, 36)
         tasks = {}
         for size in (500, 2000):
             tasks[size] = chat.tasks.new(f"{size} lines")
@@ -945,7 +898,7 @@ def test_focus_task_repaints_2000_items_quickly():
             assert work[2000] < 1.5 * once, f"{work[2000]} calls, and {once} to draw the lines once"
             assert work[2000] < 5 * work[500], f"4 times the lines took {work[2000] / work[500]:.1f} times the calls"
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 def test_focus_task_while_streaming_shows_every_line_exactly_once():
@@ -955,7 +908,7 @@ def test_focus_task_while_streaming_shows_every_line_exactly_once():
     from modulus.terminal.tasks.task import _TaskConsole
 
     async def _run():
-        chat = _make_demo_chat(120, 28)
+        chat = make_demo_chat(120, 28)
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(120, 28)) as pilot:
             await pilot.pause(0.05)
@@ -1015,13 +968,13 @@ def test_focus_task_while_streaming_shows_every_line_exactly_once():
                 token = f"STREAM-TOKEN-{i:03d}"
                 assert rendered.count(token) == 1, f"{token} appeared {rendered.count(token)} times"
 
-    _run_with_timeout(_run, timeout=15.0)
+    run_with_timeout(_run, timeout=15.0)
 
 
 def test_textual_two_tasks_asking_at_once_route_answers_independently():
     """Two tasks asking concurrently each receive their own answer."""
     async def _run():
-        chat = _make_demo_chat(120, 30)
+        chat = make_demo_chat(120, 30)
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(120, 30)) as pilot:
             await pilot.pause(0.05)
@@ -1053,11 +1006,11 @@ def test_textual_two_tasks_asking_at_once_route_answers_independently():
             # Task 2 asks second while task 1 is focused
             th2.start()
             await until(lambda: t2.status == "waiting", "task 2 is waiting")
-            await until(lambda: "Question for task 1?" in _export_screen_text(app), "task 1's question is shown")
+            await until(lambda: "Question for task 1?" in screen_text(app), "task 1's question is shown")
             await pilot.pause(0.05)
 
             # While task 1 is focused, task 1's question is shown and task 2's never appears
-            screen1 = _export_screen_text(app)
+            screen1 = screen_text(app)
             assert "Question for task 1?" in screen1
             assert "Question for task 2?" not in screen1
 
@@ -1065,7 +1018,7 @@ def test_textual_two_tasks_asking_at_once_route_answers_independently():
             await pilot.press("alt+right")
             await pilot.pause(0.05)
             assert chat.tasks.focused == 2
-            assert "Question for task 2?" in _export_screen_text(app)
+            assert "Question for task 2?" in screen_text(app)
             await pilot.press("1")
             await pilot.pause(0.05)
             assert done2.wait(timeout=2.0)
@@ -1077,7 +1030,7 @@ def test_textual_two_tasks_asking_at_once_route_answers_independently():
             await pilot.press("alt+left")
             await pilot.pause(0.05)
             assert chat.tasks.focused == 1
-            assert "Question for task 1?" in _export_screen_text(app)
+            assert "Question for task 1?" in screen_text(app)
             await pilot.press("2")
             await pilot.pause(0.05)
             assert done1.wait(timeout=2.0)
@@ -1085,7 +1038,7 @@ def test_textual_two_tasks_asking_at_once_route_answers_independently():
             th1.join(timeout=2.0)
             th2.join(timeout=2.0)
 
-    _run_with_timeout(_run, timeout=15.0)
+    run_with_timeout(_run, timeout=15.0)
 
 
 def test_textual_run_command_approval_in_task_2(tmp_path, monkeypatch):
@@ -1094,13 +1047,10 @@ def test_textual_run_command_approval_in_task_2(tmp_path, monkeypatch):
 
     from modulus.core.resources.human import asking
 
-    tools_dir = str(FUNCTIONS)
-    monkeypatch.syspath_prepend(tools_dir)
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
-    from code_tools.shell.commands import run_command
 
     async def _run():
-        chat = _make_demo_chat(120, 30)
+        chat = make_demo_chat(120, 30)
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(120, 30)) as pilot:
             await pilot.pause(0.05)
@@ -1134,7 +1084,7 @@ def test_textual_run_command_approval_in_task_2(tmp_path, monkeypatch):
             th.join(timeout=2.0)
             assert result_box and "approved_ok" in result_box[0]
 
-    _run_with_timeout(_run, timeout=15.0)
+    run_with_timeout(_run, timeout=15.0)
 
 
 def test_textual_quit_while_task_2_waits_raises_no_one_to_ask():
@@ -1142,7 +1092,7 @@ def test_textual_quit_while_task_2_waits_raises_no_one_to_ask():
     from modulus.core.resources.human import NoOneToAsk
 
     async def _run():
-        chat = _make_demo_chat(120, 30)
+        chat = make_demo_chat(120, 30)
         app = ModulusTerminalApp(chat)
         exc_box: list[BaseException] = []
         worker_done = threading.Event()
@@ -1182,7 +1132,7 @@ def test_textual_quit_while_task_2_waits_raises_no_one_to_ask():
         assert app.return_value is True and app._user_quit is True
         assert not app.is_running
 
-    _run_with_timeout(_run, timeout=20.0)
+    run_with_timeout(_run, timeout=20.0)
 
 
 def test_textual_questions_of_a_background_task_need_approval_until_all_are_answered():
@@ -1193,7 +1143,7 @@ def test_textual_questions_of_a_background_task_need_approval_until_all_are_answ
     from modulus.terminal.screen.terminal_status import TerminalReports
 
     async def _run():
-        chat = _make_demo_chat(120, 30)
+        chat = make_demo_chat(120, 30)
         osc_buf = io.StringIO()
         osc_buf.isatty = lambda: True  # type: ignore[method-assign]
         chat.reports = TerminalReports(stream=osc_buf, title="Modulus")
@@ -1220,9 +1170,9 @@ def test_textual_questions_of_a_background_task_need_approval_until_all_are_answ
             th_b = threading.Thread(target=_qb, daemon=True)
             th_a.start()
             await until(lambda: len(t2.questions) == 1, "the first question is asked")
-            await until(lambda: "needs approval" in _export_screen_text(app), "the task list shows it")
+            await until(lambda: "needs approval" in screen_text(app), "the task list shows it")
             await until(lambda: "a task needs you" in osc_buf.getvalue(), "the terminal is told")
-            assert t2.status == "waiting" and "First question?" not in _export_screen_text(app)
+            assert t2.status == "waiting" and "First question?" not in screen_text(app)
             assert "\x1b]7501;" in osc_buf.getvalue() and "\x1b]0;" in osc_buf.getvalue()
             th_b.start()
             await until(lambda: len(t2.questions) == 2, "the second question is asked")
@@ -1231,7 +1181,7 @@ def test_textual_questions_of_a_background_task_need_approval_until_all_are_answ
             await pilot.press("alt+right")
             await pilot.pause(0.05)
             assert chat.tasks.focused == t2.id
-            assert "First question?" in _export_screen_text(app)
+            assert "First question?" in screen_text(app)
             await pilot.press("1")
             await pilot.pause(0.05)
             assert done_a.wait(timeout=2.0)
@@ -1239,7 +1189,7 @@ def test_textual_questions_of_a_background_task_need_approval_until_all_are_answ
 
             # Second question is still queued: task 2 must remain 'waiting'
             assert t2.status == "waiting"
-            assert "Second question?" in _export_screen_text(app)
+            assert "Second question?" in screen_text(app)
 
             # Answer second question: task 2 transitions back to 'running'
             await pilot.press("2")
@@ -1250,7 +1200,7 @@ def test_textual_questions_of_a_background_task_need_approval_until_all_are_answ
             th_a.join(timeout=2.0)
             th_b.join(timeout=2.0)
 
-    _run_with_timeout(_run, timeout=15.0)
+    run_with_timeout(_run, timeout=15.0)
 
 
 def test_textual_osc_blocked_survives_focused_activity_and_clears_on_bg_done():
@@ -1259,7 +1209,7 @@ def test_textual_osc_blocked_survives_focused_activity_and_clears_on_bg_done():
 
     from modulus.terminal.screen.terminal_status import TerminalReports
 
-    chat = _make_demo_chat(120, 30)
+    chat = make_demo_chat(120, 30)
     osc_buf = io.StringIO()
     osc_buf.isatty = lambda: True  # type: ignore[method-assign]
     chat.reports = TerminalReports(stream=osc_buf, title="Modulus")
@@ -1322,7 +1272,7 @@ def test_textual_interjection_goes_to_focused_task_2_not_task_1():
             event.response = f"unexpected: {text}"
 
     async def _run():
-        chat = _make_demo_chat(120, 30)
+        chat = make_demo_chat(120, 30)
         chat.source.deployment.push = _push
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(120, 30)) as pilot:
@@ -1372,7 +1322,7 @@ def test_textual_interjection_goes_to_focused_task_2_not_task_1():
             assert t2_interjections == ["steer task two", "enter interject t2"]
             assert unexpected_pushes == []
 
-    _run_with_timeout(_run, timeout=15.0)
+    run_with_timeout(_run, timeout=15.0)
 
 
 def test_textual_queued_message_for_task_1_survives_switching_and_renders_per_task():
@@ -1400,7 +1350,7 @@ def test_textual_queued_message_for_task_1_survives_switching_and_renders_per_ta
             event.response = f"other: {text}"
 
     async def _run():
-        chat = _make_demo_chat(120, 30)
+        chat = make_demo_chat(120, 30)
         chat.source.deployment.push = _push
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(120, 30)) as pilot:
@@ -1416,7 +1366,7 @@ def test_textual_queued_message_for_task_1_survives_switching_and_renders_per_ta
             await pilot.press("enter")
             await pilot.pause(0.05)
             assert list(chat.tasks.tasks[1].queued) == ["queued for t1"]
-            assert "queued for t1" in _export_screen_text(app)
+            assert "queued for t1" in screen_text(app)
 
             # Leave a shared draft and switch to idle task 2
             await type_text(app, "direct on t2")
@@ -1427,7 +1377,7 @@ def test_textual_queued_message_for_task_1_survives_switching_and_renders_per_ta
             assert chat.tasks.focused == 2
 
             # Task 1's queued message must not render on task 2, while the draft is shared
-            assert "queued for t1" not in _export_screen_text(app)
+            assert "queued for t1" not in screen_text(app)
             assert chat._draft == "direct on t2"
 
             # Task 2 is idle: Enter submits immediately to task 2 even though task 1 is still running
@@ -1440,7 +1390,7 @@ def test_textual_queued_message_for_task_1_survives_switching_and_renders_per_ta
             await pilot.pause(0.05)
             assert chat.tasks.focused == 1
             assert list(chat.tasks.tasks[1].queued) == ["queued for t1"]
-            assert "queued for t1" in _export_screen_text(app)
+            assert "queued for t1" in screen_text(app)
 
             # Release task 1 and verify its queued follow-up runs on task 1
             release_t1.set()
@@ -1449,7 +1399,7 @@ def test_textual_queued_message_for_task_1_survives_switching_and_renders_per_ta
                 await pilot.pause(0.02)
             assert t1_calls == ["slow task 1", "queued for t1"]
 
-    _run_with_timeout(_run, timeout=15.0)
+    run_with_timeout(_run, timeout=15.0)
 
 
 def test_textual_task_2_queued_followup_runs_in_same_session_without_recording_last_session(tmp_path, monkeypatch):
@@ -1477,7 +1427,7 @@ def test_textual_task_2_queued_followup_runs_in_same_session_without_recording_l
             event.response = f"other: {text}"
 
     async def _run():
-        chat = _make_demo_chat(120, 30)
+        chat = make_demo_chat(120, 30)
         chat.source.deployment.name = "coder"
         chat.source.deployment.push = _push
         record_session("coder", str(tmp_path), chat.session_id, "main session")
@@ -1514,7 +1464,7 @@ def test_textual_task_2_queued_followup_runs_in_same_session_without_recording_l
             assert recorded_ids == [chat.session_id]
             assert t2.session_id not in recorded_ids
 
-    _run_with_timeout(_run, timeout=15.0)
+    run_with_timeout(_run, timeout=15.0)
 
 
 def test_quit_confirms_when_other_task_is_running(tmp_path):
@@ -1537,7 +1487,7 @@ def test_quit_confirms_when_other_task_is_running(tmp_path):
             t2_paused.set()
 
     async def _run():
-        chat = _make_demo_chat(120, 30)
+        chat = make_demo_chat(120, 30)
         chat.source.deployment.name = "coder"
         chat.source.deployment.push = _push
         app = ModulusTerminalApp(chat)
@@ -1583,7 +1533,7 @@ def test_quit_confirms_when_other_task_is_running(tmp_path):
         assert t2_paused.wait(timeout=3.0)
         assert rec_holder and store.get(rec_holder[0].id).status == "paused"
 
-    _run_with_timeout(_run, timeout=15.0)
+    run_with_timeout(_run, timeout=15.0)
 
 
 def test_textual_transcript_text_selection_and_copy():
@@ -1591,7 +1541,7 @@ def test_textual_transcript_text_selection_and_copy():
     from textual.widgets import RichLog
 
     async def _run():
-        chat = _make_demo_chat(100, 24)
+        chat = make_demo_chat(100, 24)
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(100, 24)) as pilot:
             await pilot.pause(0.05)
@@ -1633,22 +1583,22 @@ def test_textual_transcript_text_selection_and_copy():
                 f"expected multi-line selection, got {selected_multi!r}"
             )
 
-    _run_with_timeout(_run, timeout=10.0)
+    run_with_timeout(_run, timeout=10.0)
 
 
 def test_textual_chat_sends_its_first_message_once_mounted(monkeypatch):
     sent = []
 
     async def _run():
-        chat = _make_demo_chat(100, 36)
+        chat = make_demo_chat(100, 36)
         chat.first_message = "fix the flaky test"
         app = ModulusTerminalApp(chat)
         monkeypatch.setattr(app, "_dispatch_text", lambda text, task=None: sent.append(text))
         async with app.run_test(size=(100, 36)):
-            await until(lambda: sent and "> fix the flaky test" in _export_screen_text(app), "the message is sent and shown")
+            await until(lambda: sent and "> fix the flaky test" in screen_text(app), "the message is sent and shown")
             assert sent == ["fix the flaky test"]
             assert chat.first_message is None
-            assert "> fix the flaky test" in _export_screen_text(app)
+            assert "> fix the flaky test" in screen_text(app)
 
     asyncio.run(_run())
 
@@ -1656,12 +1606,12 @@ def test_textual_chat_sends_its_first_message_once_mounted(monkeypatch):
 def test_a_chat_runs_the_app_with_the_mouse_and_a_headless_one_without_a_terminal(monkeypatch):
     calls = []
     monkeypatch.setattr(ModulusTerminalApp, "run", lambda self, **kw: calls.append(kw) or True)
-    chat = _make_demo_chat(100, 36)
+    chat = make_demo_chat(100, 36)
     chat.headless = True
     chat.deployment.config.nodes = {}
     chat.run()
     assert calls == [{"headless": True}]
-    chat = _make_demo_chat(120, 24)
+    chat = make_demo_chat(120, 24)
     chat.interactive = True
     chat.run()
     assert len(calls) == 2 and calls[1].get("mouse", True) is True
@@ -1669,7 +1619,7 @@ def test_a_chat_runs_the_app_with_the_mouse_and_a_headless_one_without_a_termina
 
 def test_an_approval_shows_the_command_as_code_and_where_it_runs():
     async def _run():
-        chat = _make_demo_chat(100, 36)
+        chat = make_demo_chat(100, 36)
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(100, 36)) as pilot:
             command = "chmod +x scripts/stats.sh && scripts/stats.sh"
@@ -1681,7 +1631,7 @@ def test_an_approval_shows_the_command_as_code_and_where_it_runs():
             }
             app._refresh_bottom()
             await pilot.pause(0.1)
-            screen = _export_screen_text(app)
+            screen = screen_text(app)
             assert "Run a command" in screen and "code_quick" in screen and "in uirepo" in screen
             assert command in screen and "$ chmod" not in screen
             assert "`" not in screen               # inline code drawn, not typed
@@ -1692,7 +1642,7 @@ def test_an_approval_shows_the_command_as_code_and_where_it_runs():
 
 def test_an_approval_begins_with_what_the_agent_says_and_keeps_its_choices_in_sight():
     async def _run():
-        app = ModulusTerminalApp(_make_demo_chat(60, 24))
+        app = ModulusTerminalApp(make_demo_chat(60, 24))
         async with app.run_test(size=(60, 24)) as pilot:
             command = "\n".join(f"touch file{n}" for n in range(40))
             app._pending_question = {
@@ -1702,7 +1652,7 @@ def test_an_approval_begins_with_what_the_agent_says_and_keeps_its_choices_in_si
                     "purpose": "Make [bold]files[/bold] " + "for the report " * 6}}}
             app._refresh_bottom()
             await pilot.pause(0.1)
-            screen = _export_screen_text(app)
+            screen = screen_text(app)
             order = ["The agent says: Make [bold]files[/bold]", "in uirepo", "touch file0", "more lines", "Destructive: it",
                      "1. yes", "2. no", "enter submits"]
             assert all(part in screen for part in order), screen
@@ -1714,10 +1664,8 @@ def test_an_approval_begins_with_what_the_agent_says_and_keeps_its_choices_in_si
 @pytest.mark.parametrize("text, title", [("1", "Type text into a pane"),
                                          ("git reset --hard", "Type a destructive command into a pane")])
 def test_an_approval_of_typed_text_says_so_in_its_title(text, title):
-    from tests.support.tool_parts import shell
-
     async def _run():
-        app = ModulusTerminalApp(_make_demo_chat(100, 36))
+        app = ModulusTerminalApp(make_demo_chat(100, 36))
         async with app.run_test(size=(100, 36)) as pilot:
             action = shell.command_action(text, pane="pane `chat` (block:9, opened by this session)")
             app._pending_question = {
@@ -1725,7 +1673,7 @@ def test_an_approval_of_typed_text_says_so_in_its_title(text, title):
                 "from": {"agent": "code_quick", "destructive": bool(action.destructive), "approval": action.details}}
             app._refresh_bottom()
             await pilot.pause(0.1)
-            screen = _export_screen_text(app)
+            screen = screen_text(app)
             assert title in screen and "Run a" not in screen and "block:9" in screen
 
     asyncio.run(_run())
@@ -1738,7 +1686,7 @@ def test_an_approval_of_typed_text_says_so_in_its_title(text, title):
 ])
 def test_resizing_keeps_one_input_box_and_no_repeated_lines(sizes):
     async def _run():
-        chat = _make_demo_chat(100, 30)
+        chat = make_demo_chat(100, 30)
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=sizes[0]) as pilot:
             for i in range(30):
@@ -1747,7 +1695,7 @@ def test_resizing_keeps_one_input_box_and_no_repeated_lines(sizes):
                 await pilot.resize_terminal(*size)
                 await pilot.pause(0.05)
             await pilot.pause(0.3)
-            lines = [line.rstrip() for line in _export_screen_text(app).splitlines()]
+            lines = [line.rstrip() for line in screen_text(app).splitlines()]
             prompts = [line for line in lines if line.startswith("> ")]
             assert len(prompts) == 1, "\n".join(lines)
             texts = [line for line in lines if line.strip() and set(line.strip()) != {"─"}]
@@ -1761,7 +1709,7 @@ def test_resizing_keeps_one_input_box_and_no_repeated_lines(sizes):
 def test_a_smaller_pane_still_shows_the_end_of_the_transcript_unless_scrolled_back(scrolled_back):
     """Another pane opened beside the chat makes it lower, then narrower: the last answer must stay in sight."""
     async def _run():
-        app = ModulusTerminalApp(_make_demo_chat(80, 24))
+        app = ModulusTerminalApp(make_demo_chat(80, 24))
         async with app.run_test(size=(80, 24)) as pilot:
             for i in range(100):
                 app.write_transcript(f"line {i}: an answer long enough to wrap in a narrow pane, ending {i}")
@@ -1773,11 +1721,11 @@ def test_a_smaller_pane_still_shows_the_end_of_the_transcript_unless_scrolled_ba
             for size in [(80, 12), (50, 12)]:
                 await pilot.resize_terminal(*size)
                 await resized(app, *size)
-                await until(lambda: ("ending 99" in _export_screen_text(app)) is not scrolled_back
+                await until(lambda: ("ending 99" in screen_text(app)) is not scrolled_back
                             and log.is_vertical_scroll_end is not scrolled_back, f"at {size} the transcript is where it was")
                 # And it stays there
                 await pilot.pause(0.2)
-                assert ("ending 99" in _export_screen_text(app)) is not scrolled_back, size
+                assert ("ending 99" in screen_text(app)) is not scrolled_back, size
                 assert log.is_vertical_scroll_end is not scrolled_back, size
 
     asyncio.run(_run())
@@ -1797,7 +1745,7 @@ def test_text_in_the_prompt_area_can_be_selected_with_the_mouse_and_copied(monke
     monkeypatch.delenv("SSH_CONNECTION", raising=False)
 
     async def _run():
-        chat = _make_demo_chat(100, 36)
+        chat = make_demo_chat(100, 36)
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(100, 36)) as pilot:
             await pilot.pause(0.05)
@@ -1823,7 +1771,7 @@ def test_review_asks_each_hunk_as_a_question_card_in_the_full_screen_chat(monkey
             "+    return a + b\n@@ -10,2 +10,2 @@\n def mul(a, b):\n-    return a\n+    return a * b\n")
 
     async def _run():
-        chat = _make_demo_chat(120, 36)
+        chat = make_demo_chat(120, 36)
         task = chat.tasks.current
         task.requests.append({"started": 100.0, "text": "fix add", "at": 100.0})
         reverted: list[str] = []
@@ -1841,9 +1789,9 @@ def test_review_asks_each_hunk_as_a_question_card_in_the_full_screen_chat(monkey
             for key in ("1", "2"):          # keep the first hunk, take back the second
                 for _ in range(40):
                     await pilot.pause(0.05)
-                    if "Hunk" in _export_screen_text(app):
+                    if "Hunk" in screen_text(app):
                         break
-                assert "Hunk" in _export_screen_text(app)
+                assert "Hunk" in screen_text(app)
                 await pilot.press(key)          # a number answers the card at once
                 await pilot.pause(0.1)
             for _ in range(40):
@@ -1852,7 +1800,7 @@ def test_review_asks_each_hunk_as_a_question_card_in_the_full_screen_chat(monkey
                 await pilot.pause(0.05)
         assert len(reverted) == 1 and "return a * b" in reverted[0] and "return a + b" not in reverted[0]
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 RESIZE_APP = """
@@ -1893,9 +1841,8 @@ def test_the_full_screen_chat_follows_a_resize_in_a_terminal_that_supports_in_ba
     pid, fd = pty.fork()
     if pid == 0:
         # COLUMNS and LINES (CI sets them) would stand in for the terminal's real size
-        env = {k: v for k, v in os.environ.items() if k not in ("COLUMNS", "LINES")}
-        env["PYTHONPATH"] = os.pathsep.join(p for p in sys.path if p)
-        os.execve(sys.executable, [sys.executable, str(script), str(sizes)], env)
+        env = python_env({k: v for k, v in os.environ.items() if k not in ("COLUMNS", "LINES")})
+        os.execve(sys.executable, python_command(str(script), str(sizes)), env)
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
     try:
         answered = resized = False

@@ -10,8 +10,9 @@ import pytest
 
 from modulus.core.resources.agent import Agent, AgentTool, Stopped
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
-from tests.core.flow.test_flow import AGENT, project_problems
 from tests.support.fakes import ScriptedLLM, tool_call
+from tests.support.projects import AGENT, project_problems
+from tests.support.traces import delegate_result
 
 
 def delegating(lead_replies, worker_replies):
@@ -232,7 +233,7 @@ def test_worktree_isolation_runs_in_parallel_and_returns_patches(tmp_path, monke
     ])
     lead = Agent("lead", ScriptedLLM(two, "merged"), tools={"delegate": tool})
     assert lead.message("do both") == "merged"
-    results = [_delegate_result(c.result) for c in lead.last_tool_calls]
+    results = [delegate_result(c.result) for c in lead.last_tool_calls]
     assert [r["status"] for r in results] == ["applied", "applied"]
     assert sorted(f for r in results for f in r["files_changed"]) == ["a.txt", "b.txt"]
     assert {r["diff_stat"] for r in results} == {"1 file, +1 -1", "1 file, +1 -0"} and results[0]["tests"] is None
@@ -305,10 +306,10 @@ def test_worktree_sees_uncommitted_and_untracked_and_reports_conflicts(tmp_path,
     clead = Agent("lead", ScriptedLLM(two, "handled"), tools={"delegate": ctool})
     assert clead.message("conflict") == "handled"
     cresults = [c.result for c in clead.last_tool_calls]
-    statuses = sorted(_delegate_result(r)["status"] for r in cresults)
+    statuses = sorted(delegate_result(r)["status"] for r in cresults)
     assert statuses == ["applied", "conflict"]
-    conflict = next(r for r in cresults if _delegate_result(r)["status"] == "conflict")
-    assert _delegate_result(conflict)["conflicts"] == _delegate_result(conflict)["files_changed"] != []
+    conflict = next(r for r in cresults if delegate_result(r)["status"] == "conflict")
+    assert delegate_result(conflict)["conflicts"] == delegate_result(conflict)["files_changed"] != []
     assert "Nothing was applied" in conflict and "```diff" in conflict
 
 
@@ -725,7 +726,7 @@ def test_a_worktree_helper_says_plainly_when_nothing_reached_the_workspace(tmp_p
     lead = Agent("lead", ScriptedLLM(tool_call("delegate", task="build it"), "ok"), tools={"delegate": tool})
     lead.message("go")
     result = lead.last_tool_calls[0].result
-    found = _delegate_result(result)
+    found = delegate_result(result)
     assert found["status"] == "no_changes" and found["files_changed"] == []
     assert set(found["not_applied"]) == {"build/out.bin", "run.log"}
     assert not (repo / "build").exists()
@@ -808,15 +809,6 @@ def test_arguments_a_smaller_model_sends_as_text_are_read_as_what_the_schema_wan
         validate_arguments({"paths": '[1, 2]'}, schema)           # still checked against the items' type
     with pytest.raises(ToolArgumentError):
         validate_arguments({"options": "verbose"}, schema)        # not JSON: no guessing for objects
-
-
-def _delegate_result(text: str) -> dict:
-    """The structured line a worktree delegate's result ends with."""
-    import json
-
-    from modulus.core.resources.agent.subagent import RESULT_TAG
-    line = next(ln for ln in text.splitlines() if ln.startswith(RESULT_TAG))
-    return json.loads(line[len(RESULT_TAG):])
 
 
 def test_a_delegate_result_reports_the_helpers_last_test_run():

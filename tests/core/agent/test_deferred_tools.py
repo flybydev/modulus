@@ -7,8 +7,8 @@ from modulus.core.resources.agent import Agent
 from modulus.core.resources.agent.deferred import unwrapped
 from modulus.core.resources.llm.messages import ToolCall
 from modulus.core.resources.tool import Tool, ToolSpec
-from tests.core.flow.test_flow import AGENT, project_problems
 from tests.support.fakes import ScriptedLLM, tool_call
+from tests.support.projects import AGENT, project_problems
 
 
 class Echo(Tool):

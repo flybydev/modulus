@@ -33,15 +33,14 @@ from modulus.core.resources.memory.conversation import LocalConversationMemory
 from modulus.core.resources.tool import (
     PURPOSE_CHARS,
     Function,
-    Tool,
     ToolSpec,
     split_purpose,
-    validate_arguments,
     with_purpose,
 )
 from modulus.terminal import Activity
 from modulus.terminal.screen import activity
 from tests.support.fakes import ScriptedLLM, tool_call
+from tests.support.tool_purposes import SCHEMAS, RawTool, check_offered, looker
 
 WHY = "See what the last commit changed"
 
@@ -52,15 +51,6 @@ class SeesTools(ScriptedLLM):
     def chat(self, messages, system=None, tools=None, on_delta=None):
         self.tools = [*getattr(self, "tools", []), {t.name: t.parameters for t in tools or []}]
         return super().chat(messages, system, tools, on_delta)
-
-
-def looker(ran, read_only=False, name="look"):
-    def look(path: str, depth: int = 1) -> str:
-        """Look at a file."""
-        ran.append({"path": path, "depth": depth})
-        return f"looked at {path}"
-    look._tool_read_only = read_only  # type: ignore[attr-defined]
-    return Function(name, look)
 
 
 class FakeServer:
@@ -321,50 +311,13 @@ def _vllm(requests, arguments):
     return VLLMLLM(SimpleNamespace(get_client=lambda: client), "m"), lambda r: r["tools"][0]["function"]["parameters"]
 
 
-PATH = {"path": {"type": "string", "description": "The file"}}
-# A tool's own parameters, and the arguments of a call to it
-SCHEMAS = {
-    "normal": ({"type": "object", "properties": PATH, "required": ["path"]}, {"path": "a.py"}),
-    "closed": ({"type": "object", "properties": PATH, "required": ["path"], "additionalProperties": False},
-               {"path": "a.py"}),
-    "empty": ({}, {}),
-}
-
-
-class Raw(Tool):
-    """A tool with exactly the parameters it's given, which checks its arguments against them."""
-
-    def __init__(self, parameters):
-        super().__init__("look")
-        self.parameters = parameters
-        self.ran = []
-
-    def spec(self):
-        return ToolSpec(self.name, "Look", self.parameters)
-
-    def run(self, arguments):
-        self.ran.append(validate_arguments(arguments, self.parameters))
-        return "looked"
-
-
-def check_offered(sent, own):
-    """What a backend was sent for a tool: a valid object schema with the tool's own parameters and `purpose`."""
-    assert sent["type"] == "object"
-    assert set(sent["properties"]) == {*own.get("properties", {}), "purpose"}
-    assert sent["properties"]["purpose"]["type"] == "string"
-    assert sent.get("required", []) == own.get("required", [])
-    assert sent.get("additionalProperties") == own.get("additionalProperties")
-    # Nothing at the top that Gemini's subset of JSON Schema doesn't have
-    assert set(sent) <= {"type", "properties", "required", "additionalProperties"}
-
-
 @pytest.mark.parametrize("purpose", [WHY, None])
 @pytest.mark.parametrize("kind", SCHEMAS)
 @pytest.mark.parametrize("backend", [_openai, _anthropic, _gemini, _ollama, _vllm])
 def test_each_backend_gets_a_valid_schema_whatever_the_tools_own(backend, kind, purpose):
     own, arguments = SCHEMAS[kind]
     before = json.dumps(own)
-    requests, tool = [], Raw(own)
+    requests, tool = [], RawTool(own)
     llm, schema = backend(requests, {**arguments, **({"purpose": purpose} if purpose else {})})
     agent, events = run(Whole(llm), {"look": tool})
     check_offered(schema(requests[0]), own)
@@ -515,8 +468,9 @@ def test_a_request_shows_nothing_of_the_one_before_it():
     import asyncio
 
     from modulus.terminal.screen.textual_app import ModulusTerminalApp
-    from tests.core.sessions.test_bus import _wait_for, make_chat
+    from tests.support.sessions import make_chat
     from tests.support.tui import _render_activity_to_text
+    from tests.support.waiting import wait_for
 
     chat, shown, doing, published = make_chat(), [], [], []
 
@@ -542,7 +496,7 @@ def test_a_request_shows_nothing_of_the_one_before_it():
         async with app.run_test(size=(100, 30)):
             for n, text in enumerate(("first", "second"), 1):
                 app._dispatch_text(text)
-                assert await _wait_for(lambda n=n: len(shown) == 2 * n and chat.tasks.current.activity is None)
+                assert await wait_for(lambda n=n: len(shown) == 2 * n and chat.tasks.current.activity is None)
     asyncio.run(talk())
     assert "code · Fix the parser" in shown[0] and WHY in shown[1]
     for text in shown[2:]:

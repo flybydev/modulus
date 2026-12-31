@@ -3,33 +3,31 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """The coder's index of symbols: extraction per language, the cache, and which files are left out."""
-import importlib
 import json
 import os
-import subprocess
 import sys
 import time
 from collections import Counter
 from pathlib import Path
 
 import pytest
+from code_tools.editing import symbols
 
 from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
+from tests.support.git_repos import git
 from tests.support.tool_parts import code
 
 
 @pytest.fixture
 def rm(repo):
-    code("definition")    # loads the functions folder onto sys.path
-    return importlib.import_module("code_tools.editing.symbols")
+    return symbols
 
 
 def listed():
     """The index of the workspace: each file with its symbols' lines."""
-    module = importlib.import_module("code_tools.editing.symbols")
-    root = module.workspace()
+    root = symbols.workspace()
     return "\n".join(f"{path}: {[signature for _, signature, *_ in info['defs']]}"
-                     for path, info in module.analyze(root, module.candidate_files(root)).items())
+                     for path, info in symbols.analyze(root, symbols.candidate_files(root)).items())
 
 
 def names(found):
@@ -310,10 +308,6 @@ def test_cache_is_used_and_invalidated_by_mtime_and_size(rm, repo):
     assert "third_name_longer" in listed()
 
 
-def _git(cwd, *args):
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
-
-
 @pytest.fixture
 def in_worktree(rm, repo, tmp_path, monkeypatch):
     """Index a new worktree of `repo`, as a flow does: the index, and the files whose symbols were worked out for it."""
@@ -322,7 +316,7 @@ def in_worktree(rm, repo, tmp_path, monkeypatch):
 
     def mapped(name, prepare=lambda path: None):
         path = tmp_path / name
-        _git(repo, "worktree", "add", "-q", "--detach", str(path))
+        git(repo, "worktree", "add", "-q", "--detach", str(path))
         prepare(path)
         parsed.clear()
         tokens = WORKSPACE_OVERRIDE.set(str(path)), ORIGIN_WORKSPACE.set(str(repo))
@@ -336,21 +330,21 @@ def in_worktree(rm, repo, tmp_path, monkeypatch):
 
 def test_a_new_worktree_starts_from_the_checkouts_cache(repo, in_worktree):
     make(repo, {"a.py": "def alpha():\n    pass\n", "b.py": "def beta():\n    alpha()\n"})
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "files")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "files")
     whole = listed()
     assert in_worktree("one") == (whole, [])
     # A file that changed since the checkout was mapped is read, and only that one
     make(repo, {"a.py": "def gamma():\n    pass\n"})
-    _git(repo, "commit", "-qam", "same size, other name")
+    git(repo, "commit", "-qam", "same size, other name")
     out, parsed = in_worktree("two")
     assert parsed == ["a.py"] and "gamma" in out and "def alpha" not in out
 
 
 def test_a_worktrees_file_with_the_checkouts_time_and_size_but_other_content_is_read(repo, in_worktree):
     make(repo, {"a.py": "def alpha():\n    pass\n"})
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "files")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "files")
     listed()
     stat = (repo / "a.py").stat()
 
@@ -364,11 +358,11 @@ def test_a_worktrees_file_with_the_checkouts_time_and_size_but_other_content_is_
 
 def test_what_a_worktree_read_serves_the_next_one_and_never_the_checkouts_own_edits(repo, in_worktree):
     make(repo, {"a.py": "def alpha():\n    pass\n"})
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "files")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "files")
     whole, parsed = in_worktree("one")
     assert "a.py" in parsed
-    assert _git(repo, "status", "--porcelain") == "" and not list((repo / ".git").glob("modulus-repo-map.*"))
+    assert git(repo, "status", "--porcelain") == "" and not list((repo / ".git").glob("modulus-repo-map.*"))
     assert in_worktree("two") == (whole, [])
     make(repo, {"a.py": "def gamma():\n    pass\n"})
     out = listed()
@@ -377,10 +371,10 @@ def test_what_a_worktree_read_serves_the_next_one_and_never_the_checkouts_own_ed
 
 def test_a_worktree_leaves_a_modulus_folder_alone_where_the_cache_would_show_in_git(repo, in_worktree):
     make(repo, {".modulus/.gitignore": "permissions\n", "a.py": "def alpha():\n    pass\n"})
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "files")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "files")
     assert "alpha" in in_worktree("one")[0]
-    assert _git(repo, "status", "--porcelain") == "" and not (repo / ".modulus/repo_map.json").exists()
+    assert git(repo, "status", "--porcelain") == "" and not (repo / ".modulus/repo_map.json").exists()
 
 
 def test_a_warm_index_reads_no_file_again_and_its_work_grows_no_faster_than_the_repository(rm, repo, monkeypatch):

@@ -24,22 +24,29 @@ from modulus.core.runs import RunStore
 from modulus.core.sessions import protocol, reports
 from modulus.core.sessions.bus import MAX_STREAM_BYTES, AttachConnection, with_session_context
 from modulus.terminal.sessions import outcomes, rounds
-from tests.code_agent.git.test_merge_gate import APPROVED, BIG, _on_origin, _write_in_worktree
-from tests.code_agent.git.test_merge_gate import _template_home as _template_home
-from tests.code_agent.git.test_merge_gate import gated as gated
-from tests.code_agent.git.test_merge_gate import healthy as healthy
-from tests.core.sessions.test_bus import short_home as short_home
-from tests.core.sessions.test_protocol import old_report, put, transcript
-from tests.core.sessions.test_reports_to import BOSS, WORKER, running
-from tests.core.sessions.test_reports_to import live as live
+from tests.support.coding_flow import APPROVED, three_rounds
+from tests.support.git_repos import content_on_origin
+from tests.support.sessions import (
+    BOSS,
+    WORKER,
+    boss_chat,
+    both,
+    old_report,
+    put_report,
+    running,
+    send,
+    transcript,
+    worker_chat,
+)
 from tests.support.tool_parts import code as coding
-from tests.terminal.sessions.test_outcomes import boss_chat, both, send, soon, worker_chat
-from tests.terminal.sessions.test_outcomes import quick as quick
+from tests.support.traces import RUN, hangs, nested, raises, step
+from tests.support.waiting import soon
+
+pytestmark = pytest.mark.usefixtures("quick_outcomes")
 
 THREE = [{"answer": "Built the parser. Left out comments.", "why": "the checks failed: 1 failed"},
          {"answer": "Fixed the test, and added a cache.", "why": "the review asked for changes (2 problems)"},
          {"answer": "Fixed the two points.", "why": ""}]
-RUN = [{"node": "code", "flow": "code", "steps": []}]
 EARLIER = "Earlier answers in this request, oldest first."
 
 
@@ -118,7 +125,7 @@ def test_secrets_in_earlier_answers_are_taken_out(live):
 
 def test_a_coordinator_reads_an_outcome_of_a_worker_that_does_not_know_rounds(live):
     boss, got = boss_chat()
-    put(old_report(protocol=1, capabilities=["message", "report.outcome"], data={"task": 1, "status": "done"}))
+    put_report(old_report(protocol=1, capabilities=["message", "report.outcome"], data={"task": 1, "status": "done"}))
 
     async def _run():
         async with running(boss):
@@ -194,13 +201,6 @@ def test_earlier_answers_never_take_more_than_their_room(answers, room, status):
 
 # ---------- a function that doesn't do its part ----------
 
-def raises(_trace):
-    raise KeyError("no such step")
-
-
-def hangs(_trace):
-    time.sleep(30)
-
 
 @pytest.mark.parametrize("hook, problem", [
     (raises, "no such step"), (hangs, "more than 0.2s"), (lambda _trace: "three", "didn't return a list"),
@@ -229,30 +229,6 @@ def test_a_project_whose_files_lack_the_function_is_told_as_before(live):
 
 
 # ---------- the coding flow's rounds ----------
-
-REVISE = json.dumps({"verdict": "revise", "checked": "the diff",
-                     "problems": [{"where": "pkg/more.py:2", "problem": "f0 must return 100", "fix": "return 100"}]})
-TEST = "from pkg.more import f0\n\n\ndef test_f0():\n    assert f0() == {}\n"
-
-
-def three_rounds(script, last=None):
-    """A lead whose tests fail after its first round, and whose second one the review sends back."""
-    def write(files, said):
-        def step():
-            _write_in_worktree(files)
-            return said
-        return step
-    fixed = BIG.replace("return 0\n", "return 100\n", 1)
-    return script(code=[write({"pkg/more.py": BIG, "tests/test_more.py": TEST.format(7)}, "Added twenty functions"),
-                        write({"tests/test_more.py": TEST.format(0)}, "Fixed the test"),
-                        last or write({"pkg/more.py": fixed, "tests/test_more.py": TEST.format(100)}, "Fixed f0")],
-                  code_review=[REVISE, APPROVED], code_commit=["Add twenty functions"] * 2)
-
-
-def nested(trace):
-    """A run's trace as the chat has it: the coding flow is a step of the chat's own flow."""
-    return [{"node": "code", "flow": "code", "output": "x", "steps": [
-        {"step": "coding", "flow": "coding", "trace": trace}, {"step": "answer", "output": "x"}]}]
 
 
 def test_a_stopped_request_has_its_rounds_and_so_has_the_run_that_resumes_it(gated, healthy, tmp_path):
@@ -306,7 +282,7 @@ def test_the_coding_flow_tells_every_round_and_a_queued_merge_comes_after_them(l
     assert "Queued to merge" in found[True].text and [r["round"] for r in found[True].data["rounds"]] == [1, 2]
     assert "Added twenty functions" in found[True].text.split(EARLIER)[1]
     assert found[False].data["merge"]["merged"] is True and EARLIER not in found[False].text
-    assert (_on_origin(healthy, "pkg/more.py") or "").startswith("def f0():\n    return 100\n")
+    assert (content_on_origin(healthy, "pkg/more.py") or "").startswith("def f0():\n    return 100\n")
 
     [result] = results
     first, second, third = coding("rounds")(nested(result.trace))
@@ -317,10 +293,6 @@ def test_the_coding_flow_tells_every_round_and_a_queued_merge_comes_after_them(l
     told, problem = rounds.ask_flow(lambda: coding("rounds"), nested(result.trace), 30)
     assert problem == ""
     assert [one.round for one in rounds.earlier(told, result.output)] == [1, 2]
-
-
-def step(name, output="", **data):
-    return {"step": name, "output": json.dumps(data) if data else output}
 
 
 @pytest.mark.parametrize("steps, expected", [

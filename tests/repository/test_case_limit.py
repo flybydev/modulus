@@ -6,13 +6,11 @@
 
 import json
 import os
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
-from tests.support.paths import ROOT
+from tests.support.python_process import run_python
 
 # The project's own hook, with a list of exceptions for the small file
 CONFTEST = """import tests.conftest
@@ -53,8 +51,7 @@ def run(folder: Path, files: dict[str, tuple[int, int]], *runs: list[str],
     for name, (first, second) in files.items():
         (folder / name).write_text(TESTS.format(first=first, second=second))
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
-    done = subprocess.run([sys.executable, "-c", RUNS, json.dumps(runs)], cwd=folder,
-                          env={**env, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=120)
+    done = run_python("-c", RUNS, json.dumps(runs), cwd=folder, env=env, timeout=120)
     assert done.returncode == 0, done.stdout + done.stderr
     return json.loads(done.stdout.splitlines()[-1])
 

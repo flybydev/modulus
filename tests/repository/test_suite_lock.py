@@ -11,7 +11,6 @@ import os
 import signal
 import subprocess
 import sys
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,6 +20,8 @@ from modulus.core.state import leases, machine_lock
 from tests import conftest
 from tests.support import suite_lock
 from tests.support.paths import ROOT
+from tests.support.python_process import python_env
+from tests.support.waiting import wait_until
 
 NAME = machine_lock.FULL_TEST_RUN
 WHOLE = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
@@ -50,13 +51,6 @@ with machine_lock.hold(machine_lock.FULL_TEST_RUN):
 """
 
 
-def until(condition, seconds=120):
-    deadline = time.monotonic() + seconds
-    while not condition():
-        assert time.monotonic() < deadline, "it never happened"
-        time.sleep(0.05)
-
-
 def holder() -> str | None:
     return leases.holder(machine_lock.machine_store(), NAME)
 
@@ -72,8 +66,7 @@ class Project:
         python.parent.mkdir(parents=True)
         python.write_text(f'#!/bin/sh\ncase "$*" in *ruff*|*pyright*) exit 0;; esac\nexec "{sys.executable}" "$@"\n')
         python.chmod(0o755)
-        self.env = {**os.environ, "PYTEST_ADDOPTS": f"{conftest.INNER_ADDOPTS} -p tests.support.suite_lock",
-                    "PYTHONPATH": str(ROOT)}
+        self.env = python_env({**os.environ, "PYTEST_ADDOPTS": f"{conftest.INNER_ADDOPTS} -p tests.support.suite_lock"})
         for name in [name for name in self.env if name.startswith("PYTEST_XDIST")]:
             del self.env[name]
 
@@ -107,7 +100,7 @@ def project(tmp_path):
 def another_holder(project):
     """Another session on this machine, in the middle of its full test run."""
     process, said = project.start(sys.executable, "-c", HOLDER)
-    until(lambda: "held" in said.read_text())
+    wait_until(lambda: "held" in said.read_text(), timeout=120)
     return process
 
 
@@ -119,7 +112,7 @@ def test_this_suite_has_the_hooks():
 @pytest.mark.parametrize("command", [WHOLE, ["bash", str(ROOT / "scripts" / "check.sh")]], ids=["pytest", "check.sh"])
 def test_a_whole_run_from_a_shell_waits_its_turn_and_says_so(project, another_holder, command):
     run, said = project.start(*command)
-    until(lambda: suite_lock.WAITING in said.read_text())
+    wait_until(lambda: suite_lock.WAITING in said.read_text(), timeout=120)
     assert project.ran() == [] and run.poll() is None
     another_holder.stdin.close()
     assert run.wait(120) == 0, said.read_text()
@@ -156,13 +149,13 @@ def test_the_workers_of_a_parallel_run_share_its_turn(project):
 def test_a_killed_run_gives_up_its_turn(project):
     (project.folder / "hold").touch()
     killed, _ = project.start(*WHOLE)
-    until(project.ran)
+    wait_until(project.ran, timeout=120)
     waiting, said = project.start(*WHOLE)
-    until(lambda: suite_lock.WAITING in said.read_text())
+    wait_until(lambda: suite_lock.WAITING in said.read_text(), timeout=120)
     killed.kill()
     killed.wait()
     # Its lease isn't left to run out: that would take a minute
-    until(lambda: str(waiting.pid) in (holder() or ""), machine_lock.TTL / 2)
+    wait_until(lambda: str(waiting.pid) in (holder() or ""), timeout=machine_lock.TTL / 2)
     (project.folder / "hold").unlink()
     assert waiting.wait(120) == 0, said.read_text()
 

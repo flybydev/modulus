@@ -23,16 +23,7 @@ from modulus.core.resources.agent import WORKSPACE_OVERRIDE
 from modulus.core.resources.flow import Flow, FlowError
 from modulus.core.runs import Checkpoint, RunStore
 from modulus.core.serving.live import LiveDeployment
-
-
-def _init_git_repo(repo: Path) -> None:
-    repo.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.email", "test@modulus.local"], cwd=repo, check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.name", "Modulus Test"], cwd=repo, check=True, capture_output=True)
-    (repo / "README.md").write_text("hello\n", encoding="utf-8")
-    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-m", "initial"], cwd=repo, check=True, capture_output=True)
+from tests.support.git_repos import init_repo
 
 
 def _cleanup_worktrees(repo: Path) -> None:
@@ -65,7 +56,7 @@ def _make_node_types(handlers: dict) -> NodeTypes:
 
 def test_worktree_stop_and_resume_preserves_uncommitted_work(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
-    _init_git_repo(repo)
+    init_repo(repo)
     monkeypatch.setenv("MODULUS_CWD", str(repo))
 
     def write_file(text, cfg, ctx):
@@ -213,7 +204,7 @@ def _assert_crash_consistent(tmp_path: Path, monkeypatch, flows: dict[str, str],
     repo = None
     if is_worktree:
         repo = tmp_path / "repo"
-        _init_git_repo(repo)
+        init_repo(repo)
         monkeypatch.setenv("MODULUS_CWD", str(repo))
 
     real_save = Checkpoint.save
@@ -486,7 +477,7 @@ def test_run_record_save_lock_held_across_replace(tmp_path, monkeypatch):
 def test_worktree_normal_give_up_commits_uncommitted_work(tmp_path, monkeypatch, capsys):
     """A worktree flow that finishes normally (e.g. via give_up) commits uncommitted work to its branch."""
     repo = tmp_path / "repo"
-    _init_git_repo(repo)
+    init_repo(repo)
     monkeypatch.setenv("MODULUS_CWD", str(repo))
 
     flows = {
@@ -540,7 +531,7 @@ template = "gave up cleanly"
 def test_run_record_remove_cleans_up_kept_worktree(tmp_path, monkeypatch):
     """Deleting a stopped run (or pruning old runs) removes its kept worktree directory."""
     repo = tmp_path / "repo"
-    _init_git_repo(repo)
+    init_repo(repo)
     monkeypatch.setenv("MODULUS_CWD", str(repo))
 
     flows = {
@@ -592,7 +583,7 @@ tag = "after"
 def test_worktree_merge_deleted_branch_clean_and_dirty(tmp_path, monkeypatch, capsys):
     """After merge_flow_branch(..., delete_branch=True), clean exit does not warn and dirty exit reattaches."""
     repo = tmp_path / "repo"
-    _init_git_repo(repo)
+    init_repo(repo)
     monkeypatch.setenv("MODULUS_CWD", str(repo))
 
     def merge_clean(text, cfg, ctx):
@@ -666,7 +657,7 @@ type = "merge_dirty"
 def test_worktree_resume_prunes_stale_worktree_when_dir_deleted(tmp_path, monkeypatch):
     """If a kept worktree directory is deleted externally, resume prunes git's stale entry and recreates it."""
     repo = tmp_path / "repo"
-    _init_git_repo(repo)
+    init_repo(repo)
     monkeypatch.setenv("MODULUS_CWD", str(repo))
 
     def write_file(text, cfg, ctx):
@@ -924,7 +915,7 @@ def _killed_run(repo: Path, project_dir: Path, kept: Path):
 def test_a_killed_requests_work_waits_while_the_person_is_on_another_branch_and_is_then_carried_on(tmp_path, monkeypatch):
     """The process died mid-request: the session's next message works where that one was, uncommitted files included."""
     repo = tmp_path / "repo"
-    _init_git_repo(repo)
+    init_repo(repo)
     monkeypatch.setenv("MODULUS_CWD", str(repo))
     flow = "[flow]\nisolation = \"worktree\"\n\n[node.where]\ntype = \"rec\"\ntag = \"where\"\n"
     project_dir = _write_project(tmp_path / "proj", {"main": flow})
@@ -947,7 +938,7 @@ def test_a_killed_requests_work_waits_while_the_person_is_on_another_branch_and_
 
 def test_an_isolated_flow_doesnt_start_on_anothers_unmerged_branch(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
-    _init_git_repo(repo)
+    init_repo(repo)
     monkeypatch.setenv("MODULUS_CWD", str(repo))
     record = RunStore(tmp_path, "d").create("r", "chat", "go", "s")
     with _flow_worktree("a", checkpoint=record.checkpoint("a")):
@@ -959,7 +950,7 @@ def test_an_isolated_flow_doesnt_start_on_anothers_unmerged_branch(tmp_path, mon
 def test_leftover_work_that_cant_be_committed_stops_the_request_and_is_kept(tmp_path, monkeypatch):
     """Such as a lock file of the git command that was killed too: unseen work must not reach the checks as old."""
     repo = tmp_path / "repo"
-    _init_git_repo(repo)
+    init_repo(repo)
     monkeypatch.setenv("MODULUS_CWD", str(repo))
     kept = tmp_path / "kept"
     subprocess.run(["git", "worktree", "add", "-q", "-b", "modulus/main-dead", str(kept)], cwd=repo, check=True)

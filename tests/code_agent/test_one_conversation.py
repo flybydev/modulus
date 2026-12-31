@@ -26,10 +26,9 @@ from modulus.core.resources.llm.openai_llm import OpenAILLM
 from modulus.core.resources.memory import LocalConversationMemory, Turn, conversation
 from modulus.core.resources.memory.conversation import COMPACTED
 from modulus.core.runs import RunStore
-from tests.code_agent.git.test_merge_gate import Scripted
-from tests.code_agent.test_working_flow import REPORT, _home, _scripted, _worker, working_flow  # noqa: F401
-from tests.core.llm.test_claude_code import _resumed, fake_claude  # noqa: F401
+from tests.support.claude_code import resumed_session
 from tests.support.fakes import ScriptedLLM, tool_call
+from tests.support.working_flow import REPORT, live_worker, scripted_working_flow
 
 LIST = "Three things are left:\n1. rename the parser\n2. cache the index\n3. document the flags"
 ITEMS = ("rename the parser", "cache the index", "document the flags")
@@ -80,13 +79,13 @@ class Claude:
         flow.run(text, session_id="s")
         held, given_to = {}, []
         for run, script in zip(runs(), self.steps, strict=True):
-            given_to.append(f"{held.get(_resumed(run), '')}\n{run['prompt']}")
+            given_to.append(f"{held.get(resumed_session(run), '')}\n{run['prompt']}")
             held[run["session"]] = f"{given_to[-1]}\n{script}\n{run['results']}"
         return dict(zip(steps, given_to[first:], strict=True))
 
 
 @pytest.fixture(params=["api", "claude_code"])
-def chat(request, working_flow):  # noqa: F811
+def chat(request, working_flow):
     script, agents = working_flow
     return Api(script, agents) if request.param == "api" else Claude(script, agents, request.getfixturevalue("fake_claude"))
 
@@ -116,7 +115,7 @@ def test_the_coordinator_knows_what_the_first_agent_listed_after_an_escalation(c
 
 def test_the_first_agent_knows_what_the_coordinator_said_before_a_long_report(chat, repo):
     chat.say("migrate it", modulus=_handed_to("coordinator"), coordinator=["Started a worker"])
-    with _worker():
+    with live_worker():
         chat.say("what is left?", coordinator=[LIST])
         chat.say(REPORT, coordinator=_reading(repo, 14, "Worker b1 is done"))
         assert knows(chat.say("@modulus explain the second one", modulus=["It keeps the index"])["modulus"])
@@ -124,7 +123,7 @@ def test_the_first_agent_knows_what_the_coordinator_said_before_a_long_report(ch
 
 def test_the_coordinator_knows_what_the_first_agent_said_before_long_reports(chat, repo):
     chat.say("migrate it", modulus=_handed_to("coordinator"), coordinator=["Started a worker"])
-    with _worker():
+    with live_worker():
         chat.say("@modulus what is left?", modulus=[LIST])
         for _ in range(2):
             chat.say(REPORT, coordinator=_reading(repo, 30, "Worker b1 is done"))
@@ -150,12 +149,12 @@ def test_the_first_agent_knows_what_the_coder_answered(chat):
 
 # ---------- requests that were stopped ----------
 
-def _stopped(working_flow, tmp_path):  # noqa: F811
+def _stopped(working_flow, tmp_path):
     """A request of the first agent, stopped after its first tool call, and its run."""
     script, agents = working_flow
     stop = threading.Event()
     flow = script()
-    agents["modulus"].llm = Scripted(LLMResponse(text=LIST, tool_calls=[ToolCall("c1", "list_files", {})]),
+    agents["modulus"].llm = ScriptedLLM(LLMResponse(text=LIST, tool_calls=[ToolCall("c1", "list_files", {})]),
                                      lambda: stop.set() or "never")
     record = RunStore(tmp_path / "home", "modulus").create("r1", "chat", "what is left?", "s")
     with pytest.raises(FlowError):
@@ -163,13 +162,13 @@ def _stopped(working_flow, tmp_path):  # noqa: F811
     return flow, agents, record
 
 
-def test_what_was_said_before_a_stop_is_known(working_flow, tmp_path):  # noqa: F811
+def test_what_was_said_before_a_stop_is_known(working_flow, tmp_path):
     _stopped(working_flow, tmp_path)
     given_to = Api(*working_flow).say("do all 3", modulus=_handed_to("coordinator"), coordinator=["On it"])
     assert knows(given_to["coordinator"]) and "[stopped by the person]" in given_to["coordinator"]
 
 
-def test_a_stopped_request_that_is_carried_on_is_in_the_conversation_once(working_flow, tmp_path):  # noqa: F811
+def test_a_stopped_request_that_is_carried_on_is_in_the_conversation_once(working_flow, tmp_path):
     before = time.time()
     flow, agents, record = _stopped(working_flow, tmp_path)
     memory = agents["modulus"].memories[0]
@@ -182,7 +181,7 @@ def test_a_stopped_request_that_is_carried_on_is_in_the_conversation_once(workin
 
 
 @pytest.mark.parametrize("how", ["stopped", "failed"])
-def test_an_escalated_request_that_is_carried_on_has_one_turn_for_each_agent(working_flow, tmp_path, how):  # noqa: F811
+def test_an_escalated_request_that_is_carried_on_has_one_turn_for_each_agent(working_flow, tmp_path, how):
     script, agents = working_flow
     stop = threading.Event()
 
@@ -194,7 +193,7 @@ def test_an_escalated_request_that_is_carried_on_has_one_turn_for_each_agent(wor
     session = {"provider": "claude_code", "session": "x", "model": "m"}
     flow = script(modulus=[LLMResponse(text=LIST, tool_calls=[ToolCall("c1", "escalate", {"to": "coordinator", "task": "All"})]),
                            LLMResponse(text="Handed over", raw=session)])
-    agents["coordinator"].llm = Scripted(end)
+    agents["coordinator"].llm = ScriptedLLM(end)
     record = RunStore(tmp_path / "home", "modulus").create("r1", "chat", "migrate it", "s")
     picture = Image("image/png", b"png", "plan.png")
     with pytest.raises(FlowError), with_images([picture]):
@@ -207,13 +206,13 @@ def test_an_escalated_request_that_is_carried_on_has_one_turn_for_each_agent(wor
     assert turns[0].said == LIST and turns[0].session == session and turns[0].images == [picture]
 
 
-def test_what_was_said_before_a_failure_is_known_without_the_errors_secrets(working_flow, tmp_path):  # noqa: F811
+def test_what_was_said_before_a_failure_is_known_without_the_errors_secrets(working_flow, tmp_path):
     script, agents = working_flow
 
     def fail():
         raise ValueError("refused:\n api_key=abcdef123456 " + "x" * 2000)
     flow = script()
-    agents["modulus"].llm = Scripted(LLMResponse(text=LIST, tool_calls=[ToolCall("c1", "list_files", {})]), fail)
+    agents["modulus"].llm = ScriptedLLM(LLMResponse(text=LIST, tool_calls=[ToolCall("c1", "list_files", {})]), fail)
     record = RunStore(tmp_path / "home", "modulus").create("r1", "chat", "what is left?", "s")
     with pytest.raises(FlowError):
         flow.run("what is left?", session_id="s", checkpoint=record.checkpoint("working"))
@@ -231,7 +230,7 @@ def test_what_was_said_before_a_failure_is_known_without_the_errors_secrets(work
 
 def test_a_failed_step_that_the_flow_goes_on_from_leaves_no_failed_turn():
     memory = LocalConversationMemory("chat", shared=True)
-    first = Agent("first", Scripted(lambda: 1 / 0), memories=[memory])  # type: ignore[arg-type]
+    first = Agent("first", ScriptedLLM(lambda: 1 / 0), memories=[memory])  # type: ignore[arg-type]
     second = Agent("second", ScriptedLLM("Took over"), memories=[memory])  # type: ignore[arg-type]
     config = FlowConfig("f", start=["a"], steps={"a": StepConfig("a", "first", on_error="b"),
                                                  "b": StepConfig("b", "second")})
@@ -241,7 +240,7 @@ def test_a_failed_step_that_the_flow_goes_on_from_leaves_no_failed_turn():
 
 @pytest.mark.parametrize("how", ["failed", "crashed"])
 def test_a_request_carried_on_by_a_new_process_has_the_whole_turn_of_who_had_answered(
-        working_flow, tmp_path, how):  # noqa: F811
+        working_flow, tmp_path, how):
     script, agents = working_flow
     agents["modulus"].tools["explore"] = agents["code"].tools["explore"]     # it has no helpers of its own
 
@@ -253,14 +252,14 @@ def test_a_request_carried_on_by_a_new_process_has_the_whole_turn_of_who_had_ans
     flow = script(modulus=[LLMResponse(text=LIST, tool_calls=[ToolCall("c1", "explore", {"task": "Look around"})]),
                            tool_call("escalate", to="coordinator", task="All"), "Handed over"],
                   code_explore=["Nothing there"])
-    agents["coordinator"].llm = Scripted(end)
+    agents["coordinator"].llm = ScriptedLLM(end)
     record = RunStore(tmp_path / "home", "modulus").create("r1", "chat", "migrate it", "s")
     with pytest.raises((FlowError, Crash)):
         flow.run("migrate it", session_id="s", checkpoint=record.checkpoint("working"))
     before = agents["modulus"].memories[0].history("s", "modulus")
     assert [t.agent for t in before] == (["modulus", "coordinator"] if how == "failed" else [])
 
-    script, agents = _scripted(tmp_path / "home")
+    script, agents = scripted_working_flow(tmp_path / "home")
     record = RunStore(tmp_path / "home", "modulus").get("r1")
     assert record is not None
     script(coordinator=["Done"]).run("migrate it", session_id="s", checkpoint=record.checkpoint("working"))
@@ -299,7 +298,7 @@ def test_an_answer_that_was_stopped_halfway_is_known():
     assert knows(turn.said) and knows(_text(_replay([turn])))
 
 
-def test_what_was_said_before_a_tool_call_is_known(working_flow):  # noqa: F811
+def test_what_was_said_before_a_tool_call_is_known(working_flow):
     script, agents = working_flow
     flow = script()
     agents["modulus"].llm = ScriptedLLM(LLMResponse(text=LIST, tool_calls=[ToolCall("c1", "list_files", {})]),

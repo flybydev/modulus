@@ -120,7 +120,7 @@ def test_an_agent_sees_names_and_descriptions_and_loads_a_skill_when_it_needs_on
 
 
 def test_verify_checks_skill_folders_and_the_agents_that_use_them(tmp_path, home, monkeypatch):
-    from tests.core.flow.test_flow import project_problems
+    from tests.support.projects import project_problems
 
     project = tmp_path / "project"
     skill(project / "skills", "release")

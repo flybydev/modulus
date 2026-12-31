@@ -21,17 +21,12 @@ from modulus.core.resources.flow import Flow, FlowError, condition_holds
 from modulus.core.resources.llm.messages import LLMResponse
 from modulus.core.resources.tool import Function
 from modulus.core.serving.deployment import Deployment
-from tests.core.flow.test_flow import AGENT, agents, last_input, project_problems
 from tests.support.fakes import ScriptedLLM, tool_call
+from tests.support.projects import AGENT, agents, last_input, node, node_types, project_problems
 
 
 def step(name, agent=None, **kw):
     return StepConfig(name, agent or name, **kw)
-
-
-def node(name, type, **params):
-    settings = {k: params.pop(k) for k in ("next", "routes", "retries", "retry_delay", "timeout", "on_error") if k in params}
-    return StepConfig(name, type=type, params=params, **settings)
 
 
 # ----------------------------
@@ -396,10 +391,6 @@ def test_a_failed_request_answers_with_the_error_and_the_step():
 # Node types
 # ----------------------------
 
-def project(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    return load_node_types(tmp_path)
-
 
 def test_builtin_node_types_load():
     types = load_node_types()
@@ -415,7 +406,7 @@ def test_template_nodes_combine_earlier_outputs(tmp_path, monkeypatch):
         "brief": node("brief", "template", template="Write about {input.title} ({from.researcher.facts.0}) "
                                                    "for {vars.audience}. Request: {request}", next=["writer"]),
         "writer": step("writer"),
-    }), team, project(tmp_path, monkeypatch), tmp_path, {"audience": "pilots"})
+    }), team, node_types(tmp_path, monkeypatch), tmp_path, {"audience": "pilots"})
     result = flow.run("why?")
     assert result.trace[1]["output"] == "Write about Sky (blue) for pilots. Request: why?"
     assert result.trace[1]["type"] == "template" and result.trace[1]["agent"] is None
@@ -423,7 +414,7 @@ def test_template_nodes_combine_earlier_outputs(tmp_path, monkeypatch):
 
 
 def test_function_and_file_nodes(tmp_path, monkeypatch):
-    types = project(tmp_path, monkeypatch)
+    types = node_types(tmp_path, monkeypatch)
     (tmp_path / "functions").mkdir()
     (tmp_path / "functions/text.py").write_text(
         "def shout(text):\n    return text.upper()\n\n"
@@ -443,7 +434,7 @@ def test_function_and_file_nodes(tmp_path, monkeypatch):
 
 def test_file_nodes_stay_inside_the_project(tmp_path, monkeypatch):
     flow = Flow(FlowConfig("f", steps={"read": node("read", "read_file", path="{input}")}), {},
-                project(tmp_path, monkeypatch), tmp_path)
+                node_types(tmp_path, monkeypatch), tmp_path)
     with pytest.raises(FlowError, match="outside the project"):
         flow.run("../../etc/passwd")
 
@@ -462,7 +453,7 @@ def test_http_nodes_fetch_and_push(tmp_path, monkeypatch):
 
     monkeypatch.setattr(httpx, "request", fake_request)
     monkeypatch.setenv("HOOK_TOKEN", "secret")
-    types = project(tmp_path, monkeypatch)
+    types = node_types(tmp_path, monkeypatch)
     flow = Flow(FlowConfig("f", steps={
         "fetch": node("fetch", "http", url="https://api.test/weather?city={input|url}", json_path="results.0.summary",
                       next=["push"]),
@@ -489,7 +480,7 @@ def test_http_nodes_fetch_and_push(tmp_path, monkeypatch):
 
 
 def test_a_slow_node_times_out(tmp_path, monkeypatch):
-    types = project(tmp_path, monkeypatch)
+    types = node_types(tmp_path, monkeypatch)
     (tmp_path / "functions").mkdir()
     (tmp_path / "functions/slow.py").write_text("import time\n\ndef wait(text):\n    time.sleep(1)\n    return text\n")
     flow = Flow(FlowConfig("f", steps={
@@ -529,7 +520,7 @@ def test_a_project_can_add_its_own_node_types(tmp_path, monkeypatch):
     (tmp_path / "nodes/broken").mkdir()
     (tmp_path / "nodes/broken/node.toml").write_text('[node]\nname = "other"\n')
 
-    types = project(tmp_path, monkeypatch)
+    types = node_types(tmp_path, monkeypatch)
     assert types.get("reverse").version == "0.1.0" and not types.get("reverse").builtin
     assert "built-in" in types.errors["nodes/http"] and "must match" in types.errors["nodes/broken"]
 
@@ -826,7 +817,7 @@ def test_downstream_sinks_stops_at_reply_nodes(tmp_path):
 def test_waiting_for_the_persons_answer_does_not_count_against_a_nodes_timeout(tmp_path, monkeypatch):
     from modulus.core.resources.human import asking
 
-    types = project(tmp_path, monkeypatch)
+    types = node_types(tmp_path, monkeypatch)
     (tmp_path / "functions").mkdir()
     # A merge that asks "commit these files too?" and is answered after its step's time is up
     (tmp_path / "functions/merge.py").write_text(

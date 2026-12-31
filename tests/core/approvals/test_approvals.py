@@ -3,23 +3,21 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """Asking less: approvals put as one question, what an answer for the session covers, and rules the log suggests."""
-
 import asyncio
-import io
 import json
 import threading
 import time
 import tomllib
 from dataclasses import replace
-from types import SimpleNamespace
 
 import pytest
+from code_tools import state
+from code_tools.approvals import permissions
+from code_tools.coordination import rex
 from typer.testing import CliRunner
 
-from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.cli.main import app as cli
 from modulus.core.approvals.allow_rules import suggestions
-from modulus.core.build import load_function
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.human import (
     ALL_NO,
@@ -34,39 +32,15 @@ from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 from modulus.core.resources.tool import Function, calling_for, function
 from modulus.terminal.screen import textual_app
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
-from tests.core.sessions.test_bus import make_chat
+from tests.support.approvals import SESSION, answers, decision, decisions, write_log
 from tests.support.fakes import ScriptedLLM, tool_call
+from tests.support.sessions import make_chat
 from tests.support.tool_parts import shell
 
-load_function(f"{HOME_TEMPLATE}/functions/code.check")    # puts the code agent's functions folder on sys.path
-
-from code_tools import state  # noqa: E402
-from code_tools.approvals import permissions  # noqa: E402
-from code_tools.coordination import rex  # noqa: E402
-
 BATCH = [ALL_YES, ALL_SESSION, ONE_BY_ONE, ALL_NO]
-SESSION = "yes, for this session"
 
 
-@pytest.fixture(autouse=True)
-def ask_mode(monkeypatch):
-    monkeypatch.setenv("CODE_APPROVALS", "ask")
-    monkeypatch.setattr(permissions, "_listed", {})
-
-
-def log():
-    file = permissions.decisions_file()
-    return [json.loads(line) for line in file.read_text().splitlines()] if file.exists() else []
-
-
-def answers(answer):
-    """Who answers every question with `answer`, and the questions they got."""
-    asked = []
-
-    def person(question, choices):
-        asked.append((question, choices))
-        return answer
-    return person, asked
+pytestmark = pytest.mark.usefixtures("ask_mode")
 
 
 # --- Several questions at once ---
@@ -137,8 +111,8 @@ def test_approvals_asked_at_the_same_time_are_one_question(repo, session, key, p
         await pilot.press(key)
     session(drive, THREE)
     assert made(repo) == (["a.txt", "b.d"] if ran else [])
-    assert sorted(e["action"] for e in log()) == sorted(THREE)
-    assert [(e["person"], e["outcome"], e["batched"]) for e in log()] == [
+    assert sorted(e["action"] for e in decisions()) == sorted(THREE)
+    assert [(e["person"], e["outcome"], e["batched"]) for e in decisions()] == [
         (person, "allowed" if ran else "declined", True)] * 3
 
 
@@ -154,7 +128,7 @@ def test_choosing_one_by_one_asks_each_in_order(repo, session):
             await pilot.press("1" if command == "touch a.txt" else "4")
     session(drive, THREE)
     assert made(repo) == ["a.txt"]
-    assert sorted((e["person"], "batched" in e) for e in log()) == [("no", False), ("no", False), ("yes", False)]
+    assert sorted((e["person"], "batched" in e) for e in decisions()) == [("no", False), ("no", False), ("yes", False)]
 
 
 def test_yes_to_all_for_the_session_is_remembered(session):
@@ -163,7 +137,7 @@ def test_yes_to_all_for_the_session_is_remembered(session):
         await pilot.press("2")
         # The second turn's calls are the same: they'd leave the chat waiting if they asked
     session(drive, THREE, THREE)
-    assert [e["person"] for e in log()] == [SESSION] * 3 and state._approved >= {"touch", "mkdir", "make c"}
+    assert [e["person"] for e in decisions()] == [SESSION] * 3 and state._approved >= {"touch", "mkdir", "make c"}
 
 
 def test_what_is_typed_to_several_is_the_answer_to_each(repo, session):
@@ -171,7 +145,7 @@ def test_what_is_typed_to_several_is_the_answer_to_each(repo, session):
         await until(lambda: task.questions)
         await pilot.press(*"later", "enter")
     session(drive, THREE)
-    assert not made(repo) and [(e["person"], e["outcome"]) for e in log()] == [("other", "declined")] * 3
+    assert not made(repo) and [(e["person"], e["outcome"]) for e in decisions()] == [("other", "declined")] * 3
 
 
 def test_a_hard_limit_is_asked_alone_and_yes_to_all_doesnt_allow_it(repo, session):
@@ -195,7 +169,7 @@ def test_a_hard_limit_is_asked_alone_and_yes_to_all_doesnt_allow_it(repo, sessio
         assert sorted(map(len, seen)) == [2, 4]
     session(drive, ["touch a.txt", "git reset --hard", "mkdir b.d"])
     assert made(repo) == ["a.txt", "b.d"] and (repo / "pkg/calc.py").read_text() == "changed\n"
-    assert [(e["person"], "batched" in e) for e in log() if e["hard_limit"]] == [("no", False)]
+    assert [(e["person"], "batched" in e) for e in decisions() if e["hard_limit"]] == [("no", False)]
 
 
 def test_one_waiting_question_is_put_as_it_is(repo, session):
@@ -208,7 +182,7 @@ def test_one_waiting_question_is_put_as_it_is(repo, session):
                                     "yes, always in every project: `touch` with any arguments"]
         await pilot.press("1")
     session(drive, ["touch a.txt"])
-    assert made(repo) == ["a.txt"] and "batched" not in log()[0]
+    assert made(repo) == ["a.txt"] and "batched" not in decisions()[0]
 
 
 # --- What the agent says a command is for ---
@@ -382,7 +356,6 @@ def test_what_is_covered_only_as_it_is_is_never_saved_for_good(repo, allowed, as
 
 
 def test_a_command_for_a_pane_needs_what_it_needs_elsewhere(repo):
-    from code_tools.coordination import rex
     file = permissions._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('allow = ["rex:open", "git checkout"]\n')
@@ -410,11 +383,6 @@ def test_a_setting_that_changes_what_runs_is_never_saved_for_good(repo):
 
 
 # --- Rules the log suggests ---
-
-def decision(key="make x", session="s1", person="yes", **more):
-    return {"at": time.time(), "session": session, "workspace": "/srv/project", "kind": "command", "action": key,
-            "keys": [key], "hard_limit": False, "destructive": False, "lasting": True, "person": person,
-            "outcome": "allowed" if person.startswith("yes") else "declined", **more}
 
 
 def patterns(lines, **more):
@@ -447,53 +415,23 @@ def test_what_a_rule_covers_isnt_suggested():
     assert patterns(THRICE, covered=lambda pattern, workspace: pattern == "make x" and workspace == "/srv/project") == []
 
 
-def write_log(lines):
-    file = permissions.decisions_file()
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text("".join(json.dumps(line) + "\n" for line in lines))
-
-
-@pytest.fixture
-def chat(tmp_path, monkeypatch):
-    """The code agent's chat commands: say(text) returns what it printed."""
-    from tests.support.tui import _chat
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setenv("MODULUS_HOME", str(home))
-    monkeypatch.chdir(home)
-    made, buf = _chat()
-    params = tomllib.loads((HOME_TEMPLATE / "flows/code.toml").read_text())["node"]["chat"]
-    for extra in params["settings"]["approvals"]["subcommands"].values():
-        extra["function"] = f"{HOME_TEMPLATE}/{extra['function']}"
-    params["settings"]["approvals"]["note"] = f"{HOME_TEMPLATE}/{params['settings']['approvals']['note']}"
-    made.deployment.config.nodes = {made.node: SimpleNamespace(params=params)}
-
-    def say(text):
-        assert isinstance(buf, io.StringIO)
-        buf.truncate(0)
-        buf.seek(0)
-        made.handle(text, task=made.tasks.current)
-        return " ".join(buf.getvalue().split())
-    return say
-
-
-def test_suggested_rules_are_listed_and_one_is_saved_only_when_chosen(repo, chat):
+def test_suggested_rules_are_listed_and_one_is_saved_only_when_chosen(repo, approvals_chat):
     write_log([{**d, "workspace": str(repo.resolve())} for d in THRICE]
               + [{**decision("npm install", f"s{i}"), "workspace": f"/srv/w{i}"} for i in range(4)]
               + [{**decision("cargo add", f"s{i}"), "workspace": "/srv/elsewhere"} for i in range(4)])
-    said = chat("/permissions suggest")
+    said = approvals_chat("/permissions suggest")
     assert "1. npm install allowed 4 times, in 4 sessions (for every project)" in said
     assert f"2. make x allowed 3 times, in 2 sessions (for {repo.name})" in said and "cargo" not in said
     assert not permissions._user_file().exists()
-    assert "from 1 to 2" in chat("/permissions allow 3") and "takes <n>" in chat("/permissions allow")
+    assert "from 1 to 2" in approvals_chat("/permissions allow 3") and "takes <n>" in approvals_chat("/permissions allow")
     assert not permissions._user_file().exists()
 
-    assert "Saved: `make x`" in chat("/permissions allow 2")
+    assert "Saved: `make x`" in approvals_chat("/permissions allow 2")
     saved = tomllib.loads(permissions._user_file().read_text())
     assert saved == {"workspace": {str(repo.resolve()): {"allow": ["make x"]}}}
     with asking(lambda q, c: pytest.fail("asked")):
         assert shell._approve("make x -j4") is None
-    assert "make x" not in chat("/permissions suggest")
+    assert "make x" not in approvals_chat("/permissions suggest")
 
 
 def test_the_question_says_when_a_rule_would_save_it(repo):

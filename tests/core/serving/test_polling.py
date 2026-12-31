@@ -13,12 +13,13 @@ import time
 
 import pytest
 
-from modulus.core.build import build_flows
 from modulus.core.project import load_project
 from modulus.core.serving.deployment import Deployment
 from modulus.core.state.store import LocalStateStore
 from modulus.core.verify import verify_project
+from tests.support.deployments import deployment_of
 from tests.support.fakes import ScriptedLLM, tool_call
+from tests.support.waiting import wait_until
 
 MINUTE, DAY = 60.0, 86400.0
 SECRET = "ghp_" + "a1B2" * 9
@@ -129,13 +130,8 @@ def found(root, *keys, message="hello", **more):
 
 def serve(root, *responses) -> Deployment:
     """A deployment of the project, as one more process would have it."""
-    project = load_project(root)
-    config = project.flow_service("main")
-    assert config is not None
-    flows, agents, memories = build_flows(project, project.deployment_flows(config))
-    if "helper" in agents:
-        agents["helper"].llm = ScriptedLLM(*responses)
-    return Deployment(config, flows, memories, root=root, vars=project.vars.values)
+    uses_helper = 'agent = "helper"' in (root / "flows/main.toml").read_text()
+    return deployment_of(root, **({"helper": ScriptedLLM(*responses)} if uses_helper else {}))
 
 
 def look(deployment, now):
@@ -143,18 +139,10 @@ def look(deployment, now):
     deployment.poller.join(15)
 
 
-def until(check, what):
-    deadline = time.monotonic() + 15
-    while not (value := check()):
-        assert time.monotonic() < deadline, f"timed out waiting for {what}"
-        time.sleep(0.01)
-    return value
-
-
 def runs(deployment):
     """Its runs' records, once none is running."""
-    until(lambda: all(r.data["status"] != "running" for r in deployment.run_store.list()), "the runs to end")
-    until(lambda: not deployment.active_runs(), "the runs to be over")
+    wait_until(lambda: all(r.data["status"] != "running" for r in deployment.run_store.list()), "the runs to end")
+    wait_until(lambda: not deployment.active_runs(), "the runs to be over")
     return [r.data for r in deployment.run_store.list()]
 
 
@@ -210,7 +198,7 @@ def test_two_processes_on_one_store_take_turns_and_start_an_event_once(root, mon
     monkeypatch.setattr(feed(first), "poll", slow)
     monkeypatch.setattr(feed(second), "poll", lambda config, ctx: asked.append("second") or real(config, ctx))
     first.poller.tick(DAY + 2 * MINUTE)
-    until(lambda: asked, "the first look")
+    wait_until(lambda: asked, "the first look")
     lease = root / ".modulus/leases/poll@main@pulls.json"
     expires = json.loads(lease.read_text())["expires"]
     first.poller.tick(DAY + 5 * MINUTE)            # one look at a time: this process keeps its lease up
@@ -319,7 +307,7 @@ def test_a_slow_poll_does_not_hold_up_a_schedule(root, monkeypatch):
         assert polling.wait(15)
         # The schedule comes due while the poll hangs
         deployment.state.put("schedules/main/tick.json", json.dumps({"last": 0}).encode())
-        until(lambda: [r for r in deployment.run_store.list() if r.data["text"] == "on time"], "the schedule")
+        wait_until(lambda: [r for r in deployment.run_store.list() if r.data["text"] == "on time"], "the schedule")
         assert not go.is_set()
     finally:
         go.set()
@@ -390,7 +378,7 @@ def test_a_trigger_that_is_not_polled_asks_and_refuses_as_before(root):
     assert (root / "asked.txt").read_text() == "Paint it?"
     # A run without a reply_to (a schedule's) can't ask: it's refused, as before, without the record of a polled one
     ctx.start_run("ask Again?")
-    failed = until(lambda: [r for r in runs(deployment) if r["status"] == "failed"], "the second run")
+    failed = wait_until(lambda: [r for r in runs(deployment) if r["status"] == "failed"], "the second run")
     assert "no one can answer" in failed[0]["error"] and "refused" not in failed[0]
 
 
@@ -401,7 +389,7 @@ def test_a_run_over_max_minutes_is_stopped_and_says_why(root):
     look(deployment, now)
     found(root, "a", message="hang")
     look(deployment, now + 2 * MINUTE)
-    [event] = until(lambda: [e for e in deployment.active_runs() if e.began], "the run to begin")
+    [event] = wait_until(lambda: [e for e in deployment.active_runs() if e.began], "the run to begin")
     began = event.began or 0.0
     deployment.poller.tick(began + 9 * MINUTE)
     assert not event.cancel.is_set()

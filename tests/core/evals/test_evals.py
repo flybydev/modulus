@@ -645,8 +645,8 @@ def test_the_eval_command_says_which_costs_it_doesnt_know(tmp_path, monkeypatch,
 def test_a_case_that_breaks_off_counts_what_its_run_had_spent(tmp_path, monkeypatch):
     from modulus.core.runs import RunRecord
     from modulus.core.serving.live import LiveDeployment
-    from tests.core.flow.test_flow import agents
-    from tests.core.test_runs import deployment_with
+    from tests.support.deployments import deployment_with
+    from tests.support.projects import agents
 
     team = agents(a=["A"] * 2, b=["B"] * 2, c=["C"] * 2)
     monkeypatch.setattr(type(team["a"]), "_record_call_cost", lambda self, llm, response: self.budget.charge(0.01) or 0.01)

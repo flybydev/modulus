@@ -21,28 +21,14 @@ from modulus.core.resources.flow import Flow, FlowError
 from modulus.core.runs import RunStore
 from modulus.core.serving.deployment import Deployment
 from modulus.terminal import TerminalChat
-from tests.core.flow.test_flow import agents, last_input
-from tests.support.deployments import parse_deployment
-
-CHAIN = '[node.a]\nagent = "a"\nnext = ["b"]\n[node.b]\nagent = "b"\nnext = ["c"]\n[node.c]\nagent = "c"'
-
-
-def stop_at(step_name, cancel):
-    """An on_event that stops the run when `step_name` starts."""
-    def watch(event):
-        if event["event"] == "step" and event["step"] == step_name:
-            cancel.set()
-    return watch
-
-
-def store(tmp_path):
-    return RunStore(tmp_path, "d").create("run1", "chat", "go", None)
+from tests.support.deployments import CHAIN, deployment_with, new_run, parse_deployment, stop_at
+from tests.support.projects import agents, last_input
 
 
 def test_a_stopped_flow_carries_on_from_the_step_it_was_on(tmp_path):
     team = agents(a=["A"], b=["B"], c=["C"])
     flow = Flow(TomlParser().parse_flow_text("f", CHAIN), team)
-    record = store(tmp_path)
+    record = new_run(tmp_path)
     cancel = threading.Event()
     with pytest.raises(FlowError) as stopped:
         flow.run("go", on_event=stop_at("b", cancel), cancel=cancel, checkpoint=record.checkpoint("f"))
@@ -76,7 +62,7 @@ routes = [{ label = "again", to = "w", when = "w" }, { label = "ok", to = "@exit
 '''
     team = agents(w=["d1", "d2", "d3"], v=["no\nROUTE: again"] * 3)
     flow = Flow(TomlParser().parse_flow_text("f", text), team)
-    record = store(tmp_path)
+    record = new_run(tmp_path)
     cancel = threading.Event()
     seen = []
 
@@ -104,7 +90,7 @@ routes = [{ label = "inner", to = "inner", when = "x" }, { label = "no", to = "@
 flow = "inner"'''), team, flows=flows)
     flows["inner"] = Flow(parser.parse_flow_text("inner", '[node.a]\nagent = "a"\nnext = ["b"]\n[node.b]\nagent = "b"'),
                           team, flows=flows)
-    record = store(tmp_path)
+    record = new_run(tmp_path)
     cancel = threading.Event()
     with pytest.raises(FlowError):
         flows["outer"].run("go", on_event=stop_at("b", cancel), cancel=cancel, checkpoint=record.checkpoint("outer"))
@@ -112,13 +98,6 @@ flow = "inner"'''), team, flows=flows)
     result = flows["outer"].run("go", checkpoint=record.checkpoint("outer"))
     assert result.output == "B"
     assert len(team["router"].llm.messages) == 1 and len(team["a"].llm.messages) == 1
-
-
-def deployment_with(team, tmp_path, flow_text=CHAIN):
-    parser = TomlParser()
-    flows = {"f": Flow(parser.parse_flow_text("f", flow_text), team)}
-    config = parse_deployment("d", '[terminal.chat]\ninput = "f"\n[flow.f]\ninput = "chat"')
-    return Deployment(config, flows, root=tmp_path)
 
 
 def test_a_deployment_keeps_paused_and_failed_runs_and_resumes_them(tmp_path):

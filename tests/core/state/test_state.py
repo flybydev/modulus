@@ -8,9 +8,6 @@ Durable state behind one interface (modulus.core.state.store), the run store on 
 proves itself by passing them.
 """
 import json
-import os
-import subprocess
-import sys
 import threading
 
 import pytest
@@ -18,7 +15,7 @@ import pytest
 from modulus.core.runs import RunStore
 from modulus.core.state import leases
 from modulus.core.state.store import Conflict, LocalStateStore, MemoryStateStore, SQLiteStateStore, open_state
-from tests.support.paths import ROOT
+from tests.support.python_process import start_python
 
 
 @pytest.fixture(params=["local", "memory", "sqlite"])
@@ -152,9 +149,7 @@ def test_compare_and_swap_holds_across_processes(tmp_path, kind):
         "        except Conflict:\n"
         "            pass\n"
     )
-    # The code under test, not whichever Modulus the current folder or an editable install would give
-    env = {**os.environ, "PYTHONPATH": str(ROOT)}
-    procs = [subprocess.Popen([sys.executable, "-c", code, str(folder)], env=env) for _ in range(3)]
+    procs = [start_python("-c", code, str(folder)) for _ in range(3)]
     assert all(p.wait(timeout=120) == 0 for p in procs)
     store = SQLiteStateStore(folder) if kind == "SQLiteStateStore" else LocalStateStore(folder)
     assert int(store.get("counter").data) == 120

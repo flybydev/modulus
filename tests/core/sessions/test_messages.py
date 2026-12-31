@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from code_tools.coordination import sessions as tools
 from hypothesis import given
 from hypothesis import strategies as st
 from typer.testing import CliRunner
@@ -33,30 +34,13 @@ from modulus.core.sessions.bus import AttachConnection, SessionBusServer, send_s
 from modulus.core.sessions.messages import Message
 from modulus.terminal.sessions import reporting
 from modulus.terminal.sessions.sent import MAX_TRIES, STARTED_BEFORE
-from tests.core.llm.test_claude_code import fake_claude as fake_claude
-from tests.core.sessions.test_reports import Model
-from tests.core.sessions.test_reports_to import BOSS, WORKER, running
-from tests.core.sessions.test_reports_to import live as live
-from tests.core.sessions.test_reports_to import short_home as short_home
-from tests.support.fakes import tool_call
-from tests.terminal.sessions.test_outcomes import Gate, soon, worker_chat
+from tests.support.fakes import RepliesToNewest, tool_call
+from tests.support.sessions import BOSS, WORKER, Gate, chat_of, message_state, running, worker_chat
+from tests.support.waiting import soon
+
+pytestmark = pytest.mark.usefixtures("quick_messages")
 
 OTHER = "oooo55556666"
-
-
-@pytest.fixture(autouse=True)
-def quick(monkeypatch):
-    monkeypatch.setattr(reporting, "POLL_SECONDS", 0.05)
-    monkeypatch.setattr(reporting, "SETTLE_SECONDS", 0.0)
-    monkeypatch.setattr(bus, "_STATUS_SECONDS", 0.3)
-
-
-def chat_of(turns, gate=None, reports_to=""):
-    """A chat of session WORKER that notes the requests it's given; `gate` holds up the ones that start with "slow"."""
-    def answer(text, event, on_event):
-        turns.append(text)
-        return gate(text, event, on_event) if gate is not None and text.startswith("slow") else f"did {text}"
-    return worker_chat(answer, reports_to=reports_to)
 
 
 def send(text, id="", session=WORKER, priority=""):
@@ -80,10 +64,6 @@ def take_notes(chat):
     return text
 
 
-def state(message_id, session=WORKER):
-    return messages.status(session, message_id)["state"]
-
-
 async def cut_off(chat, gate, *sent):
     """Run a chat that gets `sent` and ends while the first of them runs, as one that quits or crashes does."""
     async with running(chat):
@@ -105,7 +85,7 @@ def test_a_message_is_owner_only_and_loses_its_text_once_its_settled(live):
     written = json.loads(file.read_text())
     assert written["from"] == {"session": BOSS} and not {"pid", "folder", "pane"} & set(written)
     assert messages.settle(WORKER, "m1")
-    assert "secret" not in file.read_text() and state("m1") == "done"
+    assert "secret" not in file.read_text() and message_state("m1") == "done"
 
 
 def test_settled_messages_are_forgotten_after_a_week_and_waiting_ones_never(live):
@@ -117,7 +97,7 @@ def test_settled_messages_are_forgotten_after_a_week_and_waiting_ones_never(live
     for name in ("old", "waits"):
         os.utime(messages.folder() / WORKER / f"{name}.json", (past, past))
     messages.prune()
-    assert [state(name) for name in ("old", "fresh", "waits")] == ["unknown", "done", "queued"]
+    assert [message_state(name) for name in ("old", "fresh", "waits")] == ["unknown", "done", "queued"]
 
 
 def test_a_newer_versions_fields_are_ignored_and_a_broken_file_holds_up_no_other(live):
@@ -178,9 +158,9 @@ def test_a_message_is_on_disk_when_the_sender_hears_ok_and_done_when_its_turn_ha
             assert [(m.id, m.state, m.text) for m in messages.unsettled(WORKER)] == [
                 ("m1", "started", "slow one"), ("m2", "queued", "two")]
             gate.go.set()
-            assert await soon(lambda: state("m2") == "done")
+            assert await soon(lambda: message_state("m2") == "done")
     asyncio.run(_run())
-    assert turns == ["slow one", "two"] and state("m1") == "done"
+    assert turns == ["slow one", "two"] and message_state("m1") == "done"
 
 
 @pytest.mark.parametrize("as_input", [True, False])
@@ -200,7 +180,7 @@ def test_the_same_id_again_isnt_run_again_and_the_reply_says_how_it_stands(live,
             again = await asyncio.to_thread(give, "two")
             assert again["duplicate"] is True and again["state"] == "queued"
             gate.go.set()
-            assert await soon(lambda: state("m1") == "done")
+            assert await soon(lambda: message_state("m1") == "done")
             again = await asyncio.to_thread(give, "two")
             assert again["duplicate"] is True and again["state"] == "done"
             # Another session can't find out about it, or take its place
@@ -247,7 +227,7 @@ def test_a_message_that_comes_in_while_the_chat_restores_runs_once(live, monkeyp
     async def _run():
         async with running(chat):
             await asyncio.to_thread(deliver)
-            assert await soon(lambda: state("m1") == "done")
+            assert await soon(lambda: message_state("m1") == "done")
             await asyncio.sleep(0.3)
     asyncio.run(_run())
     assert len(turns) == 1
@@ -281,7 +261,7 @@ def test_messages_that_waited_when_the_session_ended_run_when_its_back_in_their_
                       # As a session with an older Modulus sends it, without an id
                       lambda: bus._ask(bus._resolve_socket_path(WORKER),
                                                b'{"type": "message", "text": "four"}\n', 5))
-        assert turns == ["slow one"] and state("m2") == state("m3") == "queued"
+        assert turns == ["slow one"] and message_state("m2") == message_state("m3") == "queued"
         messages.settle(WORKER, "m1")
         async with running(chat_of(turns)):
             assert await soon(lambda: len(turns) == 4 and not messages.unsettled(WORKER))
@@ -294,9 +274,9 @@ def test_a_message_cut_off_without_a_run_to_resume_is_given_again_and_says_so(li
 
     async def _run():
         await cut_off(chat_of(turns, gate), gate, lambda: send("slow one", "m1"))
-        assert state("m1") == "started"
+        assert message_state("m1") == "started"
         async with running(chat_of(turns)):
-            assert await soon(lambda: state("m1") == "done")
+            assert await soon(lambda: message_state("m1") == "done")
     asyncio.run(_run())
     assert turns == ["slow one", "slow one" + STARTED_BEFORE]
 
@@ -332,7 +312,7 @@ def test_a_message_whose_run_is_resumed_isnt_given_again_unless_it_joined_that_r
         id="new", started=time.time(), cancel=threading.Event(), error=None, response=None, responded=True, trace=[])
 
     def resume(run, _on_event, event):
-        resumed.append((run, state("m1")))
+        resumed.append((run, message_state("m1")))
         event.response = "did one"
     chat.deployment.resume = resume
     messages.keep(WORKER, Message("m1", "input", 1, "one"))
@@ -340,7 +320,7 @@ def test_a_message_whose_run_is_resumed_isnt_given_again_unless_it_joined_that_r
 
     async def _run():
         async with running(chat):
-            assert await soon(lambda: state("m1") == "done")
+            assert await soon(lambda: message_state("m1") == "done")
             await asyncio.sleep(0.2)
     asyncio.run(_run())
     assert resumed == [("run1", "queued" if joined else "started")]
@@ -368,9 +348,9 @@ def test_what_a_restart_does_with_a_started_message_for_each_status_of_its_run(l
 
     async def restart(chat, stands):
         async with running(chat):
-            assert await soon(lambda: state("m1") == stands)
+            assert await soon(lambda: message_state("m1") == stands)
             await asyncio.sleep(0.2)
-            assert state("m1") == stands
+            assert message_state("m1") == stands
 
     chat = back()
     record = store.create("run1", "chat", "one", chat.tasks.tasks[1].session_id)
@@ -412,7 +392,7 @@ def test_a_message_whose_unfinished_run_isnt_the_last_one_is_given_again(live, t
 
     async def _run():
         async with running(chat):
-            assert await soon(lambda: state("m1") == "done")
+            assert await soon(lambda: message_state("m1") == "done")
     asyncio.run(_run())
     assert turns == ["one" + STARTED_BEFORE]
 
@@ -432,8 +412,8 @@ def test_a_message_whose_run_cant_be_resumed_yet_isnt_done_with_the_next_request
         async with running(chat):
             chat.session_limit = None
             await asyncio.to_thread(send, "two", "m2")
-            assert await soon(lambda: state("m2") == "done")
-            assert state("m1") == "started"
+            assert await soon(lambda: message_state("m2") == "done")
+            assert message_state("m1") == "started"
     asyncio.run(_run())
     assert turns == ["two"]
 
@@ -448,9 +428,9 @@ def test_restoring_in_a_chat_that_runs_doesnt_give_a_message_again_that_is_being
             await asyncio.to_thread(send, "slow one", "m1")
             assert await soon(gate.started.is_set)
             chat.sent.restore({}, ())
-            assert not chat.tasks.tasks[1].queued and state("m1") == "started"
+            assert not chat.tasks.tasks[1].queued and message_state("m1") == "started"
             gate.go.set()
-            assert await soon(lambda: state("m1") == "done")
+            assert await soon(lambda: message_state("m1") == "done")
     asyncio.run(_run())
     assert turns == ["slow one"]
 
@@ -462,7 +442,7 @@ def test_a_command_that_was_cut_off_is_never_repeated(live):
 
     async def _run():
         async with running(chat):
-            assert state("c1") == "dropped" and chat.session_id == WORKER
+            assert message_state("c1") == "dropped" and chat.session_id == WORKER
     asyncio.run(_run())
 
 
@@ -479,7 +459,7 @@ def test_a_message_the_running_request_takes_in_is_kept_until_that_ends(live):
             [kept] = messages.unsettled(WORKER)
             assert (kept.state, kept.joined) == ("started", True)
             gate.go.set()
-            assert await soon(lambda: state("m1") == "done")
+            assert await soon(lambda: message_state("m1") == "done")
     asyncio.run(_run())
 
 
@@ -498,7 +478,7 @@ def test_a_restored_message_has_only_the_rights_it_came_with(live):
             assert await soon(lambda: "do this" in turns)
             assert [task.said for task in chat.tasks.tasks.values()] == [["be careful"], []]
     asyncio.run(_run())
-    assert sorted(turns) == ["be careful", "delete it all", "do this"] and state("scope") == "dropped"
+    assert sorted(turns) == ["be careful", "delete it all", "do this"] and message_state("scope") == "dropped"
 
 
 # ---------- /new, and the queue ----------
@@ -514,8 +494,8 @@ def test_new_takes_the_queue_along_and_a_sender_still_finds_its_message(live):
             assert await soon(gate.started.is_set)
             gate.started.clear()
             gate.go.set()
-            assert await soon(lambda: chat.conversation != WORKER and state("m3") == "done")
-            assert chat.session_id == WORKER and state("c1") == "done"
+            assert await soon(lambda: chat.conversation != WORKER and message_state("m3") == "done")
+            assert chat.session_id == WORKER and message_state("c1") == "done"
     asyncio.run(_run())
     assert turns == ["slow one", "slow two", "three"]
 
@@ -532,7 +512,7 @@ def test_a_sent_message_changed_in_the_queue_is_dropped_and_one_only_looked_at_s
             with chat._input_lock:
                 chat._select_queued(-1)
                 chat._commit_selected_queued()
-                assert sent_id(chat._queued[0]) == "m2" and state("m2") == "queued"
+                assert sent_id(chat._queued[0]) == "m2" and message_state("m2") == "queued"
                 chat._draft = "two, but later"
                 chat._commit_selected_queued()
                 chat._selected_queued, chat._draft = None, ""
@@ -641,8 +621,6 @@ def test_the_status_of_a_message_to_a_session_that_isnt_found_is_an_error_not_un
     ({"state": "done"}, "handled already"),
     ({"state": "dropped", "why": "its task was dismissed"}, "it won't run: its task was dismissed")])
 def test_send_to_session_says_when_a_message_it_found_later_is_over(live, monkeypatch, stands, said):
-    from code_tools.coordination import sessions as tools
-
     monkeypatch.setattr(AttachConnection, "send_and_wait", lambda *_a, **_k: {"queued": False, "id": "m1", **stands})
 
     async def _run():
@@ -653,8 +631,6 @@ def test_send_to_session_says_when_a_message_it_found_later_is_over(live, monkey
 
 
 def test_send_to_session_gives_the_id_or_says_that_it_isnt_kept(live, monkeypatch):
-    from code_tools.coordination import sessions as tools
-
     monkeypatch.setattr(tools, "permit", lambda _action: None)
 
     async def _run():
@@ -665,7 +641,7 @@ def test_send_to_session_gives_the_id_or_says_that_it_isnt_kept(live, monkeypatc
                 as_other = await asyncio.to_thread(tools.send_to_session, WORKER, "two")
             for said in (as_worker, as_other):
                 sent = said.split("message id ")[1].split(".")[0].split(",")[0]
-                assert state(sent) in ("queued", "started", "done"), said
+                assert message_state(sent) in ("queued", "started", "done"), said
     asyncio.run(_run())
     with Receiver(live, keeps=False), with_session_context(OTHER, 1, "/w"):
         assert "not kept on disk: that session runs an older Modulus" in tools.send_to_session(WORKER, "three")
@@ -682,7 +658,7 @@ def test_modulus_send_prints_how_a_message_stands_also_for_a_closed_session(live
         async with running(chat_of(turns)):
             code, sent = await asyncio.to_thread(modulus, WORKER[:6], "one", "--id", "m1")
             assert code == 0 and sent["accepted"] and sent["kept"] and sent["id"] == "m1"
-            assert await soon(lambda: state("m1") == "done")
+            assert await soon(lambda: message_state("m1") == "done")
             code, sent = await asyncio.to_thread(modulus, WORKER[:6], "one", "--id", "m1")
             assert code == 0 and sent["duplicate"] and sent["state"] == "done"
             assert await asyncio.to_thread(modulus, WORKER[:6], "--status", "m1") == \
@@ -771,8 +747,6 @@ def test_new_keeps_the_priorities(live, person):
 
 def test_a_note_to_a_busy_worker_is_read_at_its_next_step_only_with_now_and_the_reply_says_so(live):
     """A coordinator tells its worker something about the task it's doing."""
-    from code_tools.coordination import sessions as tools
-
     turns, gate = [], Gate()
     chat = chat_of(turns, gate, reports_to=BOSS)
 
@@ -844,7 +818,7 @@ def at_work(turns, llm, work, stopped=None, heard=None):
                 heard.append({"event": "answered", "text": said})
             return said
         except Stopped:
-            stopped.append(state("n1"))
+            stopped.append(message_state("n1"))
             event.error = {"message": "Stopped", "stopped": True}
     return worker_chat(answer)
 
@@ -859,21 +833,19 @@ def test_a_note_doesnt_end_claude_codes_process_which_has_the_whole_result(live,
     async def _run():
         async with running(chat):
             chat._textual_app._dispatch_text("go")
-            assert await soon(lambda: state("n1") == "done")
+            assert await soon(lambda: message_state("n1") == "done")
     asyncio.run(_run())
     assert len(started) == 1 and runs()[-1]["results"] == [[f"{result}\n\n{noted('use tabs')}"]] and turns == ["go"]
 
 
 def test_a_note_follows_the_persons_message_and_the_questions_and_waits_until_the_model_has_replied(live, monkeypatch):
-    from code_tools.coordination import sessions as tools
-
     turns, requests, states, heard = [], [], [], []
     question, long = "a question " * 500, "y" * 5000
     asked = [question]
 
     def work():
         requests.append(getattr(current_request(), "text", None))
-        states.append(state("n1"))
+        states.append(message_state("n1"))
         if len(requests) == 1:
             chat.tasks.current.queued.append("and be quick")
             note("use tabs", "n1")
@@ -881,23 +853,23 @@ def test_a_note_follows_the_persons_message_and_the_questions_and_waits_until_th
         return f"step {len(requests)}"
 
     def reply(saw):
-        states.append(state("n1"))
+        states.append(message_state("n1"))
         with with_session_context(OTHER, 1, "/w"):
             states.append("has started on it" in tools.withdraw_message(WORKER, "n1"))
         return tool_call("work")
-    model = Model(tool_call("work"), tool_call("work"), reply, "done")
+    model = RepliesToNewest(tool_call("work"), tool_call("work"), reply, "done")
     chat = at_work(turns, model, work, heard=heard)
 
     async def _run():
         async with running(chat):
             monkeypatch.setattr(chat.reporting, "on_the_way", lambda task: (question, asked.clear) if asked else None)
             chat._textual_app._dispatch_text("go")
-            assert await soon(lambda: state("n2") == "done")
+            assert await soon(lambda: message_state("n2") == "done")
     asyncio.run(_run())
     # Both fit in a step, but not in one with the question
     assert model.saw == ["go", "and be quick", f"step 2\n\n{question}\n\n{noted('use tabs')}", f"step 3\n\n{noted(long)}"]
     # Before it was sent, at the step of the person's message, while the model has it, withdrawn then, and once it replied
-    assert states == ["unknown", "queued", "queued", True, "started"] and state("n1") == "done"
+    assert states == ["unknown", "queued", "queued", True, "started"] and message_state("n1") == "done"
     # Who watches sees them, as they do the person's message
     assert [e["text"] for e in heard if e["event"] == "interject"] == ["and be quick", noted("use tabs"), noted(long)]
     # A note isn't the person's word on what the request is
@@ -927,7 +899,7 @@ def test_a_note_the_model_didnt_reply_to_gets_one_turn_of_its_own(live, why):
             heard.append({"event": "streamed on"})
         return LLMResponse(text="done")
 
-    class Streaming(Model):
+    class Streaming(RepliesToNewest):
         def chat(self, messages, system=None, tools=None, on_delta=None):
             streams.append(on_delta)
             return super().chat(messages, system, tools)
@@ -941,9 +913,9 @@ def test_a_note_the_model_didnt_reply_to_gets_one_turn_of_its_own(live, why):
                 # The queue waits for the task's next request
                 assert await soon(lambda: chat.tasks.tasks[1].status == "stopped")
                 await asyncio.sleep(0.3)
-                assert turns == ["go"] and state("n1") == "queued"
+                assert turns == ["go"] and message_state("n1") == "queued"
                 chat._textual_app._dispatch_text("go on")
-            assert await soon(lambda: state("n1") == "done")
+            assert await soon(lambda: message_state("n1") == "done")
             await asyncio.sleep(0.3)
     asyncio.run(_run())
     assert model.saw[1] == (f"worked\n\n{noted(text)}" if why == "stopped" else "worked")
@@ -966,11 +938,11 @@ def test_after_a_restart_a_note_is_new_only_when_the_model_hadnt_replied_to_it(l
         raise Stopped()
 
     def work():
-        if reached.is_set() or state("n1") != "unknown":
+        if reached.is_set() or message_state("n1") != "unknown":
             hold()
         note("use tabs", "n1")
         return "worked"
-    model = Model(tool_call("work"), tool_call("work") if replied else lambda saw: hold(), lambda saw: hold())
+    model = RepliesToNewest(tool_call("work"), tool_call("work") if replied else lambda saw: hold(), lambda saw: hold())
     chat = at_work(turns, model, work)
 
     async def _run():
@@ -979,16 +951,14 @@ def test_after_a_restart_a_note_is_new_only_when_the_model_hadnt_replied_to_it(l
             assert await soon(reached.is_set)
         gate.set()
         await asyncio.to_thread(lambda: chat.tasks.tasks[1].thread.join(5))
-        assert state("n1") == ("started" if replied else "queued")
+        assert message_state("n1") == ("started" if replied else "queued")
         async with running(chat_of(again)):
-            assert await soon(lambda: state("n1") == "done")
+            assert await soon(lambda: message_state("n1") == "done")
     asyncio.run(_run())
     assert turns == ["go"] and again == [noted("use tabs") + (STARTED_BEFORE if replied else "")]
 
 
 def test_a_priority_or_a_withdrawal_that_an_older_session_doesnt_know_is_reported(live, monkeypatch):
-    from code_tools.coordination import sessions as tools
-
     monkeypatch.setattr(tools, "permit", lambda _action: None)
     with Receiver(live, keeps=False) as session:
         with with_session_context(OTHER, 1, "/w"):
@@ -1001,8 +971,6 @@ def test_a_priority_or_a_withdrawal_that_an_older_session_doesnt_know_is_reporte
 
 
 def test_an_impossible_id_and_a_priority_there_isnt_are_refused(live):
-    from code_tools.coordination import sessions as tools
-
     turns = []
 
     async def _run():
@@ -1020,8 +988,6 @@ def test_an_impossible_id_and_a_priority_there_isnt_are_refused(live):
 # ---------- withdrawing ----------
 
 def test_a_coordinator_takes_back_what_waits_and_hears_when_its_too_late(live):
-    from code_tools.coordination import sessions as tools
-
     from modulus.core.sessions import reports
 
     turns, gate = [], Gate()
@@ -1034,13 +1000,13 @@ def test_a_coordinator_takes_back_what_waits_and_hears_when_its_too_late(live):
             await sending(BOSS, "outdated", "m2")
             assert "has started on it" in await tool(tools.withdraw_message, WORKER, "m1")
             refused = await tool(tools.withdraw_message, WORKER, "m2", sender=OTHER)
-            assert refused.startswith("Error") and state("m2") == "queued"
+            assert refused.startswith("Error") and message_state("m2") == "queued"
             assert "withdrawn, it won't run" in await tool(tools.withdraw_message, WORKER, "m2")
             task = chat.tasks.tasks[1]
-            assert not task.queued and state("m2") == "withdrawn"
+            assert not task.queued and message_state("m2") == "withdrawn"
             assert "outdated" not in [str(text) for text in task.sent] and "outdated" not in chat._from_agents
             gate.go.set()
-            assert await soon(lambda: state("m1") == "done")
+            assert await soon(lambda: message_state("m1") == "done")
             assert "handled already" in await tool(tools.withdraw_message, WORKER, "m1")
     asyncio.run(_run())
     assert turns == ["slow one"] and not any("outdated" in one.text for one in reports.pending(BOSS))
@@ -1066,8 +1032,6 @@ def test_a_withdrawn_parallel_request_leaves_nothing_that_makes_the_persons_word
 
 
 def test_a_command_with_now_is_a_command_also_when_the_worker_is_busy(live):
-    from code_tools.coordination import sessions as tools
-
     gate = Gate()
     chat = chat_of([], gate, reports_to=BOSS)
 
@@ -1082,8 +1046,6 @@ def test_a_command_with_now_is_a_command_also_when_the_worker_is_busy(live):
 
 
 def test_a_message_is_withdrawn_from_a_closed_session_and_never_runs(live, person):
-    from code_tools.coordination import sessions as tools
-
     turns = []
     messages.keep(WORKER, Message("m1", "input", 1, "one", {"session": BOSS}))
     messages.keep(WORKER, Message("m2", "input", 1, "two"))
@@ -1096,7 +1058,7 @@ def test_a_message_is_withdrawn_from_a_closed_session_and_never_runs(live, perso
     async def _run():
         async with running(chat_of(turns)):
             await sending("", "three", "m3")
-            assert await soon(lambda: state("m3") == "done")
+            assert await soon(lambda: message_state("m3") == "done")
     asyncio.run(_run())
     assert turns == ["three"]
     assert CliRunner().invoke(cli, ["send", WORKER, "--withdraw", "m3"]).exit_code == 1
@@ -1129,11 +1091,11 @@ def test_a_message_that_went_along_to_a_new_conversation_can_still_be_withdrawn(
             first.go.set()
             # The new conversation is at work, so "three" waits in it
             assert await soon(second.started.is_set)
-            assert chat.conversation != WORKER and state("m3") == "queued"
+            assert chat.conversation != WORKER and message_state("m3") == "queued"
             stands = await asyncio.to_thread(bus.withdraw_message, WORKER, "m3")
-            assert stands["state"] == state("m3") == "withdrawn"
+            assert stands["state"] == message_state("m3") == "withdrawn"
             second.go.set()
-            assert await soon(lambda: state("m2") == "done")
+            assert await soon(lambda: message_state("m2") == "done")
             await asyncio.sleep(0.2)
     asyncio.run(_run())
     assert turns == ["slow one", "slow two"]
@@ -1224,7 +1186,7 @@ def test_a_run_that_ends_the_session_each_time_isnt_resumed_for_ever(live, tmp_p
     messages.keep(WORKER, Message("m1", "input", 1, "crash it", {"session": BOSS}))
     messages.start(WORKER, "m1", "run1")
     asyncio.run(start(chat))
-    assert state("m1") == "dropped" and len(resumed) == MAX_TRIES - 1
+    assert message_state("m1") == "dropped" and len(resumed) == MAX_TRIES - 1
     assert any('The message "crash it" won\'t run' in one.text for one in reports.pending(BOSS))
 
 
@@ -1234,7 +1196,7 @@ def test_programs_are_told_how_a_request_ended_without_the_secrets_in_its_answer
     async def _run():
         async with running(chat_of([])):
             await asyncio.to_thread(send, f"the key is {secret}", "m1")
-            assert await soon(lambda: state("m1") == "done")
+            assert await soon(lambda: message_state("m1") == "done")
             connection = await asyncio.to_thread(AttachConnection, WORKER)
             connection.close()
             [done] = connection.snapshot["finished"]
@@ -1247,4 +1209,4 @@ def test_deleting_a_session_deletes_its_messages(live):
 
     record_session("code", "/w", WORKER)
     messages.keep(WORKER, Message("m1", "input", 1, "a secret plan"))
-    assert delete_session("code", "/w", WORKER) and state("m1") == "unknown"
+    assert delete_session("code", "/w", WORKER) and message_state("m1") == "unknown"

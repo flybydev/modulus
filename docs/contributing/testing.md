@@ -27,15 +27,27 @@ Pushing the tag starts `.github/workflows/publish.yml`, which asserts that the t
 - A test still running after 300 seconds is ended as hung, with its name and every thread's stack in the output
   (`tests/support/time_limit.py`).
 
-## Fakes
+## Fakes and helpers
 
-- A scripted LLM and a bag-of-words embedder in `tests/support/fakes.py`.
-- A deployment written as TOML in `tests/support/deployments.py`.
-- Fault-injecting fakes and bounded-execution helpers in `tests/support/faults.py`.
-- Fake Gemini and Anthropic clients (and a local stand-in for the Anthropic API) in `tests/core/llm/test_gemini.py` and
-  `tests/core/llm/test_anthropic.py`.
-- A temporary git repository for the code agent in `tests/code_agent/test_code.py`.
-- A temporary folder for run checkpoints (`tests/conftest.py`).
+What several test files use is in `tests/support/`, in modules named for what they give. No test module imports another one
+(tested). Those needed most often:
+
+- `fakes.py`: a scripted LLM, one with a price, and a bag-of-words embedder.
+- `projects.py` and `deployments.py`: a project written as files, and a deployment of it or one written as TOML.
+- `git_repos.py`: git, and commits in a temporary repository. The `repo` fixture (`tests/conftest.py`) is such a repository
+  for the code agent.
+- `coding_flow.py` and `working_flow.py`: the home project's flows with scripted models.
+- `approvals.py`: a scripted classifier, and a person who answers.
+- `sessions.py` and `tui.py`: live sessions, and the terminal chat's screen.
+- `waiting.py`: waiting, with a deadline, for what a thread or an app does.
+- `faults.py`: fakes that inject faults, and running something with a time limit.
+- `python_process.py`: another Python that imports this checkout. Start one with it, never with `sys.executable` alone:
+  that takes whichever `modulus` is installed.
+- `tool_parts.py`: patching a name in every module of the code agent's tools that has it.
+
+Fake Gemini and Anthropic clients (and a local stand-in for the Anthropic API) are in `tests/core/llm/test_gemini.py` and
+`tests/core/llm/test_anthropic.py`, their only users. A fixture is in the `conftest.py` of the nearest folder that covers its
+users, or in a support module that `tests/conftest.py` loads (`pytest_plugins`) when they're in several folders.
 
 ## Where the tests are
 

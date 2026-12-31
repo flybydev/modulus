@@ -17,47 +17,39 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from code_tools import state
+from code_tools.approvals import permissions
+from code_tools.coordination.ownership import matcher
+from code_tools.coordination.sessions import answer_session
+from code_tools.editing.files import edit_file, read_file, write_file
 
 from modulus.core.git import merge_queue
 from modulus.core.sessions import bus, protocol, reports
 from modulus.core.sessions.brief import MAX_OUTSIDE, Brief, Work
-from tests.core.sessions.test_brief_sessions import (  # noqa: F401
-    OTHER,
-    SWAPPED,
-    _git,
-    _on_origin,
-    _template_home,
-    _write_in_worktree,
-    gated,
-    healthy,
-    idle,
-    live,
-    quick,
-    short_home,
-    tool,
-    worker,
-)
-from tests.core.sessions.test_reports_to import BOSS, WORKER, entry_of, running
+from tests.support.briefs import OTHER, SWAPPED, idle, session_tool
+from tests.support.coding_flow import write_in_worktree
 from tests.support.fakes import tool_call
-from tests.terminal.sessions.test_outcomes import Gate, boss_chat, soon, worker_chat
+from tests.support.git_repos import content_on_origin, git
+from tests.support.sessions import BOSS, WORKER, Gate, boss_chat, entry_of, running, worker_chat
+from tests.support.waiting import soon
+
+pytestmark = pytest.mark.usefixtures("quick_briefs")
 
 
 @pytest.fixture
-def shared(live, repo, monkeypatch):  # noqa: F811
+def shared(live, repo, monkeypatch):
     """A repository that all sessions of a test work in."""
-    from code_tools.approvals import permissions
-
     monkeypatch.setenv("MODULUS_CWD", str(repo))
     permissions._approved.clear()
-    _git(repo, "config", "user.email", "t@example.com")
+    git(repo, "config", "user.email", "t@example.com")
     (repo / ".gitignore").write_text("build/\n")
     (repo / "core").mkdir()
     for name in ("core/x.py", "core/y.py", "docs.md"):
         (repo / name).write_text("old\n")
     (repo / "build").mkdir()
     (repo / "build" / "out.txt").write_text("old\n")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "Files")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "Files")
     return repo
 
 
@@ -71,8 +63,6 @@ class Editor:
         self.said = ""
 
     def _edit(self, text, _event, _on_event):
-        from code_tools.editing.files import edit_file, write_file
-
         path = text.split()[1]
         try:
             self.said = str(write_file(path, "new\n") if not (self.repo / path).exists() else edit_file(path, "old", "new"))
@@ -82,7 +72,7 @@ class Editor:
 
     async def give(self, *files, **options):
         """Give the other worker files, in a request that goes on until the gate opens."""
-        said = await tool("send_to_session", OTHER, "own them", files=list(files), **options)
+        said = await session_tool("send_to_session", OTHER, "own them", files=list(files), **options)
         assert "Error" not in said, said
         assert await soon(self.gate.started.is_set)
         return said
@@ -90,7 +80,7 @@ class Editor:
     async def edit(self, path, answer="no", **options):
         """Have the first worker edit a file. The questions it asked meanwhile, each answered with `answer`."""
         self.said, asked = "", []
-        said = await tool("send_to_session", WORKER, f"edit {path}", **options)
+        said = await session_tool("send_to_session", WORKER, f"edit {path}", **options)
         assert "Error" not in said, said
 
         def over():
@@ -98,7 +88,6 @@ class Editor:
                 if one.kind == protocol.QUESTION and one.id not in self.asked:
                     self.asked.append(one.id)
                     asked.append(one.text)
-                    from code_tools.coordination.sessions import answer_session
 
                     with bus.with_session_context(BOSS, 1, "/w"):
                         answer_session(WORKER, one.id, answer)
@@ -110,8 +99,6 @@ class Editor:
         return (self.repo / path).read_text()
 
     def reset(self, path):
-        from code_tools import state
-
         (self.repo / path).write_text("old\n")
         state._read.clear()
 
@@ -122,8 +109,6 @@ class Editor:
 
 @pytest.mark.parametrize("mode", ["ask", "allow"])
 def test_another_workers_file_is_asked_about_in_every_mode_and_a_no_leaves_it(shared, monkeypatch, mode):
-    from code_tools.approvals import permissions
-
     monkeypatch.setenv("CODE_APPROVALS", mode)
     # Broad rules were written for commands and folders
     monkeypatch.setattr(permissions, "_rules", lambda own=False: (["*", f"write: {shared}"], []))
@@ -188,8 +173,6 @@ def test_a_file_named_by_a_link_is_asked_about_under_both_names(shared):
 
 
 def test_a_change_of_only_the_line_endings_asks_too(shared):
-    from code_tools.editing.files import read_file, write_file
-
     two = Editor(shared)
     (shared / "docs.md").write_bytes(b"old\r\n")
 
@@ -310,7 +293,7 @@ def test_an_owner_is_the_same_one_after_new(shared):
 
 def test_a_worker_of_another_coordinator_or_in_another_repository_isnt_the_owner(shared, tmp_path, monkeypatch):
     clone = tmp_path / "clone"
-    _git(shared, "clone", "-q", str(shared), str(clone))
+    git(shared, "clone", "-q", str(shared), str(clone))
     two = Editor(shared)
 
     async def _run():
@@ -337,13 +320,13 @@ def test_the_reply_names_files_another_worker_has_too(shared):
         async with running(two.boss), running(two.owner), running(two.chat):
             assert "too, and neither" not in await two.give("core/*.py", "docs/new.md")
             for files, named in ((["core"], "core/*.py, core/x.py, core/y.py"), (["docs/*"], "docs/new.md"), (["docs.md"], "")):
-                said = await tool("send_to_session", WORKER, "edit docs.md", files=files)
+                said = await session_tool("send_to_session", WORKER, "edit docs.md", files=files)
                 assert (f"worker {OTHER}'s too" in said) is bool(named) and named in said, said
             two.gate.go.set()
     asyncio.run(_run())
 
 
-def test_files_changed_outside_the_brief_are_told_with_their_owner(worker, monkeypatch):  # noqa: F811
+def test_files_changed_outside_the_brief_are_told_with_their_owner(briefed_worker, monkeypatch):
     """Through the whole flow in a worktree. What writes past the file tools is what a shell command does."""
     posted: list[Any] = []
     real = reports.post
@@ -352,29 +335,29 @@ def test_files_changed_outside_the_brief_are_told_with_their_owner(worker, monke
     other = worker_chat(gate, session=OTHER)
 
     async def _run():
-        async with running(worker.boss), running(worker.chat), running(other):
-            await tool("send_to_session", OTHER, "own it", files=["pkg/more.py"])
+        async with running(briefed_worker.boss), running(briefed_worker.chat), running(other):
+            await session_tool("send_to_session", OTHER, "own it", files=["pkg/more.py"])
             assert await soon(gate.started.is_set)
 
             def changes():
-                _write_in_worktree({"pkg/calc.py": SWAPPED, "pkg/more.py": "x = 1\n", "pkg/also.py": "y = 1\n"})
+                write_in_worktree({"pkg/calc.py": SWAPPED, "pkg/more.py": "x = 1\n", "pkg/also.py": "y = 1\n"})
                 return "Done"
-            worker.replies(changes)
-            told = await worker.ask("@task swap them", files=["pkg/calc.py"])
+            briefed_worker.replies(changes)
+            told = await briefed_worker.ask("@task swap them", files=["pkg/calc.py"])
             assert f"Changed outside its own files: pkg/more.py (worker {OTHER}'s), pkg/also.py." in told
             first = next(one for one in posted if one.kind == protocol.OUTCOME and one.worker == WORKER)
             assert first.data["brief"]["outside"] == [{"path": "pkg/more.py", "owner": OTHER}, {"path": "pkg/also.py"}]
 
             # The next request, in a worktree too, asks before the file tools change it, and tells nothing of the last one
-            worker.replies(tool_call("write_file", path="pkg/more.py", content="x = 2\n"), "It said no")
-            async with worker.answering("no"):
-                await tool("send_to_session", WORKER, "@task change it")
+            briefed_worker.replies(tool_call("write_file", path="pkg/more.py", content="x = 2\n"), "It said no")
+            async with briefed_worker.answering("no"):
+                await session_tool("send_to_session", WORKER, "@task change it")
                 # The merge of the first one is told on its own, at any moment
-                assert await soon(lambda: any('finished (done): "@task change it"' in one for one in worker.got))
-            [told] = [one for one in worker.got if 'finished (done): "@task change it"' in one]
+                assert await soon(lambda: any('finished (done): "@task change it"' in one for one in briefed_worker.got))
+            [told] = [one for one in briefed_worker.got if 'finished (done): "@task change it"' in one]
             assert "1 question asked" in told and "Changed outside" not in told
             assert any(f"pkg/more.py belongs to worker {OTHER}" in one.text for one in posted)
-            assert "x = 2" not in (_on_origin(worker.repo, "pkg/more.py") or "")
+            assert "x = 2" not in (content_on_origin(briefed_worker.repo, "pkg/more.py") or "")
             gate.go.set()
     asyncio.run(_run())
 
@@ -392,7 +375,5 @@ def test_an_outcome_lists_so_many_files_and_says_how_many_there_were():
     ("**/*.py", "core/x.py", True), ("**/*.py", "x.py", True), ("core/{x,y}.py", "core/y.py", True),
     ("app/[id]/page.tsx", "app/[id]/page.tsx", True),
 ])
-def test_which_paths_a_brief_names(quick, tmp_path, name, path, matches):  # noqa: F811
-    from code_tools.coordination.ownership import matcher
-
+def test_which_paths_a_brief_names(quick_briefs, tmp_path, name, path, matches):
     assert matcher([name], tmp_path)(path) is matches

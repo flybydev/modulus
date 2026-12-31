@@ -7,7 +7,6 @@
 import importlib.util
 import json
 import os
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +22,7 @@ from modulus.core.resources.tool import Function
 from modulus.core.runs import RunRecord, RunStore
 from tests.support.fakes import ScriptedLLM
 from tests.support.faults import assert_returns_within
+from tests.support.git_repos import init_repo
 from tests.support.paths import TESTS
 from tests.support.replay import hydrate_placeholders, load_run_record, scripted_from_run
 
@@ -54,19 +54,9 @@ def _load_assertion_module(py_path: Path):
     return mod
 
 
-def _init_git_repo(repo: Path) -> None:
-    repo.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.com"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True, capture_output=True)
-    (repo / "README.md").write_text("# repo\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True)
-
-
 def _run_code_worktree_replay(record_path: Path, record: dict[str, Any], tmp_path: Path, monkeypatch):
     repo = tmp_path / "repo"
-    _init_git_repo(repo)
+    init_repo(repo)
     llms = scripted_from_run(record_path, workspace=repo, repo=repo, home=tmp_path)
     assert "code" in llms
 

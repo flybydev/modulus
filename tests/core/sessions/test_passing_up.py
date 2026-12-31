@@ -14,24 +14,19 @@ import importlib
 import time
 
 import pytest
+from code_tools.coordination.sessions import answer_session, list_sessions
 
 from modulus.core.resources import notify
 from modulus.core.resources.human import only_the_person
 from modulus.core.sessions import protocol, reports
 from modulus.core.sessions.bus import SESSION_ENV, with_session_context
 from modulus.terminal.sessions import outcomes, reporting
-from tests.core.sessions.test_bus import _wait_for
-from tests.core.sessions.test_bus import short_home as short_home
-from tests.core.sessions.test_reports import answer_here, ask, asker, the_question
-from tests.core.sessions.test_reports_to import BOSS, WORKER, chat_as, running
-from tests.core.sessions.test_reports_to import live as live
+from tests.support.questions import answer_here, ask, asker, the_question
+from tests.support.sessions import BOSS, WORKER, chat_as, running
+from tests.support.waiting import soon
 
 MANAGER, TOP = "mmmm77778888", "tttt99990000"
 QUESTION = "Which licence?"
-
-
-def soon(check):
-    return _wait_for(check, tries=200)
 
 
 @pytest.fixture(autouse=True)
@@ -54,8 +49,6 @@ def told(monkeypatch):
 
 def level(session, up, turns, said=None, **how):
     """A session that notes its turns, and answers each question as `how` says (answer_session's arguments)."""
-    from code_tools.coordination.sessions import answer_session
-
     def respond(text):
         turns.append(text)
         for report in reports.pending(session):
@@ -86,8 +79,6 @@ async def looks(chat, count=5):
 
 
 def test_a_question_goes_up_one_level_and_its_answer_comes_back_once(live, told):
-    from code_tools.coordination.sessions import answer_session, list_sessions
-
     answers, middle, top, said = [], [], [], []
     worker = chat_as(WORKER, MANAGER, asker(answers, QUESTION))
     manager = level(MANAGER, BOSS, middle, said, pass_up=True)
@@ -215,8 +206,6 @@ def test_a_question_that_is_taken_back_tells_no_level_of_an_answer(live, told):
 
 
 def test_what_only_the_person_allows_skips_the_levels_and_none_of_them_can_allow_it(live, told, monkeypatch):
-    from code_tools.coordination.sessions import answer_session
-
     answers, top, printed = [], [], []
     attach = importlib.import_module("modulus.cli.commands.attach")
     monkeypatch.setattr(attach, "_print_json", printed.append)
@@ -248,8 +237,6 @@ def test_what_only_the_person_allows_skips_the_levels_and_none_of_them_can_allow
 
 def test_passing_up_a_question_never_lets_a_level_allow_more(live):
     """A copy that got up there all the same (a manager on 0.59, a file someone wrote) is held to the same rule."""
-    from code_tools.coordination.sessions import answer_session
-
     def respond(text):
         with only_the_person():
             return asker([], "Delete the disk?", choices=["yes", "no"])(text)
@@ -278,7 +265,7 @@ def test_a_question_goes_on_from_a_manager_that_is_gone_and_isnt_asked_twice(liv
                 ask(worker)
                 assert await soon(lambda: middle)
             if how == "crashed":
-                from tests.terminal.sessions.test_jobs import crash
+                from tests.support.sessions import crash
                 crash(MANAGER, BOSS, state="idle")
             assert await soon(lambda: top)
             assert f"Session {MANAGER}, which it went to, isn't running any more, so it comes to you." in top[0]

@@ -16,15 +16,15 @@ import socket
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from code_tools.coordination import claude_sessions
 
 from modulus.core.sessions import claude_peer as cp
-from tests.support.paths import FUNCTIONS
+from tests.support.claude_code import FakeClaude
 
 # The frame Claude Code 2.1.345 wrote when one of its sessions messaged another (captured live).
 CAPTURED = (
@@ -51,45 +51,6 @@ def fake_claude_dirs(short_dir: Path, monkeypatch) -> tuple[Path, Path]:
     monkeypatch.setenv("MODULUS_CLAUDE_SOCKETS", str(socks))
     monkeypatch.setenv("MODULUS_CLAUDE_SESSIONS", str(registry))
     return socks, registry
-
-
-class FakeClaude:
-    """A Claude session's inbox: reads newline-delimited frames per connection and answers nothing."""
-
-    def __init__(self, path: Path) -> None:
-        self.path = str(path)
-        self.raw: list[bytes] = []
-        self.got = threading.Event()
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.bind(self.path)
-        os.chmod(self.path, 0o600)
-        self.sock.listen(4)
-        self.sock.settimeout(5)
-        threading.Thread(target=self._serve, daemon=True).start()
-
-    def _serve(self) -> None:
-        while True:
-            try:
-                conn, _ = self.sock.accept()
-            except OSError:
-                return
-            with conn:
-                data = b""
-                while chunk := conn.recv(65536):
-                    data += chunk
-            self.raw.append(data)
-            self.got.set()
-
-    def frames(self) -> list[dict]:
-        assert self.got.wait(5)
-        data = self.raw[0]
-        assert data.endswith(b"\n") and data.count(b"\n") == 1
-        return [json.loads(data)]
-
-    def close(self) -> None:
-        self.sock.close()
-        if os.path.exists(self.path):
-            os.unlink(self.path)
 
 
 def _dead_pid() -> int:
@@ -365,17 +326,7 @@ def test_listener_will_not_replace_a_file_it_does_not_own(short_dir):
 # The code agent's tools
 
 
-@pytest.fixture
-def code_tools():
-    funcs_dir = str(FUNCTIONS)
-    if funcs_dir not in sys.path:
-        sys.path.insert(0, funcs_dir)
-    from code_tools.coordination import claude_sessions
-
-    return claude_sessions
-
-
-def test_tools_listen_wake_the_task_send_with_reply_address_and_stop(code_tools, fake_claude_dirs):
+def test_tools_listen_wake_the_task_send_with_reply_address_and_stop(fake_claude_dirs):
     from modulus.core.resources.human import asking
     from modulus.core.resources.inbox import TaskInbox, with_inbox
     from modulus.core.sessions.bus import with_session_context
@@ -394,12 +345,12 @@ def test_tools_listen_wake_the_task_send_with_reply_address_and_stop(code_tools,
         "pid": os.getpid(), "name": "Docs session", "cwd": "/docs", "messagingSocketPath": fake.path}))
     try:
         with with_inbox(inbox), with_session_context("sess1234abcd", 1, "/work/proj"), asking(yes):
-            started = code_tools.listen_for_claude()
+            started = claude_sessions.listen_for_claude()
             assert questions and "Claude Code sessions" in questions[0]
             assert 'as "Modulus proj sess1234"' in started
             address = started.split(" at ", 1)[1].split(" ", 1)[0]
             assert address.startswith("uds:")
-            assert "Already listening" in code_tools.listen_for_claude()
+            assert "Already listening" in claude_sessions.listen_for_claude()
             [watcher] = inbox.list_watchers()
             assert watcher["kind"] == "claude_peer" and address in watcher["label"]
 
@@ -410,30 +361,30 @@ def test_tools_listen_wake_the_task_send_with_reply_address_and_stop(code_tools,
             assert woken[0].startswith('[automatic] message from Claude Code session "Docs session"')
             assert woken[0].endswith("\ntests pass")
 
-            listing = code_tools.list_claude_sessions()
+            listing = claude_sessions.list_claude_sessions()
             assert f"uds:{fake.path}" in listing and "Docs session" in listing and address in listing
 
             # A reply to the session that wrote needs no new approval: listening approved the conversation
-            sent = code_tools.send_to_claude("Docs", "please review")
+            sent = claude_sessions.send_to_claude("Docs", "please review")
             assert "Sent to Claude session" in sent and "replies arrive here" in sent
             assert len(questions) == 1
             [frame] = fake.frames()
             assert frame["from"] == address
             assert 'from-name="Modulus proj sess1234"' in frame["message"]["content"]
 
-            stopped = code_tools.stop_listening_for_claude()
+            stopped = claude_sessions.stop_listening_for_claude()
             assert "1 messages received" in stopped
             assert inbox.list_watchers() == []
             assert not Path(address[len("uds:"):]).exists()
-            assert "isn't listening" in code_tools.stop_listening_for_claude()
+            assert "isn't listening" in claude_sessions.stop_listening_for_claude()
             # Not listening any more: messaging that session asks again
-            code_tools.send_to_claude("Docs", "one more thing")
+            claude_sessions.send_to_claude("Docs", "one more thing")
             assert len(questions) == 2 and "Docs session" in questions[1]
     finally:
         fake.close()
 
 
-def test_a_woken_task_replies_to_its_sender_with_no_one_to_ask(code_tools, fake_claude_dirs):
+def test_a_woken_task_replies_to_its_sender_with_no_one_to_ask(fake_claude_dirs):
     from modulus.core.resources.human import NoOneToAsk, asking
     from modulus.core.resources.inbox import TaskInbox, with_inbox
 
@@ -445,36 +396,36 @@ def test_a_woken_task_replies_to_its_sender_with_no_one_to_ask(code_tools, fake_
         "pid": os.getpid(), "name": "Docs session", "cwd": "/docs", "messagingSocketPath": fake.path}))
     try:
         with with_inbox(inbox), asking(lambda q, choices=None: "yes"):
-            address = code_tools.listen_for_claude().split(" at ", 1)[1].split(" ", 1)[0]
+            address = claude_sessions.listen_for_claude().split(" at ", 1)[1].split(" ", 1)[0]
         cp.send_frame(address[len("uds:"):], cp.build_frame("hello", from_address=f"uds:{fake.path}"))
 
         def nobody(q, choices=None):
             raise NoOneToAsk(q)
         with with_inbox(inbox), asking(nobody):
-            assert _wait(lambda: "Sent to Claude session" in code_tools.send_to_claude(f"uds:{fake.path}", "hi back"))
-            refused = code_tools.send_to_claude(f"uds:{other.path}", "hi stranger")
+            assert _wait(lambda: "Sent to Claude session" in claude_sessions.send_to_claude(f"uds:{fake.path}", "hi back"))
+            refused = claude_sessions.send_to_claude(f"uds:{other.path}", "hi stranger")
             assert refused.startswith("Error") and not other.got.is_set()
-            code_tools.stop_listening_for_claude()
+            claude_sessions.stop_listening_for_claude()
     finally:
         fake.close()
         other.close()
 
 
-def test_watchers_stop_ends_the_listener(code_tools):
+def test_watchers_stop_ends_the_listener():
     from modulus.core.resources.human import asking
     from modulus.core.resources.inbox import TaskInbox, with_inbox
 
     inbox = TaskInbox(lambda text: None)
     with with_inbox(inbox), asking(lambda q, choices=None: "yes"):
-        started = code_tools.listen_for_claude(name="Helper")
+        started = claude_sessions.listen_for_claude(name="Helper")
         path = started.split(" at uds:", 1)[1].split(" ", 1)[0]
         [watcher] = inbox.list_watchers()
         assert inbox.cancel(watcher["id"])
         assert not Path(path).exists()
-        assert "isn't listening" in code_tools.stop_listening_for_claude()
+        assert "isn't listening" in claude_sessions.stop_listening_for_claude()
 
 
-def test_send_without_listening_says_replies_cannot_arrive_and_asks_once(code_tools, fake_claude_dirs):
+def test_send_without_listening_says_replies_cannot_arrive_and_asks_once(fake_claude_dirs):
     from modulus.core.resources.human import asking
 
     socks, _ = fake_claude_dirs
@@ -482,13 +433,13 @@ def test_send_without_listening_says_replies_cannot_arrive_and_asks_once(code_to
     fakes = [FakeClaude(socks / f"{os.getpid()}.sock")]
     try:
         with asking(lambda q, choices=None: asked.append(q) or "yes, for this session"):
-            out = code_tools.send_to_claude(str(os.getpid()), "hi")
+            out = claude_sessions.send_to_claude(str(os.getpid()), "hi")
             assert "isn't listening" in out
             [frame] = fakes[0].frames()
             assert "from" not in frame
             fakes[0].close()
             fakes.append(FakeClaude(socks / f"{os.getpid()}.sock"))
-            code_tools.send_to_claude(str(os.getpid()), "again")
+            claude_sessions.send_to_claude(str(os.getpid()), "again")
             fakes[1].frames()
         assert len(asked) == 1
     finally:
@@ -496,7 +447,7 @@ def test_send_without_listening_says_replies_cannot_arrive_and_asks_once(code_to
             f.close()
 
 
-def test_a_message_to_claude_offers_to_remember_that_session_and_no_other(code_tools, fake_claude_dirs):
+def test_a_message_to_claude_offers_to_remember_that_session_and_no_other(fake_claude_dirs):
     from modulus.core.resources.human import asking
     from modulus.core.sessions.bus import with_session_context
 
@@ -513,7 +464,7 @@ def test_a_message_to_claude_offers_to_remember_that_session_and_no_other(code_t
     def send(claude_session, chat_session):
         (registry / f"{os.getpid()}.json").write_text(json.dumps({**entry, "sessionId": claude_session}))
         with asking(person), with_session_context(chat_session, 1, "/work"):
-            assert "Sent to Claude" in code_tools.send_to_claude("Docs", "please review")
+            assert "Sent to Claude" in claude_sessions.send_to_claude("Docs", "please review")
         fakes[-1].frames()
         fakes[-1].close()
         fakes.append(FakeClaude(socks / f"{os.getpid()}.sock"))
@@ -531,29 +482,30 @@ def test_a_message_to_claude_offers_to_remember_that_session_and_no_other(code_t
             fake.close()
 
 
-def test_tools_refuse_without_a_person_or_a_task(code_tools, fake_claude_dirs):
+def test_tools_refuse_without_a_person_or_a_task(fake_claude_dirs):
     socks, _ = fake_claude_dirs
     fake = FakeClaude(socks / f"{os.getpid()}.sock")
     try:
-        assert "without interactive approval" in code_tools.send_to_claude(str(os.getpid()), "hi")
+        assert "without interactive approval" in claude_sessions.send_to_claude(str(os.getpid()), "hi")
         assert fake.raw == []
     finally:
         fake.close()
-    assert code_tools.listen_for_claude().startswith("Error: no task inbox here")
-    assert "No live Claude Code sessions" in code_tools.list_claude_sessions()
-    assert "no live Claude session matching" in code_tools.send_to_claude("nobody", "hi")
-    assert code_tools.send_to_claude("x", " ") == "Error: message text cannot be empty."
+    assert claude_sessions.listen_for_claude().startswith("Error: no task inbox here")
+    assert "No live Claude Code sessions" in claude_sessions.list_claude_sessions()
+    assert "no live Claude session matching" in claude_sessions.send_to_claude("nobody", "hi")
+    assert claude_sessions.send_to_claude("x", " ") == "Error: message text cannot be empty."
 
 
 def test_a_chat_listens_for_claude_sessions_by_default_and_the_toggle_turns_it_off(monkeypatch, short_dir):
     import asyncio
 
-    from tests.terminal.screen.test_textual_ui import ModulusTerminalApp, _make_demo_chat
+    from modulus.terminal.screen.textual_app import ModulusTerminalApp
+    from tests.support.tui import make_demo_chat
 
     monkeypatch.delenv("MODULUS_CLAUDE_LISTEN", raising=False)
 
     async def run(setting):
-        chat = _make_demo_chat(100, 30)
+        chat = make_demo_chat(100, 30)
         monkeypatch.setattr(chat, "_deployment_var", lambda name: setting if name == "CLAUDE_LISTEN" else None)
         woken: list[str] = []
         monkeypatch.setattr(chat, "_deliver_automatic", lambda task, text: woken.append(text))

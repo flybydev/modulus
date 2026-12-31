@@ -14,18 +14,22 @@ import time
 from contextvars import copy_context
 
 import pytest
+from code_tools.coordination.sessions import answer_session
+from code_tools.editing.files import write_file
+from code_tools.session_tools import withdraw_question
+from code_tools.shell.commands import _approve
+from code_tools.state import _edits_allowed
 
 from modulus.core.resources.human import BatchItem, NoOneToAsk, QuestionWithdrawn, ask_user, asking, asking_together
 from modulus.core.resources.inbox import TaskInbox, with_inbox
 from modulus.core.sessions import reports
 from modulus.core.sessions.bus import AttachConnection, with_session_context
 from modulus.terminal.screen import textual_app
-from tests.core.sessions.test_bus import _wait_for
-from tests.core.sessions.test_reports import ask, coordinator, ids, the_question
-from tests.core.sessions.test_reports import quick as quick
-from tests.core.sessions.test_reports_to import BOSS, WORKER, chat_as, running
-from tests.core.sessions.test_reports_to import live as live
-from tests.core.sessions.test_reports_to import short_home as short_home
+from tests.support.questions import ask, coordinator, pending_ids, the_question
+from tests.support.sessions import BOSS, WORKER, chat_as, running
+from tests.support.waiting import wait_for
+
+pytestmark = pytest.mark.usefixtures("quick_questions")
 
 WHY = "the list was in the docs"
 
@@ -39,14 +43,10 @@ def workspace(live, monkeypatch):
 
 
 def withdraw(question_id, reason=WHY):
-    from code_tools.session_tools import withdraw_question
-
     return withdraw_question(question_id, reason)
 
 
 def approve(command):
-    from code_tools.shell.commands import _approve
-
     return _approve(command)
 
 
@@ -66,7 +66,7 @@ def worker_that(*turns):
 async def automatic_turn(chat, got):
     before = len(got)
     chat.tasks.current.inbox.deliver("[automatic] wake-up: go on")
-    assert await _wait_for(lambda: len(got) > before and not chat._textual_app._focused_task_busy())
+    assert await wait_for(lambda: len(got) > before and not chat._textual_app._focused_task_busy())
 
 
 def kept_ids(chat):
@@ -85,8 +85,6 @@ def gone(sent):
 
 
 def test_a_kept_question_withdrawn_is_gone_everywhere_and_a_late_answer_is_refused(live, monkeypatch):
-    from code_tools.coordination.sessions import answer_session
-
     attach = importlib.import_module("modulus.cli.commands.attach")
     turns, printed = [], []
     monkeypatch.setattr(attach, "_print_json", lambda value, out=None: printed.append(value))
@@ -101,14 +99,14 @@ def test_a_kept_question_withdrawn_is_gone_everywhere_and_a_late_answer_is_refus
             assert f"({first})" in got[0]              # the agent knows what to withdraw
             worker.put_kept_questions(task)
             asked = the_question(worker)["id"]
-            assert await _wait_for(lambda: turns and ids() == [asked])
+            assert await wait_for(lambda: turns and pending_ids() == [asked])
             sent = published(worker)
 
             await automatic_turn(worker, got)
             assert got[1].startswith("Withdrawn: ") and "touch a.txt" in got[1]
             assert not task.questions and not kept_ids(worker)
             assert gone(sent) == [(asked, WHY)]
-            assert await _wait_for(lambda: ids() == [])
+            assert await wait_for(lambda: pending_ids() == [])
             connection = AttachConnection(WORKER, interactive=False)
             connection.close()
             assert connection.snapshot["questions"] == [] and connection.snapshot["withdrawn"] == {asked: WHY}
@@ -128,18 +126,16 @@ def test_a_kept_question_withdrawn_is_gone_everywhere_and_a_late_answer_is_refus
 
 def test_a_coordinator_still_holding_the_report_is_told_it_was_withdrawn(live, monkeypatch):
     """The report can be on disk a moment longer than the question is open."""
-    from code_tools.coordination.sessions import answer_session
-
     worker, got = worker_that(lambda: approve("touch a.txt"))
 
     async def _run():
         async with running(worker):
             await automatic_turn(worker, got)
             worker.put_kept_questions(worker.tasks.current)
-            assert await _wait_for(ids)
+            assert await wait_for(pending_ids)
             [report] = reports.pending(BOSS)
             worker.tasks.current.inbox.withdraw_question(kept_ids(worker)[0], WHY)
-            assert await _wait_for(lambda: ids() == [])
+            assert await wait_for(lambda: pending_ids() == [])
             monkeypatch.setattr(reports, "pending", lambda *a, **k: [report])
             with with_session_context(BOSS, 1, str(live)):
                 said = answer_session("wwww", report.id, "yes")
@@ -283,7 +279,7 @@ def test_a_question_that_comes_just_after_the_stop_releases_who_asks(monkeypatch
                 return False
             monkeypatch.setattr(worker, "_gather", stopped_meanwhile)
             ask(worker)
-            assert await _wait_for(lambda: len(got) == 1) and isinstance(got[0], NoOneToAsk)
+            assert await wait_for(lambda: len(got) == 1) and isinstance(got[0], NoOneToAsk)
             assert not task.questions
     asyncio.run(_run())
 
@@ -351,7 +347,7 @@ def test_a_key_doesnt_answer_the_next_question_when_its_own_is_withdrawn_while_i
         async with running(worker):
             task, app = worker.tasks.current, worker._textual_app
             ask(worker)
-            assert await _wait_for(lambda: len(task.questions) == 2)
+            assert await wait_for(lambda: len(task.questions) == 2)
             first = task.questions[0]["id"]
 
             def withdrawn():
@@ -360,7 +356,7 @@ def test_a_key_doesnt_answer_the_next_question_when_its_own_is_withdrawn_while_i
             [left] = task.questions
             assert left["question"] == "Delete the old files?" and not left["answered"] and said == []
             assert app._resolve_pending_question("no")
-            assert await _wait_for(lambda: got == ["over"]) and said == ["no"]
+            assert await wait_for(lambda: got == ["over"]) and said == ["no"]
     asyncio.run(_run())
 
 
@@ -419,13 +415,13 @@ def test_a_question_a_helper_is_asking_is_withdrawn_and_nobody_said_no():
         async with running(worker):
             sent = published(worker)
             ask(worker)
-            assert await _wait_for(lambda: worker.tasks.current.questions and ids())
+            assert await wait_for(lambda: worker.tasks.current.questions and pending_ids())
             asked = the_question(worker)["id"]
             waiting.set()
-            assert await _wait_for(lambda: got and not worker._textual_app._focused_task_busy())
+            assert await wait_for(lambda: got and not worker._textual_app._focused_task_busy())
             assert got[0].startswith("Withdrawn: ") and gone(sent) == [(asked, WHY)]
             assert WHY in said[0] and "asked anew" in said[0] and "declined" not in said[0]
-            assert not worker.tasks.current.questions and await _wait_for(lambda: ids() == [])
+            assert not worker.tasks.current.questions and await wait_for(lambda: pending_ids() == [])
             assert worker.tasks.current.status == "done"
     asyncio.run(_run())
 
@@ -453,15 +449,15 @@ def test_an_approval_held_back_to_be_put_with_others_can_be_withdrawn():
         async with running(worker):
             task = worker.tasks.current
             ask(worker)
-            assert await _wait_for(lambda: len(task.gathering) == 2)
+            assert await wait_for(lambda: len(task.gathering) == 2)
             held = next(one for one in task.gathering if "touch" in one["question"])
             assert (held["id"], held["question"]) in task.inbox.open_questions()
             assert task.inbox.withdraw_question(held["id"], WHY)
-            assert await _wait_for(lambda: len(said) == 1) and WHY in said[0]
+            assert await wait_for(lambda: len(said) == 1) and WHY in said[0]
             assert worker._textual_app._resolve_pending_question("that one")
-            assert await _wait_for(lambda: task.questions and "mkdir b" in the_question(worker)["question"])
+            assert await wait_for(lambda: task.questions and "mkdir b" in the_question(worker)["question"])
             assert worker._textual_app._resolve_pending_question("yes")
-            assert await _wait_for(lambda: got == ["over"])
+            assert await wait_for(lambda: got == ["over"])
             assert set(said[1:]) == {"that one", None}
     asyncio.run(_run())
 
@@ -497,9 +493,6 @@ def test_asking_the_same_live_takes_the_kept_question_off_the_screen():
 
 
 def test_a_withdrawn_question_about_a_folder_without_git_is_asked_again(workspace):
-    from code_tools.editing.files import write_file
-    from code_tools.state import _edits_allowed
-
     _edits_allowed.clear()
     asked = []
 

@@ -14,6 +14,7 @@ import pytest
 
 from modulus.core.nodes import load_node_types
 from modulus.core.parser import TomlParser
+from tests.support.projects import problems_of, write_files
 
 TRIGGER_TOML = """
 [node]
@@ -90,16 +91,9 @@ type = "outbox"
 """
 
 
-def _write(root: Path, files: dict[str, str]) -> None:
-    for name, text in files.items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text.lstrip("\n"))
-
-
 @pytest.fixture
 def project(tmp_path, monkeypatch):
-    _write(tmp_path, {
+    write_files(tmp_path, {
         "modulus.toml": '[vars]\nINBOX_TOKEN = "abc"\n',
         "nodes/inbox/node.toml": TRIGGER_TOML, "nodes/inbox/node.py": TRIGGER_PY,
         "nodes/chat/node.toml": CHAT_TOML, "nodes/chat/node.py": CHAT_PY,
@@ -109,12 +103,6 @@ def project(tmp_path, monkeypatch):
     })
     monkeypatch.chdir(tmp_path)
     return tmp_path
-
-
-def _problems(root: Path) -> list[str]:
-    from modulus.core.project import load_project
-    from modulus.core.verify import verify_project
-    return verify_project(load_project(root))
 
 
 def _edit_flow(root: Path, old: str, new: str, name: str = "shout") -> None:
@@ -167,7 +155,7 @@ def test_what_is_wrong_with_a_flow_is_reported(project):
     for wrong, (old, new, *words) in BROKEN_FLOWS.items():
         (project / "flows/shout.toml").write_text(FLOW_TOML.lstrip("\n"))
         _edit_flow(project, old, new)
-        problems = _problems(project)
+        problems = problems_of(project)
         assert _mentions(problems, *words), (wrong, problems)
 
 
@@ -178,7 +166,7 @@ def test_flow_settings_for_running_triggers_are_kept(project):
     flow = load_project(project).flows["shout"]
     assert flow.params["sweep_every"] == 10 and flow.params["one_at_a_time"] is True
     assert flow.params["host"] == "127.0.0.1" and flow.params["keep_runs"] == 50
-    assert _problems(project) == []
+    assert problems_of(project) == []
 
 
 # ----------------------------
@@ -203,14 +191,14 @@ def test_a_trigger_starts_the_flow_without_start(project):
 
 
 def test_a_flow_with_triggers_cant_run_as_a_step(project):
-    _write(project, {"flows/outer.toml": '[node.inner]\nflow = "shout"\n'})
-    problems = _problems(project)
+    write_files(project, {"flows/outer.toml": '[node.inner]\nflow = "shout"\n'})
+    problems = problems_of(project)
     assert _mentions(problems, "flows/outer.toml", "shout", "trigger"), problems
 
 
 def test_a_flow_can_have_several_triggers(project):
     _edit_flow(project, "[node.shout]", '[node.other]\ntype = "inbox"\ntoken = "x"\nport = 8802\nnext = ["shout"]\n\n[node.shout]')
-    assert _problems(project) == []
+    assert problems_of(project) == []
 
 
 @pytest.mark.parametrize("node, code, words", [
@@ -220,12 +208,12 @@ def test_a_flow_can_have_several_triggers(project):
 ], ids=["a trigger without routes or run", "a reply without send", "a reply with a trigger's hooks"])
 def test_a_node_type_with_the_wrong_functions_is_reported(project, node, code, words):
     (project / f"nodes/{node}/node.py").write_text(code)
-    problems = _problems(project)
+    problems = problems_of(project)
     assert _mentions(problems, node, *words), problems
 
 
 def test_agents_and_subflows_still_run_as_nodes(project):
-    _write(project, {
+    write_files(project, {
         "flows/inner.toml": '[node.s]\ntype = "function"\nfunction = "functions/steps.shout"\n',
         "flows/outer.toml": '[node.first]\nflow = "inner"\nnext = ["second"]\n'
                             '[node.second]\ntype = "template"\ntemplate = "{input}!"\n',
@@ -233,7 +221,7 @@ def test_agents_and_subflows_still_run_as_nodes(project):
     from modulus.core.project import load_project
     from modulus.core.resources.flow import Flow
     project_config = load_project(project)
-    assert _problems(project) == []
+    assert problems_of(project) == []
     flows: dict = {}
     types = load_node_types(project)
     for name in ("inner", "outer"):

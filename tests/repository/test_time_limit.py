@@ -6,12 +6,11 @@
 
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
-from tests.support.paths import ROOT
+from tests.support.python_process import run_python
 
 # The project's own conftest, so the test also fails if it stops applying the limit
 CONFTEST = "from tests.conftest import *\nfrom tests.conftest import pytest_configure, pytest_runtest_protocol\n"
@@ -38,8 +37,7 @@ def run(folder: Path, wait: str, *args: str) -> subprocess.CompletedProcess:
     (folder / "test_small.py").write_text(HANGS.format(wait=wait))
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
     # Without the limit, the timeout here is what ends it, as an error
-    return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *args], cwd=folder,
-                          env={**env, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=60)
+    return run_python("-m", "pytest", "-q", "-p", "no:cacheprovider", *args, cwd=folder, env=env, timeout=60)
 
 
 @pytest.mark.slow

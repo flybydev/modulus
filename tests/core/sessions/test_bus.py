@@ -12,18 +12,17 @@ import os
 import socket
 import stat
 import sys
-import tempfile
 import threading
 import time
 import uuid
 from collections.abc import Iterator
-from io import StringIO
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from rich.console import Console
+from code_tools.coordination import rex
+from code_tools.coordination.sessions import list_sessions, message_action, send_to_session, watch_session
+from code_tools.routing import route_rules
 
 from modulus.core.resources.inbox import is_automatic
 from modulus.core.sessions import bus, reports
@@ -38,47 +37,9 @@ from modulus.core.sessions.bus import (
 )
 from modulus.terminal.chat import TerminalChat
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
-from tests.support.paths import FUNCTIONS
-
-
-def make_chat(responder=None) -> TerminalChat:
-    agent = SimpleNamespace(llm=SimpleNamespace(get_model=lambda: "fake-model"))
-    flow = SimpleNamespace(agent_names=lambda: ["lead"], agents={"lead": agent})
-    node_cfg = SimpleNamespace(params={"title": "Test Chat"})
-
-    def _push(node_name, text, session_id=None, on_event=None, cancel=None):
-        reply = responder(text) if responder is not None else "ok"
-        if on_event is not None:
-            on_event({"event": "reply", "text": reply})
-        return reply
-
-    deployment = SimpleNamespace(
-        name="code",
-        root=Path.cwd(),
-        memories={},
-        flows={"code": flow},
-        config=SimpleNamespace(nodes={"chat": node_cfg}),
-        info=lambda: {"nodes": [{"name": "chat", "flows": ["code"]}]},
-        push=_push,
-    )
-    console = Console(file=StringIO(), width=100, force_terminal=False)
-    return TerminalChat(SimpleNamespace(deployment=deployment), "chat", session_id="sess1", console=console)
-
-
-def _wait_until(predicate, timeout: float = 3.0) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(0.02)
-    return bool(predicate())
-
-
-@pytest.fixture
-def short_home() -> Iterator[Path]:
-    """Short temp directory so AF_UNIX socket paths stay under macOS's 104-byte limit."""
-    with tempfile.TemporaryDirectory(dir="/tmp", prefix="mbus-") as d:
-        yield Path(d)
+from tests.support.sessions import attach_live, make_chat
+from tests.support.tool_parts import code
+from tests.support.waiting import happened, wait_for
 
 
 def test_session_bus_permissions_listing_and_cleanup(short_home: Path):
@@ -295,11 +256,6 @@ def test_session_message_prefix_is_automatic_and_routes_to_lead():
     msg = format_session_message({"session": "abcdef123456", "task": 2}, "build finished")
     assert msg.startswith("[from session abcdef12 task #2]")
     assert is_automatic(msg)
-
-    functions_dir = str(FUNCTIONS)
-    if functions_dir not in sys.path:
-        sys.path.insert(0, functions_dir)
-    from code_tools.routing import route_rules
 
     routed = json.loads(route_rules(msg))
     assert routed["route"] == "task"
@@ -613,18 +569,12 @@ def test_sessions_switch_keeps_the_session_and_dismiss_syncs_tasks(short_home, m
 
 def test_session_tools_end_to_end_and_approval_once_per_target(short_home, monkeypatch):
     """Two chats exchange a message through list_sessions and send_to_session; approval is asked once."""
-    import sys
 
     from modulus.core.resources.human import asking
     from modulus.core.sessions.bus import with_session_context
 
     monkeypatch.setenv("MODULUS_HOME", str(short_home))
     monkeypatch.setenv("MODULUS_CWD", str(short_home))
-
-    funcs_dir = str(FUNCTIONS)
-    if funcs_dir not in sys.path:
-        sys.path.insert(0, funcs_dir)
-    from code_tools.coordination.sessions import list_sessions, send_to_session
 
     received_b: list[str] = []
     got_second = threading.Event()
@@ -699,7 +649,6 @@ def test_session_tools_end_to_end_and_approval_once_per_target(short_home, monke
 def test_a_coordinator_gives_its_worker_requests_and_is_woken_when_they_finish(short_home, monkeypatch):
     """A session in a pane the coordinator opened takes its messages as requests (fresh ones on asking), and
     watch_session wakes the coordinator when the worker finishes one."""
-    import sys
 
     from modulus.core.resources.inbox import TaskInbox, with_inbox
     from modulus.core.sessions.bus import with_session_context
@@ -709,12 +658,7 @@ def test_a_coordinator_gives_its_worker_requests_and_is_woken_when_they_finish(s
     monkeypatch.delenv("MODULUS_DISABLE_SESSION_BUS", raising=False)
     # Both chats run in this process: the worker's registry entry names this pane, which the coordinator opened
     monkeypatch.setenv("REX_BLOCK", "block:0000-worker-pane")
-    funcs_dir = str(FUNCTIONS)
-    if funcs_dir not in sys.path:
-        sys.path.insert(0, funcs_dir)
-    from code_tools.coordination import rex as code_rex
-    from code_tools.coordination.sessions import send_to_session, watch_session
-    monkeypatch.setattr(code_rex, "_rex_panes", {"block:0000-worker-pane"})
+    monkeypatch.setattr(rex, "_rex_panes", {"block:0000-worker-pane"})
 
     worker_got: list[str] = []
     chat_c = make_chat(lambda text, *a, **kw: "ok")
@@ -733,7 +677,7 @@ def test_a_coordinator_gives_its_worker_requests_and_is_woken_when_they_finish(s
                     assert "Watching session wwww3333" in watch_session("wwww")
                     sent = send_to_session("wwww", "Task 3: add /permissions mode", fresh=True)
                     assert "as a request" in sent and "new conversation" in sent
-                assert await _wait_for(lambda: worker_got and woken, tries=200)
+                assert await wait_for(lambda: worker_got and woken, tries=200)
                 # The worker took it as its person's own request, not as data from another session
                 assert worker_got == ["Task 3: add /permissions mode"]
                 assert any("task #1 finished (done)" in w for w in woken), woken
@@ -745,7 +689,6 @@ def test_a_coordinator_gives_its_worker_requests_and_is_woken_when_they_finish(s
 def test_a_watch_goes_on_after_a_request_that_asked_questions(short_home, monkeypatch):
     """A finished request's event counts the questions it asked (a number, not a list): the watcher reads it
     without failing, and still wakes the coordinator for the worker's next request."""
-    import sys
 
     from modulus.core.resources.inbox import TaskInbox, with_inbox
     from modulus.core.sessions.bus import with_session_context
@@ -754,12 +697,7 @@ def test_a_watch_goes_on_after_a_request_that_asked_questions(short_home, monkey
     monkeypatch.setenv("MODULUS_CWD", str(short_home))
     monkeypatch.delenv("MODULUS_DISABLE_SESSION_BUS", raising=False)
     monkeypatch.setenv("REX_BLOCK", "block:0000-worker-pane")
-    funcs_dir = str(FUNCTIONS)
-    if funcs_dir not in sys.path:
-        sys.path.insert(0, funcs_dir)
-    from code_tools.coordination import rex as code_rex
-    from code_tools.coordination.sessions import send_to_session, watch_session
-    monkeypatch.setattr(code_rex, "_rex_panes", {"block:0000-worker-pane"})
+    monkeypatch.setattr(rex, "_rex_panes", {"block:0000-worker-pane"})
 
     worker_got: list[str] = []
     chat_c = make_chat(lambda text, *a, **kw: "ok")
@@ -782,9 +720,9 @@ def test_a_watch_goes_on_after_a_request_that_asked_questions(short_home, monkey
                 with with_session_context(chat_c.session_id, 1, str(short_home)), with_inbox(inbox):
                     watch_session("wwww")
                     send_to_session("wwww", "first task")
-                    assert await _wait_for(lambda: finished() >= 1, tries=200), woken
+                    assert await wait_for(lambda: finished() >= 1, tries=200), woken
                     send_to_session("wwww", "second task")
-                    assert await _wait_for(lambda: finished() >= 2, tries=200), woken
+                    assert await wait_for(lambda: finished() >= 2, tries=200), woken
                 assert worker_got == ["first task", "second task"]
                 assert not any("closed" in w for w in woken), woken
         inbox.cancel_all(close=True)
@@ -844,13 +782,13 @@ def test_attach_snapshot_and_live_events_for_several_clients(short_home: Path):
         assert a.snapshot["folder"] == str(short_home)
         assert a.snapshot["transcript"] == ["hello"]
         assert a.snapshot["tasks"][0]["status"] == "idle"
-        assert _wait_until(lambda: server.attached == 2)
+        assert happened(lambda: server.attached == 2)
         server.publish({"type": "event", "task": 1, "event": {"event": "reply", "text": "hi"}})
         assert next(a.messages())["event"] == {"event": "reply", "text": "hi"}
         assert next(b.messages())["task"] == 1
         # detaching one client leaves the session and the other client alone
         a.close()
-        assert _wait_until(lambda: server.attached == 1)
+        assert happened(lambda: server.attached == 1)
         server.publish({"type": "tasks", "tasks": []})
         assert next(b.messages())["type"] == "tasks"
         b.close()
@@ -886,12 +824,12 @@ def test_slow_client_is_dropped_without_blocking_publish(short_home: Path):
     server = _attach_server(short_home, attach_queue_size=4)
     try:
         conn = AttachConnection("att-1234", home=short_home)  # never reads
-        assert _wait_until(lambda: server.attached == 1)
+        assert happened(lambda: server.attached == 1)
         start = time.monotonic()
         for i in range(2000):
             server.publish({"type": "line", "task": 1, "ansi": "x" * 5000})
         assert time.monotonic() - start < 2.0
-        assert _wait_until(lambda: server.attached == 0)
+        assert happened(lambda: server.attached == 0)
         conn.close()
     finally:
         server.stop()
@@ -927,9 +865,9 @@ def test_what_a_viewer_sent_before_it_left_is_handled_when_a_send_to_it_fails(sh
         server.publish({"type": "tasks", "tasks": []})
         assert failed.wait(30)
         # A server that closes the connection at once has done so by the end of this wait
-        _wait_until(lambda: not _serving(), timeout=0.3)
+        happened(lambda: not _serving(), timeout=0.3)
         go_on.set()
-        assert _wait_until(lambda: not _serving(), timeout=30)
+        assert happened(lambda: not _serving(), timeout=30)
         assert got == ["first", "second", "third"]
         assert server.attached == 0
     finally:
@@ -953,7 +891,7 @@ def test_a_viewer_that_stays_but_stops_reading_is_let_go_while_its_message_is_st
         assert reading.wait(30)
         for _ in range(100):
             server.publish({"type": "line", "task": 1, "ansi": "x" * 50_000})
-        assert _wait_until(lambda: server.attached == 0 and not _serving(), timeout=30)
+        assert happened(lambda: server.attached == 0 and not _serving(), timeout=30)
         assert not go_on.is_set()
     finally:
         go_on.set()
@@ -964,7 +902,7 @@ def test_a_viewer_that_stays_but_stops_reading_is_let_go_while_its_message_is_st
 def test_session_end_closes_clients_with_message(short_home: Path):
     server = _attach_server(short_home)
     conn = AttachConnection("att-1234", home=short_home)
-    assert _wait_until(lambda: server.attached == 1)
+    assert happened(lambda: server.attached == 1)
     server.stop()
     last = list(conn.messages())[-1]
     assert last["type"] == "closed" and "ended" in last["message"]
@@ -981,29 +919,12 @@ def test_chat_attach_snapshot_renders_transcript():
     assert snap["tasks"][0]["id"] == task.id
 
 
-def _attach_live(chat, home, monkeypatch, sid):
-    monkeypatch.setenv("MODULUS_HOME", str(home))
-    monkeypatch.delenv("MODULUS_DISABLE_SESSION_BUS", raising=False)
-    chat.session_id = sid
-
-
-def _wait_for(pred, tries=100):
-    async def _w():
-        for _ in range(tries):
-            if pred():
-                return True
-            await asyncio.sleep(0.05)
-        return False
-    return _w()
-
-
 @pytest.mark.parametrize("command", [
     "PATH=/opt/tools:$PATH scripts/check.sh", 'touch "$(basename x.txt)"', "touch x.txt",
 ])
 def test_an_answer_for_the_session_given_from_outside_is_remembered(repo, short_home, monkeypatch, command):
     """`modulus answer <session> <id> "yes, for this session"`: the same command isn't asked about again."""
     from modulus.cli.commands.attach import answer_question
-    from tests.support.tool_parts import code
     approve = code("_approve")
     monkeypatch.setenv("CODE_APPROVALS", "ask")
     monkeypatch.setenv("MODULUS_CWD", str(repo))
@@ -1013,20 +934,20 @@ def test_an_answer_for_the_session_given_from_outside_is_remembered(repo, short_
         got.append(approve(command))
         return "ok"
     chat = make_chat(responder)
-    _attach_live(chat, short_home, monkeypatch, "live-approve")
+    attach_live(chat, short_home, monkeypatch, "live-approve")
 
     async def _run():
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(100, 30)):
             task = chat.tasks.current
             app._dispatch_text("go")
-            assert await _wait_for(lambda: task.questions)
+            assert await wait_for(lambda: task.questions)
             code = await asyncio.to_thread(answer_question, "live-approve", task.questions[0]["id"],
                                            "yes, for this session")
             assert code == 0
-            assert await _wait_for(lambda: got and not app._focused_task_busy())
+            assert await wait_for(lambda: got and not app._focused_task_busy())
             app._dispatch_text("again")
-            assert await _wait_for(lambda: len(got) == 2 or task.questions)
+            assert await wait_for(lambda: len(got) == 2 or task.questions)
             asked_again = bool(task.questions)
             app._cancel_all_questions()
             assert not asked_again, "asked about the same command again"
@@ -1038,9 +959,7 @@ def test_an_answer_for_the_session_given_from_outside_is_remembered(repo, short_
 @pytest.mark.parametrize("said", ["2", "yes, for this session: messages to session 0123abcd"])
 def test_a_choice_with_what_it_covers_given_from_outside_is_that_choice(repo, short_home, monkeypatch, said):
     from modulus.cli.commands.attach import answer_question
-    from tests.support.tool_parts import code
     permit = code("permit")
-    from code_tools.coordination.sessions import message_action
     monkeypatch.setenv("CODE_APPROVALS", "ask")
     monkeypatch.setenv("MODULUS_CWD", str(repo))
     got: list[str | None] = []
@@ -1049,18 +968,18 @@ def test_a_choice_with_what_it_covers_given_from_outside_is_that_choice(repo, sh
         got.append(permit(message_action("session", "0123abcd", "session 0123abcd", "/work", text)))
         return "ok"
     chat = make_chat(responder)
-    _attach_live(chat, short_home, monkeypatch, "live-choice")
+    attach_live(chat, short_home, monkeypatch, "live-choice")
 
     async def _run():
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(100, 30)):
             task = chat.tasks.current
             app._dispatch_text("go")
-            assert await _wait_for(lambda: task.questions)
+            assert await wait_for(lambda: task.questions)
             assert await asyncio.to_thread(answer_question, "live-choice", task.questions[0]["id"], said) == 0
-            assert await _wait_for(lambda: got and not app._focused_task_busy())
+            assert await wait_for(lambda: got and not app._focused_task_busy())
             app._dispatch_text("again")
-            assert await _wait_for(lambda: len(got) == 2 or task.questions)
+            assert await wait_for(lambda: len(got) == 2 or task.questions)
             asked_again = bool(task.questions)
             app._cancel_all_questions()
             assert not asked_again, "asked about the same session again"
@@ -1081,7 +1000,7 @@ def test_attached_question_race_both_orders(short_home: Path, monkeypatch: pytes
         return "done"
 
     chat = make_chat(responder=responder)
-    _attach_live(chat, short_home, monkeypatch, "live-chat-race")
+    attach_live(chat, short_home, monkeypatch, "live-chat-race")
 
     async def _run():
         app = ModulusTerminalApp(chat)
@@ -1090,7 +1009,7 @@ def test_attached_question_race_both_orders(short_home: Path, monkeypatch: pytes
                 answers.clear()
                 opened.clear()
                 app._dispatch_text("go")
-                assert await _wait_for(lambda: chat.tasks.current.questions)
+                assert await wait_for(lambda: chat.tasks.current.questions)
                 conn = AttachConnection("live-chat-race", home=short_home)
                 try:
                     qs = conn.snapshot["questions"]
@@ -1098,7 +1017,7 @@ def test_attached_question_race_both_orders(short_home: Path, monkeypatch: pytes
                     qid = qs[0]["id"]
                     if order == "attached_first":
                         conn.answer(qid, "a")
-                        assert await _wait_for(lambda: answers)
+                        assert await wait_for(lambda: answers)
                         assert app._resolve_pending_question("b") is False
                     else:
                         assert app._resolve_pending_question("b") is True
@@ -1107,10 +1026,10 @@ def test_attached_question_race_both_orders(short_home: Path, monkeypatch: pytes
                         assert res["accepted"] is False
                 finally:
                     conn.close()
-                assert await _wait_for(lambda: answers)
+                assert await wait_for(lambda: answers)
                 assert answers == ["a" if order == "attached_first" else "b"]
                 assert not chat.tasks.current.questions
-                assert await _wait_for(lambda: chat.tasks.current.status != "running")
+                assert await wait_for(lambda: chat.tasks.current.status != "running")
 
     asyncio.run(_run())
 
@@ -1118,7 +1037,7 @@ def test_attached_question_race_both_orders(short_home: Path, monkeypatch: pytes
 def test_attached_input_is_own_input_with_marker(short_home: Path, monkeypatch: pytest.MonkeyPatch):
     seen: list[str] = []
     chat = make_chat(responder=lambda t: (seen.append(t), "ok")[1])
-    _attach_live(chat, short_home, monkeypatch, "live-chat-input")
+    attach_live(chat, short_home, monkeypatch, "live-chat-input")
     calls: list[object] = []
     monkeypatch.setattr(chat, "deliver_session_message",
                         lambda *a, **k: calls.append(a), raising=False)
@@ -1129,7 +1048,7 @@ def test_attached_input_is_own_input_with_marker(short_home: Path, monkeypatch: 
             conn = AttachConnection("live-chat-input", home=short_home)
             try:
                 conn.send_input(1, "hello from afar")
-                assert await _wait_for(lambda: seen)
+                assert await wait_for(lambda: seen)
             finally:
                 conn.close()
             assert seen == ["hello from afar"]
@@ -1143,7 +1062,7 @@ def test_attached_input_is_own_input_with_marker(short_home: Path, monkeypatch: 
 
 def test_attached_input_allows_only_listed_commands(short_home: Path, monkeypatch: pytest.MonkeyPatch):
     chat = make_chat()
-    _attach_live(chat, short_home, monkeypatch, "live-chat-cmds")
+    attach_live(chat, short_home, monkeypatch, "live-chat-cmds")
 
     async def _run():
         app = ModulusTerminalApp(chat)
@@ -1200,7 +1119,7 @@ def _profile_chat(home: Path, monkeypatch: pytest.MonkeyPatch, sid: str, respond
     chat = make_chat(responder=responder)
     chat.source = _Profiles(chat.deployment)
     chat.interactive = True
-    _attach_live(chat, home, monkeypatch, sid)
+    attach_live(chat, home, monkeypatch, sid)
     return chat
 
 
@@ -1231,7 +1150,7 @@ def test_keys_typed_after_a_sent_profile_command_do_not_switch_the_profile(short
             conn = AttachConnection("live-chat-keys", home=short_home)
             try:
                 conn.send_input(1, "/profile")
-                assert await _wait_for(lambda: any("Active profile" in str(o) for o in chat.tasks.current.transcript))
+                assert await wait_for(lambda: any("Active profile" in str(o) for o in chat.tasks.current.transcript))
                 await asyncio.sleep(0.2)
                 os.write(keyboard, b"j\r")       # down, enter in a menu
                 await asyncio.sleep(0.3)
@@ -1253,13 +1172,13 @@ def test_a_typed_profile_command_asks_on_a_card_and_then_runs_what_was_sent_mean
         async with app.run_test(size=(100, 30)):
             app._dispatch_text("/profile")
             try:
-                assert await _wait_for(lambda: chat.tasks.current.questions, tries=40)
+                assert await wait_for(lambda: chat.tasks.current.questions, tries=40)
             finally:
                 os.write(keyboard, b"\x03")
             assert chat.deliver_attached_input(1, "hello") == {"queued": True}
             choices = chat.tasks.current.questions[0]["choices"]
             assert app._resolve_pending_question(next(c for c in choices if c.startswith("claude  ")))
-            assert await _wait_for(lambda: seen)
+            assert await wait_for(lambda: seen)
             assert seen == [("hello", "claude")]
 
     asyncio.run(_run())
@@ -1268,7 +1187,7 @@ def test_a_typed_profile_command_asks_on_a_card_and_then_runs_what_was_sent_mean
 def test_a_message_queued_behind_a_resumed_run_starts_when_it_ends(short_home: Path, monkeypatch):
     seen: list[str] = []
     chat = make_chat(responder=lambda t: (seen.append(t), "ok")[1])
-    _attach_live(chat, short_home, monkeypatch, "live-chat-resumed")
+    attach_live(chat, short_home, monkeypatch, "live-chat-resumed")
 
     async def _run():
         app = ModulusTerminalApp(chat)
@@ -1284,7 +1203,7 @@ def test_a_message_queued_behind_a_resumed_run_starts_when_it_ends(short_home: P
             assert seen == []
             task.status = "done"
             release.set()
-            assert await _wait_for(lambda: seen, tries=40)
+            assert await wait_for(lambda: seen, tries=40)
             assert seen == ["hello"] and not task.queued
 
     asyncio.run(_run())
@@ -1293,7 +1212,7 @@ def test_a_message_queued_behind_a_resumed_run_starts_when_it_ends(short_home: P
 def test_a_stopped_task_keeps_its_queued_messages(short_home: Path, monkeypatch):
     seen: list[str] = []
     chat = make_chat(responder=lambda t: (seen.append(t), "ok")[1])
-    _attach_live(chat, short_home, monkeypatch, "live-chat-kept")
+    attach_live(chat, short_home, monkeypatch, "live-chat-kept")
 
     async def _run():
         app = ModulusTerminalApp(chat)
@@ -1317,18 +1236,18 @@ def test_attached_stop_command_acts_on_busy_task(short_home: Path, monkeypatch: 
         return "ok"
 
     chat = make_chat(responder=responder)
-    _attach_live(chat, short_home, monkeypatch, "live-chat-stop")
+    attach_live(chat, short_home, monkeypatch, "live-chat-stop")
 
     async def _run():
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(100, 30)):
             app._dispatch_text("work")
-            assert await _wait_for(started.is_set)
+            assert await wait_for(started.is_set)
             task = chat.tasks.current
             conn = AttachConnection("live-chat-stop", home=short_home)
             try:
                 conn.send_input(task.id, f"/parallel stop #{task.id}")
-                assert await _wait_for(lambda: task.status == "stopped")
+                assert await wait_for(lambda: task.status == "stopped")
             finally:
                 conn.close()
                 release.set()
@@ -1339,7 +1258,7 @@ def test_attached_stop_command_acts_on_busy_task(short_home: Path, monkeypatch: 
 
 def test_unscoped_ask_is_reported_under_its_task(short_home: Path, monkeypatch: pytest.MonkeyPatch):
     chat = make_chat()
-    _attach_live(chat, short_home, monkeypatch, "live-chat-unscoped")
+    attach_live(chat, short_home, monkeypatch, "live-chat-unscoped")
 
     async def _run():
         app = ModulusTerminalApp(chat)
@@ -1352,7 +1271,7 @@ def test_unscoped_ask_is_reported_under_its_task(short_home: Path, monkeypatch: 
                 qs = conn.snapshot["questions"]
                 assert [q["task_id"] for q in qs] == [chat.tasks.current.id]
                 conn.answer(asked["id"], "remote")
-                assert await _wait_for(asked["done"].is_set)
+                assert await wait_for(asked["done"].is_set)
                 assert app._resolve_pending_question("local") is False
             finally:
                 conn.close()

@@ -66,7 +66,7 @@ def test_pack_setup_of_a_pack_not_installed_fails(registry, project):
 
 
 def test_the_discord_hook_resolves_env_values(project, monkeypatch):
-    from tests.core.packs.test_discord_pack import FakeDiscord
+    from tests.support.discord import FakeDiscord
     fake = FakeDiscord()
     try:
         monkeypatch.setenv("MODULUS_REGISTRY", str(REPO_NODES))

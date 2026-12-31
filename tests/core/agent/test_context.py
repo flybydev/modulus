@@ -4,10 +4,9 @@
 
 """Keeping long requests and conversations within bounds: compact_at, context functions and tool_result_chars."""
 from modulus.core.resources.agent import CLEARED, Agent
-from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 from modulus.core.resources.memory import LocalConversationMemory
 from modulus.core.resources.tool import Function
-from tests.support.fakes import ScriptedLLM
+from tests.support.fakes import ScriptedLLM, look
 
 
 class Growing(ScriptedLLM):
@@ -17,10 +16,6 @@ class Growing(ScriptedLLM):
         response = super().chat(messages, system, tools, on_delta)
         response.input_tokens = 1000 * len(messages)
         return response
-
-
-def look(n):
-    return LLMResponse(text="", tool_calls=[ToolCall(id=f"c{n}", name="look", arguments={"n": n})])
 
 
 def agent(*replies, compact_at=8000):

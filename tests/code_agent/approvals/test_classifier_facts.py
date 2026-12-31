@@ -9,33 +9,31 @@ import subprocess
 import pytest
 from code_tools import state
 from code_tools.approvals import classifier_facts
+from code_tools.coordination import rex
 
 from modulus.core.resources.human import asking, unattended
 from modulus.core.resources.inbox import TaskInbox, with_inbox
-from tests.code_agent.approvals.test_permissions import Person, classifier, code, mode, panes, places, rules, says  # noqa: F401
-from tests.code_agent.approvals.test_saved_rules import log
+from tests.support.approvals import Person, all_decisions, mode, says, write_rules
 from tests.support.tool_parts import deleted_outside, shell
-
-from code_tools.coordination import rex  # noqa: E402  # isort: skip
 
 
 @pytest.fixture
-def allow(places, monkeypatch):    # noqa: F811
+def allow(places, monkeypatch):
     mode(monkeypatch, "allow")
     return places
 
 
-def test_allow_covers_what_a_command_is_sure_to_write_inside(allow, classifier):    # noqa: F811
+def test_allow_covers_what_a_command_is_sure_to_write_inside(allow, classifier):
     model = classifier(says("ask"))
     with asking(lambda question, choices: pytest.fail(question)):
         for command in ("cp a b", "make test", "python3 build.py", f"cp a {allow.own}/a && touch {allow.tmp}/x",
                         "cp a b # ok", "npm install 2>&1 | tail -5"):
             assert shell._approve(command) is None, command
-            assert (log()[-1]["by"], log()[-1]["outcome"]) == ("mode", "allowed"), command
+            assert (all_decisions()[-1]["by"], all_decisions()[-1]["outcome"]) == ("mode", "allowed"), command
     assert model.asked == []
 
 
-def test_an_install_with_make_or_ninja_isnt_sure_to_stay_inside(places):    # noqa: F811
+def test_an_install_with_make_or_ninja_isnt_sure_to_stay_inside(places):
     wrong = [(command, typed) for typed in (False, True) for command, inside in {
         "make install": False, "ninja install": False, "make -j4 install": False, "make all install V=1": False,
         "ninja -C build install": False, "make && sudo make install": False, "make uninstall": False,
@@ -44,7 +42,7 @@ def test_an_install_with_make_or_ninja_isnt_sure_to_stay_inside(places):    # no
     assert not wrong
 
 
-def test_what_may_write_outside_goes_to_the_model_in_allow_and_then_to_the_person(allow, classifier):    # noqa: F811
+def test_what_may_write_outside_goes_to_the_model_in_allow_and_then_to_the_person(allow, classifier):
     outside = ("cp a ~/.zshrc", "echo x >> ~/.zshrc", "touch $X/a", "make install", "python3 -c 'print(1)'", "cp a b\ncp a ~/x # ok")
     model, person = classifier(says("ask")), Person("no")
     with asking(person):
@@ -54,7 +52,7 @@ def test_what_may_write_outside_goes_to_the_model_in_allow_and_then_to_the_perso
     model = classifier(says("allow"))
     with asking(lambda question, choices: pytest.fail(question)):
         assert shell._approve("cp a ~/.zshrc") is None
-    assert len(model.asked) == 1 and log()[-1]["classifier"]["answer"] == "allow"
+    assert len(model.asked) == 1 and all_decisions()[-1]["classifier"]["answer"] == "allow"
 
 
 def test_without_a_model_the_person_is_asked_in_allow(allow):
@@ -65,7 +63,7 @@ def test_without_a_model_the_person_is_asked_in_allow(allow):
     assert "no one can approve it here" in (shell._approve("cp a ~/.zshrc") or "")
 
 
-def test_a_destructive_command_is_the_persons_in_allow_wherever_it_deletes(allow, classifier):    # noqa: F811
+def test_a_destructive_command_is_the_persons_in_allow_wherever_it_deletes(allow, classifier):
     model, person = classifier(says("allow")), Person("no")
     with asking(person):
         assert shell._approve("rm a.txt") and shell._approve("rm ~/x")
@@ -74,15 +72,15 @@ def test_a_destructive_command_is_the_persons_in_allow_wherever_it_deletes(allow
     assert model.asked == [] and len(person.asked) == 2
 
 
-def test_a_broad_rule_still_counts_in_allow_and_a_deny_rule_wins(allow, classifier):    # noqa: F811
+def test_a_broad_rule_still_counts_in_allow_and_a_deny_rule_wins(allow, classifier):
     model = classifier(says("ask"))
-    rules('allow = ["python3"]\ndeny = ["cp *"]\n')
-    assert shell._approve("python3 -c 'print(1)'") is None and log()[-1]["by"] == "rule"
+    write_rules('allow = ["python3"]\ndeny = ["cp *"]\n')
+    assert shell._approve("python3 -c 'print(1)'") is None and all_decisions()[-1]["by"] == "rule"
     assert "forbids" in (shell._approve("cp a b") or "") and model.asked == []
 
 
 @pytest.mark.parametrize("policy", ["", "classifier", "deny"])
-def test_an_automatic_turn_in_allow_goes_as_in_auto(allow, classifier, monkeypatch, policy):    # noqa: F811
+def test_an_automatic_turn_in_allow_goes_as_in_auto(allow, classifier, monkeypatch, policy):
     monkeypatch.setenv("UNATTENDED_APPROVAL_POLICY", policy)
     model, inbox = classifier(says("allow"), says("ask")), TaskInbox(lambda *args, **kwargs: None)
     with with_inbox(inbox), unattended():
@@ -93,7 +91,7 @@ def test_an_automatic_turn_in_allow_goes_as_in_auto(allow, classifier, monkeypat
     assert len(model.asked) == (0 if policy == "deny" else 2) and len(inbox.kept_questions()) == 1
 
 
-def test_a_pane_that_opens_starts_in_the_workspace_and_typed_text_may_go_anywhere(allow, panes, classifier):    # noqa: F811
+def test_a_pane_that_opens_starts_in_the_workspace_and_typed_text_may_go_anywhere(allow, panes, classifier):
     model = classifier(says("allow"))
     with asking(lambda question, choices: pytest.fail(question)):
         rex.open_terminal("npm run dev")
@@ -106,7 +104,7 @@ def test_a_pane_that_opens_starts_in_the_workspace_and_typed_text_may_go_anywher
     assert [sent["action"]["command"] for sent in model.asked] == ["cp a ~/.zshrc", "cp a b"]
 
 
-def test_typed_text_stays_inside_only_with_whole_paths_or_when_it_runs_the_project(places):    # noqa: F811
+def test_typed_text_stays_inside_only_with_whole_paths_or_when_it_runs_the_project(places):
     wrong = [text for text, inside in {
         "npm run dev": True, "make test": True, "cd sub && npm test": True, f"touch {places.tmp}/x": True,
         "cp a b": False, "touch x": False, "npm test > x": False, "rm x": False, "python3 build.py": False,
@@ -118,7 +116,7 @@ def test_typed_text_stays_inside_only_with_whole_paths_or_when_it_runs_the_proje
     assert not wrong
 
 
-def test_only_a_real_comment_is_read_past(places):    # noqa: F811
+def test_only_a_real_comment_is_read_past(places):
     x = places.me / "x"
     wrong = {}
     for command, expected in {
@@ -152,7 +150,7 @@ def test_the_shell_agrees_on_what_is_a_comment(tmp_path):
             assert whole == without, (run, command)
 
 
-def test_a_delete_that_the_saved_rules_find_outside_isnt_inside_for_the_mode(places):    # noqa: F811
+def test_a_delete_that_the_saved_rules_find_outside_isnt_inside_for_the_mode(places):
     """`deleted_outside` and `writes_outside` read deletes each in their own way: neither may miss what the other finds."""
     tmp = places.tmp
     (places.repo / "link").symlink_to(places.me)
@@ -179,19 +177,19 @@ def test_a_delete_that_the_saved_rules_find_outside_isnt_inside_for_the_mode(pla
         assert not deleted_outside(command) and classifier_facts.stays_inside(command), command
 
 
-def test_a_setting_that_changes_what_a_program_does_isnt_sure_to_stay_inside(places):    # noqa: F811
+def test_a_setting_that_changes_what_a_program_does_isnt_sure_to_stay_inside(places):
     for command in ("npm_config_global=true npm install x", "export npm_config_global=true; npm install x",
                     "env npm_config_global=true npm install x"):
         assert not classifier_facts.stays_inside(command), command
     assert classifier_facts.stays_inside("CI=1 PYTHONPATH=. npm install x")
 
 
-def test_a_link_that_leads_up_from_where_it_is_made_isnt_sure_to_stay_inside(places):    # noqa: F811
+def test_a_link_that_leads_up_from_where_it_is_made_isnt_sure_to_stay_inside(places):
     assert not classifier_facts.stays_inside("cd sub && ln -s .. ../up && touch ../up/x")
     assert classifier_facts.stays_inside("ln -s sub y && touch y/x")
 
 
-def test_what_would_allow_it_names_the_mode_only_where_that_covers_it(places, monkeypatch):    # noqa: F811
+def test_what_would_allow_it_names_the_mode_only_where_that_covers_it(places, monkeypatch):
     mode(monkeypatch, "ask")
     assert 'CODE_APPROVALS = "allow"' in (shell._approve("cp a b") or "")
     assert 'CODE_APPROVALS = "allow"' not in (shell._approve("cp a ~/x") or "")

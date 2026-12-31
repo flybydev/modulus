@@ -18,6 +18,8 @@ from modulus.core.runs import RunStore
 from modulus.core.serving.live import LiveDeployment
 from modulus.core.state import leases
 from modulus.core.state.store import LocalStateStore
+from tests.support.projects import write_files
+from tests.support.waiting import wait_until
 
 SOURCE_TOML = """
 [node]
@@ -128,15 +130,8 @@ type = "outbox"
 """
 
 
-def _write(root: Path, files: dict[str, str]) -> None:
-    for name, text in files.items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text.lstrip("\n"))
-
-
 def _project(root: Path, sweep: float = 3600) -> Path:
-    _write(root, {
+    write_files(root, {
         "modulus.toml": "[vars]\n",
         "nodes/inbox/node.toml": SOURCE_TOML, "nodes/inbox/node.py": SOURCE_PY,
         "nodes/outbox/node.toml": SINK_TOML, "nodes/outbox/node.py": SINK_PY,
@@ -167,16 +162,6 @@ def _lines(root: Path, name: str) -> list[dict]:
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 
-def _wait_for(check, timeout=20.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        value = check()
-        if value:
-            return value
-        time.sleep(0.05)
-    raise AssertionError("timed out waiting")
-
-
 def _start(client, text: str) -> str:
     return client.post("/hooks/inbox/messages", json={"text": text}).json()["accepted"]
 
@@ -194,7 +179,7 @@ def test_locked_steps_run_one_at_a_time_in_arrival_order(project):
     for name in names:
         _start(client, name)
         time.sleep(0.05)
-    _wait_for(lambda: len([e for e in _lines(project, "outbox.jsonl") if e["kind"] == "send"]) == 4)
+    wait_until(lambda: len([e for e in _lines(project, "outbox.jsonl") if e["kind"] == "send"]) == 4)
     spans = sorted(_intervals(project), key=lambda s: s[1])
     for (_, _, end), (_, start, _) in zip(spans, spans[1:]):
         assert start >= end, f"locked steps overlapped: {spans}"
@@ -217,8 +202,8 @@ def test_a_run_waiting_for_a_lock_has_no_thread(project):
         steady = before & waiting_ids()
         return steady if steady and not steady & active else None
 
-    _wait_for(waiting_without_threads)
-    _wait_for(lambda: len([e for e in _lines(project, "outbox.jsonl") if e["kind"] == "send"]) == 3)
+    wait_until(waiting_without_threads)
+    wait_until(lambda: len([e for e in _lines(project, "outbox.jsonl") if e["kind"] == "send"]) == 3)
 
 
 def test_a_failed_locked_step_releases_the_lock(project):
@@ -229,7 +214,7 @@ def test_a_failed_locked_step_releases_the_lock(project):
     def both():
         done = [e for e in _lines(project, "outbox.jsonl") if e["kind"] in ("send", "failed")]
         return done if len(done) >= 2 else None
-    outbox = _wait_for(both)
+    outbox = wait_until(both)
     kinds = {e["reply_to"]["chat"]: e["kind"] for e in outbox}
     assert kinds == {"fail-1": "failed", "ok-2": "send"}
 
@@ -239,11 +224,11 @@ def test_a_lock_left_by_a_dead_holder_is_taken_after_it_expires(project):
     store = LocalStateStore(project / ".modulus")
     assert leases.acquire(store, "lock-release", "ghost", ttl=1) is not None
     run_id = _start(client, "late")
-    _wait_for(lambda: RunStore(project, "main").get(run_id).status == "waiting")
+    wait_until(lambda: RunStore(project, "main").get(run_id).status == "waiting")
     time.sleep(1.2)
     # A sweep (what `modulus run` does on start and every sweep_every seconds) finds the expired lock
     deployment.sweep()
-    sent = _wait_for(lambda: [e for e in _lines(project, "outbox.jsonl") if e["kind"] == "send"])
+    sent = wait_until(lambda: [e for e in _lines(project, "outbox.jsonl") if e["kind"] == "send"])
     assert sent[0]["message"] == "late released"
 
 
@@ -260,7 +245,7 @@ def test_the_deployment_sweeps_by_itself_every_sweep_every_seconds(tmp_path, mon
     # Entering the client runs the app's start-up, which starts the deployment's sweeper
     with TestClient(build_app(live)) as client:
         _start(client, "late")
-        sent = _wait_for(lambda: [e for e in _lines(root, "outbox.jsonl") if e["kind"] == "send"], timeout=10)
+        sent = wait_until(lambda: [e for e in _lines(root, "outbox.jsonl") if e["kind"] == "send"], timeout=10)
     assert sent[0]["message"] == "late released"
 
 
@@ -269,11 +254,11 @@ def test_a_run_waiting_for_a_lock_survives_a_restart(project):
     store = LocalStateStore(project / ".modulus")
     leases.acquire(store, "lock-release", "ghost", ttl=1)
     run_id = _start(client, "late")
-    _wait_for(lambda: RunStore(project, "main").get(run_id).status == "waiting")
+    wait_until(lambda: RunStore(project, "main").get(run_id).status == "waiting")
     time.sleep(1.2)
     second, _ = _serve(project)
     second.sweep()
-    sent = _wait_for(lambda: [e for e in _lines(project, "outbox.jsonl") if e["kind"] == "send"])
+    sent = wait_until(lambda: [e for e in _lines(project, "outbox.jsonl") if e["kind"] == "send"])
     assert sent[0]["message"] == "late released"
 
 

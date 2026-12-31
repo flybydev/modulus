@@ -15,25 +15,21 @@ import time
 from pathlib import Path
 
 import pytest
+from code_tools.coordination import minor_edits
 
 from modulus.core import settings
 from modulus.core.git.merge_queue import QueuedMerge
 from modulus.core.git.worktree import _git_merge_lock, merge_flow_branch
-from tests.code_agent.test_working_flow import _escalated
-from tests.code_agent.test_working_flow import _home as _home
-from tests.code_agent.test_working_flow import working_flow as working_flow
 from tests.support.fakes import tool_call
+from tests.support.git_repos import git
 from tests.support.tool_parts import code
+from tests.support.working_flow import escalated
 
 PYPROJECT = """[project]
 name = "calc"  # the package
 version = "0.1.0"
 dependencies = ["httpx>=0.1.0"]
 """
-
-
-def git(repo, *args):
-    return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
 
 
 def edit(path, old, new, subject="Say it better"):
@@ -298,8 +294,6 @@ def test_what_the_person_writes_during_a_failing_commit_is_kept(project):
 
 
 def test_a_commit_that_hangs_is_ended_without_locking_the_repository(project, monkeypatch):
-    from code_tools.coordination import minor_edits
-
     monkeypatch.setattr(minor_edits, "COMMIT_TIMEOUT", 1)
     head = git(project, "rev-parse", "HEAD")
     _hook(project, "pre-commit", "sleep 600")
@@ -358,8 +352,6 @@ def test_a_running_merge_refuses_the_edit(unchanged):
 
 
 def test_a_merge_that_starts_during_the_edit_lands_after_it(project, monkeypatch):
-    from code_tools.coordination import minor_edits
-
     main = git(project, "branch", "--show-current")
     git(project, "checkout", "-qb", "modulus/work")
     (project / "pkg/more.py").write_text("x = 1\n")
@@ -395,7 +387,7 @@ def test_a_merge_that_starts_during_the_edit_lands_after_it(project, monkeypatch
 def test_the_coordinator_bumps_the_version_and_undo_puts_it_back(working_flow, project):
     script, agents = working_flow
     since = time.time()
-    flow = script(modulus=_escalated("Release 0.2.0"), coordinator=[
+    flow = script(modulus=escalated("Release 0.2.0"), coordinator=[
         tool_call("edit_file", path="pyproject.toml", old='version = "0.1.0"', new='version = "0.2.0"',
                   commit_subject="Bump version to 0.2.0"), "Bumped"])
     assert flow.run("release it", session_id="s").output == "Bumped"

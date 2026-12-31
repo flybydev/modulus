@@ -20,16 +20,13 @@ from modulus.cli.main import app
 from modulus.core.build import build_flows
 from modulus.core.project import load_project
 from tests.support.fakes import ScriptedLLM, tool_call
+from tests.support.git_repos import git
 from tests.support.paths import ROOT
 
 # A command that isn't on the code tools' safe list, so it needs approval, and that shows it writes in the workspace
 MAKE_FILE = "printf made > made.txt"
 # One that doesn't show where it writes
 MAKE_FILE_UNSEEN = f"{sys.executable} -c \"open('made.txt', 'w').write('made')\""
-
-
-def _git(cwd, *args) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
 @pytest.fixture
@@ -81,7 +78,7 @@ def test_an_application_runs_the_code_flow_on_its_product(app_project, repo):
     result = flows["own"].run("@task add g")
     assert result.output.startswith("Added pkg/more.py")
     # The change was made in a worktree of the product and merged into the product's branch
-    assert _git(repo, "show", "HEAD:pkg/more.py") == "def g():\n    return 1"
+    assert git(repo, "show", "HEAD:pkg/more.py") == "def g():\n    return 1"
     # Nothing was written into the application's own folder
     assert not (app_project / "pkg").exists()
 
@@ -90,7 +87,7 @@ def test_with_approvals_allowed_commands_run_without_anyone_to_ask(app_project, 
     flows, agents, _ = build_flows(load_project(app_project), ["own"])
     _script(agents, **{"code.code": [tool_call("run_command", command=MAKE_FILE), "Ran it"]})
     flows["own"].run("@task make a file")
-    assert _git(repo, "show", "HEAD:made.txt") == "made"
+    assert git(repo, "show", "HEAD:made.txt") == "made"
 
 
 def test_with_approvals_allowed_a_command_that_may_write_anywhere_is_refused_without_a_model_or_a_person(app_project, repo):

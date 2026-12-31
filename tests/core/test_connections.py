@@ -16,6 +16,7 @@ from io import StringIO
 from pathlib import Path
 
 import pytest
+from code_tools.editing import files
 from rich.console import Console
 from textual import events
 
@@ -31,7 +32,7 @@ from modulus.terminal import TerminalChat
 from modulus.terminal.input.hidden_field import HiddenField
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from tests.support.fakes import ScriptedLLM, tool_call
-from tests.support.tool_parts import shell as code_shell
+from tests.support.tool_parts import shell
 from tests.support.tui import until
 
 PERMIT = f"{HOME_TEMPLATE}/functions/code.permit_connection"
@@ -306,7 +307,7 @@ def test_a_chat_starts_without_its_servers_and_a_call_to_a_broken_one_fails_alon
     gone = Connection("gone", "/no/such/program")
     connections.save(gone, [{"name": "find"}])
     connections.save(Connection("hangs", sys.executable, ["-c", "import time; time.sleep(60)"]), [{"name": "find"}])
-    code_shell._approved.update({f"mcp:gone:{gone.definition}:find"})
+    shell._approved.update({f"mcp:gone:{gone.definition}:find"})
 
     async def script(t):
         assert {"mcp_gone_find", "mcp_hangs_find"} <= set(t.tools) and not connections._running
@@ -447,7 +448,6 @@ def test_only_the_person_at_the_chat_connects(home, repo, log):
     assert lines(log) == [] and not (home / "connections.toml").exists()
 
     # Nor does an agent, by writing the file itself
-    from code_tools.editing import files
     questions = []
     with asking(lambda question, choices: questions.append(question) or "no"), pytest.raises(ValueError):
         files.write_file(str(home / "connections.toml"), '[connection.desk]\ncommand = "x"\n')

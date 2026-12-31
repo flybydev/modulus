@@ -6,15 +6,12 @@
 A stand-in language server speaking the protocol over stdio, for the tests of `definition`, `references` and edit errors,
 with the fixtures that install it (`server`, and `servers` alone for a machine without one; conftest.py has both).
 """
-import importlib
 import json
 import shutil
 import sys
 
 import pytest
-
-from modulus.cli.commands.init import HOME_TEMPLATE
-from modulus.core.build import load_function
+from code_tools.editing import language_server
 
 # What it finds wrong: a call with another number of arguments than the function has, and any line that says BAD.
 # Used by the server and by the stand-ins for the type checkers' own commands
@@ -195,8 +192,6 @@ def sent(messages, method):
 @pytest.fixture
 def servers(repo, tmp_path, monkeypatch):
     """The language server module, with a PATH without any language server of this machine."""
-    load_function(f"{HOME_TEMPLATE}/functions/code.definition")     # puts the functions folder on sys.path
-    module = importlib.import_module("code_tools.editing.language_server")
     folder = tmp_path / "bin"
     folder.mkdir()
     for program in ("git", "bash"):
@@ -204,9 +199,9 @@ def servers(repo, tmp_path, monkeypatch):
         assert found
         (folder / program).symlink_to(found)
     monkeypatch.setenv("PATH", str(folder))
-    module.stop_servers()
-    yield module
-    module.stop_servers()
+    language_server.stop_servers()
+    yield language_server
+    language_server.stop_servers()
 
 
 @pytest.fixture

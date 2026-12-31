@@ -10,35 +10,23 @@ import time
 import tomllib
 
 import pytest
+from code_tools import state, web
+from code_tools.approvals import permissions
+from code_tools.coordination import claude_sessions, ownership, rex, sessions
+from code_tools.editing import files
 
 from modulus.core.resources.human import ALL_SESSION, BatchedAnswer, asking, batch_answers, pick, unattended
 from modulus.core.resources.human import batch_item as current_batch_item
 from modulus.core.resources.inbox import TaskInbox, with_inbox
-from tests.core.approvals.test_approvals import (  # noqa: F401  (chat is a fixture)
-    SESSION,
-    answers,
-    chat,
-    decision,
-    log,
-    permissions,
-    shell,
-    state,
-    write_log,
-)
-from tests.core.sessions.test_bus import make_chat
+from tests.support.approvals import SESSION, answers, decision, decisions, never_asked, write_log
+from tests.support.sessions import make_chat
+from tests.support.tool_parts import shell
 
 HERE = "yes, always in this workspace"
 EVERYWHERE = "yes, always in every project"
 
 
-@pytest.fixture(autouse=True)
-def ask_mode(monkeypatch):
-    monkeypatch.setenv("CODE_APPROVALS", "ask")
-    monkeypatch.setattr(permissions, "_listed", {})
-
-
-def never(question, choices):
-    pytest.fail(f"asked: {question}")
+pytestmark = pytest.mark.usefixtures("ask_mode")
 
 
 def saved_rules():
@@ -79,7 +67,7 @@ def test_always_says_which_projects_it_is_for_and_saves_that(repo, tmp_path, mon
     assert saved_rules() == ({"allow": ["mkdir"]} if everywhere
                              else {"workspace": {str(repo.resolve()): {"allow": ["mkdir"]}}})
     state._approved.clear()
-    with asking(never):
+    with asking(never_asked):
         assert shell._approve("mkdir b.d") is None
     another_project(tmp_path, monkeypatch)
     person, again = answers("no")
@@ -99,7 +87,7 @@ def test_a_folder_allowed_for_this_workspace_is_honoured_when_modulus_runs_in_an
     with asking(answers(HERE)[0]):
         assert permissions.permit(action) is None
     state._approved.clear()
-    with asking(never):
+    with asking(never_asked):
         assert permissions.permit(action) is None
     assert not (project / "permissions.toml").exists()
 
@@ -115,7 +103,7 @@ def test_a_deny_rule_refuses_what_was_allowed_for_the_session(repo):
     file = permissions._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('deny = ["touch"]\n')
-    with asking(never):
+    with asking(never_asked):
         with pytest.raises(ValueError, match="forbids this command"):
             shell.run_command(UNSPLIT)
         assert "forbids this command" in (shell._approve(UNSPLIT) or "")
@@ -147,7 +135,7 @@ def test_a_destructive_command_is_remembered_only_as_its_exact_text(repo, comman
     with asking(person):
         assert shell._approve(command) is None
     assert asked[0][1] == ["yes", f"{SESSION}: only this exact command", "no"]
-    with asking(never):
+    with asking(never_asked):
         assert shell._approve(command) is None
     refuse, again = answers("no")
     with asking(refuse):
@@ -155,7 +143,6 @@ def test_a_destructive_command_is_remembered_only_as_its_exact_text(repo, comman
 
 
 def test_a_destructive_command_in_a_pane_is_remembered_only_as_its_exact_text(repo):
-    from code_tools.coordination import rex
     person, asked = answers(SESSION)
     with asking(person):
         assert permissions.permit(rex.open_action("rm a.txt", "right")) is None
@@ -207,7 +194,7 @@ def test_with_no_person_it_is_declined_with_the_reason(repo):
         shell.run_command("touch a.txt")
     with pytest.raises(ValueError, match="no one can approve it here"):
         shell.run_command("rm a.txt")
-    assert not (repo / "a.txt").exists() and [e["outcome"] for e in log()] == ["declined"] * 2
+    assert not (repo / "a.txt").exists() and [e["outcome"] for e in decisions()] == ["declined"] * 2
 
 
 # --- 3. Settings in front of a program ---
@@ -268,7 +255,7 @@ def test_a_harmless_setting_is_covered_by_an_answer_or_a_rule_for_the_program(re
         assert shell._approve(command)
     assert f"{SESSION}: `{program}" in asked[0][1][1]
     state._approved.add(program)
-    with asking(never):
+    with asking(never_asked):
         assert shell._approve(command) is None
         state._approved.clear()
         file = permissions._user_file()
@@ -290,13 +277,10 @@ def asked_by(monkeypatch, module, call):
 
 
 def listening(repo, monkeypatch):
-    from code_tools.coordination import claude_sessions
     return asked_by(monkeypatch, claude_sessions, lambda patched: claude_sessions.listen_for_claude("Helper"))
 
 
 def files_without_git(repo, monkeypatch):
-    from code_tools.editing import files
-
     def edit(patched):
         patched.setattr(files, "_is_git", lambda: False)
         patched.setattr(files, "_edits_allowed", {})
@@ -306,7 +290,6 @@ def files_without_git(repo, monkeypatch):
 
 
 def anothers_file(repo, monkeypatch):
-    from code_tools.coordination import ownership
     owner = {"session_id": "0123abcd", "name": "Docs", "tasks": [{"files": ["docs/*.md"]}]}
     (repo / "docs").mkdir(exist_ok=True)
 
@@ -318,17 +301,14 @@ def anothers_file(repo, monkeypatch):
 
 
 def message(kind, target, named, **more):
-    from code_tools.coordination import sessions
     return sessions.message_action(kind, target, named, "/work", "please review", **more)
 
 
 def page(repo, monkeypatch):
-    from code_tools import web
     return web.fetch_action("https://example.com/x", "example.com")
 
 
 def pane(action, *args):
-    from code_tools.coordination import rex
     return getattr(rex, action)(*args)
 
 
@@ -443,7 +423,7 @@ def test_a_choice_of_an_older_version_still_counts(repo, monkeypatch, said, chos
     home_project(monkeypatch)
     with asking(answers(said)[0]):
         assert shell._approve("touch a.txt") is None
-    assert log()[-1]["person"] == chosen and state._approved == {"touch"}
+    assert decisions()[-1]["person"] == chosen and state._approved == {"touch"}
     rule = {"allow": ["touch"]}
     assert saved_rules() == ({} if chosen == SESSION else rule if said.startswith(EVERYWHERE)
                              else {"workspace": {str(repo.resolve()): rule}})
@@ -485,40 +465,40 @@ def thrice(workspace, key="make x", **more):
     return [decision(key, session, workspace=str(workspace), **more) for session in ("s1", "s1", "s2")]
 
 
-def test_allow_n_takes_only_a_number_from_the_list_that_was_shown(repo, tmp_path, monkeypatch, chat):  # noqa: F811
+def test_allow_n_takes_only_a_number_from_the_list_that_was_shown(repo, tmp_path, monkeypatch, approvals_chat):
     write_log(thrice(repo.resolve()))
-    assert "/permissions suggest" in chat("/permissions allow 1") and not saved_rules()
-    assert "1. make x" in chat("/permissions suggest")
+    assert "/permissions suggest" in approvals_chat("/permissions allow 1") and not saved_rules()
+    assert "1. make x" in approvals_chat("/permissions suggest")
     # What's in the log by now doesn't change what 1 was
     write_log(thrice(repo.resolve(), "npm install") * 2 + thrice(repo.resolve()))
     other = another_project(tmp_path, monkeypatch)
     write_log(thrice(repo.resolve()) + thrice(other, "npm install"))
-    assert "/permissions suggest" in chat("/permissions allow 1") and not saved_rules()
+    assert "/permissions suggest" in approvals_chat("/permissions allow 1") and not saved_rules()
     monkeypatch.setenv("CODE_WORKSPACE", str(repo))
-    assert "Saved: `make x`" in chat("/permissions allow 1")
-    chat("/new")
-    assert "/permissions suggest" in chat("/permissions allow 1")
+    assert "Saved: `make x`" in approvals_chat("/permissions allow 1")
+    approvals_chat("/new")
+    assert "/permissions suggest" in approvals_chat("/permissions allow 1")
 
 
-def test_two_projects_with_the_same_folder_name_dont_share_counts(repo, tmp_path, monkeypatch, chat):  # noqa: F811
+def test_two_projects_with_the_same_folder_name_dont_share_counts(repo, tmp_path, monkeypatch, approvals_chat):
     twin = another_project(tmp_path, monkeypatch, repo.name)
     write_log(thrice(repo.resolve()))
-    assert "No rules to suggest" in chat("/permissions suggest")
+    assert "No rules to suggest" in approvals_chat("/permissions suggest")
     write_log([*thrice(repo.resolve())[1:], decision(session="s3", workspace=str(twin.resolve()))])
-    assert "(for every project)" in chat("/permissions suggest")
+    assert "(for every project)" in approvals_chat("/permissions suggest")
     # Logs from before the path was in them say only the name: whose approval it was isn't known
     write_log(thrice(repo.name))
-    assert "No rules to suggest" in chat("/permissions suggest")
+    assert "No rules to suggest" in approvals_chat("/permissions suggest")
     with asking(answers("yes")[0]):
         shell._approve("touch a")
-    assert log()[-1]["workspace"] == str(twin.resolve())
+    assert decisions()[-1]["workspace"] == str(twin.resolve())
 
 
 def test_a_key_with_a_password_in_it_is_never_suggested(repo, monkeypatch):
     with asking(answers("yes")[0]):
         for _ in range(4):
             shell._approve("deploy --password hunter")
-    lines = [{**line, "session": f"s{i}"} for i, line in enumerate(log())]
+    lines = [{**line, "session": f"s{i}"} for i, line in enumerate(decisions())]
     assert all(line["keys"] == ["deploy <redacted>"] and line["lasting"] for line in lines)
     write_log(lines)
     assert permissions.suggested() == []

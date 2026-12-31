@@ -10,11 +10,10 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from code_tools.coordination import rex
 
 from modulus.core.sessions.bus import with_session_context
-from tests.core.sessions.test_bus import short_home as short_home
-from tests.core.sessions.test_reports_to import BOSS, WORKER
-from tests.core.sessions.test_reports_to import live as live
+from tests.support.sessions import BOSS, WORKER
 
 OWN, OTHER = "block:own", "block:other"
 WORK = "modulus run code"
@@ -111,8 +110,6 @@ class FakeRex:
 @pytest.fixture
 def fake(live, monkeypatch):
     """A fake Rex around a live coordinator, whose approvals are kept in `fake.asked` and all given."""
-    from code_tools.coordination import rex
-
     fake = FakeRex()
     fake.sessions = [{"session_id": BOSS}]
     fake.asked = []
@@ -128,8 +125,6 @@ def fake(live, monkeypatch):
 
 
 def open_terminal(*args, **options):
-    from code_tools.coordination import rex
-
     return rex.open_terminal(*args, **options)
 
 
@@ -208,8 +203,6 @@ def test_a_link_the_agent_wrote_itself_makes_a_worker(fake):
 
 
 def test_a_named_anchor_that_is_gone_is_an_error(fake, monkeypatch):
-    from code_tools.coordination import rex
-
     with pytest.raises(ValueError, match="no Rex pane `block:gone`.*closed"):
         open_terminal("htop", anchor="block:gone")
     assert fake.asked == []
@@ -233,8 +226,6 @@ def test_the_question_names_a_pane_the_session_didnt_open(fake):
 
 
 def test_a_restarted_coordinator_goes_on_with_its_column(fake, monkeypatch):
-    from code_tools.coordination import rex
-
     open_terminal(WORK)
     monkeypatch.setattr(rex, "_rex_panes", set())
     monkeypatch.setattr(rex, "_worker_panes", [])

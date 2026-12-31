@@ -15,11 +15,19 @@ from collections import Counter
 import pytest
 from hypothesis import settings
 
-from tests.support.language_server import server, servers  # noqa: F401  (fixtures)
-from tests.support.paths import ROOT
+from tests.support.paths import FUNCTIONS, ROOT
 from tests.support.suite_lock import pytest_sessionfinish, pytest_sessionstart  # noqa: F401  (hooks)
 from tests.support.time_limit import pytest_configure, pytest_runtest_protocol, pytest_unconfigure  # noqa: F401  (hooks)
 from tests.support.tool_parts import code
+
+# Tests import the code agent's code_tools by that name, as its function files do. Last, as a function file is called
+# code.py, like a module of Python's own
+sys.path.append(str(FUNCTIONS))
+
+# The modules of tests/support with fixtures that tests in several folders ask for. One that a single folder uses is in
+# that folder's conftest.py
+pytest_plugins = [f"tests.support.{module}" for module in (
+    "approvals", "briefs", "claude_code", "coding_flow", "language_server", "merge_queue", "sessions")]
 
 # Without a time limit per example in every profile: a loaded machine goes past one, whatever the code does
 settings.register_profile("default", deadline=None)
@@ -318,14 +326,16 @@ def no_cheap_model(monkeypatch):
     The code agent's own questions to the cheap model (whether to merge, whether to allow an action) find none unless a
     test scripts one. no_network doesn't stop a model that's reached through a program, such as Claude Code.
     """
-    code("check")      # puts code_tools within reach
-    monkeypatch.setattr(sys.modules["code_tools.approvals.permissions"], "_get_classifier_llm", lambda: None)
+    from code_tools.approvals import permissions
+
+    monkeypatch.setattr(permissions, "_get_classifier_llm", lambda: None)
 
 
 @pytest.fixture(autouse=True)
 def no_panes_remembered(no_cheap_model):
     """What the terminal tools remember of the panes a test typed in or opened is forgotten after it."""
-    rex = sys.modules["code_tools.coordination.rex"]
+    from code_tools.coordination import rex
+
     remembered = (rex._typed, rex._allowed_in, rex._worker_panes, rex._rex_labels)    # a test may put others in their place
     yield
     for panes in remembered:

@@ -6,25 +6,22 @@
 What a saved rule may settle: a broad one nothing in auto mode, and none a delete outside the workspace that it doesn't
 name. Every command here is only judged: what would run it is replaced.
 """
-
 import json
 import os
 import tempfile
 from pathlib import Path
 
 import pytest
+from code_tools.approvals import decision_log, delete_targets, permissions
+from code_tools.coordination import rex
 
 from modulus.core.approvals import allow_rules
-from modulus.core.insights import Report, decision_logs, load_decisions
+from modulus.core.insights import Report, decision_logs
 from modulus.core.project import home
 from modulus.core.resources.human import asking, unattended
 from modulus.core.sessions.bus import with_session_context
-from tests.code_agent.approvals.test_permissions import Person, classifier, code, mode, rules, says  # noqa: F401
-from tests.core.approvals.test_approvals import chat  # noqa: F401  (a fixture)
+from tests.support.approvals import Person, all_decisions, mode, says, write_rules
 from tests.support.tool_parts import deleted_outside, shell
-
-from code_tools.approvals import decision_log, delete_targets, permissions  # noqa: E402  # isort: skip
-from code_tools.coordination import rex  # noqa: E402  # isort: skip
 
 OUTSIDE = "~/Documents/other"
 
@@ -50,11 +47,6 @@ def ran(repo, monkeypatch):
     monkeypatch.setattr(rex, "_pane_id", lambda target, *_: target)
     monkeypatch.setattr(rex, "_pane_name", lambda target, *_: target)
     return commands
-
-
-def log():
-    """The decisions, and what a rule or the mode let through, in the order they were logged."""
-    return sorted((line for file in decision_logs(home()) for line in load_decisions(file)), key=lambda line: line["at"])
 
 
 def run(command):
@@ -95,25 +87,25 @@ def test_a_rule_is_broad_when_it_doesnt_say_what_it_runs_or_changes():
 # --- Broad rules in auto mode ---
 
 @pytest.mark.parametrize("go", [run, type_it, in_new_pane])
-def test_auto_mode_leaves_what_only_a_broad_rule_covers_to_the_model(ran, monkeypatch, classifier, go):  # noqa: F811
+def test_auto_mode_leaves_what_only_a_broad_rule_covers_to_the_model(ran, monkeypatch, classifier, go):
     mode(monkeypatch, "auto")
-    rules('allow = ["python3", "rm", "rex:open", "git push"]\n')
+    write_rules('allow = ["python3", "rm", "rex:open", "git push"]\n')
     for command in ("python3 /tmp/x.py", "ls && python3 /tmp/x.py", f"rm -rf {OUTSIDE}"):
         model = classifier(says("allow"))
         with asking(Person("no")):
             go(command)
         assert len(model.asked) == 1, command
-        assert log()[-1]["classifier"]["answer"] == "allow" and "by" not in log()[-1]
+        assert all_decisions()[-1]["classifier"]["answer"] == "allow" and "by" not in all_decisions()[-1]
     # A narrow rule settles it without a question or the model
     model = classifier(says("ask"))
     with asking(Person("no")):
         go("git push")
-    assert not model.asked and log()[-1]["by"] == "rule" and "git push" in log()[-1]["rules"]
+    assert not model.asked and all_decisions()[-1]["by"] == "rule" and "git push" in all_decisions()[-1]["rules"]
 
 
-def test_a_broad_rule_settles_nothing_in_an_automatic_turn_either(ran, monkeypatch, classifier):  # noqa: F811
+def test_a_broad_rule_settles_nothing_in_an_automatic_turn_either(ran, monkeypatch, classifier):
     mode(monkeypatch, "auto")
-    rules('allow = ["rm", "python3 *"]\n')
+    write_rules('allow = ["rm", "python3 *"]\n')
     for command in (f"rm -rf {OUTSIDE}", "python3 /tmp/x.py"):
         model = classifier(says("ask"))
         with unattended(), pytest.raises(ValueError):
@@ -122,21 +114,21 @@ def test_a_broad_rule_settles_nothing_in_an_automatic_turn_either(ran, monkeypat
     assert not ran
 
 
-def test_outside_auto_mode_broad_rules_count_and_deny_rules_always_do(ran, monkeypatch, classifier):  # noqa: F811
+def test_outside_auto_mode_broad_rules_count_and_deny_rules_always_do(ran, monkeypatch, classifier):
     model = classifier(says("allow"))
-    rules('allow = ["python3"]\ndeny = ["make"]\n')
+    write_rules('allow = ["python3"]\ndeny = ["make"]\n')
     for value in ("ask", "allow"):
         mode(monkeypatch, value)
         with asking(Person("no")):
             run("python3 x.py")
-        assert log()[-1]["rules"] == ["python3"]
+        assert all_decisions()[-1]["rules"] == ["python3"]
     mode(monkeypatch, "auto")
     with pytest.raises(ValueError, match="forbids"):
         run("make x")
     assert not model.asked and len(ran) == 2
 
 
-def test_an_answer_for_the_session_counts_in_auto_mode(ran, monkeypatch, classifier):  # noqa: F811
+def test_an_answer_for_the_session_counts_in_auto_mode(ran, monkeypatch, classifier):
     mode(monkeypatch, "auto")
     model = classifier(says("ask"))
     person = Person("yes, for this session")
@@ -144,7 +136,7 @@ def test_an_answer_for_the_session_counts_in_auto_mode(ran, monkeypatch, classif
         run("python3 x.py")
         run("python3 x.py --again")
     assert len(person.asked) == 1 and len(model.asked) == 1 and len(ran) == 2
-    assert not any(line.get("by") for line in log())
+    assert not any(line.get("by") for line in all_decisions())
 
 
 def test_a_broad_key_is_never_offered_or_saved_as_a_rule(ran, monkeypatch):
@@ -157,36 +149,36 @@ def test_a_broad_key_is_never_offered_or_saved_as_a_rule(ran, monkeypatch):
     assert not permissions._user_file().exists()
 
 
-def test_a_rule_set_aside_is_said_once_in_a_session_and_listed(ran, monkeypatch, classifier, chat):  # noqa: F811
+def test_a_rule_set_aside_is_said_once_in_a_session_and_listed(ran, monkeypatch, classifier, approvals_chat):
     from modulus.core.resources import agent
     said = []
     monkeypatch.setattr(agent, "report_progress", said.append)
     mode(monkeypatch, "auto")
     classifier(says("allow"))
     text = 'allow = ["python3", "git push"]\n'
-    rules(text)
+    write_rules(text)
     for session in ("one", "one", "two"):
         with with_session_context(session, 1, os.getcwd()):
             run("touch x")
             run("python3 x.py")
     assert len(said) == 2 and "`python3`" in said[0] and "/permissions" in said[0]
-    listed = chat("/permissions")
+    listed = approvals_chat("/permissions")
     assert "python3: `python3` runs any code" in listed and "git push:" not in listed
     mode(monkeypatch, "ask")
-    assert "runs any code" not in chat("/permissions")
+    assert "runs any code" not in approvals_chat("/permissions")
     assert permissions._user_file().read_text() == text
 
 
 # --- The log ---
 
 def test_what_a_rule_or_the_mode_let_through_is_logged_and_counts_as_nobodys_decision(ran, monkeypatch):
-    rules('allow = ["npm install", "touch"]\n')
+    write_rules('allow = ["npm install", "touch"]\n')
     mode(monkeypatch, "allow")
     for _ in range(3):
         run("npm install left-pad && touch x")
         run("make x")
     run("git status")    # needs no approval, so there's nothing to log
-    lines = log()
+    lines = all_decisions()
     assert [line.get("by") for line in lines] == ["rule", "mode"] * 3
     assert lines[0]["rules"] == ["npm install", "touch"] and "rules" not in lines[1]
     assert not allow_rules.suggestions([{**line, "person": "yes", "session": f"s{i}"} for i, line in enumerate(lines)])
@@ -195,7 +187,7 @@ def test_what_a_rule_or_the_mode_let_through_is_logged_and_counts_as_nobodys_dec
     assert not permissions.decisions_file().exists()
     monkeypatch.setattr(decision_log, "ALLOWED_LIMIT", 10)
     run("make x")
-    assert len(log()) == 7 and decision_logs(home())[1].exists() and not decision_log.allowed_file().exists()
+    assert len(all_decisions()) == 7 and decision_logs(home())[1].exists() and not decision_log.allowed_file().exists()
 
     counts = Report()
     counts.add_decisions(lines)
@@ -205,9 +197,9 @@ def test_what_a_rule_or_the_mode_let_through_is_logged_and_counts_as_nobodys_dec
 
 def test_a_key_in_a_rule_isnt_logged(ran, monkeypatch):
     mode(monkeypatch, "ask")
-    rules('allow = ["deploy --token abc123secret"]\n')
+    write_rules('allow = ["deploy --token abc123secret"]\n')
     run("deploy --token abc123secret")
-    assert log()[-1]["by"] == "rule" and "abc123secret" not in json.dumps(log())
+    assert all_decisions()[-1]["by"] == "rule" and "abc123secret" not in json.dumps(all_decisions())
 
 
 # --- Deletes outside ---
@@ -231,7 +223,7 @@ def places(repo, monkeypatch, tmp_path):
 def test_no_rule_covers_a_delete_outside_that_it_doesnt_name(places, monkeypatch, value):
     mode(monkeypatch, value)
     outside, temp = places
-    rules('allow = ["rm -rf *", "rm -r build", "rm", "*", "find .", "find * -delete", "find", "cd", "xargs rm -f", "sh -c *", '
+    write_rules('allow = ["rm -rf *", "rm -r build", "rm", "*", "find .", "find * -delete", "find", "cd", "xargs rm -f", "sh -c *", '
           '"git worktree remove", "shred x", "ln", "touch", "rsync", "caffeinate"]\n')
     commands = f"""
         rm -rf {outside}|rm -rf ../outside|cd .. && rm -rf outside|cd {outside} && rm -rf sub|rm -rf {OUTSIDE}|rm -rf ~/x
@@ -260,7 +252,7 @@ def test_deletes_inside_and_in_temporary_folders_are_covered_as_before(places, m
     mode(monkeypatch, "ask")
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
     outside, temp = places
-    rules('allow = ["rm *", "find *", "cd *", "git *", "npm *", "bash *", "rsync"]\n')
+    write_rules('allow = ["rm *", "find *", "cd *", "git *", "npm *", "bash *", "rsync"]\n')
     with with_session_context("abc123", 1, os.getcwd()):
         folder = permissions.session_folder(create=True)
         wrong = [command for command in (
@@ -277,7 +269,7 @@ def test_deletes_in_tmp_are_covered_wherever_tmpdir_is(repo, monkeypatch, tmp_pa
     """Without `places`, which takes /tmp off the temporary folders."""
     mode(monkeypatch, "ask")
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "temp"))
-    rules('allow = ["rm *"]\n')
+    write_rules('allow = ["rm *"]\n')
     assert shell.command_is_safe("rm -rf /tmp/some-x") and not shell.command_is_safe("rm -rf /tmp")
 
 
@@ -285,7 +277,7 @@ def test_a_rule_that_names_the_path_covers_the_delete(places, monkeypatch):
     outside, _ = places
     for value in ("ask", "auto"):
         mode(monkeypatch, value)
-        rules(f'allow = ["rm -rf {outside}/sub", "rm -rf ~/scratch/*", "rm -rf ~/*"]\n')
+        write_rules(f'allow = ["rm -rf {outside}/sub", "rm -rf ~/scratch/*", "rm -rf ~/*"]\n')
         assert shell.command_is_safe(f"rm -rf {outside}/sub") and shell.command_is_safe("rm -rf ~/scratch/x")
         assert not shell.command_is_safe(f"rm -rf {outside}/sub {outside}") and not shell.command_is_safe("rm -rf ~/x")
 
@@ -293,7 +285,7 @@ def test_a_rule_that_names_the_path_covers_the_delete(places, monkeypatch):
 def test_deletes_outside_go_to_the_person_and_from_a_pane_every_relative_one_does(places, ran, monkeypatch):
     mode(monkeypatch, "ask")
     outside, _ = places
-    rules('allow = ["rm *", "rex:open"]\n')
+    write_rules('allow = ["rm *", "rex:open"]\n')
     for go, command in ((run, f"rm -rf {outside}"), (type_it, f"rm -rf {outside}"), (type_it, "rm -rf build")):
         person = Person("no")
         with asking(person), pytest.raises(ValueError, match="declined"):
@@ -307,7 +299,7 @@ def test_deletes_outside_go_to_the_person_and_from_a_pane_every_relative_one_doe
 
 def test_no_rule_covers_a_delete_on_another_machine(repo, monkeypatch):
     mode(monkeypatch, "ask")
-    rules('allow = ["ssh box", "ssh two: rm", "ssh two: make"]\n')
+    write_rules('allow = ["ssh box", "ssh two: rm", "ssh two: make"]\n')
     covered = [command for command in ("ssh box make install", "ssh two make install", "ssh box rm -rf /srv/old",
                                        "ssh two rm -rf /srv/old") if shell.command_is_safe(command)]
     assert covered == ["ssh box make install", "ssh two make install"]

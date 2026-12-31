@@ -7,13 +7,9 @@
 import subprocess
 from types import SimpleNamespace
 
-from modulus.cli.commands.init import HOME_TEMPLATE
-from modulus.core.build import load_function
-
-load_function(f"{HOME_TEMPLATE}/functions/code.check")    # makes code_tools importable
-from code_tools import routing  # noqa: E402
-from code_tools.checks import weakened_tests  # noqa: E402
-from code_tools.git import change_since  # noqa: E402
+from code_tools import routing
+from code_tools.checks import weakened_tests
+from code_tools.git import change_since
 
 BEFORE = '''import pytest
 

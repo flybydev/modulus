@@ -5,7 +5,6 @@
 """What starting Modulus imports: provider SDKs, the web stack and the chat's screen load when they're used."""
 
 import json
-import os
 import subprocess
 import sys
 import threading
@@ -20,19 +19,17 @@ from modulus.core.resources import provider as providers
 from modulus.core.resources.registry import BACKENDS, get_backend
 from modulus.core.serving.live import LiveDeployment, ReloadError
 from modulus.core.verify.resources import verify_provider
-from tests.core.serving.test_live import project
-from tests.support.paths import ROOT
+from tests.support.projects import chat_project
+from tests.support.python_process import run_python
 
 SDKS = {"anthropic", "openai", "google.genai", "ollama"}
 HEAVY = SDKS | {"fastapi", "uvicorn", "textual", "numpy", "httpx", "pydantic"}
-# A Python that changes folder still imports this checkout's modulus, not one that's installed from another
-ENV = {**os.environ, "PYTHONPATH": str(ROOT)}
 
 
 def _loaded_after(code: str) -> set[str]:
     """Which of the heavy packages a new Python has imported after running `code`."""
     script = f"{code}\nimport json, sys\nprint(json.dumps([m for m in {sorted(HEAVY)!r} if m in sys.modules]))"
-    done = subprocess.run([sys.executable, "-c", script], cwd=ROOT, env=ENV, capture_output=True, text=True, timeout=120)
+    done = run_python("-c", script, timeout=120)
     assert done.returncode == 0, done.stderr
     return set(json.loads(done.stdout.splitlines()[-1]))
 
@@ -117,7 +114,7 @@ def test_every_backend_names_classes_that_exist():
 
 
 def test_a_missing_sdk_is_a_problem_that_names_the_package_also_when_its_import_is_left_for_later(tmp_path, monkeypatch):
-    root = project(tmp_path, monkeypatch)
+    root = chat_project(tmp_path, monkeypatch)
     # None in sys.modules makes `import ollama` fail as it does when the package isn't installed
     monkeypatch.setitem(sys.modules, "ollama", None)
     monkeypatch.delitem(sys.modules, "modulus.core.resources.provider.ollama_provider", raising=False)
@@ -177,7 +174,7 @@ TerminalChat.run = opened
 from modulus.cli.commands.run import run
 assert run("f", pull=False)
 """
-    done = subprocess.run([sys.executable, "-c", script], cwd=ROOT, env=ENV, capture_output=True, text=True, timeout=120)
+    done = run_python("-c", script, timeout=120)
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout.splitlines()[-1]) == [[], [], []]     # before the prompt, still, and never imported
 
@@ -212,7 +209,7 @@ def test_a_message_during_the_import_waits_for_it_and_imports_once(tmp_path, mon
 
 
 def test_a_broken_sdk_fails_the_request_with_its_cause_and_the_chat_goes_on(tmp_path, monkeypatch):
-    root = project(tmp_path, monkeypatch)
+    root = chat_project(tmp_path, monkeypatch)
     broken = tmp_path / "site" / "ollama"
     broken.mkdir(parents=True)
     (broken / "__init__.py").write_text("raise RuntimeError('built for another Python')\n")
@@ -257,7 +254,7 @@ def test_the_anthropic_check_asks_the_sdk_only_without_a_key(monkeypatch, key, e
 
 
 def test_a_repeated_key_is_a_problem_with_its_file(tmp_path, monkeypatch):
-    root = project(tmp_path, monkeypatch)
+    root = chat_project(tmp_path, monkeypatch)
     flow = root / "flows" / "f.toml"
     flow.write_text(flow.read_text() + 'agent = "other"\n')
     assert "line 3" in load_project(root).errors["flows/f.toml"]

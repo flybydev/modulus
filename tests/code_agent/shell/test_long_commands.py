@@ -3,7 +3,6 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """A command with a very long word is checked in time that grows with its length, and gets the answers it always got, or is asked about."""
-
 import fnmatch
 import glob
 import itertools
@@ -16,26 +15,19 @@ import unicodedata
 from pathlib import Path
 
 import pytest
+from code_tools.approvals import broad_rules, delete_targets
+from code_tools.shell import approval, git_reach, parsing
+from code_tools.shell import rules as shell_rules
 
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
 from modulus.core.resources.human import asking
+from tests.support.approvals import write_rules
+from tests.support.tool_parts import deleted_outside
 
-run_command = load_function(f"{HOME_TEMPLATE}/functions/code.run_command")    # puts code_tools on sys.path
-
-from code_tools.approvals import broad_rules, delete_targets, permissions  # noqa: E402
-from code_tools.shell import approval, git_reach, parsing  # noqa: E402
-from code_tools.shell import rules as shell_rules  # noqa: E402
-
-from tests.support.tool_parts import deleted_outside  # noqa: E402
+run_command = load_function(f"{HOME_TEMPLATE}/functions/code.run_command")
 
 LONG = 15_000
-
-
-def rules(text):
-    file = permissions._user_file()
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(text)
 
 
 def texts(alphabet, longest):
@@ -71,7 +63,7 @@ def test_a_very_long_word_is_checked_in_time(repo):
 
 
 def test_a_delete_of_a_very_long_word_is_checked_against_the_rules_in_time(repo):
-    rules('allow = ["rm -rf /srv/old", "git push"]\n')
+    write_rules('allow = ["rm -rf /srv/old", "git push"]\n')
     slow = {}
     # For _closed, is_outside and _ELSEWHERE
     for word in ("[" * 36_000, "~/" * 55_000, "git " * 30_000):
@@ -179,7 +171,7 @@ def test_a_word_is_found_to_lead_outside_as_before_or_is_asked_about(repo, tmp_p
 
 @pytest.mark.parametrize("word", ["a" * LONG, "a/" * 5000, "[" * LONG, "-k" + "a/" * 5000], ids=["plain", "path", "bracket", "option"])
 def test_rules_hold_for_a_command_with_a_very_long_word(repo, word):
-    rules('allow = ["touch *"]\ndeny = ["touch made*"]\n')
+    write_rules('allow = ["touch *"]\ndeny = ["touch made*"]\n')
 
     def nobody(question, choices):
         raise AssertionError("asked about what a rule forbids")

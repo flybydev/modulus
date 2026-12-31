@@ -26,7 +26,7 @@ from types import SimpleNamespace
 import pytest
 
 from modulus.cli.commands.init import HOME_TEMPLATE
-from modulus.core.build import build_flows, load_function
+from modulus.core.build import load_function
 from modulus.core.git.worktree import _snapshot_working_tree
 from modulus.core.insights import Report, load_runs
 from modulus.core.process import is_pid_alive
@@ -34,78 +34,32 @@ from modulus.core.project import load_project
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE
 from modulus.core.resources.flow import FlowError
 from modulus.core.resources.human import asking, waiting
+from modulus.core.resources.llm.messages import LLMResponse
 from modulus.core.runs import RunStore
-from tests.support.fakes import LLMResponse, ScriptedLLM, tool_call
-
-BIG = "".join(f"def f{n}():\n    return {n}\n\n\n" for n in range(20))
-FAILING_TEST = "def test_broken():\n    assert False\n"
-
-
-class Scripted(ScriptedLLM):
-    """A ScriptedLLM whose responses may be callables, run when their turn comes (for side effects)."""
-
-    def chat(self, messages, system=None, tools=None, on_delta=None):
-        self.systems.append(system or "")
-        self.messages.append(list(messages))
-        response = self.responses.pop(0) if self.responses else "ok"
-        if callable(response):
-            response = response()
-        return response if isinstance(response, LLMResponse) else LLMResponse(text=response)
-
-
-def _git(cwd, *args) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
-
-
-def _on_origin(repo: Path, path: str) -> str | None:
-    """The file's content at the origin branch's tip, or None when it isn't there."""
-    out = subprocess.run(["git", "show", f"HEAD:{path}"], cwd=repo, capture_output=True, text=True, errors="replace")
-    return out.stdout if out.returncode == 0 else None
-
-
-def _flow_branches(repo: Path) -> list[str]:
-    return [b for b in _git(repo, "branch", "--format=%(refname:short)").splitlines() if b.startswith("modulus/")]
-
-
-def _commit_on_origin(repo: Path, path: str, content: str, message: str) -> None:
-    (repo / path).parent.mkdir(parents=True, exist_ok=True)
-    (repo / path).write_text(content)
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", message)
-
-
-@pytest.fixture
-def gated(tmp_path, repo, monkeypatch, _template_home):
-    """The home project's code flow, isolated in a worktree of `repo`, with scripted models."""
-    home = tmp_path / "home"
-    shutil.copytree(_template_home, home)
-    monkeypatch.chdir(home)
-    # The flow's worktree is made from the folder modulus was started in
-    monkeypatch.setenv("MODULUS_CWD", str(repo))
-    flows, agents, _ = build_flows(load_project(home), ["coding"])
-
-    def script(**replies):
-        for name, responses in replies.items():
-            # Its stronger model (escalate_llm) is the same script: a stuck round must not reach a real provider
-            agents[name].llm = agents[name].escalate_llm = Scripted(*responses)
-        return flows["coding"]
-    return script, agents
-
-
-@pytest.fixture(scope="session")
-def _template_home(tmp_path_factory):
-    from modulus.cli.commands.init import init_home
-    home = tmp_path_factory.mktemp("gate_home_template") / "home"
-    init_home(home)
-    return home
-
+from tests.support.coding_flow import (
+    APPROVED,
+    BIG,
+    FAILING_ROUNDS,
+    FAILING_TEST,
+    GUARD,
+    LARGE,
+    change,
+    full_runs,
+    merge_approval,
+    noted_test_runs,
+    request_change,
+    write_in_worktree,
+)
+from tests.support.fakes import tool_call
+from tests.support.git_repos import commit_on_origin, content_on_origin, flow_branches, git
+from tests.support.tool_parts import git_and_checks
 
 # ----------------------------
 # No agent can merge
 # ----------------------------
 
-def test_no_agent_in_the_home_project_has_the_merge_tool(_template_home):
-    project = load_project(_template_home)
+def test_no_agent_in_the_home_project_has_the_merge_tool(home_template):
+    project = load_project(home_template)
     holders = [name for name, cfg in project.agents.items()
                if "merge_to_origin" in cfg["agent"].tools]
     assert holders == [], f"agents that can still merge by themselves: {holders}"
@@ -132,22 +86,22 @@ def test_an_approved_change_lands_on_the_origin_branch_with_its_message_and_says
     out = flow.run("@task add twenty functions, numbered, each returning its number", session_id="s",
                    on_event=events.append).output
     assert out.startswith("Added pkg/more.py")
-    assert _on_origin(repo, "pkg/more.py") == BIG
+    assert content_on_origin(repo, "pkg/more.py") == BIG
     # The origin checkout's files follow its branch, and no flow branch is left behind
-    assert _git(repo, "status", "--porcelain") == ""
-    assert _flow_branches(repo) == []
+    assert git(repo, "status", "--porcelain") == ""
+    assert flow_branches(repo) == []
     # The answer ends with what was checked and changed, and the event says where it landed
     assert "Checked:" in out and "passed" in out.split("Checked:", 1)[1].splitlines()[0]
     assert "pkg/calc.py (+1 -1)" in out.split("Changed:", 1)[1].splitlines()[0]
     facts = _facts_in(events)
     assert facts["merged"] is True and "why_not_merged" not in facts
-    assert facts["commit"] == _git(repo, "rev-parse", "HEAD")
-    assert facts["branch"] == _git(repo, "branch", "--show-current")
-    assert _git(repo, "log", "-1", "--format=%s") == "Add twenty numbered helper functions"
-    assert "Each f<n> returns n." in _git(repo, "log", "-1", "--format=%b")
+    assert facts["commit"] == git(repo, "rev-parse", "HEAD")
+    assert facts["branch"] == git(repo, "branch", "--show-current")
+    assert git(repo, "log", "-1", "--format=%s") == "Add twenty numbered helper functions"
+    assert "Each f<n> returns n." in git(repo, "log", "-1", "--format=%b")
     # The commit agent saw the change it describes
     assert "pkg/more.py" in str(agents["code_commit"].llm.messages[0])
-    subjects = _git(repo, "log", "--format=%s", "-5").splitlines()
+    subjects = git(repo, "log", "--format=%s", "-5").splitlines()
     assert not any("uncommitted work from run" in s for s in subjects), subjects
 
 
@@ -175,9 +129,9 @@ REQUEST_START = "Next task, as 0.47.3: under the claude_code provider, the agent
 def test_without_a_usable_commit_message_one_is_made_from_the_diff_and_the_answer_says_why(gated, repo, messages, calls, why):
     script, agents = gated
     output = _merge_with_message(script, *messages)
-    assert _git(repo, "log", "-1", "--format=%s") == "Add f0, f1 and f2 to more.py"
+    assert git(repo, "log", "-1", "--format=%s") == "Add f0, f1 and f2 to more.py"
     # The body is about the diff: nothing of what the lead said in the chat
-    body = _git(repo, "log", "-1", "--format=%b")
+    body = git(repo, "log", "-1", "--format=%b")
     assert "pkg/more.py: new; adds f0, f1" in body and "Each returns its number" not in body
     assert "Commit message: the commit agent's was rejected" in output and why in output
     assert len(agents["code_commit"].llm.messages) == calls
@@ -187,7 +141,7 @@ def test_a_long_subject_is_cut_at_a_clause_when_the_second_try_fails(gated, repo
     script, _ = gated
     first = "Make a merge conflict with main go back to the lead as a conflict, not as PERSON_SIDE"
     _merge_with_message(script, first, _no_model)
-    assert _git(repo, "log", "-1", "--format=%s") == "Make a merge conflict with main go back to the lead as a conflict"
+    assert git(repo, "log", "-1", "--format=%s") == "Make a merge conflict with main go back to the lead as a conflict"
 
 
 @pytest.mark.parametrize("route, merge_step", [("task", "merge"), ("quick", "merge_quick")])
@@ -201,7 +155,7 @@ def test_a_rejected_commit_message_goes_back_once_and_the_run_keeps_it_and_why(g
     assert merged["commit_message"] == {
         "rejected": [{"message": long, "why": f"its subject has {len(long)} characters, more than 72"}],
         "used": "Add g, which returns 2", "written_by": "the commit agent"}
-    assert _git(repo, "log", "-1", "--format=%s") == "Add g, which returns 2"
+    assert git(repo, "log", "-1", "--format=%s") == "Add g, which returns 2"
     assert "Commit message:" not in result.output
     again = agents["code_commit"].llm.messages[1][-1].content
     # All it had the first time, with the message and its problem
@@ -213,7 +167,7 @@ def test_nothing_is_merged_during_a_review_and_the_commit_agent_gets_the_whole_c
     seen_by_reviewer = []
 
     def revise():
-        seen_by_reviewer.append(_on_origin(repo, "pkg/more.py"))
+        seen_by_reviewer.append(content_on_origin(repo, "pkg/more.py"))
         return ('{"verdict": "revise", "problems": [{"where": "pkg/more.py:2", "problem": "f0 must return 100", '
                 '"fix": "return 100"}], "checked": "the diff"}')
     result = script(
@@ -222,7 +176,7 @@ def test_nothing_is_merged_during_a_review_and_the_commit_agent_gets_the_whole_c
         code_review=[revise, APPROVED], code_commit=["Add twenty functions"]).run("@task add them", session_id="s")
     assert seen_by_reviewer == [None], "the change was on the origin branch before its review finished"
     assert result.output.startswith("Fixed the finding")
-    assert "return 100" in (_on_origin(repo, "pkg/more.py") or "")
+    assert "return 100" in (content_on_origin(repo, "pkg/more.py") or "")
     content = agents["code_commit"].llm.messages[0][-1].content
     sent, _ = json.JSONDecoder().raw_decode(content, content.index('{"needed"'))
     assert sent["summary"] == "Added twenty functions for the menu" and sent["last_round"] == "Fixed the finding"
@@ -270,8 +224,8 @@ def test_a_message_that_says_nothing_was_built_goes_back_once_and_then_comes_fro
     told = list(sent)
     assert told.index("last_round") < told.index("decisions") < told.index("diff") < told.index("request") == len(told) - 1
     assert "change no file" in sent["request"] and "summary" not in sent
-    assert _git(repo, "log", "-1", "--format=%s") == subject
-    assert "Not yet built" not in _git(repo, "log", "-1", "--format=%b")
+    assert git(repo, "log", "-1", "--format=%s") == subject
+    assert "Not yet built" not in git(repo, "log", "-1", "--format=%b")
     assert len(agents["code_commit"].llm.messages) == 2
     again = agents["code_commit"].llm.messages[1][-1].content
     assert "but this commit changes code in more.py" in again and "Leave the reuse out" in again and NOT_BUILT[:40] in again
@@ -285,7 +239,7 @@ def test_the_commit_agent_hears_of_what_a_middle_round_changed(gated, repo):
 
     def write(text, test, said):
         def step():
-            _write_in_worktree({"pkg/more.py": text, "tests/test_more.py": test})
+            write_in_worktree({"pkg/more.py": text, "tests/test_more.py": test})
             return said
         return step
     cached = menu.replace("return 'item 400'", "return CACHE.get(400)")
@@ -313,11 +267,11 @@ def test_many_rounds_between_stay_small_for_the_commit_agent():
 def test_a_type_prefix_and_a_long_subject_stay_where_the_repository_has_them(gated, repo):
     script, agents = gated
     for n in range(4):
-        _commit_on_origin(repo, f"n{n}.txt", "x", f"feat(api): add file number {n} " + "and say why it is here " * 3 + "in full")
+        commit_on_origin(repo, f"n{n}.txt", "x", f"feat(api): add file number {n} " + "and say why it is here " * 3 + "in full")
     subject = "fix(profile): skip compaction for a model that keeps its own context, and stop repeating it"
     assert len(subject) > 72
     output = _merge_with_message(script, subject)
-    assert _git(repo, "log", "-1", "--format=%s") == subject
+    assert git(repo, "log", "-1", "--format=%s") == subject
     assert "Commit message:" not in output
     assert '"type_prefixes": true' in agents["code_commit"].llm.messages[0][-1].content
 
@@ -325,13 +279,13 @@ def test_a_type_prefix_and_a_long_subject_stay_where_the_repository_has_them(gat
 def test_a_rule_in_a_long_guide_against_type_prefixes_wins_over_the_recent_commits(gated, repo):
     script, agents = gated
     for n in range(4):
-        _commit_on_origin(repo, f"n{n}.txt", "x", f"feat(api): add n{n}")
+        commit_on_origin(repo, f"n{n}.txt", "x", f"feat(api): add n{n}")
     filler = "".join(f"- **Rule {n}.** {'Keep things tidy. ' * 12}\n" for n in range(20))
     rule = "- **Commits.** One subject line in the imperative, then a\n  short body of what changed. Don't use `feat:` prefixes.\n"
-    _commit_on_origin(repo, "AGENTS.md", f"# Guide\n\n## Conventions\n\n{filler}{rule}{filler}", "docs: write the guide")
+    commit_on_origin(repo, "AGENTS.md", f"# Guide\n\n## Conventions\n\n{filler}{rule}{filler}", "docs: write the guide")
     output = _merge_with_message(script, "fix(profile): apply kept profile after a restart\n\nIt was lost.")
-    assert _git(repo, "log", "-1", "--format=%s") == "apply kept profile after a restart"
-    assert "It was lost." in _git(repo, "log", "-1", "--format=%b")
+    assert git(repo, "log", "-1", "--format=%s") == "apply kept profile after a restart"
+    assert "It was lost." in git(repo, "log", "-1", "--format=%b")
     assert '"fix(profile):" isn\'t used in this repository' in output
     # The commit agent got the rule out of the guide, and the recent subjects
     content = agents["code_commit"].llm.messages[0][-1].content
@@ -365,24 +319,22 @@ def test_whether_a_repository_uses_type_prefixes(rules, recent, uses):
 
 
 def test_a_subject_whose_prefix_is_taken_off_starts_as_the_recent_ones_do():
-    from tests.support.tool_parts import git_flow
-
-    usable, message = git_flow._usable_commit_message, "fix(profile): apply kept profile"
+    usable, message = git_and_checks._usable_commit_message, "fix(profile): apply kept profile"
     assert usable(message, "", PLAIN)[0] == "Apply kept profile"
     assert usable(message, "Don't use `feat:` prefixes.", PREFIXED)[0] == "apply kept profile"
 
 
 def test_a_change_whose_tests_keep_failing_never_reaches_the_origin_branch(gated, repo):
     script, _ = gated
-    before = _git(repo, "rev-parse", "HEAD")
+    before = git(repo, "rev-parse", "HEAD")
     flow = script(code=[tool_call("write_file", path="tests/test_x.py", content=FAILING_TEST), "Added a test",
                         "Tried again", "Tried once more", "Still failing"])
     result = flow.run("@task add a test", session_id="s")
-    assert _git(repo, "rev-parse", "HEAD") == before
+    assert git(repo, "rev-parse", "HEAD") == before
     # The work is kept on a branch the report names, not thrown away
-    branches = _flow_branches(repo)
+    branches = flow_branches(repo)
     assert len(branches) == 1 and branches[0] in result.output
-    assert _git(repo, "show", f"{branches[0]}:tests/test_x.py") == FAILING_TEST.strip()
+    assert git(repo, "show", f"{branches[0]}:tests/test_x.py") == FAILING_TEST.strip()
 
 
 def test_a_change_made_after_the_check_is_checked_before_it_is_merged(gated, repo):
@@ -398,15 +350,15 @@ def test_a_change_made_after_the_check_is_checked_before_it_is_merged(gated, rep
                         "Nothing more to do", "Nothing more to do", "Nothing more to do"],
                   code_review=[approve_after_breaking_a_test])
     flow.run("@task add twenty functions", session_id="s")
-    assert _on_origin(repo, "tests/test_sneaky.py") is None
+    assert content_on_origin(repo, "tests/test_sneaky.py") is None
 
 
 def test_a_docs_only_change_is_merged_without_review_or_tests_and_the_event_names_only_some_of_many_files(gated, repo):
     script, agents = gated
     many = {"README.md": "# Calc\n"} | {f"docs/año {n:02}.md": "x\n" for n in range(59)}
-    result, tests, files = _proof_of(_change(script, many, code_review=[]), "@task write the docs")
+    result, tests, files = _proof_of(change(script, many, code_review=[]), "@task write the docs")
     assert result.output.startswith("Made the change")
-    assert _on_origin(repo, "README.md") == "# Calc\n"
+    assert content_on_origin(repo, "README.md") == "# Calc\n"
     assert agents["code_review"].llm.messages == []
     assert tests == {"scope": "none"} and files == {"count": 60, "paths": sorted(many)[:50]}
 
@@ -436,7 +388,7 @@ def lint_runs(tmp_path, monkeypatch):
 
 def test_static_checks_do_not_run_before_the_agent_nor_on_the_old_files_when_nothing_is_found(gated, repo, lint_runs):
     script, _ = gated
-    _commit_on_origin(repo, "pkg/old.py", "# OLD\n", "an old finding in a file the change leaves alone")
+    commit_on_origin(repo, "pkg/old.py", "# OLD\n", "an old finding in a file the change leaves alone")
     at_first_call = []
 
     def first():
@@ -444,7 +396,7 @@ def test_static_checks_do_not_run_before_the_agent_nor_on_the_old_files_when_not
         return tool_call("write_file", path="pkg/more.py", content="x = 1\n")
     flow = script(code=[first, "Added pkg/more.py"])
     flow.run("@task add more", session_id="s")
-    assert _on_origin(repo, "pkg/more.py") == "x = 1\n"
+    assert content_on_origin(repo, "pkg/more.py") == "x = 1\n"
     assert at_first_call == [[]] and set(lint_runs()) == {"pkg/more.py"}
 
 
@@ -453,7 +405,7 @@ def test_findings_from_before_the_change_are_not_blamed_on_it(gated, repo, lint_
     """The old finding has moved a line, and its message names the folder the check ran in."""
     script, agents = gated
     if where != "untracked":
-        _commit_on_origin(repo, "pkg/lib.py", "# OLD\n" if where == "committed" else "", "lib")
+        commit_on_origin(repo, "pkg/lib.py", "# OLD\n" if where == "committed" else "", "lib")
     (repo / "pkg/lib.py").write_text("# OLD\n")
     flow = script(code=[tool_call("read_file", path="pkg/lib.py"),
                         tool_call("write_file", path="pkg/lib.py", content="x = 1\n# OLD\n# NEW\n"), "Changed lib",
@@ -468,28 +420,24 @@ def test_findings_from_before_the_change_are_not_blamed_on_it(gated, repo, lint_
 
 
 def test_findings_that_cannot_be_compared_send_the_change_back_and_say_so(gated, repo, lint_runs, monkeypatch):
-    from tests.support.tool_parts import git_flow
-
     script, agents = gated
-    _commit_on_origin(repo, "pkg/lib.py", "# OLD\n", "lib")
-    real, tried = git_flow._static_checks_at, []
-    monkeypatch.setattr(git_flow, "_static_checks_at", lambda commit: tried.append(commit) or (
+    commit_on_origin(repo, "pkg/lib.py", "# OLD\n", "lib")
+    real, tried = git_and_checks._static_checks_at, []
+    monkeypatch.setattr(git_and_checks, "_static_checks_at", lambda commit: tried.append(commit) or (
         None if len(tried) == 1 else real(commit)))
     flow = script(code=[tool_call("read_file", path="pkg/lib.py"),
                         tool_call("write_file", path="pkg/lib.py", content="x = 1\n# OLD\n"), "Changed lib", "It was there"])
     flow.run("@task change lib", session_id="s")
     assert "it can't be told which were there before the change" in agents["code"].llm.messages[2 + 1][-1].content
     # Not remembered: the next check looks again, and finds that it's an old one
-    assert len(tried) == 2 and _on_origin(repo, "pkg/lib.py") == "x = 1\n# OLD\n"
+    assert len(tried) == 2 and content_on_origin(repo, "pkg/lib.py") == "x = 1\n# OLD\n"
 
 
 def test_an_old_finding_is_not_called_new_when_the_check_ran_out_of_time_on_the_old_files(gated, repo, lint_runs,
                                                                                          monkeypatch):
-    from tests.support.tool_parts import git_flow
-
     script, agents = gated
-    _commit_on_origin(repo, "pkg/lib.py", "# OLD\n", "lib")
-    lint, real, before = os.environ["CODE_CHECK_COMMANDS"], git_flow.run_process, []
+    commit_on_origin(repo, "pkg/lib.py", "# OLD\n", "lib")
+    lint, real, before = os.environ["CODE_CHECK_COMMANDS"], git_and_checks.run_process, []
 
     def run(command, *args, **kwargs):
         if command == lint:     # without file names: on the whole of the files from before the change
@@ -497,7 +445,7 @@ def test_an_old_finding_is_not_called_new_when_the_check_ran_out_of_time_on_the_
             if len(before) <= 2:
                 raise TimeoutError("")
         return real(command, *args, **kwargs)
-    monkeypatch.setattr(git_flow, "run_process", run)
+    monkeypatch.setattr(git_and_checks, "run_process", run)
     flow = script(code=[tool_call("read_file", path="pkg/lib.py"),
                         tool_call("write_file", path="pkg/lib.py", content="x = 1\n# OLD\n"), "Changed lib", "It was there"])
     flow.run("@task change lib", session_id="s")
@@ -505,7 +453,7 @@ def test_an_old_finding_is_not_called_new_when_the_check_ran_out_of_time_on_the_
     assert "1 static check finding(s); it can't be told which were there before the change" in sent_back
     assert "didn't finish in 120s" in sent_back and "new static check finding" not in sent_back
     # Not remembered: the next check looks again, and finds that it's an old one
-    assert len(before) == 3 and _on_origin(repo, "pkg/lib.py") == "x = 1\n# OLD\n"
+    assert len(before) == 3 and content_on_origin(repo, "pkg/lib.py") == "x = 1\n# OLD\n"
 
 
 def test_in_the_persons_folder_old_findings_are_read_before_the_change(repo, tmp_path, monkeypatch):
@@ -514,7 +462,7 @@ def test_in_the_persons_folder_old_findings_are_read_before_the_change(repo, tmp
     lint.write_text("import pathlib, sys\nif pathlib.Path('installed').exists():\n"
                     "    print('pkg/calc.py:1:1: F401 old')\n    sys.exit(1)\n")
     monkeypatch.setenv("CODE_CHECK_COMMANDS", f"{sys.executable} {lint}")
-    _commit_on_origin(repo, ".gitignore", "installed\n", "ignore it")
+    commit_on_origin(repo, ".gitignore", "installed\n", "ignore it")
     (repo / "installed").write_text("")
     ctx = SimpleNamespace(outputs={"route": '{"route": "task"}'}, step="check")
     load_function(f"{HOME_TEMPLATE}/functions/code.baseline")("fix add", ctx)
@@ -550,11 +498,11 @@ def test_a_run_records_how_long_its_worktree_took_for_insights(gated, repo, tmp_
 def test_a_question_is_answered_in_the_checkout_without_a_worktree(gated, repo, tmp_path, monkeypatch):
     script, _ = gated
     monkeypatch.setenv("MODULUS_CWD", str(repo / "pkg"))   # it works from the root, wherever it was started
-    seen, before = [], _git(repo, "rev-parse", "HEAD")
+    seen, before = [], git(repo, "rev-parse", "HEAD")
 
     def look(reply):
         def answer():
-            seen.append((Path(WORKSPACE_OVERRIDE.get()).resolve(), _flow_branches(repo)))
+            seen.append((Path(WORKSPACE_OVERRIDE.get()).resolve(), flow_branches(repo)))
             return reply
         return answer
     flow = script(code_triage=[look('{"route": "ask", "confidence": 0.95, "reason": "question"}')],
@@ -563,7 +511,7 @@ def test_a_question_is_answered_in_the_checkout_without_a_worktree(gated, repo, 
     result = flow.run("where is add?", session_id="s", checkpoint=record.checkpoint("coding"))
     assert result.output == "It's in pkg/calc.py:1"
     assert seen == [(repo.resolve(), [])] * 2
-    assert _git(repo, "rev-parse", "HEAD") == before and _flow_branches(repo) == []
+    assert git(repo, "rev-parse", "HEAD") == before and flow_branches(repo) == []
     assert "worktree" not in record.data and "kept_branch" not in record.data
 
 
@@ -573,16 +521,16 @@ def test_a_route_that_can_change_files_still_runs_in_its_own_worktree(gated, rep
     seen = []
 
     def look():
-        seen.append((Path(WORKSPACE_OVERRIDE.get()).resolve() != repo.resolve(), len(_flow_branches(repo))))
+        seen.append((Path(WORKSPACE_OVERRIDE.get()).resolve() != repo.resolve(), len(flow_branches(repo))))
         return "Nothing to change"
     facts = _merge_facts(script(**{agent: [look]}), f"@{route} look")
     assert seen == [(True, 1)]
-    assert _flow_branches(repo) == []
+    assert flow_branches(repo) == []
     assert facts == {"merged": False, "why_not_merged": "nothing changed"}
 
 
-def test_only_nodes_that_cannot_edit_do_without_the_worktree(_template_home):
-    project = load_project(_template_home)
+def test_only_nodes_that_cannot_edit_do_without_the_worktree(home_template):
+    project = load_project(home_template)
     steps = project.flows["coding"].steps
     without = {name for name, step in steps.items() if step.isolation == "none"}
     assert without == {"rules", "triage", "route", "ask"}
@@ -610,7 +558,7 @@ def test_a_question_cannot_change_the_checkout_whatever_was_approved(gated, repo
     assert [c["is_error"] for c in calls] == [True, True, True, False, True, True, True, True, True, False]
     assert "the person's own checkout" in calls[0]["result"]
     assert "call hand_over" in calls[2]["result"] and "@quick" not in calls[2]["result"]
-    assert ["Hand it over" in q for q in asked] == [True] and _git(repo, "status", "--porcelain") == ""
+    assert ["Hand it over" in q for q in asked] == [True] and git(repo, "status", "--porcelain") == ""
     assert _steps(result) == ["rules", "route", "ask"] and agents["code_quick"].llm.messages == []
 
 
@@ -630,7 +578,7 @@ def test_a_question_handed_over_on_a_yes_is_answered_by_quick_in_a_worktree(gate
     asked, events, seen = [], [], []
 
     def work():
-        seen.append((Path(WORKSPACE_OVERRIDE.get()).resolve() != repo.resolve(), len(_flow_branches(repo))))
+        seen.append((Path(WORKSPACE_OVERRIDE.get()).resolve() != repo.resolve(), len(flow_branches(repo))))
         return tool_call("write_file", path="README.md", content="# Calc\n")
     flow = script(code_ask=[HAND_OVER, "add is in pkg/calc.py:1"], code_quick=[work, "One test fails"],
                   code_commit=["Add a README"], code=["should not run"])
@@ -651,7 +599,7 @@ def test_a_question_handed_over_on_a_yes_is_answered_by_quick_in_a_worktree(gate
     # The transcript shows a call's result: one plain line
     assert [e["result"] for e in events if e["event"] == "tool_done" and e["name"] == "hand_over"] == [
         "ask hands over to quick: run the tests in tests/test_calc.py"]
-    assert _on_origin(repo, "README.md") == "# Calc\n"
+    assert content_on_origin(repo, "README.md") == "# Calc\n"
 
 
 @pytest.mark.parametrize("answer", ["no, just answer from reading", "yes, but only the unit tests", ""])
@@ -661,7 +609,7 @@ def test_a_question_is_answered_by_ask_without_a_plain_yes(gated, repo, answer):
     with asking(lambda q, c: answer):
         result = flow.run("@ask do the tests pass?", session_id="s")
     assert result.output == "From reading: it subtracts" and _steps(result) == ["rules", "route", "ask"]
-    assert agents["code_quick"].llm.messages == [] and _flow_branches(repo) == []
+    assert agents["code_quick"].llm.messages == [] and flow_branches(repo) == []
     told = agents["code_ask"].llm.messages[1][-1].tool_results[0]
     assert told.is_error and f'answered "{answer}"' in told.content
     assert ("Don't ask again" in told.content) is (not answer.startswith("yes"))
@@ -723,7 +671,7 @@ def test_a_hand_over_that_fails_hands_nothing_over(gated, repo, call, asks):
     assert len(asked) == asks and _steps(result) == ["rules", "route", "ask"]
     assert result.output == "From reading: it subtracts"
     assert agents["code_ask"].llm.messages[1][-1].tool_results[0].is_error
-    assert agents["code_quick"].llm.messages == [] and _flow_branches(repo) == []
+    assert agents["code_quick"].llm.messages == [] and flow_branches(repo) == []
 
 
 def test_print_mode_declines_a_hand_over_and_names_quick(gated, repo, monkeypatch, capsys):
@@ -737,13 +685,13 @@ def test_print_mode_declines_a_hand_over_and_names_quick(gated, repo, monkeypatc
         calls.append(messages)
         return HAND_OVER if len(calls) == 1 else LLMResponse(text=messages[-1].tool_results[0].content)
     monkeypatch.setattr(GeminiLLM, "chat", chat)
-    before = _git(repo, "rev-parse", "HEAD")
+    before = git(repo, "rev-parse", "HEAD")
     headless_flow = importlib.import_module("modulus.cli.commands.run").headless_flow
     capsys.readouterr()
     assert headless_flow("code", "@ask do the tests pass?", "s1", "json", None)
     result = json.loads(capsys.readouterr().out)
     assert "not handed over: no one can say yes to it here" in result["response"] and "@quick" in result["response"]
-    assert len(calls) == 2 and _git(repo, "rev-parse", "HEAD") == before and _flow_branches(repo) == []
+    assert len(calls) == 2 and git(repo, "rev-parse", "HEAD") == before and flow_branches(repo) == []
 
 
 def test_a_hand_over_survives_a_stop_before_quick_starts(gated, repo, tmp_path):
@@ -779,19 +727,10 @@ def test_a_deny_rule_still_stops_a_reading_command_in_a_question(gated, repo):
 # When the origin branch moved during the run
 # ----------------------------
 
-def _test_runs(monkeypatch) -> list[tuple[str, str]]:
-    """The label and command of each test run from here on, as they're run."""
-    from tests.support.tool_parts import git_flow
-    runs: list[tuple[str, str]] = []
-    real = git_flow._run_tests_in
-    monkeypatch.setattr(git_flow, "_run_tests_in", lambda folder, command, label=None, **limit:
-                        runs.append((label or "", command)) or real(folder, command, label, **limit))
-    return runs
-
 
 def _add_g_while_origin_gets(script, repo, path, content):
     def finish_while_origin_moves():
-        _commit_on_origin(repo, path, content, "Move the origin branch")
+        commit_on_origin(repo, path, content, "Move the origin branch")
         return "Added pkg/more.py"
     return script(code=[tool_call("write_file", path="pkg/more.py", content="def g():\n    return 1\n"),
                         finish_while_origin_moves, "I can't fix that", "I can't fix that", "I can't fix that"])
@@ -800,11 +739,11 @@ def _add_g_while_origin_gets(script, repo, path, content):
 def test_failures_the_origin_branch_already_had_dont_block_a_merge_and_only_they_run_there(gated, repo, monkeypatch):
     # tests/test_calc.py fails on both sides; tests/test_fine.py passes, and has no reason to run there
     script, _ = gated
-    runs, fine = _test_runs(monkeypatch), "def test_fine():\n    assert True\n"
+    runs, fine = noted_test_runs(monkeypatch), "def test_fine():\n    assert True\n"
     result, tests, _files = _proof_of(_add_g_while_origin_gets(script, repo, "tests/test_fine.py", fine), "@task add g")
-    assert _on_origin(repo, "pkg/more.py") == "def g():\n    return 1\n" and "not merged" not in result.output
-    assert _on_origin(repo, "tests/test_fine.py") == fine
-    assert _git(repo, "status", "--porcelain") == "" and _flow_branches(repo) == []
+    assert content_on_origin(repo, "pkg/more.py") == "def g():\n    return 1\n" and "not merged" not in result.output
+    assert content_on_origin(repo, "tests/test_fine.py") == fine
+    assert git(repo, "status", "--porcelain") == "" and flow_branches(repo) == []
     on_origin = [command for label, command in runs if "on the origin branch" in label]
     assert len(on_origin) == 1 and on_origin[0].endswith(" tests/test_calc.py::test_add"), runs
     # What failed before is counted too
@@ -813,13 +752,13 @@ def test_failures_the_origin_branch_already_had_dont_block_a_merge_and_only_they
 
 def test_a_test_that_passes_when_run_again_on_the_merged_result_is_named_as_flaky(gated, repo, tmp_path, monkeypatch):
     script, _ = gated
-    runs = _test_runs(monkeypatch)
+    runs = noted_test_runs(monkeypatch)
     ran = tmp_path / "ran-once"
     flaky = ("from pathlib import Path\n\n\ndef test_sometimes():\n"
              f"    ran = Path({str(ran)!r})\n    again = ran.exists()\n    ran.touch()\n    assert again\n")
     flow = _add_g_while_origin_gets(script, repo, "tests/test_flaky.py", flaky)
     result = flow.run("@task add g", session_id="s")
-    assert _on_origin(repo, "pkg/more.py") == "def g():\n    return 1\n", result.output
+    assert content_on_origin(repo, "pkg/more.py") == "def g():\n    return 1\n", result.output
     [line] = [line for line in result.output.splitlines() if "tests/test_flaky.py::test_sometimes" in line]
     assert "flaky" in line.lower() and "test_calc" not in line
     # The failure the origin branch has too isn't run a third time
@@ -834,8 +773,8 @@ def test_a_merge_that_breaks_the_moved_origin_branch_goes_back_to_the_lead_namin
     guard = ("from pathlib import Path\n\n\ndef test_no_more_module():\n"
              "    assert not (Path(__file__).parent.parent / 'pkg' / 'more.py').exists()\n")
     _add_g_while_origin_gets(script, repo, "tests/test_guard.py", guard).run("@task add g", session_id="s")
-    assert _on_origin(repo, "pkg/more.py") is None
-    assert _on_origin(repo, "tests/test_guard.py") == guard
+    assert content_on_origin(repo, "pkg/more.py") is None
+    assert content_on_origin(repo, "tests/test_guard.py") == guard
     told = "\n".join(str(m[-1].content) for m in agents["code"].llm.messages[2:])
     assert "on the merged tree and not on the origin branch: tests/test_guard.py::test_no_more_module\\n" in told   # JSON
     assert "test_calc" not in told
@@ -844,43 +783,6 @@ def test_a_merge_that_breaks_the_moved_origin_branch_goes_back_to_the_lead_namin
 # ----------------------------
 # One run of the whole suite per change
 # ----------------------------
-
-APPROVED = '{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'
-# More than SMALL_CHANGE_LINES lines in more than SMALL_CHANGE_FILES files, each with a test
-LARGE = {f"pkg/m{n}.py": BIG for n in range(4)} | {
-    f"tests/test_m{n}.py": f"from pkg.m{n} import f1\n\n\ndef test_m{n}():\n    assert f1() == 1\n" for n in range(4)}
-# Breaks with LARGE, and imports none of it: only a run of the whole suite finds that
-GUARD = ("from pathlib import Path\n\n\ndef test_no_m0():\n"
-         "    assert not (Path(__file__).parent.parent / 'pkg' / 'm0.py').exists()\n")
-
-
-@pytest.fixture
-def healthy(repo):
-    """The sample repository with its failing test fixed, and caches ignored as a project does."""
-    _commit_on_origin(repo, ".gitignore", "__pycache__/\n", "Ignore caches")
-    _commit_on_origin(repo, "pkg/calc.py", "def add(a, b):\n    return a + b\n", "Fix add")
-    return repo
-
-
-def _full_runs(runs) -> list[str]:
-    """Where the whole suite ran, in order: "check" or "merge". Runs of some tests name their files."""
-    return ["merge" if "merged result" in label else "check" for label, command in runs
-            if " tests/" not in command.replace("--ignore=tests/", "")]
-
-
-def _change(script, files, then=None, rounds=None, **replies):
-    """The flow for a change that writes `files`, with `then()` run before the lead reports. With `rounds`, the lead gets
-    that many instead of the flow's own number: 2 where a test is about the first time the change comes back."""
-    def write():
-        _write_in_worktree(files)
-        if then is not None:
-            then()
-        return "Made the change"
-    flow = script(**{"code": [write, "I can't fix that", "I can't fix that", "I can't fix that"],
-                     "code_review": [APPROVED, APPROVED], "code_commit": ["Make the change"] * 4, **replies})
-    if rounds is not None:
-        flow.config.max_rounds = rounds
-    return flow
 
 
 def _proof_of(flow, request="@task add modules"):
@@ -899,11 +801,11 @@ LARGE_FILES = {"count": 8, "paths": sorted(LARGE)}
 def test_a_large_change_runs_its_own_tests_at_the_check_and_the_whole_suite_once_at_the_merge(gated, healthy,
                                                                                               monkeypatch, moved):
     script, _ = gated
-    runs = _test_runs(monkeypatch)
-    then = (lambda: _commit_on_origin(healthy, "NOTES.md", "notes\n", "Add notes")) if moved else None
-    result, tests, files = _proof_of(_change(script, LARGE, then))
-    assert _on_origin(healthy, "pkg/m0.py") == BIG, result.output
-    assert _full_runs(runs) == ["merge"], runs
+    runs = noted_test_runs(monkeypatch)
+    then = (lambda: commit_on_origin(healthy, "NOTES.md", "notes\n", "Add notes")) if moved else None
+    result, tests, files = _proof_of(change(script, LARGE, then))
+    assert content_on_origin(healthy, "pkg/m0.py") == BIG, result.output
+    assert full_runs(runs) == ["merge"], runs
     assert (tests, files) == (FIVE_PASSED, LARGE_FILES)
     related = runs[0][1]
     assert all(f"tests/test_m{n}.py" in related for n in range(4)) and "test_calc" not in related
@@ -914,22 +816,22 @@ def test_a_large_change_runs_its_own_tests_at_the_check_and_the_whole_suite_once
 
 def test_a_failure_only_the_whole_suite_finds_goes_back_to_the_lead_from_the_merge(gated, healthy, monkeypatch):
     script, agents = gated
-    _commit_on_origin(healthy, "tests/test_guard.py", GUARD, "Add a guard test")
-    before = _git(healthy, "rev-parse", "HEAD")
-    runs, at_second_round = _test_runs(monkeypatch), []
+    commit_on_origin(healthy, "tests/test_guard.py", GUARD, "Add a guard test")
+    before = git(healthy, "rev-parse", "HEAD")
+    runs, at_second_round = noted_test_runs(monkeypatch), []
 
     def fix():
-        at_second_round.append(_git(healthy, "rev-parse", "HEAD"))
+        at_second_round.append(git(healthy, "rev-parse", "HEAD"))
         (Path(WORKSPACE_OVERRIDE.get()) / "pkg" / "m0.py").unlink()
         (Path(WORKSPACE_OVERRIDE.get()) / "tests" / "test_m0.py").unlink()
         return "Left m0 out"
-    flow = _change(script, LARGE, code=[lambda: _write_in_worktree(LARGE), fix])
+    flow = change(script, LARGE, code=[lambda: write_in_worktree(LARGE), fix])
     result = flow.run("@task add modules", session_id="s")
     told = str(agents["code"].llm.messages[1][-1].content)
     assert "tests/test_guard.py::test_no_m0" in told and "moved since" not in told
     assert at_second_round == [before], "the change landed before the whole suite passed"
-    assert _on_origin(healthy, "pkg/m1.py") == BIG and _on_origin(healthy, "pkg/m0.py") is None, result.output
-    assert _full_runs(runs) == ["merge", "merge"], runs        # the one that failed, and the one that landed
+    assert content_on_origin(healthy, "pkg/m1.py") == BIG and content_on_origin(healthy, "pkg/m0.py") is None, result.output
+    assert full_runs(runs) == ["merge", "merge"], runs        # the one that failed, and the one that landed
 
 
 @pytest.mark.parametrize("moved", [False, True])
@@ -938,13 +840,13 @@ def test_test_scope_full_runs_the_whole_suite_at_the_check(gated, healthy, monke
 
     settings.set_var("TEST_SCOPE", "full")
     script, _ = gated
-    runs = _test_runs(monkeypatch)
-    then = (lambda: _commit_on_origin(healthy, "NOTES.md", "notes\n", "Add notes")) if moved else None
-    result, tests, files = _proof_of(_change(script, LARGE, then))
-    assert _on_origin(healthy, "pkg/m0.py") == BIG, result.output
+    runs = noted_test_runs(monkeypatch)
+    then = (lambda: commit_on_origin(healthy, "NOTES.md", "notes\n", "Add notes")) if moved else None
+    result, tests, files = _proof_of(change(script, LARGE, then))
+    assert content_on_origin(healthy, "pkg/m0.py") == BIG, result.output
     assert (tests, files) == (FIVE_PASSED, LARGE_FILES)
     # That run was on the very files that land, unless the origin branch moved
-    assert _full_runs(runs) == (["check", "merge"] if moved else ["check"]), runs
+    assert full_runs(runs) == (["check", "merge"] if moved else ["check"]), runs
 
 
 # update_branch isn't sent with every request: the lead loads it first
@@ -958,18 +860,18 @@ def _was_updated(agents) -> bool:
 
 def test_a_large_change_already_on_the_origin_branch_ends_as_merged_without_a_full_run(gated, healthy, monkeypatch):
     script, _ = gated
-    runs, landed = _test_runs(monkeypatch), []
+    runs, landed = noted_test_runs(monkeypatch), []
 
     def land_it_another_way():
         for name, content in LARGE.items():
             (healthy / name).write_text(content)
-        _git(healthy, "add", "-A")
-        _git(healthy, "commit", "-qm", "Add the modules another way")
-        landed.append(_git(healthy, "rev-parse", "HEAD").strip())
-    result = _change(script, LARGE, land_it_another_way).run("@task add modules", session_id="s")
+        git(healthy, "add", "-A")
+        git(healthy, "commit", "-qm", "Add the modules another way")
+        landed.append(git(healthy, "rev-parse", "HEAD").strip())
+    result = change(script, LARGE, land_it_another_way).run("@task add modules", session_id="s")
     assert "Everything on" in result.output and "not merged" not in result.output.lower(), result.output
-    assert _git(healthy, "rev-parse", "HEAD").strip() == landed[0]
-    assert _full_runs(runs) == [], runs
+    assert git(healthy, "rev-parse", "HEAD").strip() == landed[0]
+    assert full_runs(runs) == [], runs
 
 
 def test_a_full_run_at_the_check_does_not_count_for_a_commit_without_some_of_its_files(gated, healthy, monkeypatch):
@@ -977,13 +879,13 @@ def test_a_full_run_at_the_check_does_not_count_for_a_commit_without_some_of_its
 
     settings.set_var("TEST_SCOPE", "full")
     script, agents = gated
-    runs = _test_runs(monkeypatch)
+    runs = noted_test_runs(monkeypatch)
     # The test passes only with .token there, which is left out of the commit
     files = {**LARGE, ".token": "abc\n", "tests/test_token.py": "from pathlib import Path\n\n\ndef test_token():\n"
              "    assert (Path(__file__).parent.parent / '.token').exists()\n"}
-    _change(script, files, rounds=2).run("@task add modules", session_id="s")
-    assert _full_runs(runs)[:2] == ["check", "merge"], runs
-    assert _on_origin(healthy, "tests/test_token.py") is None
+    change(script, files, rounds=2).run("@task add modules", session_id="s")
+    assert full_runs(runs)[:2] == ["check", "merge"], runs
+    assert content_on_origin(healthy, "tests/test_token.py") is None
     assert "tests/test_token.py::test_token" in str(agents["code"].llm.messages[1][-1].content)
 
 
@@ -995,21 +897,21 @@ def _the_check_ran_it_all(result) -> None:
 
 def test_with_no_one_to_approve_the_merge_the_check_runs_the_whole_suite_and_the_branch_stays(gated, healthy, monkeypatch):
     script, _ = gated
-    _merge_approval(monkeypatch, "ask")
-    runs, events = _test_runs(monkeypatch), []
-    result = _change(script, LARGE).run("@task add modules", session_id="s", on_event=events.append)
-    assert _on_origin(healthy, "pkg/m0.py") is None and "not merged" in result.output
-    assert _full_runs(runs) == ["check"], runs
+    merge_approval(monkeypatch, "ask")
+    runs, events = noted_test_runs(monkeypatch), []
+    result = change(script, LARGE).run("@task add modules", session_id="s", on_event=events.append)
+    assert content_on_origin(healthy, "pkg/m0.py") is None and "not merged" in result.output
+    assert full_runs(runs) == ["check"], runs
     _the_check_ran_it_all(result)
     facts = _facts_in(events)
     assert facts["merged"] is False and "for the person to merge" in facts["why_not_merged"]
-    assert [facts["branch"]] == _flow_branches(healthy)
+    assert [facts["branch"]] == flow_branches(healthy)
 
 
 def test_where_no_merge_follows_the_check_finds_what_only_the_whole_suite_does(gated, healthy, monkeypatch):
     script, agents = gated
-    _commit_on_origin(healthy, "tests/test_guard.py", GUARD, "Add a guard test")
-    _change(script, LARGE, rounds=2).run("@task add modules, don't commit", session_id="s")
+    commit_on_origin(healthy, "tests/test_guard.py", GUARD, "Add a guard test")
+    change(script, LARGE, rounds=2).run("@task add modules, don't commit", session_id="s")
     assert not (healthy / "pkg" / "m0.py").exists()
     assert "tests/test_guard.py::test_no_m0" in str(agents["code"].llm.messages[1][-1].content)
 
@@ -1018,20 +920,20 @@ def test_merge_approval_turned_on_after_the_check_runs_the_whole_suite_before_as
     from modulus.core import settings
 
     script, _ = gated
-    runs, runs_when_asked = _test_runs(monkeypatch), []
+    runs, runs_when_asked = noted_test_runs(monkeypatch), []
 
     def review():
         settings.set_var("MERGE_APPROVAL", "ask")       # /merge ask, while the reviewer reads
         return APPROVED
 
     def person(question, choices):
-        runs_when_asked.append(_full_runs(runs))
+        runs_when_asked.append(full_runs(runs))
         return "keep it on its branch"
     with asking(person):
-        result = _change(script, LARGE, code_review=[review]).run("@task add modules", session_id="s")
+        result = change(script, LARGE, code_review=[review]).run("@task add modules", session_id="s")
     assert runs_when_asked == [["check"]], result.output
-    assert _on_origin(healthy, "pkg/m0.py") is None
-    [kept] = _flow_branches(healthy)
+    assert content_on_origin(healthy, "pkg/m0.py") is None
+    [kept] = flow_branches(healthy)
     assert kept in result.output and "git merge" in result.output
 
 
@@ -1041,27 +943,25 @@ def test_merge_approval_turned_on_after_the_check_runs_the_whole_suite_before_as
 ])
 def test_a_change_its_tests_do_not_cover_gets_the_whole_suite_at_the_merge(gated, healthy, monkeypatch, files):
     script, _ = gated
-    runs = _test_runs(monkeypatch)
-    result = _change(script, files).run("@task add alone", session_id="s")
-    assert _on_origin(healthy, "pkg/alone.py") == files["pkg/alone.py"], result.output
-    assert _full_runs(runs) == ["merge"] and "left to the merge" in result.output, runs
+    runs = noted_test_runs(monkeypatch)
+    result = change(script, files).run("@task add alone", session_id="s")
+    assert content_on_origin(healthy, "pkg/alone.py") == files["pkg/alone.py"], result.output
+    assert full_runs(runs) == ["merge"] and "left to the merge" in result.output, runs
     if len(files) == 1:
         assert len(runs) == 1 and "no tests found for the changed files" in result.output
 
 
 @pytest.mark.parametrize("moved", [False, True])
 def test_a_small_change_its_tests_cover_lands_on_them_unless_the_origin_branch_moved(gated, healthy, monkeypatch, moved):
-    from tests.support.tool_parts import git_flow
-
-    _commit_on_origin(healthy, "tests/test_uses.py", "from pkg.calc import add\n\n\ndef test_uses():\n    assert add(1, 1)\n",
+    commit_on_origin(healthy, "tests/test_uses.py", "from pkg.calc import add\n\n\ndef test_uses():\n    assert add(1, 1)\n",
                       "Add another test")
-    monkeypatch.setattr(git_flow, "FIRST_LOOK_TESTS", 1)        # all its tests run, whatever a first look's share is
+    monkeypatch.setattr(git_and_checks, "FIRST_LOOK_TESTS", 1)        # all its tests run, whatever a first look's share is
     script, _ = gated
-    runs = _test_runs(monkeypatch)
-    then = (lambda: _commit_on_origin(healthy, "NOTES.md", "notes\n", "Add notes")) if moved else None
-    result, tests, files = _proof_of(_change(script, SWAPPED, then), "@task swap them")
-    assert _on_origin(healthy, "pkg/calc.py") == SWAPPED["pkg/calc.py"], result.output
-    assert "tests/test_calc.py tests/test_uses.py" in runs[0][1] and _full_runs(runs) == (["merge"] if moved else []), runs
+    runs = noted_test_runs(monkeypatch)
+    then = (lambda: commit_on_origin(healthy, "NOTES.md", "notes\n", "Add notes")) if moved else None
+    result, tests, files = _proof_of(change(script, SWAPPED, then), "@task swap them")
+    assert content_on_origin(healthy, "pkg/calc.py") == SWAPPED["pkg/calc.py"], result.output
+    assert "tests/test_calc.py tests/test_uses.py" in runs[0][1] and full_runs(runs) == (["merge"] if moved else []), runs
     assert "2 passed" in result.output and "weren't run" not in result.output
     assert tests == {"scope": "full" if moved else "related", "status": "passed", "passed": 2, "failed": 0, "skipped": 0}
     assert files == {"count": 1, "paths": ["pkg/calc.py"]}
@@ -1074,10 +974,10 @@ def test_a_test_command_without_test_names_runs_once_at_the_merge(gated, healthy
     script, agents = gated
     # Passes while pkg/m0.py isn't there, or never: then it isn't the change's doing
     monkeypatch.setenv("CODE_TEST_COMMAND", "false" if broken_before else "test ! -e pkg/m0.py")
-    runs = _test_runs(monkeypatch)
-    _change(script, LARGE, rounds=2).run("@task add modules", session_id="s")
+    runs = noted_test_runs(monkeypatch)
+    change(script, LARGE, rounds=2).run("@task add modules", session_id="s")
     assert runs[0][0] == " (on the merged result)"
-    assert (_on_origin(healthy, "pkg/m0.py") == BIG) is broken_before
+    assert (content_on_origin(healthy, "pkg/m0.py") == BIG) is broken_before
     if not broken_before:
         assert "fail on the merged tree" in str(agents["code"].llm.messages[1][-1].content)
 
@@ -1087,19 +987,18 @@ def test_when_every_failure_counts_an_old_one_still_stops_the_merge(gated, repo)
 
     settings.set_var("TEST_BASELINE", "false")          # tests/test_calc.py fails already
     script, _ = gated
-    _change(script, {"pkg/alone.py": "x = 1\n"}, rounds=2).run("@task add alone", session_id="s")
-    assert _on_origin(repo, "pkg/alone.py") is None
+    change(script, {"pkg/alone.py": "x = 1\n"}, rounds=2).run("@task add alone", session_id="s")
+    assert content_on_origin(repo, "pkg/alone.py") is None
 
 
 @pytest.mark.parametrize("scope, where", [("auto", "merge"), ("full", "check")])
 def test_a_whole_run_that_could_not_finish_is_neither_a_pass_nor_a_failure(gated, healthy, monkeypatch, scope, where):
     from modulus.core import settings
-    from tests.support.tool_parts import git_flow
 
     settings.set_var("TEST_SCOPE", scope)
     script, agents = gated
     why = "couldn't finish: no test finished for 12 minutes; still running: tests/test_calc.py::test_add"
-    whole, real = [], git_flow._run_tests_in
+    whole, real = [], git_and_checks._run_tests_in
 
     def run(folder, command, label=None, **limit):
         if " tests/" in command:
@@ -1108,9 +1007,9 @@ def test_a_whole_run_that_could_not_finish_is_neither_a_pass_nor_a_failure(gated
         whole.append(label)
         return {"command": command, "ok": False, "code": 124, "unfinished": True, "failing": [], "test_count": None,
                 "summary": f"the tests {why}", "output": f"The tests {why}", "stopped_early": True}
-    monkeypatch.setattr(git_flow, "_run_tests_in", run)
-    _change(script, LARGE, rounds=2).run("@task add modules", session_id="s")
-    assert _on_origin(healthy, "pkg/m0.py") is None
+    monkeypatch.setattr(git_and_checks, "_run_tests_in", run)
+    change(script, LARGE, rounds=2).run("@task add modules", session_id="s")
+    assert content_on_origin(healthy, "pkg/m0.py") is None
     told = str(agents["code"].llm.messages[1][-1].content)
     assert why in told and "tests fail" not in told, told
     # Tried again each round, and never on the files from before the change
@@ -1122,8 +1021,7 @@ STUCK_RERUN = "the tests couldn't finish: no test finished for 12 minutes; still
 
 def _reruns_get_stuck(monkeypatch, *labels: str) -> list[str]:
     """Runs whose label has one of these in it can't finish; the others are real. The labels of all runs."""
-    from tests.support.tool_parts import git_flow
-    ran, real = [], git_flow._run_tests_in
+    ran, real = [], git_and_checks._run_tests_in
 
     def run(folder, command, label=None, **limit):
         ran.append(label or "")
@@ -1131,7 +1029,7 @@ def _reruns_get_stuck(monkeypatch, *labels: str) -> list[str]:
             return {"command": command, "ok": False, "code": 124, "unfinished": True, "failing": [], "test_count": None,
                     "summary": STUCK_RERUN, "output": STUCK_RERUN, "stopped_early": True}
         return real(folder, command, label, **limit)
-    monkeypatch.setattr(git_flow, "_run_tests_in", run)
+    monkeypatch.setattr(git_and_checks, "_run_tests_in", run)
     return ran
 
 
@@ -1141,59 +1039,56 @@ def _reruns_get_stuck(monkeypatch, *labels: str) -> list[str]:
     ("once more on the merged result", "it can't be told whether these tests, which failed on the merged tree, pass there "
                                        "when run again: tests/test_guard.py::test_no_m0", "these tests fail")])
 def test_a_rerun_at_the_merge_that_could_not_finish_settles_nothing(gated, healthy, monkeypatch, stuck, says, never):
-    _commit_on_origin(healthy, "tests/test_guard.py", GUARD, "Add a guard test")
+    commit_on_origin(healthy, "tests/test_guard.py", GUARD, "Add a guard test")
     script, agents = gated
     ran = _reruns_get_stuck(monkeypatch, stuck)
-    result = _change(script, LARGE, rounds=2).run("@task add modules", session_id="s")
+    result = change(script, LARGE, rounds=2).run("@task add modules", session_id="s")
     assert any(stuck in label for label in ran), ran
-    assert _on_origin(healthy, "pkg/m0.py") is None and "Flaky tests" not in result.output
+    assert content_on_origin(healthy, "pkg/m0.py") is None and "Flaky tests" not in result.output
     told = str(agents["code"].llm.messages[1][-1].content)
     assert says in told and STUCK_RERUN in told and never not in told, told
 
 
 def test_a_first_look_whose_failures_could_not_be_compared_is_left_to_the_merge(gated, healthy, monkeypatch):
     # Fails before the change and after it, and only the merge gets to see that
-    _commit_on_origin(healthy, "tests/test_m0.py", FAILING_TEST, "Add a failing test")
+    commit_on_origin(healthy, "tests/test_m0.py", FAILING_TEST, "Add a failing test")
     script, _ = gated
     ran = _reruns_get_stuck(monkeypatch, "on the files from before the change")
-    result = _change(script, {"pkg/m0.py": BIG}).run("@task add m0", session_id="s")
+    result = change(script, {"pkg/m0.py": BIG}).run("@task add m0", session_id="s")
     assert any("from before" in label for label in ran) and " (on the merged result)" in ran, ran
     assert "it can't be told whether these failed before the change too: tests/test_m0.py::test_broken" in result.output
-    assert _on_origin(healthy, "pkg/m0.py") == BIG, result.output
+    assert content_on_origin(healthy, "pkg/m0.py") == BIG, result.output
 
 
 def test_related_tests_that_end_without_naming_a_failure_say_how_they_ended(gated, healthy, monkeypatch):
-    from tests.support.tool_parts import git_flow
-
     # As tests/support/time_limit.py ends a hung test's process: exit code 1, no summary, the reason above a long stack
     dump = "tests/test_m0.py::test_m0 \n\ntests/test_m0.py::test_m0 was still running after 300 seconds.\n\n" \
            "Thread 0x01 (most recent call first):\n" + '  File "/lib/some/module.py", line 1 in wait\n' * 300
-    real = git_flow.run_process
-    monkeypatch.setattr(git_flow, "run_process", lambda command, *args, **kwargs:
+    real = git_and_checks.run_process
+    monkeypatch.setattr(git_and_checks, "run_process", lambda command, *args, **kwargs:
                         (1, "an early line\n" + "tests/test_m1.py::test_m1 PASSED\n" * 50 + dump)
-                        if git_flow.PYTEST_VERBOSE in command else real(command, *args, **kwargs))
+                        if git_and_checks.PYTEST_VERBOSE in command else real(command, *args, **kwargs))
     script, _ = gated
-    result = _change(script, LARGE).run("@task add modules", session_id="s")
+    result = change(script, LARGE).run("@task add modules", session_id="s")
     assert "didn't run to the end (failed (exit code 1))" in result.output and "Checked at the merge" in result.output
     ending = result.output.split("The end of its output:\n```text\n", 1)[1].split("\n```", 1)[0]
     assert "test_m0 was still running after 300 seconds." in ending
-    assert "an early line" not in ending and "File" not in ending and len(ending.splitlines()) == git_flow.ENDING_LINES
+    assert "an early line" not in ending and "File" not in ending and len(ending.splitlines()) == git_and_checks.ENDING_LINES
     [check] = [json.loads(step["output"]) for step in result.trace if step["step"] == "check"]
     assert check["output"] == ending
 
 
 def _cut_short(monkeypatch, output: str) -> list[str]:
     """Stop each related run at its limit with `output` so far; other commands run. The related runs' commands."""
-    from tests.support.tool_parts import git_flow
-    cut, real = [], git_flow.run_process
+    cut, real = [], git_and_checks.run_process
 
     def run(command, folder, timeout, *args, **kwargs):
-        if git_flow.PYTEST_VERBOSE in command:
-            assert timeout == git_flow.RELATED_TIMEOUT
+        if git_and_checks.PYTEST_VERBOSE in command:
+            assert timeout == git_and_checks.RELATED_TIMEOUT
             cut.append(command)
             raise TimeoutError(output)
         return real(command, folder, timeout, *args, **kwargs)
-    monkeypatch.setattr(git_flow, "run_process", run)
+    monkeypatch.setattr(git_and_checks, "run_process", run)
     return cut
 
 
@@ -1204,44 +1099,42 @@ def _cut_short(monkeypatch, output: str) -> list[str]:
 ])
 def test_a_run_cut_short_does_not_settle_a_small_change(gated, healthy, monkeypatch, so_far, said):
     script, _ = gated
-    runs = _test_runs(monkeypatch)
+    runs = noted_test_runs(monkeypatch)
     cut = _cut_short(monkeypatch, so_far)
     content = "def add(a, b):\n    return b + a\n"
-    result = _change(script, {"pkg/calc.py": content}).run("@task swap them", session_id="s")
-    assert len(cut) == 1 and _full_runs(runs) == ["merge"], runs
-    assert _on_origin(healthy, "pkg/calc.py") == content, result.output
+    result = change(script, {"pkg/calc.py": content}).run("@task swap them", session_id="s")
+    assert len(cut) == 1 and full_runs(runs) == ["merge"], runs
+    assert content_on_origin(healthy, "pkg/calc.py") == content, result.output
     assert said in result.output and "Checked at the merge" in result.output
 
 
 def test_a_failure_found_before_a_run_was_cut_short_goes_back_with_its_reason(gated, healthy, monkeypatch):
     script, agents = gated
-    runs = _test_runs(monkeypatch)
+    runs = noted_test_runs(monkeypatch)
     _cut_short(monkeypatch, "[gw0] [ 20%] PASSED tests/test_m0.py::test_m0 \n[gw1] [ 40%] FAILED tests/test_x.py::test_broken \n")
-    _change(script, {**LARGE, "tests/test_x.py": FAILING_TEST}, rounds=2).run("@task add modules", session_id="s")
+    change(script, {**LARGE, "tests/test_x.py": FAILING_TEST}, rounds=2).run("@task add modules", session_id="s")
     told = str(agents["code"].llm.messages[1][-1].content)
     assert "tests/test_x.py::test_broken" in told and "so far 1 failed, 1 passed" in told
     assert "assert False" in told           # from running it once more: a run cut short doesn't get to say why
-    assert _full_runs(runs) == [] and _on_origin(healthy, "pkg/m0.py") is None
+    assert full_runs(runs) == [] and content_on_origin(healthy, "pkg/m0.py") is None
 
 
 def test_a_first_look_runs_the_changed_tests_and_the_nearest_others_up_to_its_share(gated, healthy, monkeypatch):
-    from tests.support.tool_parts import git_flow
-
     # pkg/m0.py is imported by test_near_*, and by test_a_far through pkg/uses.py
     near = "from pkg.m0 import f1\n\n\ndef test_one():\n    assert f1() == 1\n\n\ndef test_two():\n    pass\n"
-    _commit_on_origin(healthy, "pkg/m0.py", "def f1():\n    return 1\n", "Add m0")
-    _commit_on_origin(healthy, "pkg/uses.py", "from pkg.m0 import f1\n", "Use m0")
-    _commit_on_origin(healthy, "tests/test_a_far.py", near.replace("pkg.m0", "pkg.uses"), "Add a far test")
-    _commit_on_origin(healthy, "tests/test_near_1.py", near, "Add a near test")
-    _commit_on_origin(healthy, "tests/test_near_2.py", near, "Add another near test")
-    monkeypatch.setattr(git_flow, "FIRST_LOOK_TESTS", 6)
+    commit_on_origin(healthy, "pkg/m0.py", "def f1():\n    return 1\n", "Add m0")
+    commit_on_origin(healthy, "pkg/uses.py", "from pkg.m0 import f1\n", "Use m0")
+    commit_on_origin(healthy, "tests/test_a_far.py", near.replace("pkg.m0", "pkg.uses"), "Add a far test")
+    commit_on_origin(healthy, "tests/test_near_1.py", near, "Add a near test")
+    commit_on_origin(healthy, "tests/test_near_2.py", near, "Add another near test")
+    monkeypatch.setattr(git_and_checks, "FIRST_LOOK_TESTS", 6)
     script, _ = gated
-    runs = _test_runs(monkeypatch)
-    result = _change(script, LARGE).run("@task add modules", session_id="s")
+    runs = noted_test_runs(monkeypatch)
+    result = change(script, LARGE).run("@task add modules", session_id="s")
     # Its own four tests, and one of the near files: two test functions fit in what is left of six
     assert re.findall(r"tests/(\w+)\.py", runs[0][1]) == ["test_m0", "test_m1", "test_m2", "test_m3", "test_near_1"]
     assert "2 more test file(s) the change can affect weren't run" in result.output
-    assert _full_runs(runs) == ["merge"] and _on_origin(healthy, "pkg/m0.py") == BIG, runs
+    assert full_runs(runs) == ["merge"] and content_on_origin(healthy, "pkg/m0.py") == BIG, runs
 
 
 RULE = "from pathlib import Path\n\n\ndef test_rule():\n    assert not Path('pkg/banned.py').exists()\n\n\ndef test_other():\n    pass\n"
@@ -1254,25 +1147,25 @@ def _rules(*names: str) -> None:
 
 
 def test_a_change_that_breaks_a_rule_no_picked_test_checks_goes_back_before_the_merge(gated, healthy, monkeypatch):
-    _commit_on_origin(healthy, "tests/test_rules.py", RULE, "Add a rule")
+    commit_on_origin(healthy, "tests/test_rules.py", RULE, "Add a rule")
     _rules("tests/test_rules.py")
     script, agents = gated
-    runs = _test_runs(monkeypatch)
-    _change(script, {**LARGE, "pkg/banned.py": "x = 1\n"}, rounds=2).run("@task add modules", session_id="s")
+    runs = noted_test_runs(monkeypatch)
+    change(script, {**LARGE, "pkg/banned.py": "x = 1\n"}, rounds=2).run("@task add modules", session_id="s")
     assert "tests/test_rules.py::test_rule" in str(agents["code"].llm.messages[1][-1].content)
-    assert _full_runs(runs) == [] and _on_origin(healthy, "pkg/m0.py") is None, runs
+    assert full_runs(runs) == [] and content_on_origin(healthy, "pkg/m0.py") is None, runs
 
 
 def test_rule_tests_run_once_in_each_check_and_a_missing_one_is_named(gated, healthy, monkeypatch):
     """Also in the check of a revision without a test file, and when the change has one of them itself."""
-    _commit_on_origin(healthy, "tests/test_rules.py", RULE, "Add a rule")
+    commit_on_origin(healthy, "tests/test_rules.py", RULE, "Add a rule")
     _rules("tests/test_rules.py", "tests/test_m0.py", "tests/test_gone.py")
     script, _ = gated
-    runs = _test_runs(monkeypatch)
+    runs = noted_test_runs(monkeypatch)
     checks, _said, result = _revised(script, _writes(SMALL_REVISION))
     assert _looked_at(runs) == [[*ALL_FOUR, "test_rules"], ["test_rules", "test_m0"]], runs
     assert all("named in RULE_TESTS but not there: tests/test_gone.py" in check["summary"] for check in checks), checks
-    assert _full_runs(runs) == ["merge"] and _on_origin(healthy, "pkg/m0.py") == SMALL_REVISION["pkg/m0.py"], result.output
+    assert full_runs(runs) == ["merge"] and content_on_origin(healthy, "pkg/m0.py") == SMALL_REVISION["pkg/m0.py"], result.output
 
 
 @pytest.mark.parametrize("files, rule, ran", [
@@ -1281,29 +1174,27 @@ def test_rule_tests_run_once_in_each_check_and_a_missing_one_is_named(gated, hea
     ({"pkg/alone.py": "x = 1\n"}, "tests/test_elsewhere.py", []),              # another repository's setting
 ])
 def test_rule_tests_alone_do_not_settle_a_change(gated, healthy, monkeypatch, files, rule, ran):
-    _commit_on_origin(healthy, "tests/test_rules.py", RULE, "Add a rule")
+    commit_on_origin(healthy, "tests/test_rules.py", RULE, "Add a rule")
     _rules(rule)
     script, _ = gated
-    runs = _test_runs(monkeypatch)
-    result = _change(script, files).run("@task add it", session_id="s")
+    runs = noted_test_runs(monkeypatch)
+    result = change(script, files).run("@task add it", session_id="s")
     [name] = files
-    assert _looked_at(runs) == ran and _on_origin(healthy, name) == files[name], result.output
-    assert _full_runs(runs) == ([] if name == "NOTES.md" else ["merge"]) and "not there" not in result.output
+    assert _looked_at(runs) == ran and content_on_origin(healthy, name) == files[name], result.output
+    assert full_runs(runs) == ([] if name == "NOTES.md" else ["merge"]) and "not there" not in result.output
 
 
 def test_a_rule_test_picked_only_in_part_runs_whole_and_once():
-    from tests.support.tool_parts import git_flow
-
     picked = ["tests/test_a.py::test_x", "tests/test_b.py::test_y", "tests/test_c.py"]
-    assert git_flow._with_rules(picked, ["tests/test_a.py", "tests/test_c.py"]) == [
+    assert git_and_checks._with_rules(picked, ["tests/test_a.py", "tests/test_c.py"]) == [
         "tests/test_b.py::test_y", "tests/test_c.py", "tests/test_a.py"]
 
 
 def _recorded(healthy, reader: str) -> None:
     """A tool's description in a settings file, recorded in a golden file that `reader` compares with."""
-    _commit_on_origin(healthy, "agents/lead.toml", 'description = "Hand a change to a cheaper agent"\n', "Add an agent")
-    _commit_on_origin(healthy, "tests/golden/surface.json", '["Hand a change to a cheaper agent"]\n', "Record it")
-    _commit_on_origin(healthy, "tests/test_z_surface.py", reader, "Compare with the record")
+    commit_on_origin(healthy, "agents/lead.toml", 'description = "Hand a change to a cheaper agent"\n', "Add an agent")
+    commit_on_origin(healthy, "tests/golden/surface.json", '["Hand a change to a cheaper agent"]\n', "Record it")
+    commit_on_origin(healthy, "tests/test_z_surface.py", reader, "Compare with the record")
 
 
 SURFACE = '''import json
@@ -1326,61 +1217,55 @@ NEW_HELP = {**LARGE, "agents/lead.toml": 'description = "Give a change to a chea
 
 def test_a_changed_description_that_a_golden_file_has_goes_back_before_the_merge(gated, healthy, monkeypatch):
     """The share is full with the change's own tests: the one that names the recorded file runs all the same, first."""
-    from tests.support.tool_parts import git_flow
-
     _recorded(healthy, SURFACE)
-    monkeypatch.setattr(git_flow, "FIRST_LOOK_TESTS", 4)
+    monkeypatch.setattr(git_and_checks, "FIRST_LOOK_TESTS", 4)
     script, agents = gated
-    runs = _test_runs(monkeypatch)
-    _change(script, NEW_HELP, rounds=2).run("@task reword it", session_id="s")
+    runs = noted_test_runs(monkeypatch)
+    change(script, NEW_HELP, rounds=2).run("@task reword it", session_id="s")
     assert " tests/test_z_surface.py::test_surface tests/test_m0.py" in runs[0][1], runs
     assert not any("tests/test_z_surface.py " in command for _, command in runs)
     told = str(agents["code"].llm.messages[1][-1].content)
-    assert "tests/test_z_surface.py::test_surface" in told and _full_runs(runs) == []
-    assert _on_origin(healthy, "pkg/m0.py") is None
+    assert "tests/test_z_surface.py::test_surface" in told and full_runs(runs) == []
+    assert content_on_origin(healthy, "pkg/m0.py") is None
 
 
 def test_the_tests_of_recorded_files_count_in_the_first_looks_share_and_have_a_cap(monkeypatch):
-    from tests.support.tool_parts import git_flow
-
-    monkeypatch.setattr(git_flow, "FIRST_LOOK_TESTS", 10)
-    monkeypatch.setattr(git_flow, "RECORDED_TESTS", 4)
+    monkeypatch.setattr(git_and_checks, "FIRST_LOOK_TESTS", 10)
+    monkeypatch.setattr(git_and_checks, "RECORDED_TESTS", 4)
     counts = {"tests/test_near.py": 4, "tests/test_far.py": 4, "tests/test_big.py": 5, "tests/test_a.py": 9, "tests/test_b.py": 2}
     recorded = {"tests/test_a.py": ["tests/test_a.py::test_x", "tests/test_a.py::test_y"], "tests/test_big.py": [],
                 "tests/test_b.py": []}
     near = ["tests/test_near.py", "tests/test_far.py"]
-    look = git_flow._first_look([*near, *recorded], ["pkg/x.py"], counts, recorded)
+    look = git_and_checks._first_look([*near, *recorded], ["pkg/x.py"], counts, recorded)
     # Four of the ten are for the recorded files. test_big has more than that, so it waits for its turn
     assert look == [*recorded["tests/test_a.py"], "tests/test_b.py", "tests/test_near.py"]
-    assert git_flow._first_look(near, ["pkg/x.py"], counts) == near
+    assert git_and_checks._first_look(near, ["pkg/x.py"], counts) == near
     # Of more functions than the cap, the first ones
     many = [f"tests/test_a.py::test_{n}" for n in range(9)]
-    assert git_flow._first_look(near, ["pkg/x.py"], counts, {"tests/test_a.py": many}) == [*many[:4], "tests/test_near.py"]
+    assert git_and_checks._first_look(near, ["pkg/x.py"], counts, {"tests/test_a.py": many}) == [*many[:4], "tests/test_near.py"]
     # With room left the whole file runs, and still first
-    monkeypatch.setattr(git_flow, "FIRST_LOOK_TESTS", 30)
+    monkeypatch.setattr(git_and_checks, "FIRST_LOOK_TESTS", 30)
     one = {"tests/test_a.py": many[:1]}
-    assert git_flow._first_look([*one, *near], ["pkg/x.py"], counts, one) == ["tests/test_a.py", *near]
+    assert git_and_checks._first_look([*one, *near], ["pkg/x.py"], counts, one) == ["tests/test_a.py", *near]
     # One of the change's own test files runs whole, once
-    monkeypatch.setattr(git_flow, "FIRST_LOOK_TESTS", 10)
-    changed = git_flow._first_look([*near, *recorded], ["tests/test_a.py"], counts, recorded)
+    monkeypatch.setattr(git_and_checks, "FIRST_LOOK_TESTS", 10)
+    changed = git_and_checks._first_look([*near, *recorded], ["tests/test_a.py"], counts, recorded)
     assert changed == ["tests/test_b.py", "tests/test_a.py"]
 
 
 def test_a_test_pytest_does_not_find_by_name_has_its_whole_file_run(gated, healthy, monkeypatch):
     """A project's own rules for what is a test: pytest ends without running anything when it finds one name of a few not."""
-    from tests.support.tool_parts import git_flow
-
     _recorded(healthy, SURFACE + "\n\ntest_surface.__test__ = False\n")
     # Another one that is found stays the one test it is
-    _commit_on_origin(healthy, "tests/test_y.py", "def test_y():\n    'surface.json'\n\n\ndef test_no():\n    pass\n", "Add y")
-    monkeypatch.setattr(git_flow, "FIRST_LOOK_TESTS", 4)
+    commit_on_origin(healthy, "tests/test_y.py", "def test_y():\n    'surface.json'\n\n\ndef test_no():\n    pass\n", "Add y")
+    monkeypatch.setattr(git_and_checks, "FIRST_LOOK_TESTS", 4)
     script, _ = gated
-    runs = _test_runs(monkeypatch)
-    result = _change(script, NEW_HELP).run("@task reword it", session_id="s")
+    runs = noted_test_runs(monkeypatch)
+    result = change(script, NEW_HELP).run("@task reword it", session_id="s")
     assert "tests/test_z_surface.py::test_surface" in runs[0][1], runs
     assert "tests/test_y.py::test_y tests/test_z_surface.py tests/test_m0.py" in runs[1][1], runs
     assert "6 passed" in result.output and "; 1 test file(s) ran only in part" in result.output, result.output
-    assert _full_runs(runs) == ["merge"] and _on_origin(healthy, "agents/lead.toml") == NEW_HELP["agents/lead.toml"]
+    assert full_runs(runs) == ["merge"] and content_on_origin(healthy, "agents/lead.toml") == NEW_HELP["agents/lead.toml"]
 
 
 REVISE = ('{"verdict": "revise", "problems": [{"where": "pkg/m0.py:2", "problem": "Change it", "fix": "Change it"}], '
@@ -1393,17 +1278,16 @@ def _revised(script, *revisions, files=LARGE, request="@task add modules", on_ev
     checks of the run, and what `tests` said after each check that the reviewer read.
     """
     from modulus.core import settings
-    from tests.support.tool_parts import git_flow
 
     settings.set_var("REVIEW_ROUNDS", str(len(revisions) + 1))
     said = []
 
     def review(verdict):
         def read():
-            said.append(git_flow._baseline[Path(WORKSPACE_OVERRIDE.get() or "")]["tests_run"])
+            said.append(git_and_checks._baseline[Path(WORKSPACE_OVERRIDE.get() or "")]["tests_run"])
             return verdict
         return read
-    flow = _change(script, files, code=[lambda: _write_in_worktree(files) or "Made the change", *revisions,
+    flow = change(script, files, code=[lambda: write_in_worktree(files) or "Made the change", *revisions,
                                         *["I can't fix that"] * 4],
                    code_review=[*[review(REVISE)] * len(revisions), review(APPROVED)])
     flow.config.max_rounds = max(flow.config.max_rounds, len(revisions) + 1)
@@ -1412,7 +1296,7 @@ def _revised(script, *revisions, files=LARGE, request="@task add modules", on_ev
 
 
 def _writes(files):
-    return lambda: _write_in_worktree(files) or "Revised it"
+    return lambda: write_in_worktree(files) or "Revised it"
 
 
 def _looked_at(runs) -> list[list[str]]:
@@ -1428,16 +1312,16 @@ FOUR_PASSED = {"scope": "related", "status": "passed", "passed": 4, "failed": 0,
 def test_after_each_revision_the_check_runs_only_the_test_files_changed_since_the_first_look(gated, healthy, monkeypatch):
     """Four revisions of one change: no file, no test file, test files, and then no test file again."""
     script, _ = gated
-    runs = _test_runs(monkeypatch)
+    runs = noted_test_runs(monkeypatch)
     new = "def test_new():\n    pass\n"
 
     def commit_only():
-        _git(WORKSPACE_OVERRIDE.get(), "add", "-A")
-        _git(WORKSPACE_OVERRIDE.get(), "commit", "-qm", "The same files")
+        git(WORKSPACE_OVERRIDE.get(), "add", "-A")
+        git(WORKSPACE_OVERRIDE.get(), "commit", "-qm", "The same files")
         return "It's right as it is"
 
     def change_tests():
-        _write_in_worktree({"tests/test_m1.py": LARGE["tests/test_m1.py"] + "\n\n" + new,
+        write_in_worktree({"tests/test_m1.py": LARGE["tests/test_m1.py"] + "\n\n" + new,
                             "tests/test_new.py": new, "tests/sample.txt": "x\n", "tests/helpers.py": "x = 1\n"})
         (Path(WORKSPACE_OVERRIDE.get() or "") / "tests" / "test_m3.py").unlink()
         return "Revised it"
@@ -1446,8 +1330,8 @@ def test_after_each_revision_the_check_runs_only_the_test_files_changed_since_th
     three_passed = {**FOUR_PASSED, "passed": 3}
     assert said == [FOUR_PASSED, FOUR_PASSED, {"scope": "none"}, three_passed, three_passed]
     assert _looked_at(runs) == [ALL_FOUR, ["test_m1", "test_new"], ["test_m1", "test_new"]], runs
-    assert _full_runs(runs) == ["merge"], runs
-    assert _on_origin(healthy, "pkg/m0.py") == last["pkg/m0.py"], result.output
+    assert full_runs(runs) == ["merge"], runs
+    assert content_on_origin(healthy, "pkg/m0.py") == last["pkg/m0.py"], result.output
     same, none, some, last_summary = (check["summary"] for check in checks[1:])
     assert same == checks[0]["summary"]
     # The first look's pass is told as one of the files from before the revision, and its counts aren't the final files'
@@ -1460,7 +1344,7 @@ def test_after_each_revision_the_check_runs_only_the_test_files_changed_since_th
 
 def test_a_revision_whose_own_test_fails_goes_back_and_the_next_look_is_a_whole_one(gated, healthy, monkeypatch):
     script, agents = gated
-    runs = _test_runs(monkeypatch)
+    runs = noted_test_runs(monkeypatch)
     _revised(script, _writes({"tests/test_x.py": FAILING_TEST}),
              _writes({"tests/test_x.py": "def test_broken():\n    pass\n"}))
     assert "tests/test_x.py::test_broken" in str(agents["code"].llm.messages[2][-1].content)
@@ -1470,19 +1354,17 @@ def test_a_revision_whose_own_test_fails_goes_back_and_the_next_look_is_a_whole_
 
 @pytest.mark.parametrize("first", ["failed", "stopped"])
 def test_after_a_first_look_that_did_not_pass_the_next_one_is_a_first_look_too(gated, healthy, monkeypatch, first):
-    from tests.support.tool_parts import git_flow
-
     script, _ = gated
-    runs = _test_runs(monkeypatch)
+    runs = noted_test_runs(monkeypatch)
     if first == "failed":
-        _change(script, {**LARGE, "tests/test_m0.py": FAILING_TEST},
+        change(script, {**LARGE, "tests/test_m0.py": FAILING_TEST},
                 code=[_writes({**LARGE, "tests/test_m0.py": FAILING_TEST}), _writes(LARGE)]
                 ).run("@task add modules", session_id="s")
     else:
-        monkeypatch.setattr(git_flow, "RELATED_TIMEOUT", 0.01)      # pytest can't even start in that
+        monkeypatch.setattr(git_and_checks, "RELATED_TIMEOUT", 0.01)      # pytest can't even start in that
 
         def revise():
-            monkeypatch.setattr(git_flow, "RELATED_TIMEOUT", 120)
+            monkeypatch.setattr(git_and_checks, "RELATED_TIMEOUT", 120)
             return _writes(SMALL_REVISION)()
         _revised(script, revise)
     looks = [files for files in _looked_at(runs) if files != ["test_m0"]]
@@ -1492,26 +1374,24 @@ def test_after_a_first_look_that_did_not_pass_the_next_one_is_a_first_look_too(g
 def test_after_the_merges_whole_run_failed_the_check_takes_a_first_look_again_and_the_event_has_the_last_run(
         gated, healthy, monkeypatch):
     script, _ = gated
-    _commit_on_origin(healthy, "tests/test_guard.py", GUARD, "Add a guard test")
-    runs = _test_runs(monkeypatch)
-    _result, tests, files = _proof_of(_change(script, LARGE, rounds=2, code=[
+    commit_on_origin(healthy, "tests/test_guard.py", GUARD, "Add a guard test")
+    runs = noted_test_runs(monkeypatch)
+    _result, tests, files = _proof_of(change(script, LARGE, rounds=2, code=[
         _writes(LARGE), _writes({"pkg/m1.py": BIG + "x = 1\n"}), *["I can't fix that"] * 4]))
     # What the merge step committed comes after what's uncommitted, so the order may differ
     assert [sorted(files) for files in _looked_at(runs)[:2]] == [ALL_FOUR, ALL_FOUR], runs
-    assert _on_origin(healthy, "pkg/m0.py") is None
+    assert content_on_origin(healthy, "pkg/m0.py") is None
     assert tests == {**FIVE_PASSED, "status": "failed", "failed": 1} and files == LARGE_FILES
 
 
 def test_after_a_whole_run_by_the_lead_failed_the_check_takes_a_first_look_again(gated, healthy, monkeypatch):
-    from tests.support.tool_parts import git_flow
-
     script, _ = gated
-    _commit_on_origin(healthy, "tests/test_guard.py", GUARD, "Add a guard test")
-    runs = _test_runs(monkeypatch)
+    commit_on_origin(healthy, "tests/test_guard.py", GUARD, "Add a guard test")
+    runs = noted_test_runs(monkeypatch)
 
     def revise_and_run_everything():
-        _write_in_worktree(SMALL_REVISION)
-        git_flow._test_run()        # what the lead's run_tests runs; the check goes by its result
+        write_in_worktree(SMALL_REVISION)
+        git_and_checks._test_run()        # what the lead's run_tests runs; the check goes by its result
         return "Revised it"
     _revised(script, revise_and_run_everything, _writes({"pkg/m1.py": BIG + "x = 1\n"}))
     # Besides the failing test on its own, once more
@@ -1530,19 +1410,19 @@ def test_a_run_from_before_update_branch_does_not_count_for_the_updated_files(ga
 
     settings.set_var("TEST_SCOPE", scope)
     script, agents = gated
-    runs, before_update = _test_runs(monkeypatch), []
+    runs, before_update = noted_test_runs(monkeypatch), []
 
     def revise_while_origin_moves():
-        before_update.extend(_full_runs(runs))
-        _commit_on_origin(healthy, "pkg/other.py", "def o():\n    return 1\n", "Add other")
+        before_update.extend(full_runs(runs))
+        commit_on_origin(healthy, "pkg/other.py", "def o():\n    return 1\n", "Add other")
         return REVISE
-    result = _change(script, LARGE, code=[lambda: _write_in_worktree(LARGE) or "Made it", *UPDATE, "Brought it up to date"],
+    result = change(script, LARGE, code=[lambda: write_in_worktree(LARGE) or "Made it", *UPDATE, "Brought it up to date"],
                      code_review=[revise_while_origin_moves, APPROVED]).run("@task add modules", session_id="s")
     assert _was_updated(agents) and before_update == before
     assert _looked_at(runs) == looks, runs
-    assert _on_origin(healthy, "pkg/m0.py") == BIG, result.output
-    assert _on_origin(healthy, "pkg/other.py") is not None
-    assert _full_runs(runs) == full, runs
+    assert content_on_origin(healthy, "pkg/m0.py") == BIG, result.output
+    assert content_on_origin(healthy, "pkg/other.py") is not None
+    assert full_runs(runs) == full, runs
 
 
 @pytest.mark.parametrize("case", ["not to commit", "related", "small"])
@@ -1551,7 +1431,7 @@ def test_a_revision_gets_all_its_tests_where_no_full_run_follows(gated, healthy,
 
     script, _ = gated
     events = []
-    runs, files, request = _test_runs(monkeypatch), LARGE, "@task add modules"
+    runs, files, request = noted_test_runs(monkeypatch), LARGE, "@task add modules"
     revision: dict[str, str] = SMALL_REVISION
     if case == "not to commit":
         request += ", don't commit"
@@ -1563,9 +1443,9 @@ def test_a_revision_gets_all_its_tests_where_no_full_run_follows(gated, healthy,
             files, revision = SWAPPED, {"pkg/calc.py": "def add(a, b):\n    return a + b + 0\n"}
     *_, result = _revised(script, _writes(revision), files=files, request=request, on_event=events.append)
     assert _looked_at(runs) == [["test_calc"] if case == "small" else ALL_FOUR] * 2, runs
-    assert _full_runs(runs) == (["check", "check"] if case == "not to commit" else []), runs
+    assert full_runs(runs) == (["check", "check"] if case == "not to commit" else []), runs
     if case == "not to commit":
-        assert _on_origin(healthy, "pkg/m0.py") is None
+        assert content_on_origin(healthy, "pkg/m0.py") is None
         _the_check_ran_it_all(result)
         [event] = [e for e in events if e["event"] == "merge"]
         assert event["tests"]["status"] == "passed" and event["files"] == LARGE_FILES
@@ -1574,13 +1454,11 @@ def test_a_revision_gets_all_its_tests_where_no_full_run_follows(gated, healthy,
 @pytest.mark.parametrize("workers", ["", " -n 2"])
 def test_a_test_run_stopped_at_its_limit_says_which_tests_finished(gated, tmp_path, monkeypatch, workers):
     """What pytest itself prints, with and without pytest-xdist, whatever -q the project sets (`gated`: for code_tools)."""
-    from tests.support.tool_parts import git_flow
-
     (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = -q\n")
     (tmp_path / "test_some.py").write_text(
         "import time\n\n\ndef test_good():\n    pass\n\n\ndef test_bad():\n    assert False\n\n\n"
         "def test_stuck():\n    time.sleep(600)\n")
-    command = f"{sys.executable} -m pytest -q -p no:cacheprovider test_some.py{git_flow.PYTEST_VERBOSE}{workers}"
+    command = f"{sys.executable} -m pytest -q -p no:cacheprovider test_some.py{git_and_checks.PYTEST_VERBOSE}{workers}"
 
     def until_both_finished(command, folder, timeout, stopped=None, env=None, **options):
         # The limit passes once both are reported, however slow the machine is
@@ -1599,8 +1477,8 @@ def test_a_test_run_stopped_at_its_limit_says_which_tests_finished(gated, tmp_pa
                 os.killpg(process.pid, signal.SIGKILL)
             process.wait()
         raise TimeoutError(said.read_text())
-    monkeypatch.setattr(git_flow, "run_process", until_both_finished)
-    result = git_flow._run_tests_in(tmp_path, command, "", limit=5, so_far=True)
+    monkeypatch.setattr(git_and_checks, "run_process", until_both_finished)
+    result = git_and_checks._run_tests_in(tmp_path, command, "", limit=5, so_far=True)
     assert result["cut"] and not result["ok"] and result["failing"] == ["test_some.py::test_bad"], result
     assert result["summary"] == "stopped after 5s, so far 1 failed, 1 passed"
 
@@ -1610,58 +1488,54 @@ def test_a_change_applied_to_the_working_tree_gets_the_whole_suite_with_the_pers
                                                                                          breaks):
     script, agents = gated
     if breaks:
-        _commit_on_origin(healthy, "tests/test_guard.py", GUARD, "Add a guard test")
+        commit_on_origin(healthy, "tests/test_guard.py", GUARD, "Add a guard test")
     (healthy / "pkg" / "mine.py").write_text("x = 1\n")            # the person's, uncommitted
-    runs = _test_runs(monkeypatch)
-    result = _change(script, {**LARGE, "pkg/mine.py": "x = 2\n"}, rounds=2).run("@task add modules", session_id="s")
-    assert _full_runs(runs)[0] == "merge", runs
+    runs = noted_test_runs(monkeypatch)
+    result = change(script, {**LARGE, "pkg/mine.py": "x = 2\n"}, rounds=2).run("@task add modules", session_id="s")
+    assert full_runs(runs)[0] == "merge", runs
     if breaks:
         assert (healthy / "pkg" / "mine.py").read_text() == "x = 1\n" and not (healthy / "pkg" / "m0.py").exists()
         assert "tests/test_guard.py::test_no_m0" in str(agents["code"].llm.messages[1][-1].content)
     else:
         assert (healthy / "pkg" / "mine.py").read_text() == "x = 2\n", result.output
-        assert _full_runs(runs) == ["merge"] and "Checked at the merge" in result.output, runs
-        assert _flow_branches(healthy) == []
+        assert full_runs(runs) == ["merge"] and "Checked at the merge" in result.output, runs
+        assert flow_branches(healthy) == []
 
 
 def test_the_merge_has_time_for_a_run_without_the_persons_files_and_one_with_them(gated, healthy, monkeypatch):
-    from tests.support.tool_parts import git_flow
-
     script, _ = gated
     (healthy / "pkg" / "mine.py").write_text("x = 1\n")            # the person's, uncommitted
-    runs = _test_runs(monkeypatch)
+    runs = noted_test_runs(monkeypatch)
 
-    class EachRunTakesItsWholeLimit(git_flow.PausableClock):
+    class EachRunTakesItsWholeLimit(git_and_checks.PausableClock):
         def elapsed(self):
-            return len(_full_runs(runs)) * git_flow.TEST_TIMEOUT
-    monkeypatch.setattr(git_flow, "PausableClock", EachRunTakesItsWholeLimit)
+            return len(full_runs(runs)) * git_and_checks.TEST_TIMEOUT
+    monkeypatch.setattr(git_and_checks, "PausableClock", EachRunTakesItsWholeLimit)
     needs_it = "def test_uses():\n    from pkg.mine import x\n    assert x == 1\n"
-    result = _change(script, {**LARGE, "tests/test_uses.py": needs_it}).run("@task add modules", session_id="s")
-    assert _full_runs(runs) == ["merge", "merge"], runs
+    result = change(script, {**LARGE, "tests/test_uses.py": needs_it}).run("@task add modules", session_id="s")
+    assert full_runs(runs) == ["merge", "merge"], runs
     assert "not merged" not in result.output and "Checked at the merge" in result.output, result.output
     assert (healthy / "tests" / "test_uses.py").read_text() == needs_it
-    assert _on_origin(healthy, "tests/test_uses.py") is None
+    assert content_on_origin(healthy, "tests/test_uses.py") is None
 
 
 def test_work_whose_whole_run_did_not_finish_gets_one_before_a_later_request_merges_it(gated, healthy, tmp_path,
                                                                                        monkeypatch):
-    from tests.support.tool_parts import git_flow
-
     script, _ = gated
-    store, runs = RunStore(tmp_path, "code"), _test_runs(monkeypatch)
+    store, runs = RunStore(tmp_path, "code"), noted_test_runs(monkeypatch)
 
-    class RunsOutInTheWholeRun(git_flow.PausableClock):
+    class RunsOutInTheWholeRun(git_and_checks.PausableClock):
         def elapsed(self):
-            return float("inf") if _full_runs(runs) else super().elapsed()
+            return float("inf") if full_runs(runs) else super().elapsed()
     with monkeypatch.context() as patched:
-        patched.setattr(git_flow, "PausableClock", RunsOutInTheWholeRun)
-        first = _request(_change(script, LARGE), store, "r1", "@task add modules")
-    [branch] = _flow_branches(healthy)
-    assert _not_merged(branch) in first.output and _on_origin(healthy, "pkg/m0.py") is None
+        patched.setattr(git_and_checks, "PausableClock", RunsOutInTheWholeRun)
+        first = request_change(change(script, LARGE), store, "r1", "@task add modules")
+    [branch] = flow_branches(healthy)
+    assert _not_merged(branch) in first.output and content_on_origin(healthy, "pkg/m0.py") is None
     # The origin branch hasn't moved and this request changes nothing: neither stands in for the run
-    again = _request(_change(script, {}), store, "r2", "@task merge it")
-    assert _on_origin(healthy, "pkg/m0.py") == BIG, again.output
-    assert _full_runs(runs) == ["merge", "merge"] and "Checked at the merge" in again.output, runs
+    again = request_change(change(script, {}), store, "r2", "@task merge it")
+    assert content_on_origin(healthy, "pkg/m0.py") == BIG, again.output
+    assert full_runs(runs) == ["merge", "merge"] and "Checked at the merge" in again.output, runs
 
 
 # ----------------------------
@@ -1688,14 +1562,14 @@ def _checkout(repo: Path) -> dict:
     """Everything about the person's checkout a merge could change (.modulus holds the edit tools' /undo record)."""
     files = {str(p.relative_to(repo)): p.read_bytes() for p in sorted(repo.rglob("*"))
              if p.is_file() and p.relative_to(repo).parts[0] not in (".git", ".modulus")}
-    return {"head": _git(repo, "rev-parse", "HEAD"), "branch": _git(repo, "branch", "--show-current"),
-            "status": _git(repo, "status", "--porcelain"), "stash": _git(repo, "stash", "list"), "files": files}
+    return {"head": git(repo, "rev-parse", "HEAD"), "branch": git(repo, "branch", "--show-current"),
+            "status": git(repo, "status", "--porcelain"), "stash": git(repo, "stash", "list"), "files": files}
 
 
 def _uncommitted_work(repo: Path) -> None:
     """The person's own work in the checkout: a staged file, an edited one and a new one."""
     (repo / "staged.txt").write_text("staged\n")
-    _git(repo, "add", "staged.txt")
+    git(repo, "add", "staged.txt")
     (repo / "pyproject.toml").write_text((repo / "pyproject.toml").read_text() + "# edited, not committed\n")
     (repo / "notes.txt").write_text("my own notes\n")
 
@@ -1705,23 +1579,21 @@ def _merge_with_a_slow_check(gated, repo, tmp_path, monkeypatch, also=None):
     test process and that one's child write their pids to; and the checkout as it was before the merge. The limit runs
     out once that test is running, however long a busy machine takes to get there (a real clock stands still during a
     pytest run, which has limits of its own). `also` are more files the change makes."""
-    from tests.support.tool_parts import git_flow
-
     script, _ = gated
     started, before = tmp_path / "started", {}
 
-    class RunsOutDuringTheCheck(git_flow.PausableClock):
+    class RunsOutDuringTheCheck(git_and_checks.PausableClock):
         def elapsed(self):
             pids = started.read_text().split() if started.exists() else []
             return float("inf") if len(pids) == 2 and is_pid_alive(int(pids[0])) else super().elapsed()
 
-    monkeypatch.setattr(git_flow, "PausableClock", RunsOutDuringTheCheck)
+    monkeypatch.setattr(git_and_checks, "PausableClock", RunsOutDuringTheCheck)
 
     def finish_while_origin_moves():
-        _write_in_worktree(also or {})
+        write_in_worktree(also or {})
         (repo / "tests" / "test_slow.py").write_text(SLOW_TEST.format(started=str(started)))
-        _git(repo, "add", "tests/test_slow.py")
-        _git(repo, "commit", "-qm", "Add a slow test", "--", "tests/test_slow.py")
+        git(repo, "add", "tests/test_slow.py")
+        git(repo, "commit", "-qm", "Add a slow test", "--", "tests/test_slow.py")
         before.update(_checkout(repo))
         return "Added pkg/more.py"
 
@@ -1736,7 +1608,7 @@ def _not_merged(branch: str) -> str:
 
 
 def test_the_task_done_event_says_a_merge_ran_out_of_time(gated, repo, tmp_path, monkeypatch):
-    from tests.core.sessions.test_bus import make_chat
+    from tests.support.sessions import make_chat
 
     flow, _, _ = _merge_with_a_slow_check(gated, repo, tmp_path, monkeypatch)
     chat, published = make_chat(), []
@@ -1754,7 +1626,7 @@ def test_the_task_done_event_says_a_merge_ran_out_of_time(gated, repo, tmp_path,
     request.start()
     request.join(90)
     [done] = [m for m in published if m["type"] == "task_done"]
-    [branch] = _flow_branches(repo)
+    [branch] = flow_branches(repo)
     assert done["status"] == "done", done
     assert _not_merged(branch) in done["result"]
 
@@ -1769,17 +1641,17 @@ def test_a_merge_whose_check_runs_out_of_time_leaves_only_the_branch_it_names(ga
     flow, started, before = _merge_with_a_slow_check(gated, repo, tmp_path, monkeypatch)
     result = flow.run("@task add g", session_id="s")
     assert started.exists(), "the check of the merged result never began"
-    [branch] = _flow_branches(repo)
+    [branch] = flow_branches(repo)
     assert result.output.startswith("Added pkg/more.py") and _not_merged(branch) in result.output
-    assert _git(repo, "show", f"{branch}:pkg/more.py") == G.strip()
-    assert _on_origin(repo, "pkg/more.py") is None
+    assert git(repo, "show", f"{branch}:pkg/more.py") == G.strip()
+    assert content_on_origin(repo, "pkg/more.py") is None
     assert _checkout(repo) == before
     pids = [int(pid) for pid in started.read_text().split()]
     deadline = time.monotonic() + 10
     while any(is_pid_alive(pid) for pid in pids):
         assert time.monotonic() < deadline, "the check's test process or its child is still running"
         time.sleep(0.05)
-    worktrees = [line for line in _git(repo, "worktree", "list", "--porcelain").splitlines()
+    worktrees = [line for line in git(repo, "worktree", "list", "--porcelain").splitlines()
                  if line.startswith("worktree ")]
     assert len(worktrees) == 1, worktrees
 
@@ -1787,8 +1659,6 @@ def test_a_merge_whose_check_runs_out_of_time_leaves_only_the_branch_it_names(ga
 @pytest.mark.parametrize("dirty", [False, True])
 def test_a_merge_that_runs_out_of_time_while_it_is_applied_puts_the_checkout_back(gated, repo, tmp_path, monkeypatch,
                                                                                   dirty):
-    from tests.support.tool_parts import git_flow
-
     script, _ = gated
     monkeypatch.setenv("CODE_TEST_COMMAND", "true")
     monkeypatch.setenv("CODE_CHECK_COMMANDS", "[]")
@@ -1802,19 +1672,19 @@ def test_a_merge_that_runs_out_of_time_while_it_is_applied_puts_the_checkout_bac
     hook.write_text(f"#!/bin/sh\ngit rev-parse HEAD > '{applied}'\nsleep 30\n")
     hook.chmod(0o755)
 
-    class RunsOutOnceApplied(git_flow.PausableClock):
+    class RunsOutOnceApplied(git_and_checks.PausableClock):
         def elapsed(self):
             return float("inf") if applied.exists() and applied.read_text().strip() else super().elapsed()
-    monkeypatch.setattr(git_flow, "PausableClock", RunsOutOnceApplied)
+    monkeypatch.setattr(git_and_checks, "PausableClock", RunsOutOnceApplied)
     flow = script(code=[tool_call("write_file", path="new/more.py", content=G), "Added new/more.py"],
                   code_commit=["Add g"])
     flow.config.steps["merge"].timeout = 600        # longer than a test may take, as in _merge_with_a_slow_check
     result = flow.run("@task add g", session_id="s")
     assert applied.read_text().strip() != before["head"], "the timeout came before the merge was applied"
-    [branch] = _flow_branches(repo)
+    [branch] = flow_branches(repo)
     assert _not_merged(branch) in result.output
     assert _checkout(repo) == before
-    assert _git(repo, "show", f"{branch}:new/more.py") == G.strip()
+    assert git(repo, "show", f"{branch}:new/more.py") == G.strip()
 
 
 def test_files_left_out_of_a_commit_are_kept_and_stay_out_when_a_merge_that_ran_out_of_time_is_tried_again(
@@ -1823,21 +1693,21 @@ def test_files_left_out_of_a_commit_are_kept_and_stay_out_when_a_merge_that_ran_
     store = RunStore(tmp_path, "code")
     flow, _, before = _merge_with_a_slow_check(gated, repo, tmp_path, monkeypatch,
                                                also={name: RISKY[name] for name in (".env", "chart.png")})
-    first = _request(flow, store, "r1", "@task add g")
-    [branch] = _flow_branches(repo)
+    first = request_change(flow, store, "r1", "@task add g")
+    [branch] = flow_branches(repo)
     assert _not_merged(branch) in first.output and ".env (" in first.output
     assert "kept on the branch" in first.output and "chart.png (binary)" in first.output
     assert "copied to your working tree" not in first.output
-    assert "chart.png" in _git(repo, "ls-tree", "--name-only", branch).splitlines()
+    assert "chart.png" in git(repo, "ls-tree", "--name-only", branch).splitlines()
     assert _checkout(repo) == before
     # The slow test is gone from the origin branch, so this time the merge finishes
-    _git(repo, "rm", "-q", "tests/test_slow.py")
-    _git(repo, "commit", "-qm", "Remove the slow test")
+    git(repo, "rm", "-q", "tests/test_slow.py")
+    git(repo, "commit", "-qm", "Remove the slow test")
     flow = script(code=["Merging it"], code_commit=["Add g"])
     flow.config.steps["merge"].timeout = 120
-    again = _request(flow, store, "r2", "@task merge it")
-    assert _on_origin(repo, "pkg/more.py") == G, again.output
-    assert _git(repo, "log", "--format=%h", "HEAD", "--", ".env") == "", "the held-back file was merged"
+    again = request_change(flow, store, "r2", "@task merge it")
+    assert content_on_origin(repo, "pkg/more.py") == G, again.output
+    assert git(repo, "log", "--format=%h", "HEAD", "--", ".env") == "", "the held-back file was merged"
     # Handled as any merge does: in the person's working tree, uncommitted, and said
     assert (repo / ".env").read_text() == RISKY[".env"]
     assert "New files left out of the commit" in again.output and ".env (" in again.output
@@ -1846,9 +1716,6 @@ def test_files_left_out_of_a_commit_are_kept_and_stay_out_when_a_merge_that_ran_
 # ----------------------------
 # When the rounds of fixing run out
 # ----------------------------
-
-FAILING_ROUNDS = [tool_call("write_file", path="tests/test_x.py", content=FAILING_TEST), "Added a test",
-                  "Tried again", "Tried once more"]
 
 
 def test_when_the_rounds_run_out_the_person_can_leave_known_issues(gated, repo):
@@ -1861,7 +1728,7 @@ def test_when_the_rounds_run_out_the_person_can_leave_known_issues(gated, repo):
     with asking(person):
         result = script(code=FAILING_ROUNDS, code_commit=["Add a test"]).run("@task add a test", session_id="s")
     assert len(asked) == 1 and "tests/test_x.py::test_broken" in asked[0][0]
-    assert _on_origin(repo, "tests/test_x.py") == FAILING_TEST
+    assert content_on_origin(repo, "tests/test_x.py") == FAILING_TEST
     assert "known issues" in result.output and "tests/test_x.py::test_broken" in result.output
 
 
@@ -1871,7 +1738,7 @@ def test_when_the_rounds_run_out_the_person_can_keep_going(gated, repo):
                         "Fixed it"])
     with asking(lambda q, c: "the assertion is the wrong way round"):
         result = flow.run("@task add a test", session_id="s")
-    assert "test_fixed" in (_on_origin(repo, "tests/test_x.py") or ""), result.output
+    assert "test_fixed" in (content_on_origin(repo, "tests/test_x.py") or ""), result.output
     assert any("the wrong way round" in str(m) for m in agents["code"].llm.messages[-1])
 
 
@@ -1892,52 +1759,45 @@ def test_which_answers_stop_when_the_rounds_run_out(repo, monkeypatch, answer, v
 # Carrying on from unmerged work, and work the worktree doesn't have
 # ----------------------------
 
-def _request(flow, store, run_id, text, session="s", **options):
-    record = store.create(run_id, "chat", text, session)
-    store.carry_worktree(record)
-    result = flow.run(text, session_id=session, checkpoint=record.checkpoint("coding"), **options)
-    record.finish(result.output, 0.0, [])
-    return result
-
 
 def test_the_next_requests_carry_on_from_work_that_stopped_when_the_rounds_ran_out(gated, repo, tmp_path):
     script, agents = gated
     store = RunStore(tmp_path, "code")
     with asking(lambda q, c: "stop here"):
-        stopped = _request(script(code=FAILING_ROUNDS), store, "r1", "@task add a test")
-    [branch] = _flow_branches(repo)
-    assert branch in stopped.output and _on_origin(repo, "tests/test_x.py") is None
+        stopped = request_change(script(code=FAILING_ROUNDS), store, "r1", "@task add a test")
+    [branch] = flow_branches(repo)
+    assert branch in stopped.output and content_on_origin(repo, "tests/test_x.py") is None
     seen, events = [], []
 
     # A question sees the work and keeps it
     def answer():
         seen.append((Path(WORKSPACE_OVERRIDE.get()) / "tests" / "test_x.py").is_file())
         return "You added a test"
-    _request(script(code_ask=[answer]), store, "asked", "@ask what did you change?")
-    assert seen == [True] and _flow_branches(repo) == [branch]
+    request_change(script(code_ask=[answer]), store, "asked", "@ask what did you change?")
+    assert seen == [True] and flow_branches(repo) == [branch]
     assert store.get("asked").data["kept_branch"]["branch"] == branch
     seen.clear()
 
     def look():
-        seen.append(_git(WORKSPACE_OVERRIDE.get(), "branch", "--show-current"))
+        seen.append(git(WORKSPACE_OVERRIDE.get(), "branch", "--show-current"))
         return "Nothing to change"
     # It changes nothing, but the failing work it carries was never merged and must not slip through now
-    _request(script(code=[look, "Still nothing", "Still nothing"]), store, "r2", "@task what now?",
+    request_change(script(code=[look, "Still nothing", "Still nothing"]), store, "r2", "@task what now?",
              on_event=events.append)
-    assert seen == [branch] and _flow_branches(repo) == [branch]
-    assert _on_origin(repo, "tests/test_x.py") is None
+    assert seen == [branch] and flow_branches(repo) == [branch]
+    assert content_on_origin(repo, "tests/test_x.py") is None
     assert any(e["event"] == "warning" and branch in e["text"] for e in events)
 
     # Another conversation starts from the origin branch
     seen.clear()
-    _request(script(code=[look]), store, "r3", "@task hello", session="other")
+    request_change(script(code=[look]), store, "r3", "@task hello", session="other")
     assert seen != [branch]
 
     fixed = tool_call("write_file", path="tests/test_x.py", content="def test_fixed():\n    assert True\n")
     read = tool_call("read_file", path="tests/test_x.py")
-    _request(script(code=[read, fixed, "Fixed it"]), store, "r4", "@task fix the test")
-    assert "test_fixed" in (_on_origin(repo, "tests/test_x.py") or "")
-    assert _flow_branches(repo) == []
+    request_change(script(code=[read, fixed, "Fixed it"]), store, "r4", "@task fix the test")
+    assert "test_fixed" in (content_on_origin(repo, "tests/test_x.py") or "")
+    assert flow_branches(repo) == []
 
 
 @pytest.mark.parametrize("replies", [
@@ -1948,19 +1808,19 @@ def test_uncommitted_work_of_a_killed_request_is_checked_before_it_is_merged(gat
     script, _ = gated
     store = RunStore(tmp_path, "code")
     kept = tmp_path / "kept"
-    _git(repo, "worktree", "add", "-q", "-b", "modulus/coding-dead", str(kept))
+    git(repo, "worktree", "add", "-q", "-b", "modulus/coding-dead", str(kept))
     (kept / "tests" / "test_x.py").write_text(FAILING_TEST)
     killed = store.create("killed", "chat", "@task add a test", "s")
     killed.data.update(pid=2 ** 22 + 1, worktree={
-        "path": str(kept), "branch": "modulus/coding-dead", "repo_root": _git(repo, "rev-parse", "--show-toplevel"),
-        "origin_branch": _git(repo, "branch", "--show-current")})
+        "path": str(kept), "branch": "modulus/coding-dead", "repo_root": git(repo, "rev-parse", "--show-toplevel"),
+        "origin_branch": git(repo, "branch", "--show-current")})
     killed.save()
-    before = _git(repo, "rev-parse", "HEAD")
-    result = _request(script(code=replies), store, "next", "@task carry on")
-    assert _git(repo, "rev-parse", "HEAD") == before, result.output
+    before = git(repo, "rev-parse", "HEAD")
+    result = request_change(script(code=replies), store, "next", "@task carry on")
+    assert git(repo, "rev-parse", "HEAD") == before, result.output
     assert "tests/test_x.py::test_broken" in result.output
     # Still there for the request after this one
-    assert _git(repo, "show", "modulus/coding-dead:tests/test_x.py") == FAILING_TEST.strip()
+    assert git(repo, "show", "modulus/coding-dead:tests/test_x.py") == FAILING_TEST.strip()
 
 
 def test_uncommitted_files_are_in_the_worktree_and_announced_and_arent_this_requests_change(gated, repo):
@@ -1977,7 +1837,7 @@ def test_uncommitted_files_are_in_the_worktree_and_announced_and_arent_this_requ
     # The agent sees the person's working tree as it is, and the person's file is left alone
     assert seen == ["x = 1\n"]
     assert (repo / "wip.py").read_text() == "x = 1\n"
-    assert _flow_branches(repo) == []
+    assert flow_branches(repo) == []
     # Nothing changed in this request: no tests run, and the person's own file isn't checked as the agent's work
     check = next(s for s in result.trace if s["step"] == "check")
     assert "no files changed" in check["output"], check["output"]
@@ -1986,7 +1846,7 @@ def test_uncommitted_files_are_in_the_worktree_and_announced_and_arent_this_requ
 def test_the_snapshot_keeps_tracked_files_git_ignores_but_not_untracked_ones(repo):
     skill, edited, removed = (f".modulus/skills/{name}/SKILL.md" for name in ("x", "edited", "removed"))
     for name in (skill, edited, removed):
-        _commit_on_origin(repo, name, "as committed\n", f"Add {name}")
+        commit_on_origin(repo, name, "as committed\n", f"Add {name}")
     # As rewind.py does, to keep the runtime state out of `git status`: it covers the tracked skills too
     exclude = repo / ".git" / "info" / "exclude"
     exclude.parent.mkdir(exist_ok=True)
@@ -1998,25 +1858,25 @@ def test_the_snapshot_keeps_tracked_files_git_ignores_but_not_untracked_ones(rep
     (repo / "wip.py").write_text("x = 1\n")
     # Tracked since `git add -f`, though no commit has it yet
     (repo / ".modulus/staged.md").write_text("staged\n")
-    _git(repo, "add", "-f", ".modulus/staged.md")
-    before = _git(repo, "status", "--porcelain")
+    git(repo, "add", "-f", ".modulus/staged.md")
+    before = git(repo, "status", "--porcelain")
 
     snapshot = _snapshot_working_tree(str(repo))
 
-    files = _git(repo, "ls-tree", "-r", "--name-only", snapshot).splitlines()
+    files = git(repo, "ls-tree", "-r", "--name-only", snapshot).splitlines()
     assert [f for f in files if f.startswith(".modulus/")] == [edited, skill, ".modulus/staged.md"]
     assert "wip.py" in files
-    assert _git(repo, "show", f"{snapshot}:{skill}") == "as committed"
-    assert _git(repo, "show", f"{snapshot}:{edited}") == "edited, not committed"
+    assert git(repo, "show", f"{snapshot}:{skill}") == "as committed"
+    assert git(repo, "show", f"{snapshot}:{edited}") == "edited, not committed"
     # The person's own index is as it was
-    assert _git(repo, "status", "--porcelain") == before
+    assert git(repo, "status", "--porcelain") == before
 
 
 def test_a_change_to_uncommitted_files_lands_in_the_working_tree_uncommitted(gated, repo):
     script, _ = gated
     (repo / "ledger").mkdir()
     (repo / "ledger" / "core.py").write_text("def compute_total(a):\n    return sum(a)\n")
-    before = _git(repo, "rev-parse", "HEAD")
+    before = git(repo, "rev-parse", "HEAD")
     events = []
     renamed = "def sum_amounts(a):\n    return sum(a)\n"
     result = script(code=[tool_call("read_file", path="ledger/core.py"),
@@ -2025,10 +1885,10 @@ def test_a_change_to_uncommitted_files_lands_in_the_working_tree_uncommitted(gat
                     ).run("@task rename compute_total", session_id="s", on_event=events.append)
     # It builds on a file no commit has: applied to the working tree, for the person to commit with their own work
     assert (repo / "ledger" / "core.py").read_text() == renamed, result.output
-    assert _git(repo, "rev-parse", "HEAD") == before
-    assert "ledger/" in _git(repo, "status", "--porcelain")
+    assert git(repo, "rev-parse", "HEAD") == before
+    assert "ledger/" in git(repo, "status", "--porcelain")
     assert "working tree" in result.output and "uncommitted" in result.output
-    assert _flow_branches(repo) == []
+    assert flow_branches(repo) == []
 
 
 def test_a_change_that_doesnt_need_uncommitted_files_is_committed_without_them(gated, repo):
@@ -2037,39 +1897,30 @@ def test_a_change_that_doesnt_need_uncommitted_files_is_committed_without_them(g
     (repo / "pkg" / "__init__.py").write_text("# edited, not committed\n")
     script(code=[tool_call("write_file", path="pkg/more.py", content="def g():\n    return 2\n"), "Added g"],
            ).run("@task add g", session_id="s")
-    assert _on_origin(repo, "pkg/more.py") == "def g():\n    return 2\n"
+    assert content_on_origin(repo, "pkg/more.py") == "def g():\n    return 2\n"
     # The person's uncommitted work isn't in the commit, and is still there, as it was
-    assert _on_origin(repo, "notes.txt") is None
+    assert content_on_origin(repo, "notes.txt") is None
     assert (repo / "notes.txt").read_text() == "my own notes\n"
     assert (repo / "pkg" / "__init__.py").read_text() == "# edited, not committed\n"
-    assert "pkg/__init__.py" not in _git(repo, "show", "--name-only", "--format=", "HEAD")
-    assert _flow_branches(repo) == []
+    assert "pkg/__init__.py" not in git(repo, "show", "--name-only", "--format=", "HEAD")
+    assert flow_branches(repo) == []
 
 
 def test_a_change_that_only_works_with_uncommitted_files_is_not_committed_without_them(gated, repo):
     script, _ = gated
     events = []
     (repo / "pkg" / "helper.py").write_text("def five():\n    return 5\n")
-    before = _git(repo, "rev-parse", "HEAD")
+    before = git(repo, "rev-parse", "HEAD")
     test = "from pkg.helper import five\n\n\ndef test_five():\n    assert five() == 5\n"
     result = script(code=[tool_call("write_file", path="tests/test_five.py", content=test), "Added a test"],
                     ).run("@task test five()", session_id="s", on_event=events.append)
     # Committed alone, the new test would fail: pkg/helper.py is only in the person's working tree
-    assert _git(repo, "rev-parse", "HEAD") == before, result.output
+    assert git(repo, "rev-parse", "HEAD") == before, result.output
     assert (repo / "tests" / "test_five.py").read_text() == test
     assert "uncommitted" in result.output
-    assert _flow_branches(repo) == []
+    assert flow_branches(repo) == []
     facts = _facts_in(events)
     assert facts["merged"] is False and "applied uncommitted" in facts["why_not_merged"], facts
-
-
-def _write_in_worktree(files: dict) -> str:
-    """Write files where the agent works (its worktree), as a command it ran would."""
-    root = Path(WORKSPACE_OVERRIDE.get() or "")
-    for name, content in files.items():
-        (root / name).parent.mkdir(parents=True, exist_ok=True)
-        (root / name).write_bytes(content if isinstance(content, bytes) else content.encode())
-    return "Added g and rendered the chart"
 
 
 RISKY = {"pkg/more.py": "def g():\n    return 2\n",
@@ -2085,18 +1936,18 @@ def test_work_a_stopped_run_committed_as_leftovers_is_merged_with_the_commit_ste
 
     def stopped_then_resumed():
         # The run stopped after its change, and its worktree committed the leftover work as it closed
-        _write_in_worktree({"pkg/more.py": "def g():\n    return 2\n"})
+        write_in_worktree({"pkg/more.py": "def g():\n    return 2\n"})
         root = Path(WORKSPACE_OVERRIDE.get() or "")
-        _git(root, "add", "-A")
-        _git(root, "commit", "-qm", f"{LEFTOVER_MESSAGE} abc123")
+        git(root, "add", "-A")
+        git(root, "commit", "-qm", f"{LEFTOVER_MESSAGE} abc123")
         return "Added g"
 
     script, agents = gated
     result = script(code=[stopped_then_resumed],
                     code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'],
                     code_commit=["Add g, which returns 2"]).run("@task add g", session_id="s")
-    assert _on_origin(repo, "pkg/more.py") == "def g():\n    return 2\n", result.output
-    log = _git(repo, "log", "--format=%s", "-3")
+    assert content_on_origin(repo, "pkg/more.py") == "def g():\n    return 2\n", result.output
+    log = git(repo, "log", "--format=%s", "-3")
     assert "Add g, which returns 2" in log and LEFTOVER_MESSAGE not in log, log
     # Checked and committed once: putting the work back in the working tree didn't send it round again
     assert len(agents["code_commit"].llm.messages) == 1
@@ -2107,11 +1958,11 @@ def test_risky_new_files_are_left_out_of_the_commit_but_not_lost(gated, repo):
     # A test of secret scrubbing holds a fake key: committing it is the point
     fixture = "FAILED test_upload with sk-ant-secret1234567890abcdef\n"
     files = {**RISKY, ".env": "TOKEN=hunter2\n", "with space é.py": "x = 1\n", "tests/fixtures/ci.log": fixture}
-    result = script(code=[lambda: _write_in_worktree(files)],
+    result = script(code=[lambda: write_in_worktree(files)],
                     code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'], code_commit=["Add g"]).run("@task add g", session_id="s")
-    assert _on_origin(repo, "pkg/more.py") == RISKY["pkg/more.py"], result.output
+    assert content_on_origin(repo, "pkg/more.py") == RISKY["pkg/more.py"], result.output
     for name in ("chart.png", ".env", "big.csv", "keys.txt", "pkg/__pycache__/more.cpython-312.pyc"):
-        assert _on_origin(repo, name) is None, name
+        assert content_on_origin(repo, name) is None, name
     # Copied to the person's working tree, uncommitted, for them to decide; caches are just dropped
     for name in ("chart.png", ".env", "big.csv", "keys.txt"):
         assert (repo / name).is_file(), name
@@ -2120,7 +1971,7 @@ def test_risky_new_files_are_left_out_of_the_commit_but_not_lost(gated, repo):
     assert "left out of the commit" in out
     assert "chart.png (binary)" in out and ".env (may hold secrets)" in out and "big.csv (1200 KB)" in out
     assert "keys.txt (looks like it holds a secret on line 1)" in out
-    assert _on_origin(repo, "tests/fixtures/ci.log") == fixture, out
+    assert content_on_origin(repo, "tests/fixtures/ci.log") == fixture, out
     # Nor does the commit agent see them
     sent = str(agents["code_commit"].llm.messages[0])
     assert "pkg/more.py (new file" in sent and "with space" in sent
@@ -2128,9 +1979,7 @@ def test_risky_new_files_are_left_out_of_the_commit_but_not_lost(gated, repo):
 
 
 def test_a_made_up_key_is_told_from_a_random_one():
-    from tests.support.tool_parts import git_flow
-
-    _secret_line = git_flow._secret_line
+    _secret_line = git_and_checks._secret_line
     assert _secret_line('log = "FAILED with sk-ant-secret1234567890abcdef"\n') is None
     assert _secret_line("KEY = 'ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'") is None
     assert _secret_line("a\nb\nkey = sk-ant-api03-Qm9vK2pLr8sTzW4yN7hJcVbX1dF5gA\n") == 3
@@ -2145,23 +1994,23 @@ def test_the_person_can_have_risky_new_files_committed_too(gated, repo):
         asked.append(question)
         return "commit them too"
     with asking(answer):
-        script(code=[lambda: _write_in_worktree({"pkg/more.py": RISKY["pkg/more.py"], "chart.png": RISKY["chart.png"],
+        script(code=[lambda: write_in_worktree({"pkg/more.py": RISKY["pkg/more.py"], "chart.png": RISKY["chart.png"],
                                                  "pkg/__pycache__/x.pyc": b"\x00"})],
                code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'], code_commit=["Add g"]).run("@task add g", session_id="s")
     assert len(asked) == 1 and "chart.png" in asked[0] and "pyc" not in asked[0]
-    assert _on_origin(repo, "chart.png") is not None
-    assert _on_origin(repo, "pkg/__pycache__/x.pyc") is None
+    assert content_on_origin(repo, "chart.png") is not None
+    assert content_on_origin(repo, "pkg/__pycache__/x.pyc") is None
 
 
 @pytest.mark.parametrize("said", ["commit none of them", "Commit only\nchart.png", "commit", "leave them out"])
 def test_only_the_offered_choice_commits_risky_new_files(gated, repo, said):
     script, _ = gated
     with asking(lambda _question, _choices: said):
-        result = script(code=[lambda: _write_in_worktree({name: RISKY[name] for name in ("pkg/more.py", "chart.png", ".env")})],
+        result = script(code=[lambda: write_in_worktree({name: RISKY[name] for name in ("pkg/more.py", "chart.png", ".env")})],
                         code_review=[APPROVED], code_commit=["Add g"]).run("@task add g", session_id="s")
-    assert _on_origin(repo, "pkg/more.py") is not None, result.output
+    assert content_on_origin(repo, "pkg/more.py") is not None, result.output
     for name in ("chart.png", ".env"):
-        assert _on_origin(repo, name) is None and (repo / name).is_file(), name
+        assert content_on_origin(repo, name) is None and (repo / name).is_file(), name
     # The person sees that their words weren't followed to the letter
     assert "left out of the commit" in result.output
     quoted = f'The answer "{" ".join(said.split())}" is neither'
@@ -2171,25 +2020,25 @@ def test_only_the_offered_choice_commits_risky_new_files(gated, repo, said):
 def test_merged_flow_branches_and_dead_worktrees_are_tidied_but_unmerged_work_is_kept(repo, tmp_path):
     from modulus.core.git.worktree import tidy_flow_branches
 
-    _git(repo, "branch", "modulus/code-0000000a")
-    _git(repo, "checkout", "-q", "-b", "modulus/code-unmerged")
+    git(repo, "branch", "modulus/code-0000000a")
+    git(repo, "checkout", "-q", "-b", "modulus/code-unmerged")
     (repo / "extra.py").write_text("x = 1\n")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "Unmerged work")
-    _git(repo, "checkout", "-q", "-")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "Unmerged work")
+    git(repo, "checkout", "-q", "-")
     busy = tmp_path / "busy"
-    _git(repo, "worktree", "add", "-q", "-b", "modulus/code-running", str(busy))
+    git(repo, "worktree", "add", "-q", "-b", "modulus/code-running", str(busy))
     dead = tmp_path / "dead"
-    _git(repo, "worktree", "add", "-q", "--detach", str(dead))
+    git(repo, "worktree", "add", "-q", "--detach", str(dead))
     shutil.rmtree(dead)                                   # the temp folder was cleaned away
-    _git(repo, "branch", "feature/mine")                  # not a flow branch: never touched
-    origin = _git(repo, "branch", "--show-current")
+    git(repo, "branch", "feature/mine")                  # not a flow branch: never touched
+    origin = git(repo, "branch", "--show-current")
 
     removed = tidy_flow_branches(str(repo), origin)
-    branches = _git(repo, "branch", "--format=%(refname:short)").splitlines()
+    branches = git(repo, "branch", "--format=%(refname:short)").splitlines()
     assert removed == ["modulus/code-0000000a"]
     assert "modulus/code-unmerged" in branches and "modulus/code-running" in branches and "feature/mine" in branches
-    assert str(dead) not in _git(repo, "worktree", "list")
+    assert str(dead) not in git(repo, "worktree", "list")
 
 
 def test_a_flow_worktree_idle_for_a_day_is_removed_but_its_branch_kept(repo, tmp_path):
@@ -2197,13 +2046,13 @@ def test_a_flow_worktree_idle_for_a_day_is_removed_but_its_branch_kept(repo, tmp
 
     def flow_worktree(name, idle):
         path = tmp_path / f"modulus-flow-coding-{name}"
-        _git(repo, "worktree", "add", "-q", "-b", f"modulus/coding-{name}", str(path))
+        git(repo, "worktree", "add", "-q", "-b", f"modulus/coding-{name}", str(path))
         (path / "work.py").write_text("x = 1\n")
-        _git(path, "add", "-A")
-        _git(path, "commit", "-qm", "Work of a paused run")
+        git(path, "add", "-A")
+        git(path, "commit", "-qm", "Work of a paused run")
         if idle:
             old = time.time() - IDLE_WORKTREE_SECONDS - 60
-            git_dir = Path(_git(path, "rev-parse", "--absolute-git-dir"))
+            git_dir = Path(git(path, "rev-parse", "--absolute-git-dir"))
             for place in [*path.rglob("*"), path, *(git_dir / n for n in ("HEAD", "index", "logs/HEAD"))]:
                 if place.exists():
                     os.utime(place, (old, old))
@@ -2215,23 +2064,17 @@ def test_a_flow_worktree_idle_for_a_day_is_removed_but_its_branch_kept(repo, tmp
     (dirty / "work.py").write_text("x = 2\n")
     old = time.time() - IDLE_WORKTREE_SECONDS - 60
     os.utime(dirty / "work.py", (old, old))
-    tidy_flow_branches(str(repo), _git(repo, "branch", "--show-current"))
-    listed = _git(repo, "worktree", "list")
+    tidy_flow_branches(str(repo), git(repo, "branch", "--show-current"))
+    listed = git(repo, "worktree", "list")
     assert str(stale) not in listed and not stale.exists()
     assert str(recent) in listed and str(dirty) in listed
     # The paused run's work stays on its branch, for a resume to make the worktree again
-    assert "modulus/coding-stale" in _git(repo, "branch", "--format=%(refname:short)").split()
-
-
-def _merge_approval(monkeypatch, value):
-    from tests.support.tool_parts import git_flow
-    real = git_flow._var
-    monkeypatch.setattr(git_flow, "_var", lambda name, **kw: value if name == "MERGE_APPROVAL" else real(name, **kw))
+    assert "modulus/coding-stale" in git(repo, "branch", "--format=%(refname:short)").split()
 
 
 @pytest.mark.parametrize("said", ["merge", "merge it", "yes", "OK", " go ahead "])
 def test_with_merge_approval_the_person_sees_the_change_before_it_merges(gated, repo, monkeypatch, said):
-    _merge_approval(monkeypatch, "ask")
+    merge_approval(monkeypatch, "ask")
     script, _ = gated
     asked = []
 
@@ -2244,12 +2087,12 @@ def test_with_merge_approval_the_person_sees_the_change_before_it_merges(gated, 
         script(code=[tool_call("write_file", path="pkg/more.py", content="def g():\n    return 2\n"), "Added g"],
                code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'], code_commit=["Add g"]).run("@task add g", session_id="s")
     assert len(asked) == 1 and "pkg/more.py" in asked[0]
-    assert _on_origin(repo, "pkg/more.py") is not None
+    assert content_on_origin(repo, "pkg/more.py") is not None
 
 
 @pytest.mark.parametrize("said", ["keep going, fix the name first", "yes, but fix the name first"])
 def test_an_instruction_to_the_merge_question_goes_to_the_lead(gated, repo, monkeypatch, said):
-    _merge_approval(monkeypatch, "ask")
+    merge_approval(monkeypatch, "ask")
     script, agents = gated
     answers = [said, "merge"]
     with asking(lambda _question, _choices: answers.pop(0)):
@@ -2257,7 +2100,7 @@ def test_an_instruction_to_the_merge_question_goes_to_the_lead(gated, repo, monk
                               tool_call("write_file", path="pkg/more.py", content="def two():\n    return 2\n"), "Renamed"],
                         code_review=[APPROVED] * 2, code_commit=["Add g", "Rename g to two"]).run("@task add g", session_id="s")
     assert said in str(agents["code"].llm.messages[2][-1].content)
-    assert answers == [] and _on_origin(repo, "pkg/more.py") == "def two():\n    return 2\n", result.output
+    assert answers == [] and content_on_origin(repo, "pkg/more.py") == "def two():\n    return 2\n", result.output
 
 
 def _merge_facts(flow, request="@task add more"):
@@ -2279,24 +2122,20 @@ SWAPPED = {"pkg/calc.py": "def add(a, b):\n    return b + a\n"}
 
 @pytest.mark.parametrize("scope", ["auto", "full"])
 def test_related_and_other_tests_run_apart_are_counted_together(repo, scope):
-    from tests.support.tool_parts import git_flow
-
     (repo / "tests/test_more.py").write_text("import pytest\n\n\ndef test_a():\n    pass\n\n\n@pytest.mark.skip\ndef test_b():\n"
                                              "    pass\n")
     related = {"passed": 2, "failed": 0, "skipped": 1}
-    result = git_flow._test_run(skip_files=["tests/test_calc.py"], skipped_count=3,
+    result = git_and_checks._test_run(skip_files=["tests/test_calc.py"], skipped_count=3,
                                 skipped_counts=related if scope == "auto" else None)
     assert result["counts"] == ({"passed": 3, "failed": 0, "skipped": 2} if scope == "auto" else {})
 
 
 def test_the_checked_line_is_only_a_result_about_the_merged_files(gated, monkeypatch, tmp_path):
-    from tests.support.tool_parts import git_flow
-
-    monkeypatch.setattr(git_flow, "workspace", lambda: tmp_path)
-    monkeypatch.setattr(git_flow, "_run", lambda args, timeout: (0, ""))
-    git_flow._baseline[tmp_path] = {"checked_state": "a"}
-    git_flow._record_evidence(json.dumps({"passed": True, "command": "pytest", "summary": "1 failed, 1672 passed"}))
-    assert git_flow._evidence("main") == "Checked: `pytest`: 1 failed, 1672 passed"
+    monkeypatch.setattr(git_and_checks, "workspace", lambda: tmp_path)
+    monkeypatch.setattr(git_and_checks, "_run", lambda args, timeout: (0, ""))
+    git_and_checks._baseline[tmp_path] = {"checked_state": "a"}
+    git_and_checks._record_evidence(json.dumps({"passed": True, "command": "pytest", "summary": "1 failed, 1672 passed"}))
+    assert git_and_checks._evidence("main") == "Checked: `pytest`: 1 failed, 1672 passed"
     # The files changed after that check and the checks that followed didn't record a result: it isn't this change's
-    git_flow._baseline[tmp_path]["checked_state"] = "b"
-    assert git_flow._evidence("main") == ""
+    git_and_checks._baseline[tmp_path]["checked_state"] = "b"
+    assert git_and_checks._evidence("main") == ""

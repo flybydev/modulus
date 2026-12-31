@@ -25,18 +25,10 @@ from modulus.core.resources.memory import LocalConversationMemory
 from modulus.core.resources.tool import Function
 from modulus.core.runs import RunStore
 from modulus.core.verify.agents import verify_agent
-from tests.code_agent.git.test_merge_gate import Scripted
-from tests.code_agent.test_code import _template_home as _template_home
-from tests.code_agent.test_code import code_flow as code_flow
-from tests.core.sessions.test_bus import short_home as short_home
-from tests.core.sessions.test_reports_to import live as live
-from tests.support.fakes import ScriptedLLM, tool_call
-from tests.terminal.sessions.test_outcome_fields import report_of
-from tests.terminal.sessions.test_rounds import coding, nested, step
-
-
-def look(n):
-    return LLMResponse(text="", tool_calls=[ToolCall(id=f"c{n}", name="look", arguments={"n": n})])
+from tests.support.fakes import ScriptedLLM, look, tool_call
+from tests.support.sessions import report_of
+from tests.support.tool_parts import code as coding
+from tests.support.traces import nested, step
 
 
 def looker(rounds, answer="done", **settings):
@@ -193,7 +185,7 @@ def test_a_caller_is_told_that_its_helper_was_cut_short(rounds, cut):
 
 
 def test_the_delegate_result_says_that_the_helper_was_cut_short(repo, monkeypatch):
-    from tests.core.agent.test_agent_tools import _delegate_result
+    from tests.support.traces import delegate_result
     monkeypatch.setenv("MODULUS_CWD", str(repo))
     results = []
     for rounds in (9, 1):
@@ -201,7 +193,7 @@ def test_the_delegate_result_says_that_the_helper_was_cut_short(repo, monkeypatc
         tool.agent = looker(rounds, max_iter=3)
         lead = Agent("lead", ScriptedLLM(tool_call("delegate", task="t"), "ok"), tools={"delegate": tool})
         lead.message("go")
-        results.append(_delegate_result(lead.last_tool_calls[0].result))
+        results.append(delegate_result(lead.last_tool_calls[0].result))
     assert results[0]["cut_short"] == "rounds" and "cut_short" not in results[1]
 
 
@@ -290,7 +282,7 @@ def _turns(agents, session):
 def _stop_and_carry_on(flow, agents, tmp_path, request, rest):
     """Run a request whose lead is stopped at its last scripted reply, and carry it on: the turns kept after each."""
     stop, session = threading.Event(), tmp_path.name        # its own: flows built in one process share conversations
-    agents["code"].llm = agents["code"].escalate_llm = Scripted(*rest, lambda: stop.set() or "never")
+    agents["code"].llm = agents["code"].escalate_llm = ScriptedLLM(*rest, lambda: stop.set() or "never")
     record = RunStore(tmp_path / "runs", "code").create("r1", "chat", request, session)
     with pytest.raises(FlowError):
         flow.run(request, session_id=session, cancel=stop, checkpoint=record.checkpoint("coding"))

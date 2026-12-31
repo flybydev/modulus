@@ -14,6 +14,7 @@ from typing import Any, TypeVar
 
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 from modulus.core.resources.tool import Function, Tool
+from tests.support.python_process import start_python
 
 T = TypeVar("T")
 
@@ -195,9 +196,7 @@ def assert_quits_within(script: str, seconds: float, setup: float = 120.0) -> No
     The script prints that line (flushed) just before it starts to quit. Starting Python and importing Modulus takes
     many seconds on a busy machine, so what comes before the line has its own, generous limit: `setup`.
     """
-    with subprocess.Popen(
-        [sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-    ) as proc:
+    with start_python("-c", script, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
         assert proc.stdout is not None and proc.stderr is not None
         try:
             try:

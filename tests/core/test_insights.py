@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 import pytest
+from code_tools.approvals import permissions
 from typer.testing import CliRunner
 
 from modulus.cli.main import app
@@ -503,12 +504,8 @@ def test_no_decisions_say_nothing_about_approvals(project):
 
 
 def test_insights_reads_the_log_the_code_agent_writes(project):
-    from modulus.cli.commands.init import HOME_TEMPLATE
-    from modulus.core.build import load_function
     from modulus.core.resources.human import asking
 
-    load_function(f"{HOME_TEMPLATE}/functions/code.check")
-    from code_tools.approvals import permissions
     with asking(lambda question, choices: "no"):
         assert permissions.permit(permissions.Action("command", "Run it?", command="git reset --hard", danger="x"))
     approvals = json.loads(_insights("--json"))["approvals"]

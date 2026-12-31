@@ -3,17 +3,16 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """The coder's search finds the same with ripgrep, git and Python, and never says "No matches" when it couldn't look."""
-import importlib
 import json
-import os
 import re
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 from unittest import mock
 
 import pytest
+from code_tools.editing import files as file_tools
+from code_tools.editing import line_matcher
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -23,7 +22,7 @@ from modulus.core.resources.agent.with_results import RESTATED_NOTE, _asked
 from modulus.core.resources.llm.claude_code_llm import _fit
 from modulus.core.resources.llm.messages import Message
 from modulus.terminal.sessions.reporting import ON_THE_WAY_CHARS
-from tests.support.paths import ROOT
+from tests.support.python_process import run_python
 
 FILES = {
     "app.py": "import os\n\ndef  after_edit(path):\n    return path  # foo.bar\n\nclass Edit:\n    after = 'the end'\n",
@@ -54,8 +53,7 @@ def tools(repo):
     (repo / "blob.bin").write_bytes(b"\0\1foo\n")
     (repo / "latin.txt").write_bytes(b"caf\xe9 foo\n")
     (repo / ".gitignore").write_text("built/\n")
-    load_function(f"{HOME_TEMPLATE}/functions/code.search")
-    return importlib.import_module("code_tools.editing.files")
+    return file_tools
 
 
 @pytest.fixture(params=WAYS)
@@ -263,13 +261,11 @@ TEXTS = st.one_of(st.text("x3:-[ \f", max_size=6), st.sampled_from(["--", "3:a",
 @given(files=st.dictionaries(NAMES, st.lists(st.tuples(st.booleans(), TEXTS), min_size=1, max_size=9), max_size=4),
        context=st.integers(0, 2))
 def test_every_line_found_can_be_told_from_the_result(files, context):
-    load_function(f"{HOME_TEMPLATE}/functions/code.search")
-    tools = importlib.import_module("code_tools.editing.files")
     hits = {name: found for name, lines in files.items()
             if (found := [(n, text) for n, (matches, text) in enumerate(lines, 1) if matches])}
-    with mock.patch.object(tools, "workspace", lambda: Path("/w")), \
-            mock.patch.object(tools, "_text_lines", lambda file: [text for _, text in files[file.as_posix()[3:]]]):
-        out = "\n".join(tools._by_file(hits, context))
+    with mock.patch.object(file_tools, "workspace", lambda: Path("/w")), \
+            mock.patch.object(file_tools, "_text_lines", lambda file: [text for _, text in files[file.as_posix()[3:]]]):
+        out = "\n".join(file_tools._by_file(hits, context))
     rows = lines_in(out)
     assert [(name, n, text) for name, n, mark, text in rows if mark == ":"] == [
         (name, n, text) for name, found in hits.items() for n, text in found]
@@ -363,8 +359,7 @@ def test_a_pattern_that_takes_too_long_on_a_line_is_stopped_and_named(repo):
     }
     (repo / "slow.txt").write_text(f"{'a' * 60}! ab\n")
     try:
-        done = subprocess.run([sys.executable, "-c", SLOW_SEARCH, json.dumps(list(cases.values()))], capture_output=True,
-                              text=True, timeout=60, env={**os.environ, "PYTHONPATH": str(ROOT)})
+        done = run_python("-c", SLOW_SEARCH, json.dumps(list(cases.values())), timeout=60)
         said, errors = done.stdout, done.stderr
     except subprocess.TimeoutExpired as e:
         said, errors = (e.stdout or b"").decode(), "the case after these never ended"
@@ -386,9 +381,8 @@ def test_long_lines_are_matched_as_short_ones_are(tools, repo, monkeypatch, patt
     """Those matched in the other process keep their numbers and their place among the others."""
     monkeypatch.setattr(tools, "_program_search", lambda *args: None)
     (repo / "long.txt").write_bytes(f"{LONG} a end\n{LONG}!\nshort a end\r\n".encode())
-    matcher = importlib.import_module("code_tools.editing.line_matcher")
-    started, real = [], matcher.subprocess.Popen
-    monkeypatch.setattr(matcher.subprocess, "Popen", lambda *args, **options: started.append(real(*args, **options)) or started[-1])
+    started, real = [], line_matcher.subprocess.Popen
+    monkeypatch.setattr(line_matcher.subprocess, "Popen", lambda *args, **options: started.append(real(*args, **options)) or started[-1])
     out = search(pattern, path="long.txt")
     assert [str(n) for _, n, _, _ in lines_in(out)] == lines
     assert len(started) == (0 if pattern.startswith("end") else 1)
@@ -397,8 +391,7 @@ def test_long_lines_are_matched_as_short_ones_are(tools, repo, monkeypatch, patt
 
 @pytest.mark.parametrize("pattern", ["load_function", r"def \w+\(", r"^class \w+:", r"\bafter\b", "TODO|FIXME", r"import .*"])
 def test_usual_patterns_and_lines_start_no_process(tools, pattern):
-    matcher = importlib.import_module("code_tools.editing.line_matcher")
-    assert matcher.quick_length(tools.re.compile(pattern)) >= 200
+    assert line_matcher.quick_length(tools.re.compile(pattern)) >= 200
 
 
 def test_ripgreps_output_is_read_without_the_program(tools, monkeypatch):

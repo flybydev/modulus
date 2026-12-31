@@ -12,15 +12,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from code_tools.checks import suite_watch
 
-from modulus.cli.commands.init import HOME_TEMPLATE
-from modulus.core.build import load_function
 from modulus.core.resources.human import pause_on_ask
-from tests.support.tool_parts import git_flow
-
-load_function(f"{HOME_TEMPLATE}/functions/code.check")      # puts code_tools on sys.path
-
-from code_tools.checks import suite_watch  # noqa: E402
+from tests.support.tool_parts import git_and_checks
 
 A, B = "tests/test_a.py::test_a", "tests/test_b.py::test_b[x y]"
 STALL, BETWEEN, LONGEST = suite_watch.NO_PROGRESS, suite_watch.BETWEEN_TESTS, suite_watch.LONGEST
@@ -132,7 +127,7 @@ def runner(monkeypatch):
         if "during" in asked:
             asked["during"]()
         return 0, "1 passed"
-    monkeypatch.setattr(git_flow, "run_process", run)
+    monkeypatch.setattr(git_and_checks, "run_process", run)
     return asked
 
 
@@ -145,13 +140,13 @@ def test_the_limits_around_a_run_stand_still_once_pytest_is_heard_from(tmp_path,
         assert not runner["expired"](6) and limit.paused == 1
     runner["during"] = during
     with pause_on_ask(limit):
-        assert git_flow._run_tests_in(tmp_path, "pytest -q", "")["ok"]
+        assert git_and_checks._run_tests_in(tmp_path, "pytest -q", "")["ok"]
     assert limit.paused == 0 and not Path(runner["env"]["MODULUS_TEST_PROGRESS"]).parent.exists()
 
 
 @pytest.mark.parametrize("command, limit, seconds", [("npm test", None, 900), ("pytest a.py", 120, 120)])
 def test_other_commands_and_runs_with_a_limit_keep_it(tmp_path, runner, command, limit, seconds):
-    git_flow._run_tests_in(tmp_path, command, "", limit=limit)
+    git_and_checks._run_tests_in(tmp_path, command, "", limit=limit)
     assert runner["timeout"] == seconds and runner["expired"] is None and "PYTEST_PLUGINS" not in runner["env"]
 
 
@@ -159,7 +154,7 @@ def test_other_commands_and_runs_with_a_limit_keep_it(tmp_path, runner, command,
 def test_the_time_without_progress_is_a_setting(monkeypatch, value, seconds):
     from modulus.core import settings
     settings.set_var("TEST_NO_PROGRESS", value)
-    assert git_flow._no_progress() == seconds
+    assert git_and_checks._no_progress() == seconds
 
 
 # ----------------------------
@@ -204,7 +199,7 @@ def test_a_real_run_that_gets_stuck_says_which_test_was_running(tmp_path, monkey
             stuck = self.finished == 2 and any(own for _, own in self._running.values())
             return super().expired(elapsed + (STALL + 60 if stuck else 0))
     monkeypatch.setattr(suite_watch, "SuiteWatch", ClockThatJumps)
-    result = git_flow._run_tests_in(tmp_path, project(tmp_path, addopts, STUCK) + workers, "")
+    result = git_and_checks._run_tests_in(tmp_path, project(tmp_path, addopts, STUCK) + workers, "")
     assert result["unfinished"] and not result["ok"] and result["failing"] == [], result
     assert "2 tests had finished; still running: test_some.py::test_stuck (for " in result["summary"]
     assert "Failed before that: test_some.py::test_bad" in result["output"]
@@ -215,7 +210,7 @@ def test_the_output_of_a_watched_run_is_the_same(tmp_path, workers):
     command = project(tmp_path, "-q") + workers
     # pytest-xdist prints which worker had which test
     watched, plain = ({**result, "output": re.sub(r"in [\d.]+s|\[gw\d\]", "", result["output"])} for result in (
-        git_flow._run_tests_in(tmp_path, command, ""), git_flow._run_tests_in(tmp_path, command, "", limit=300)))
+        git_and_checks._run_tests_in(tmp_path, command, ""), git_and_checks._run_tests_in(tmp_path, command, "", limit=300)))
     assert watched["failing"] == ["test_some.py::test_bad"] and "1 failed, 1 passed" in watched["summary"], watched
     assert sorted(watched["output"]) == sorted(plain["output"])
 
@@ -233,7 +228,7 @@ def test_a_crashed_worker_does_not_leave_its_test_running(tmp_path, monkeypatch)
             return super().env(python_path)
     monkeypatch.setattr(suite_watch, "SuiteWatch", Kept)
     command = project(tmp_path, "-q", "\n\ndef test_crash():\n    os._exit(1)\n") + " -n 2"
-    result = git_flow._run_tests_in(tmp_path, command, "")
+    result = git_and_checks._run_tests_in(tmp_path, command, "")
     assert "test_some.py::test_crash" in result["failing"], result
     [watch] = seen
     watch.expired(0)
@@ -242,5 +237,5 @@ def test_a_crashed_worker_does_not_leave_its_test_running(tmp_path, monkeypatch)
 
 def test_a_python_that_cannot_load_the_plugin_runs_the_tests_without_it(tmp_path):
     command = project(tmp_path, "-q").replace(" -m ", " -I -m ")
-    result = git_flow._run_tests_in(tmp_path, command, "")
+    result = git_and_checks._run_tests_in(tmp_path, command, "")
     assert result["failing"] == ["test_some.py::test_bad"], result

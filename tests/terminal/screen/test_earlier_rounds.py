@@ -29,14 +29,12 @@ from modulus.terminal.screen import formatting
 from modulus.terminal.screen.activity import Activity
 from modulus.terminal.sessions import rounds
 from modulus.terminal.tasks.task import _TaskConsole
-from tests.code_agent.git.test_merge_gate import APPROVED, _write_in_worktree
-from tests.code_agent.git.test_merge_gate import _template_home as _template_home
-from tests.code_agent.git.test_merge_gate import gated as gated
-from tests.code_agent.git.test_merge_gate import healthy as healthy
-from tests.core.flow.test_flow import agents
-from tests.terminal.screen.test_agent_views import SIZE, _attached, _shown
-from tests.terminal.screen.test_textual_ui import _make_demo_chat
-from tests.terminal.sessions.test_rounds import REVISE, coding, hangs, raises, three_rounds
+from tests.support.coding_flow import APPROVED, REVISE, three_rounds, write_in_worktree
+from tests.support.helper_views import SIZE, attached, transcript_text
+from tests.support.projects import agents
+from tests.support.tool_parts import code as coding
+from tests.support.traces import hangs, raises
+from tests.support.tui import make_demo_chat
 
 CHECKS = "Round 1, then the checks failed: 1 failed"
 REVIEW = "Round 2, then the review asked for changes (1 problem):"
@@ -44,7 +42,7 @@ LONG = "\n".join(f"point {n} of the answer" for n in range(1, 41))
 
 
 def chat_with(hook=None):
-    chat: Any = _make_demo_chat(*SIZE)
+    chat: Any = make_demo_chat(*SIZE)
     chat.console = SimpleNamespace(width=SIZE[0], height=SIZE[1], is_terminal=True, print=lambda *a, **k: None)
     chat._hook = lambda name: hook if name == "rounds" else None
     return chat
@@ -104,7 +102,7 @@ def test_a_request_of_two_rounds_shows_one(gated, healthy):
 
     def wrote(files, said):
         def step():
-            _write_in_worktree(files)
+            write_in_worktree(files)
             return said
         return step
     test = "from pkg.more import f\n\n\ndef test_f():\n    assert f() == {}\n"
@@ -251,15 +249,15 @@ def test_an_attached_viewer_sees_them_also_when_it_comes_later(monkeypatch):
         return activity
 
     async def check(chat, activity, app, pilot):
-        assert CHECKS in _shown(app) and "Built it" in _shown(app)      # from the snapshot
+        assert CHECKS in transcript_text(app) and "Built it" in transcript_text(app)      # from the snapshot
         follow(chat, [*ran("check", '{"verdict": "review"}'), *ran("review", REVISE, "code_review"), *lead("Third", 3)],
                activity)
         for _ in range(100):
-            if REVIEW in _shown(app):
+            if REVIEW in transcript_text(app):
                 break
             await pilot.pause(0.02)
-        assert _shown(app).count(CHECKS) == _shown(app).count(REVIEW) == 1
-    _attached(monkeypatch, check, read_only=True, start=start)
+        assert transcript_text(app).count(CHECKS) == transcript_text(app).count(REVIEW) == 1
+    attached(monkeypatch, check, read_only=True, start=start)
 
 
 # ---------- the event ----------

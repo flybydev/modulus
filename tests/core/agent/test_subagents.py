@@ -5,8 +5,6 @@
 """Helper agents: what keeps them running when their own calls fail."""
 
 
-
-
 def test_a_retry_inside_a_helper_waits_on_its_combined_stop_signal():
     """A helper's stop signal joins its own and its caller's: a model retry's pause has to be able to wait on it."""
     import threading

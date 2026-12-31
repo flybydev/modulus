@@ -17,15 +17,7 @@ from modulus.core.resources.flow import Flow, pick_route
 from modulus.core.serving.deployment import Deployment
 from tests.support.deployments import parse_deployment
 from tests.support.fakes import ScriptedLLM
-
-
-def agents(**replies):
-    """agent name -> Agent whose LLM replies with the given texts in order."""
-    return {name: Agent(name, ScriptedLLM(*texts)) for name, texts in replies.items()}
-
-
-def last_input(agent):
-    return agent.llm.messages[-1][-1].content
+from tests.support.projects import AGENT, agents, last_input, project_problems
 
 
 def research_loop(max_rounds=3, verifier_routes=None):
@@ -245,33 +237,6 @@ def test_text_nodes_run_through_chained_flows_to_outputs(tmp_path, capsys):
 # ----------------------------
 # Verify
 # ----------------------------
-
-def project_problems(tmp_path, files):
-    from modulus.cli.commands.verify import verify_project
-    from modulus.core.project import load_project
-
-    tmp_path.mkdir(parents=True, exist_ok=True)
-    (tmp_path / "modulus.toml").write_text("")
-    (tmp_path / "prompts").mkdir()
-    (tmp_path / "prompts/p.prompt").write_text("hi")
-    for path, text in files.items():
-        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / path).write_text(text)
-    return verify_project(load_project(tmp_path))
-
-
-AGENT = """
-[agent]
-prompt = "hi"
-llm = "m"
-
-[provider.p]
-type = "ollama"
-
-[llm.m]
-provider = "p"
-model = "qwen3:8b"
-"""
 
 
 def test_example_creates_a_valid_project(tmp_path, monkeypatch):

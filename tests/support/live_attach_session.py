@@ -18,7 +18,7 @@ from pathlib import Path
 
 from modulus.core.resources.human import ask_user
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
-from tests.core.sessions.test_bus import make_chat
+from tests.support.sessions import make_chat
 
 
 def main(workdir: Path, parent: int) -> None:

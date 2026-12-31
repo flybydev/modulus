@@ -18,32 +18,18 @@ import pytest
 from modulus.core.sessions import reports
 from modulus.terminal.sessions import jobs, outcomes
 from modulus.terminal.sessions.outcomes import push_merge
-from tests.core.sessions.test_bus import short_home as short_home
-from tests.core.sessions.test_reports_to import BOSS, WORKER, running
-from tests.core.sessions.test_reports_to import live as live
-from tests.terminal.sessions.test_jobs import MANAGER, crash, manager_chat, settled, worker
-from tests.terminal.sessions.test_jobs import quick as quick
-from tests.terminal.sessions.test_outcomes import Gate, boss_chat, send, soon, worker_chat
-from tests.terminal.sessions.test_rounds import RUN, coding, nested, step
+from tests.support.jobs import manager_chat, settled, worker_of_manager
+from tests.support.sessions import BOSS, MANAGER, WORKER, Gate, boss_chat, crash, report_of, running, send, worker_chat
+from tests.support.tool_parts import code as coding
+from tests.support.traces import RUN, nested, step
+from tests.support.waiting import soon
+
+pytestmark = pytest.mark.usefixtures("quick_jobs")
 
 KEY = "sk-ant-" + "a1B2" * 12
 TESTS = {"scope": "related", "status": "passed", "passed": 12, "failed": 0, "skipped": 1}
 FILES = {"count": 5, "paths": ["a.py", "b.py", "c.py", "d.py", "e.py"]}
 SINCE = "Said since the last report, oldest first:"
-
-
-def report_of(answer, request="add g", hooks=None):
-    """The one report that a worker's request leaves in the coordinator's mailbox."""
-    chat = worker_chat(answer)
-    chat._hook = lambda name: (hooks or {}).get(name)
-
-    async def _run():
-        async with running(chat):
-            send(request)
-            assert await soon(lambda: reports.pending(BOSS))
-    asyncio.run(_run())
-    [report] = reports.pending(BOSS)
-    return report
 
 
 # ---------- the result and the evidence ----------
@@ -217,7 +203,7 @@ def stating(turns, says):
 
 def in_parts():
     gates = {"part 1": Gate(), "part 2": Gate()}
-    return gates, worker(lambda text, event, on_event: gates[text](text, event, on_event))
+    return gates, worker_of_manager(lambda text, event, on_event: gates[text](text, event, on_event))
 
 
 def test_a_problem_a_manager_only_states_goes_up_with_the_next_outcome_once(live):

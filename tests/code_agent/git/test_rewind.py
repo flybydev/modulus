@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from code_tools.git import rewind
 from rich.console import Console
 
 from modulus.core.parser import TomlParser
@@ -20,9 +21,10 @@ from modulus.core.resources.flow import Flow
 from modulus.core.resources.human import asking
 from modulus.core.serving.deployment import Deployment
 from modulus.terminal.chat import TerminalChat
-from tests.code_agent.test_code import code
 from tests.support.deployments import parse_deployment
 from tests.support.fakes import ScriptedLLM
+from tests.support.git_repos import git
+from tests.support.tool_parts import code
 
 
 def _chat(tmp_path, monkeypatch, hook="functions/undo.put_back"):
@@ -118,21 +120,13 @@ def test_a_file_changed_outside_modulus_asks_before_it_is_overwritten(repo):
 
 
 def test_only_the_last_requests_are_kept(repo, monkeypatch):
-    import sys
-    code("baseline")  # loads the code_tools modules
-    module = sys.modules["code_tools.git.rewind"]
-    monkeypatch.setattr(module, "KEEP_REQUESTS", 3)
+    monkeypatch.setattr(rewind, "KEEP_REQUESTS", 3)
     base = time.time()
-    for i in range(module.KEEP_REQUESTS + 5):
-        module.begin_request(base + i)
-    kept = module._folders()
-    assert len(kept) == module.KEEP_REQUESTS
-    assert module._manifest(kept[0])["at"] == base + 5
-
-
-def _git(cwd, *args):
-    import subprocess
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+    for i in range(rewind.KEEP_REQUESTS + 5):
+        rewind.begin_request(base + i)
+    kept = rewind._folders()
+    assert len(kept) == rewind.KEEP_REQUESTS
+    assert rewind._manifest(kept[0])["at"] == base + 5
 
 
 class _Task:
@@ -142,8 +136,8 @@ class _Task:
     def __init__(self, repo, tmp_path, name, session, task):
         self.repo, self.name, self.session, self.task = repo, name, session, task
         self.wt = tmp_path / name
-        self.branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
-        _git(repo, "worktree", "add", "-b", f"flow-{name}", str(self.wt))
+        self.branch = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+        git(repo, "worktree", "add", "-b", f"flow-{name}", str(self.wt))
         self.started = 0.0
 
     @contextlib.contextmanager
@@ -172,10 +166,10 @@ class _Task:
 
     def merge(self):
         with self.active():
-            _git(self.wt, "add", "-A")
-            _git(self.wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", self.name)
+            git(self.wt, "add", "-A")
+            git(self.wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", self.name)
             assert "erged" in code("merge_to_origin")()
-        _git(self.repo, "worktree", "remove", "--force", str(self.wt))
+        git(self.repo, "worktree", "remove", "--force", str(self.wt))
 
 
 def _worktree_request(repo, tmp_path, name, session, task, edits):
@@ -190,12 +184,12 @@ def _worktree_request(repo, tmp_path, name, session, task, edits):
 
 def _two_file_repo(repo):
     (repo / "pkg/other.py").write_text("v = 1\n")
-    _git(repo, "add", "-A")
-    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "other")
+    git(repo, "add", "-A")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "other")
 
 
 def test_chat_undo_and_rewind_use_the_deployments_real_hook(repo, tmp_path, monkeypatch):
-    from tests.code_agent.test_code import HOME_TEMPLATE
+    from modulus.cli.commands.init import HOME_TEMPLATE
     path = repo / "pkg/calc.py"
     chat, memory, out = _chat(tmp_path, monkeypatch, hook=f"{HOME_TEMPLATE}/functions/code.undo")
     chat.send("one")
@@ -203,13 +197,13 @@ def test_chat_undo_and_rewind_use_the_deployments_real_hook(repo, tmp_path, monk
     _worktree_request(repo, tmp_path, "w1", chat.session_id, task.id, [("pkg/calc.py", "a - b", "a + b")])
     task.requests[-1]["started"] = 0.0
     assert "a + b" in path.read_text()
-    history = _git(repo, "log", "--oneline")
+    history = git(repo, "log", "--oneline")
     chat.undo(task=task)
     assert "a - b" in path.read_text()
     assert "merged as a commit" in out.getvalue() and "Put back 1 file" in out.getvalue()
-    assert _git(repo, "log", "--oneline") == history  # history is never rewritten
+    assert git(repo, "log", "--oneline") == history  # history is never rewritten
     # The person commits the put-back files, then /rewind goes through the same hook
-    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-am", "undo")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-am", "undo")
     _worktree_request(repo, tmp_path, "w2", chat.session_id, task.id, [("pkg/calc.py", "a - b", "a * b")])
     chat.send("two")
     task.requests[-1]["started"] = 0.0
@@ -218,7 +212,6 @@ def test_chat_undo_and_rewind_use_the_deployments_real_hook(repo, tmp_path, monk
 
 
 def test_two_tasks_in_flight_rewinding_one_leaves_the_other(repo, tmp_path):
-    import sys
 
     from modulus.core.sessions.bus import with_session_context
     _two_file_repo(repo)
@@ -230,20 +223,18 @@ def test_two_tasks_in_flight_rewinding_one_leaves_the_other(repo, tmp_path):
     two.edit("pkg/other.py", "v = 1", "v = 2")
     one.merge()
     two.merge()
-    module = sys.modules["code_tools.git.rewind"]
     # Task 1 rewinds to before both requests started
     with with_session_context("s1", 1, str(repo)):
-        module.restore(one.started)
+        rewind.restore(one.started)
     assert "a - b" in (repo / "pkg/calc.py").read_text()
     assert "v = 2" in (repo / "pkg/other.py").read_text()
     with with_session_context("s1", 2, str(repo)):
-        assert "Put back 1 file" in module.restore(0)
+        assert "Put back 1 file" in rewind.restore(0)
     assert "v = 1" in (repo / "pkg/other.py").read_text()
 
 
 def test_undo_in_one_workspace_leaves_another_tasks_changes(repo):
     from modulus.core.sessions.bus import with_session_context
-    code("baseline")
     with with_session_context("s1", 1, str(repo)):
         started = time.time()
         _request(repo)
@@ -258,27 +249,24 @@ def test_undo_in_one_workspace_leaves_another_tasks_changes(repo):
 
 
 def test_old_snapshots_across_sessions_stay_capped(repo, monkeypatch):
-    import sys
 
     from modulus.core.sessions.bus import with_session_context
-    code("baseline")
-    module = sys.modules["code_tools.git.rewind"]
-    monkeypatch.setattr(module, "MAX_TOTAL_BYTES", 1)
+    monkeypatch.setattr(rewind, "MAX_TOTAL_BYTES", 1)
     legacy = repo / ".modulus/rewind/00000000000000001.000000"
     legacy.mkdir(parents=True)
     (legacy / "manifest.json").write_text("{}")
     newest = []
     for n in range(6):
         with with_session_context(f"s{n % 2}", 1, str(repo)):
-            module.begin_request(time.time() + n)
+            rewind.begin_request(time.time() + n)
             code("write_file")("pkg/a.py", "y" * 60)
-            newest = [*newest[-1:], module._current[module._store()]]
+            newest = [*newest[-1:], rewind._current[rewind._store()]]
     with with_session_context("s1", 1, str(repo)):
-        module.checkpoint("tried")
-        tried = module._current[module._store()]
+        rewind.checkpoint("tried")
+        tried = rewind._current[rewind._store()]
 
     def left():
-        module.prune()
+        rewind.prune()
         return {p for p in (repo / ".modulus/rewind").glob("*/*/*") if p.is_dir()}
 
     def age(*folders):
@@ -287,7 +275,7 @@ def test_old_snapshots_across_sessions_stay_capped(repo, monkeypatch):
             os.utime(path, (at, at))
     # Another process prunes: s0's newest request is a day old and goes. s1's was changed since, in its checkpoint, so it
     # may still be running and stays from its first folder on, also while that checkpoint's manifest is being written
-    module._current.clear()
+    rewind._current.clear()
     age(*newest, tried)
     for manifest in (tried / "manifest.json").read_text(), "":
         (tried / "manifest.json").write_text(manifest)
@@ -295,9 +283,9 @@ def test_old_snapshots_across_sessions_stay_capped(repo, monkeypatch):
     assert not legacy.exists()
     # This process's own running request stays whole whatever its age, and another's of that age doesn't
     age(newest[1], tried)
-    module._current[tried.parent] = tried
+    rewind._current[tried.parent] = tried
     assert left() == {newest[1], tried}
-    module._current.clear()
+    rewind._current.clear()
     assert left() == {tried}, "only the newest folder of the whole store always stays"
 
 
@@ -313,17 +301,14 @@ def _gone_once_listed(monkeypatch, gone):
 
 
 def test_what_another_sessions_cleanup_removes_meanwhile_is_passed_over(repo, monkeypatch):
-    import sys
-    code("baseline")
-    module = sys.modules["code_tools.git.rewind"]
     base = repo / ".modulus/rewind"
     # A request, a task's folder and a session's folder, each gone between being listed and being read
     for n, depth in enumerate(("1/0000000000001.000000", "1", "")):
-        for read in (lambda: module.begin_request(5.0, "mine"), lambda: module.others_since(2.0)):
+        for read in (lambda: rewind.begin_request(5.0, "mine"), lambda: rewind.others_since(2.0)):
             for session, at in ((f"gone{n}", 1.0), ("left", 3.0)):
                 folder = base / session / "1" / f"{at:020.6f}"
                 folder.mkdir(parents=True, exist_ok=True)
-                module._save(folder, {"at": at, "files": {}})
+                rewind._save(folder, {"at": at, "files": {}})
             with monkeypatch.context() as patch:
                 _gone_once_listed(patch, base / f"gone{n}" / depth)
                 assert read() in (None, True)
@@ -331,16 +316,13 @@ def test_what_another_sessions_cleanup_removes_meanwhile_is_passed_over(repo, mo
             assert (base / "left/1/0000000000003.000000/manifest.json").exists()
 
     # The running request's own folder isn't passed over
-    module.begin_request(6.0, "mine")
-    _gone_once_listed(monkeypatch, module._current[module._store()])
+    rewind.begin_request(6.0, "mine")
+    _gone_once_listed(monkeypatch, rewind._current[rewind._store()])
     with pytest.raises(FileNotFoundError):
-        module._prune_tree()
+        rewind._prune_tree()
 
 
 def test_a_request_begins_while_another_session_removes_or_fills_empty_folders(repo, monkeypatch):
-    import sys
-    code("baseline")
-    module = sys.modules["code_tools.git.rewind"]
     mine, theirs = (repo / ".modulus/rewind" / name / "0" for name in ("mine", "theirs"))
     theirs.mkdir(parents=True)
     mkdir, rmdir = Path.mkdir, Path.rmdir
@@ -358,18 +340,15 @@ def test_a_request_begins_while_another_session_removes_or_fills_empty_folders(r
         rmdir(self)
     monkeypatch.setattr(Path, "mkdir", made)
     monkeypatch.setattr(Path, "rmdir", filled)
-    module.begin_request(5.0, "mine")
-    assert removed and [f.name for f in module._folders("mine")] == ["0000000000005.000000"]
+    rewind.begin_request(5.0, "mine")
+    assert removed and [f.name for f in rewind._folders("mine")] == ["0000000000005.000000"]
     assert (theirs / "0000000000009.000000").is_dir()
 
 
 def test_sessions_do_not_rewind_each_other(repo):
-    import sys
-    code("baseline")
-    module = sys.modules["code_tools.git.rewind"]
-    module.begin_request(time.time(), "alpha")
+    rewind.begin_request(time.time(), "alpha")
     code("write_file")("pkg/a.py", "a = 1\n")
-    module.begin_request(time.time(), "beta")
+    rewind.begin_request(time.time(), "beta")
     code("write_file")("pkg/b.py", "b = 1\n")
     said = code("undo")(0.0, "alpha")
     assert "Deleted 1 new file" in said, said

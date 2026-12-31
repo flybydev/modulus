@@ -3,12 +3,11 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """Unit tests for Task and TaskManager in modulus.terminal.tasks.task."""
-
 import threading
 from types import SimpleNamespace
 
 from modulus.terminal.tasks.task import Task, TaskManager
-from tests.support.deployments import parse_deployment
+from tests.support.deployments import source_with
 
 
 def test_task_manager_ids_and_session_ids():
@@ -175,21 +174,6 @@ def _render_transcript(items: list) -> str:
     return buf.getvalue()
 
 
-def _make_dep(agent):
-    from modulus.core.parser import TomlParser
-    from modulus.core.resources.flow import Flow
-    from modulus.core.serving.deployment import Deployment
-
-    parser = TomlParser()
-    flows = {"code": Flow(parser.parse_flow_text("code", '[node.main]\nagent = "coder"'), {"coder": agent})}
-    config = parse_deployment("code", '[terminal.term]\ninput = "code"\n[flow.code]\ninput = "term"')
-
-    class Source:
-        deployment = Deployment(config, flows)
-
-    return Source()
-
-
 def test_snapshot_under_input_lock_does_not_deadlock():
     from tests.support.faults import assert_returns_within
     from tests.support.tui import _chat
@@ -232,7 +216,7 @@ def test_parallel_task_approval_question_waits_and_is_answerable():
         "Command was approved and completed.",
     )
     agent = Agent("coder", llm, tools={"approve_action": Function("approve_action", approve_action)})
-    dep = _make_dep(agent)
+    dep = source_with(agent)
 
     buf = io.StringIO()
     chat = TerminalChat(dep, "term", console=Console(file=buf, width=100, force_terminal=False))
@@ -298,7 +282,7 @@ def test_two_tasks_run_concurrently_with_separate_transcripts():
             return LLMResponse(text=f"REPLY_FOR:{text}")
 
     agent = Agent("coder", ConcurrentLLM())
-    dep = _make_dep(agent)
+    dep = source_with(agent)
 
     buf = io.StringIO()
     chat = TerminalChat(dep, "term", console=Console(file=buf, width=100, force_terminal=False))
@@ -346,7 +330,7 @@ def test_parallel_task_cost_counted_and_session_budget_stops_it():
 
     llm = PricedLLM("first reply", "second reply")
     agent = Agent("coder", llm)
-    dep = _make_dep(agent)
+    dep = source_with(agent)
 
     buf = io.StringIO()
     chat = TerminalChat(dep, "term", console=Console(file=buf, width=100, force_terminal=False))
@@ -386,7 +370,7 @@ def test_a_background_parallel_task_records_no_session_and_reports_no_status(tmp
     monkeypatch.chdir(tmp_path)
 
     llm = ScriptedLLM(LLMResponse(text="background ok"))
-    dep = _make_dep(Agent("coder", llm=llm))
+    dep = source_with(Agent("coder", llm=llm))
     buf = io.StringIO()
     chat = TerminalChat(dep, "term", console=Console(file=buf, width=100, force_terminal=False))
 
@@ -433,7 +417,7 @@ def test_stopping_waiting_parallel_task_unblocks_worker_and_clears_question():
         ),
         LLMResponse(text="done"),
     )
-    dep = _make_dep(Agent("coder", llm=llm, tools={"need_approval": Function("need_approval", need_approval)}))
+    dep = source_with(Agent("coder", llm=llm, tools={"need_approval": Function("need_approval", need_approval)}))
     buf = io.StringIO()
     chat = TerminalChat(dep, "term", console=Console(file=buf, width=100, force_terminal=False))
 
@@ -488,7 +472,7 @@ def test_session_resume_restores_all_tasks_titles_and_transcripts(tmp_path, monk
 
     mem_dir = tmp_path / "mem"
     mem1 = LocalConversationMemory("conv", shared=True, path=str(mem_dir))
-    dep1 = _make_dep(Agent("coder", llm=ScriptedLLM(LLMResponse(text="reply one"), LLMResponse(text="reply two"))))
+    dep1 = source_with(Agent("coder", llm=ScriptedLLM(LLMResponse(text="reply one"), LLMResponse(text="reply two"))))
     dep1.deployment.memories = {"coder": {"conv": mem1}}
 
     chat1 = TerminalChat(dep1, "term", session_id="sess-step8", console=Console(file=io.StringIO(), width=100))
@@ -512,7 +496,7 @@ def test_session_resume_restores_all_tasks_titles_and_transcripts(tmp_path, monk
 
     # Resume in a brand new TerminalChat with a fresh memory instance pointing at the same disk dir
     mem2 = LocalConversationMemory("conv", shared=True, path=str(mem_dir))
-    dep2 = _make_dep(Agent("coder", llm=ScriptedLLM()))
+    dep2 = source_with(Agent("coder", llm=ScriptedLLM()))
     dep2.deployment.memories = {"coder": {"conv": mem2}}
     chat2 = TerminalChat(dep2, "term", session_id="sess-step8", console=Console(file=io.StringIO(), width=100))
     chat2._restore_tasks()
@@ -546,7 +530,7 @@ def test_session_resume_handles_legacy_entries_and_pre_step8_parallel_runs(tmp_p
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path / "ws"))
 
-    dep = _make_dep(Agent("coder", llm=ScriptedLLM()))
+    dep = source_with(Agent("coder", llm=ScriptedLLM()))
     store = dep.deployment.run_store
 
     # Write a legacy session entry (no tasks key)
@@ -581,7 +565,7 @@ def test_resumed_unfinished_task_2_can_ask_question_and_get_answer(tmp_path, mon
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path / "ws"))
 
-    dep = _make_dep(Agent("coder", llm=ScriptedLLM()))
+    dep = source_with(Agent("coder", llm=ScriptedLLM()))
     store = dep.deployment.run_store
 
     rec = store.create("run-ask-p2", "term", "unfinished background job", "sess-ask-p2")
@@ -730,8 +714,6 @@ def test_idle_enter_runs_queued_message_for_idle_task(tmp_path, monkeypatch):
     assert done_event.wait(timeout=2.0), f"queued message never ran; handled={handled}, queued={list(task.queued)}"
     assert handled == ["queued-while-idle"]
     assert list(task.queued) == []
-
-
 
 
 def _restorable_chat(tmp_path, monkeypatch, tasks: list[dict]):

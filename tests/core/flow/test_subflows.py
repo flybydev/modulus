@@ -12,8 +12,8 @@ import pytest
 from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.flow import Flow, FlowError
-from tests.core.flow.test_flow import AGENT, agents, last_input, project_problems
 from tests.support.fakes import ScriptedLLM
+from tests.support.projects import AGENT, agents, last_input, project_problems
 
 ROUTER = '''
 [node.router]
@@ -106,7 +106,6 @@ def test_a_failing_flow_fails_its_step_which_can_handle_it():
     result = flows["assistant"].run("add median")
     assert result.output.startswith("Step 'code' failed: Step 'coder' of flow 'code' failed")
     assert result.trace[1]["trace"][0]["step"] == "coder"
-
 
 
 def test_a_flow_step_whose_flow_is_missing_fails():

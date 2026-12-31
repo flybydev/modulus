@@ -22,7 +22,7 @@ from modulus.core.resources.llm.messages import (
 )
 from modulus.core.resources.tool import Function
 from modulus.core.runs import Checkpoint, RunStore
-from tests.core.test_cost import PricedLLM, call
+from tests.support.fakes import PricedLLM, tool_call
 
 
 class Record:
@@ -65,7 +65,7 @@ def make(llm, ran):
 def test_a_crashed_request_resumes_at_its_turn_and_is_not_charged_twice():
     checkpoint = Checkpoint(Record(), "flow/a")
     ran = []
-    first = make(CrashingLLM(call(), call(), "never", crash_after=2), ran)
+    first = make(CrashingLLM(tool_call("look"), tool_call("look"), "never", crash_after=2), ran)
     with pytest.raises(Crash):
         first.message("go", checkpoint=checkpoint)
     assert len(ran) == 2
@@ -95,17 +95,17 @@ def test_what_the_person_added_is_still_their_latest_request_after_a_resume():
     record, seen = Record(), []
     queue = [["don't push"]]
     with steering(lambda: queue.pop(0) if queue else []), pytest.raises(Crash):
-        _looks(CrashingLLM(call(), call(), "never", crash_after=2), seen).message(
+        _looks(CrashingLLM(tool_call("look"), tool_call("look"), "never", crash_after=2), seen).message(
             "fix and push", checkpoint=Checkpoint(record, "flow/a"))
     record.data = json.loads(json.dumps(record.data))    # as it is on disk
     seen.clear()
-    _looks(PricedLLM(call(), "done"), seen).message("fix and push", checkpoint=Checkpoint(record, "flow/a"))
+    _looks(PricedLLM(tool_call("look"), "done"), seen).message("fix and push", checkpoint=Checkpoint(record, "flow/a"))
     assert [r.text for r in seen] == ["don't push"] and ("user", "fix and push") in seen[0].earlier
 
 
 def test_what_the_person_added_is_still_their_latest_request_when_work_is_sent_back():
     seen = []
-    agent = _looks(PricedLLM(call(), "one", call(), "two"), seen)
+    agent = _looks(PricedLLM(tool_call("look"), "one", tool_call("look"), "two"), seen)
     queue = [["don't push"]]
     with steering(lambda: queue.pop(0) if queue else []):
         agent.message("fix and push")
@@ -116,7 +116,7 @@ def test_what_the_person_added_is_still_their_latest_request_when_work_is_sent_b
 
 def test_a_finished_request_runs_again_from_scratch():
     checkpoint = Checkpoint(Record(), "flow/a")
-    make(PricedLLM(call(), "one"), []).message("go", checkpoint=checkpoint)
+    make(PricedLLM(tool_call("look"), "one"), []).message("go", checkpoint=checkpoint)
     again = PricedLLM("two")
     agent = make(again, [])
     assert agent.message("go", checkpoint=checkpoint) == "two"
@@ -136,7 +136,7 @@ def test_an_attached_image_survives_a_crash_and_resume():
     checkpoint = Checkpoint(Record(), "flow/a")
     image = Image("image/png", b"\x89PNG-attached")
     with with_images([image]), pytest.raises(Crash):
-        make(CrashingLLM(call(), call(), "never", crash_after=2), []).message("go", checkpoint=checkpoint)
+        make(CrashingLLM(tool_call("look"), tool_call("look"), "never", crash_after=2), []).message("go", checkpoint=checkpoint)
 
     # The resumed request has no attachments of its own: the image has to come from the checkpoint
     llm = PricedLLM("finished")
@@ -158,7 +158,7 @@ class CrashOnce(CrashingLLM):
 
 
 def test_a_retry_in_the_same_process_does_not_charge_the_flow_twice():
-    llm = CrashOnce(call(), call(), "finished", crash_after=2)
+    llm = CrashOnce(tool_call("look"), tool_call("look"), "finished", crash_after=2)
     ran = []
     flow = Flow(one_step(retries=1, retry_delay=0), {"a": make(llm, ran)})
     result = flow.run("go", checkpoint=Checkpoint(Record(), "f"))
@@ -168,7 +168,7 @@ def test_a_retry_in_the_same_process_does_not_charge_the_flow_twice():
 
 def test_a_resumed_run_continues_the_step_and_charges_the_new_flow_once(monkeypatch):
     record = Record()
-    flow = Flow(one_step(), {"a": make(CrashingLLM(call(), call(), "x", crash_after=2), [])})
+    flow = Flow(one_step(), {"a": make(CrashingLLM(tool_call("look"), tool_call("look"), "x", crash_after=2), [])})
     with pytest.raises(Exception):
         flow.run("go", checkpoint=Checkpoint(record, "f"))
     assert record.data["agent_steps"]

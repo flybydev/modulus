@@ -7,19 +7,13 @@
 import json
 import os
 import re
-import subprocess
-import sys
 import time
 
+from code_tools.approvals import decision_log
 from hypothesis import example, given
 from hypothesis import strategies as st
 
-from modulus.cli.commands.init import HOME_TEMPLATE
-from modulus.core.build import load_function
-
-load_function(f"{HOME_TEMPLATE}/functions/code.check")    # puts the code agent's functions folder on sys.path
-
-from code_tools.approvals import decision_log  # noqa: E402
+from tests.support.python_process import start_python
 
 # --- Scrubbing ---
 
@@ -92,8 +86,7 @@ def test_sessions_side_by_side_leave_only_whole_lines(tmp_path):
               "for n in range(500):\n"
               "    try: _append(Path(sys.argv[1]), json.dumps({'by': sys.argv[2], 'n': n, 'x': 'x' * 200}) + '\\n', int(sys.argv[3]))\n"
               "    except OSError: pass    # another one is renaming it, or just did: _log skips both\n")
-    sessions = [subprocess.Popen([sys.executable, "-c", script, str(file), str(who), str(limit)],
-                                 env={**os.environ, "PYTHONPATH": str(HOME_TEMPLATE / "functions")}) for who in range(4)]
+    sessions = [start_python("-c", script, str(file), str(who), str(limit), code_tools=True) for who in range(4)]
     assert [session.wait(60) for session in sessions] == [0] * 4
     older = tmp_path / "allowed.1.jsonl"
     for log in (older, file):

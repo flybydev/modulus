@@ -20,15 +20,16 @@ import pytest
 from typer.testing import CliRunner
 
 from modulus.cli.main import app
-from modulus.core.build import build_flows
 from modulus.core.nodes import SinkContext, SourceContext, load_node_types
 from modulus.core.project import load_project
 from modulus.core.reply import with_reply_to
 from modulus.core.resources.registry import BACKENDS
 from modulus.core.serving.deployment import Deployment
 from modulus.core.verify import verify_project
+from tests.support.deployments import deployment_of
 from tests.support.fakes import ScriptedLLM, tool_call
 from tests.support.paths import ROOT
+from tests.support.waiting import wait_until
 
 REPO_NODES = ROOT / "nodes"
 MINUTE, HOUR, DAY = 60.0, 3600.0, 86400.0
@@ -236,12 +237,7 @@ def write_flow(root, more="", post="true", repos=f'["{APP}"]', authors='["@me"]'
 
 
 def serve(root, *responses) -> Deployment:
-    project = load_project(root)
-    config = project.flow_service("ci")
-    assert config is not None
-    flows, agents, memories = build_flows(project, project.deployment_flows(config))
-    agents["ci_cause"].llm = ScriptedLLM(*responses)
-    return Deployment(config, flows, memories, root=root, vars=project.vars.values)
+    return deployment_of(root, "ci", ci_cause=ScriptedLLM(*responses))
 
 
 def node(deployment, name="pull_requests"):
@@ -259,17 +255,9 @@ def look(deployment, now):
     return runs(deployment)
 
 
-def until(check, what):
-    deadline = time.monotonic() + 20
-    while not (value := check()):
-        assert time.monotonic() < deadline, f"timed out waiting for {what}"
-        time.sleep(0.01)
-    return value
-
-
 def runs(deployment):
-    until(lambda: all(r.data["status"] != "running" for r in deployment.run_store.list()), "the runs to end")
-    until(lambda: not deployment.active_runs(), "the runs to be over")
+    wait_until(lambda: all(r.data["status"] != "running" for r in deployment.run_store.list()), "the runs to end")
+    wait_until(lambda: not deployment.active_runs(), "the runs to be over")
     return sorted((r.data for r in deployment.run_store.list()), key=lambda r: r["reply_to"]["key"])
 
 
@@ -693,7 +681,7 @@ def test_a_resumed_run_updates_its_comment(root, github, monkeypatch):
     assert run["status"] == "failed" and len(github.comments(1)) == 1
     monkeypatch.setattr(module, "_post", real)
     deployment.resume(run["id"])
-    [run] = until(lambda: [r for r in runs(deployment) if r["status"] == "done"], "the resumed run")
+    [run] = wait_until(lambda: [r for r in runs(deployment) if r["status"] == "done"], "the resumed run")
     assert run["output"] == "Commented on me/app#1." and len(github.comments(1)) == 1
 
 
@@ -814,7 +802,7 @@ def test_a_model_without_a_price_ends_at_its_rounds_and_at_max_minutes(root, git
     node(deployment).time = SimpleNamespace(time=lambda: now)
     deployment.poller.tick(now)
     deployment.poller.join(30)
-    [event] = until(lambda: [e for e in deployment.active_runs() if e.began and calls], "the run to begin")
+    [event] = wait_until(lambda: [e for e in deployment.active_runs() if e.began and calls], "the run to begin")
     deployment.poller.tick((event.began or 0) + 9 * MINUTE)
     assert not event.cancel.is_set()
     deployment.poller.tick((event.began or 0) + 10 * MINUTE + 1)

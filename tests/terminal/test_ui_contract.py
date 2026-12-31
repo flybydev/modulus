@@ -11,8 +11,6 @@ Set MODULUS_UPDATE_GOLDENS=1 to rewrite the golden files intentionally.
 """
 from __future__ import annotations
 
-import asyncio
-import importlib.util
 import json
 import os
 import pathlib
@@ -21,6 +19,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from code_tools import routing
+from code_tools.coordination import rex
 from rich.console import Console
 from rich.spinner import Spinner
 
@@ -44,14 +44,12 @@ from modulus.terminal.screen.textual_app import (
     _SelectableRichLog,
 )
 from modulus.terminal.tasks import task as task_mod
-from tests.support.paths import TESTS
-from tests.support.tui import until
+from tests.support.golden import SIZES, assert_golden
+from tests.support.tool_parts import shell
+from tests.support.tui import run_with_timeout, until
 
 pytestmark = pytest.mark.slow
 
-GOLDEN_DIR = TESTS / "golden" / "ui"
-UPDATE_GOLDENS = os.environ.get("MODULUS_UPDATE_GOLDENS") == "1"
-SIZES = [(80, 24), (120, 40)]
 FIXED_NOW = 1_000_000.0
 
 STUB_MACHINE_INFO: dict[str, Any] = {
@@ -76,47 +74,6 @@ STUB_MACHINE_INFO: dict[str, Any] = {
     "rx_bytes": 1024 * 1024,
     "tx_bytes": 512 * 1024,
 }
-
-
-def _normalize_text(text: str) -> str:
-    lines = [line.rstrip() for line in text.splitlines()]
-    return "\n".join(lines).rstrip("\n") + "\n"
-
-
-def _assert_golden(filename: str, actual: str) -> None:
-    normalized = _normalize_text(actual)
-    path = GOLDEN_DIR / filename
-    if UPDATE_GOLDENS:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(normalized, encoding="utf-8")
-        return
-    assert path.exists(), (
-        f"Missing golden file {path}. Run with MODULUS_UPDATE_GOLDENS=1 to create it."
-    )
-    expected = path.read_text(encoding="utf-8")
-    assert normalized == expected, (
-        f"UI contract golden mismatch for {filename}. "
-        "If this change is deliberate, rerun with MODULUS_UPDATE_GOLDENS=1 "
-        "and explain the golden change in your commit message."
-    )
-
-
-def _run_with_timeout(coro_fn, timeout: float = 15.0) -> None:
-    exc: list[BaseException] = []
-
-    def _target() -> None:
-        try:
-            asyncio.run(asyncio.wait_for(coro_fn(), timeout=timeout))
-        except BaseException as e:
-            exc.append(e)
-
-    t = threading.Thread(target=_target, daemon=True)
-    t.start()
-    t.join(timeout=timeout + 2.0)
-    if t.is_alive():
-        pytest.fail(f"Textual UI contract test deadlocked / timed out after {timeout}s")
-    if exc:
-        raise exc[0]
 
 
 def _export_screen_text(app) -> str:
@@ -144,8 +101,6 @@ async def _question_shown(app) -> str:
     return await _panel_shown(app, "press 1-")
 
 
-
-
 def _make_contract_chat(width: int, height: int, memories: dict[str, Any] | None = None) -> TerminalChat:
     from modulus.core.project import load_project
     deploy_cfg = load_project(HOME_TEMPLATE).flow_service("code")
@@ -161,23 +116,6 @@ def _make_contract_chat(width: int, height: int, memories: dict[str, Any] | None
     )
     console = Console(width=width, height=height, force_terminal=True)
     return TerminalChat(SimpleNamespace(deployment=deployment), "chat", session_id="sess1", console=console)
-
-
-def _load_home_code_tool_module(module_name: str):
-    import sys
-
-    functions_dir = HOME_TEMPLATE / "functions"
-    mod_path = functions_dir / "code_tools" / f"{module_name}.py"
-    sys.path.insert(0, str(functions_dir))
-    try:
-        spec = importlib.util.spec_from_file_location(f"_contract_{mod_path.stem}", mod_path)
-        assert spec is not None and spec.loader is not None
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod
-    finally:
-        if str(functions_dir) in sys.path:
-            sys.path.remove(str(functions_dir))
 
 
 def _capture_approval_prompt(fn) -> tuple[str, list[str], dict]:
@@ -224,7 +162,7 @@ def test_ui_contract_idle_chrome(size):
         async with app.run_test(size=size) as pilot:
             await pilot.pause(0.1)
             screen_txt = _export_screen_text(app)
-            _assert_golden(f"idle_chrome_{w}x{h}.txt", screen_txt)
+            assert_golden(f"idle_chrome_{w}x{h}.txt", screen_txt)
 
             # Folded from test_textual_chat_banner_and_idle_chrome_match_baseline:
             # verify typing into the idle input box updates the docked prompt.
@@ -232,7 +170,7 @@ def test_ui_contract_idle_chrome(size):
             await pilot.pause(0.05)
             assert "> hi" in _export_screen_text(app)
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 @pytest.mark.parametrize("size", SIZES)
@@ -269,19 +207,17 @@ def test_ui_contract_task_list(size):
             await pilot.pause(0.1)
             app._refresh_bottom()
             await pilot.pause(0.05)
-            _assert_golden(f"task_list_{w}x{h}.txt", _export_screen_text(app))
+            assert_golden(f"task_list_{w}x{h}.txt", _export_screen_text(app))
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 @pytest.mark.parametrize("size", SIZES)
 def test_ui_contract_command_approval(size, monkeypatch):
-    from tests.support.tool_parts import shell as shell_mod
-
     w, h = size
-    monkeypatch.setattr(shell_mod, "workspace", lambda: pathlib.Path("/workspace"))
-    monkeypatch.setattr(shell_mod, "_approved", set())
-    question, choices, info = _capture_approval_prompt(lambda: shell_mod.run_command("git push origin main"))
+    monkeypatch.setattr(shell, "workspace", lambda: pathlib.Path("/workspace"))
+    monkeypatch.setattr(shell, "_approved", set())
+    question, choices, info = _capture_approval_prompt(lambda: shell.run_command("git push origin main"))
 
     async def _run():
         chat = _make_contract_chat(w, h)
@@ -296,21 +232,19 @@ def test_ui_contract_command_approval(size, monkeypatch):
                 "answer": None,
             })
             app._refresh_bottom()
-            _assert_golden(f"command_approval_{w}x{h}.txt", await _question_shown(app))
+            assert_golden(f"command_approval_{w}x{h}.txt", await _question_shown(app))
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 @pytest.mark.parametrize("size", SIZES)
 def test_ui_contract_long_command_approval(size, monkeypatch):
-    from tests.support.tool_parts import shell as shell_mod
-
     w, h = size
-    monkeypatch.setattr(shell_mod, "workspace", lambda: pathlib.Path("/workspace"))
-    monkeypatch.setattr(shell_mod, "_approved", set())
+    monkeypatch.setattr(shell, "workspace", lambda: pathlib.Path("/workspace"))
+    monkeypatch.setattr(shell, "_approved", set())
     body = "\n".join(f"line {i:02d} of the generated script" for i in range(1, 61))
     command = f"python3 - <<'EOF'\n{body}\nEOF"
-    question, choices, info = _capture_approval_prompt(lambda: shell_mod.run_command(command))
+    question, choices, info = _capture_approval_prompt(lambda: shell.run_command(command))
 
     async def _run():
         chat = _make_contract_chat(w, h)
@@ -328,23 +262,22 @@ def test_ui_contract_long_command_approval(size, monkeypatch):
             screen = await _question_shown(app)
             assert "press 1-" in screen and "1. " in screen
             assert "more lines (ctrl+o to view all)" in screen
-            _assert_golden(f"long_command_approval_{w}x{h}.txt", screen)
+            assert_golden(f"long_command_approval_{w}x{h}.txt", screen)
             await pilot.press("ctrl+o")
             await until(lambda: any("line 30 of the generated script" in strip.text
                                     for strip in app.query_one("#transcript").lines), "ctrl+o shows the whole command")
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 @pytest.mark.parametrize("size", SIZES)
 def test_ui_contract_rex_approval(size, monkeypatch):
     w, h = size
-    rex_mod = _load_home_code_tool_module("coordination/rex")
     monkeypatch.setenv("REX_BLOCK", "block:anchor")
-    monkeypatch.setattr(rex_mod.shutil, "which", lambda name: "/usr/local/bin/rex" if name == "rex" else None)
-    monkeypatch.setattr(rex_mod, "_run", lambda args, timeout=30: (0, ""))
-    monkeypatch.setattr(rex_mod, "_rex_panes", set())
-    question, choices, info = _capture_approval_prompt(lambda: rex_mod.read_terminal("block:pane-2"))
+    monkeypatch.setattr(rex.shutil, "which", lambda name: "/usr/local/bin/rex" if name == "rex" else None)
+    monkeypatch.setattr(rex, "_run", lambda args, timeout=30: (0, ""))
+    monkeypatch.setattr(rex, "_rex_panes", set())
+    question, choices, info = _capture_approval_prompt(lambda: rex.read_terminal("block:pane-2"))
 
     async def _run():
         chat = _make_contract_chat(w, h)
@@ -359,9 +292,9 @@ def test_ui_contract_rex_approval(size, monkeypatch):
                 "answer": None,
             })
             app._refresh_bottom()
-            _assert_golden(f"rex_approval_{w}x{h}.txt", await _question_shown(app))
+            assert_golden(f"rex_approval_{w}x{h}.txt", await _question_shown(app))
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 @pytest.mark.parametrize("size", SIZES)
@@ -402,9 +335,9 @@ def test_ui_contract_activity_line(size):
             ]
             app._refresh_bottom()
             await pilot.pause(0.05)
-            _assert_golden(f"activity_line_{w}x{h}.txt", _export_screen_text(app))
+            assert_golden(f"activity_line_{w}x{h}.txt", _export_screen_text(app))
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 @pytest.mark.parametrize("size", SIZES)
@@ -418,17 +351,17 @@ def test_ui_contract_help_output(size):
             await pilot.pause(0.1)
             chat.handle("/help")
             await pilot.pause(0.05)
-            _assert_golden(f"help_output_{w}x{h}.txt", _export_screen_text(app))
+            assert_golden(f"help_output_{w}x{h}.txt", _export_screen_text(app))
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 @pytest.mark.parametrize("size", SIZES)
-def test_ui_contract_watchers_output(size):
+def test_ui_contract_watchers_output(size, monkeypatch):
     from modulus.core.resources.inbox import with_inbox
 
     w, h = size
-    shell_mod = _load_home_code_tool_module("shell/commands")
+    monkeypatch.setattr(shell, "_process_seq", 0)      # the golden files show the first process of a session
 
     async def _run():
         chat = _make_contract_chat(w, h)
@@ -441,8 +374,8 @@ def test_ui_contract_watchers_output(size):
                 with_inbox(t1.inbox),
                 asking(lambda *_args, **_kwargs: "yes"),
             ):
-                shell_mod.schedule_wakeup(90, "check build status", every=90)
-                started = shell_mod.run_command(
+                shell.schedule_wakeup(90, "check build status", every=90)
+                started = shell.run_command(
                     "sleep 30",
                     background=True,
                     notify=True,
@@ -457,16 +390,16 @@ def test_ui_contract_watchers_output(size):
                 await pilot.pause(0.1)
                 chat.handle("/watchers")
                 await pilot.pause(0.05)
-                _assert_golden(f"watchers_output_{w}x{h}.txt", _export_screen_text(app))
+                assert_golden(f"watchers_output_{w}x{h}.txt", _export_screen_text(app))
         finally:
             t1.inbox.cancel_all(close=True)
             for pid in started_pids:
                 try:
-                    shell_mod.stop_process(pid)
+                    shell.stop_process(pid)
                 except ValueError:
                     pass
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 @pytest.mark.parametrize("size", SIZES)
@@ -501,9 +434,9 @@ def test_ui_contract_memory_output(size):
             await pilot.pause(0.1)
             chat.handle("/memory")
             await pilot.pause(0.05)
-            _assert_golden(f"memory_output_{w}x{h}.txt", _export_screen_text(app))
+            assert_golden(f"memory_output_{w}x{h}.txt", _export_screen_text(app))
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 @pytest.mark.parametrize("size", SIZES)
@@ -530,9 +463,9 @@ def test_ui_contract_cost_output(size):
             await pilot.pause(0.1)
             chat.handle("/cost")
             await pilot.pause(0.05)
-            _assert_golden(f"cost_output_{w}x{h}.txt", _export_screen_text(app))
+            assert_golden(f"cost_output_{w}x{h}.txt", _export_screen_text(app))
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 @pytest.mark.parametrize("size", SIZES)
@@ -547,9 +480,9 @@ def test_ui_contract_btw_panel(size):
             chat._view.open_btw(1, "what port does the editor run on?")
             chat._view.update_btw(1, status="done", answer="Port 8765 by default.")
             app._refresh_bottom()
-            _assert_golden(f"btw_panel_{w}x{h}.txt", await _panel_shown(app, "Port 8765 by default."))
+            assert_golden(f"btw_panel_{w}x{h}.txt", await _panel_shown(app, "Port 8765 by default."))
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 @pytest.mark.parametrize("size", SIZES)
@@ -564,13 +497,13 @@ def test_ui_contract_btw_panel_long(size):
             chat._view.open_btw(1, "list the numbers")
             chat._view.update_btw(1, status="done", answer="\n".join(f"line {i}" for i in range(1, 41)))
             app._refresh_bottom()
-            _assert_golden(f"btw_panel_long_top_{w}x{h}.txt", await _panel_shown(app, "list the numbers"))
+            assert_golden(f"btw_panel_long_top_{w}x{h}.txt", await _panel_shown(app, "list the numbers"))
             for _ in range(5):
                 await pilot.press("shift+down")
             await pilot.pause(0.05)
-            _assert_golden(f"btw_panel_long_scrolled_{w}x{h}.txt", _export_screen_text(app))
+            assert_golden(f"btw_panel_long_scrolled_{w}x{h}.txt", _export_screen_text(app))
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 @pytest.mark.parametrize("size", SIZES)
@@ -598,14 +531,13 @@ def test_ui_contract_dashboard_screen(size):
         app = DashboardApp(chat)
         async with app.run_test(size=size) as pilot:
             await pilot.pause(0.1)
-            _assert_golden(f"dashboard_screen_{w}x{h}.txt", _export_screen_text(app))
+            assert_golden(f"dashboard_screen_{w}x{h}.txt", _export_screen_text(app))
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 def _load_route_prefixes() -> dict[str, str]:
-    mod = _load_home_code_tool_module("routing")
-    return dict(mod.PREFIXES)
+    return dict(routing.PREFIXES)
 
 
 def _build_code_agent_tools(tmp_path: pathlib.Path, monkeypatch) -> list[dict[str, Any]]:
@@ -790,7 +722,7 @@ def test_key_binding_behaviors():
             await until(lambda: not app.is_running, "ctrl+d quits")
             assert app._user_quit is True and app.return_value is True
 
-    _run_with_timeout(_run)
+    run_with_timeout(_run)
 
 
 def test_command_surface_contract(tmp_path, monkeypatch):
@@ -808,4 +740,4 @@ def test_command_surface_contract(tmp_path, monkeypatch):
         "route_prefixes": _load_route_prefixes(),
         "code_agent_tools": _build_code_agent_tools(tmp_path, monkeypatch),
     }
-    _assert_golden("command_surface.json", json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    assert_golden("command_surface.json", json.dumps(payload, indent=2, sort_keys=True) + "\n")

@@ -15,9 +15,9 @@ from modulus.core.nodes import NodeContext, NodeError, load_node_types
 from modulus.core.parser import TomlParser
 from modulus.core.resources.flow import Flow
 from modulus.core.serving.deployment import Deployment
-from tests.core.flow.test_flow import agents, last_input
 from tests.support.deployments import parse_deployment
 from tests.support.pdf import write_pdf
+from tests.support.projects import agents, last_input
 
 
 def can_read_pdfs() -> bool:

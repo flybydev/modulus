@@ -11,11 +11,14 @@ import json
 import os
 import socket
 import subprocess
-import sys
 import threading
 import time
 
 import pytest
+from code_tools import state
+from code_tools.coordination import rex
+from code_tools.coordination.sessions import answer_session, list_sessions, send_to_session
+from code_tools.git import rewind
 from hypothesis import given
 from hypothesis import strategies as st
 from typer.testing import CliRunner
@@ -33,13 +36,22 @@ from modulus.core.sessions.bus import (
 )
 from modulus.terminal.sessions import addressing, jobs
 from modulus.terminal.sessions.sent import SentText, with_id
-from tests.core.sessions.test_messages import chat_of, state
-from tests.core.sessions.test_messages import quick as quick
-from tests.core.sessions.test_reports import answer_here, ask, asker, coordinator, the_question
-from tests.core.sessions.test_reports_to import BOSS, WORKER, chat_as, entry_of, running
-from tests.core.sessions.test_reports_to import live as live
-from tests.core.sessions.test_reports_to import short_home as short_home
-from tests.terminal.sessions.test_outcomes import Gate, soon
+from tests.support.python_process import start_python
+from tests.support.questions import answer_here, ask, asker, coordinator, the_question
+from tests.support.sessions import (
+    BOSS,
+    WORKER,
+    Gate,
+    chat_as,
+    chat_of,
+    entry_of,
+    first_task_transcript,
+    message_state,
+    running,
+)
+from tests.support.waiting import soon
+
+pytestmark = pytest.mark.usefixtures("quick_messages")
 
 CONVERSATION = "0123456789ab"
 
@@ -48,10 +60,6 @@ def saved(live, conversation=CONVERSATION, **more):
     """A conversation as an earlier run of the chat left it."""
     session_store.record_session("code", str(live), conversation, **more)
     return session_store.saved_session("code", str(live), conversation)
-
-
-def shown(chat):
-    return "\n".join(map(str, chat.tasks.tasks[1].transcript))
 
 
 def chosen(live, wanted):
@@ -87,10 +95,9 @@ def test_an_address_is_one_process_s_until_it_lets_go(live):
 
 
 def test_an_address_is_free_again_after_a_crash(live):
-    held = subprocess.Popen(
-        [sys.executable, "-c", "import sys, time\nfrom modulus.core.sessions import addresses\n"
-         "kept = addresses.claim('s-aaaaaa')\nprint(kept is not None, flush=True)\ntime.sleep(60)"],
-        stdout=subprocess.PIPE, text=True, env={**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)})
+    held = start_python(
+        "-c", "import sys, time\nfrom modulus.core.sessions import addresses\n"
+         "kept = addresses.claim('s-aaaaaa')\nprint(kept is not None, flush=True)\ntime.sleep(60)", stdout=subprocess.PIPE)
     try:
         assert held.stdout is not None and held.stdout.readline().strip() == "True"
         assert addresses.claim("s-aaaaaa") is None
@@ -317,10 +324,10 @@ def test_deleting_a_conversation_keeps_the_messages_of_a_chat_that_starts_with_i
     messages.keep("s-aaaaaa", messages.Message("m1", "input", 1, "waits"))
     starts = addresses.claim("s-aaaaaa")
     assert starts is not None and session_store.delete_session("code", str(live), CONVERSATION)
-    assert state("m1", "s-aaaaaa") == "queued"
+    assert message_state("m1", "s-aaaaaa") == "queued"
     starts.release()
     saved(live, address="s-aaaaaa")
-    assert session_store.delete_session("code", str(live), CONVERSATION) and state("m1", "s-aaaaaa") == "unknown"
+    assert session_store.delete_session("code", str(live), CONVERSATION) and message_state("m1", "s-aaaaaa") == "unknown"
 
 
 def test_a_conversation_of_an_older_version_keeps_its_id_as_its_address(live):
@@ -335,7 +342,7 @@ def test_a_conversation_of_an_older_version_keeps_its_id_as_its_address(live):
 
     async def _run():
         async with running(chat):
-            assert await soon(lambda: state("m1") == "done")
+            assert await soon(lambda: message_state("m1") == "done")
             entry = entry_of(WORKER)
             assert (entry["session_id"], entry["conversation"], entry["reports_to"]) == (WORKER, WORKER, BOSS)
     asyncio.run(_run())
@@ -383,7 +390,7 @@ def test_sessions_moves_the_messages_of_the_chosen_conversation_here_and_holds_t
             assert chat.reporting is not None
             assert entry_of(WORKER)["conversation"] == chat.reporting.jobs.conversation == "bbbbbbbbbbbb"
             assert await soon(lambda: turns == ["sent to the other"])
-            assert await soon(lambda: state("m1", "s-bbbbbb") == "done")
+            assert await soon(lambda: message_state("m1", "s-bbbbbb") == "done")
     asyncio.run(_run())
 
 
@@ -433,23 +440,23 @@ def test_messages_a_full_disk_left_at_the_old_address_run_once_when_it_has_room(
     async def _run():
         async with running(chat):
             chat.handle("/sessions bbbbbbbbbbbb")
-            assert await soon(lambda: turns == ["one"] and state("m1") == "done")
+            assert await soon(lambda: turns == ["one"] and message_state("m1") == "done")
             await asyncio.sleep(0.3)
-            assert turns == ["one"] and state("m2", "s-bbbbbb") == "queued"
-            assert shown(chat).count("No space left") == 1
+            assert turns == ["one"] and message_state("m2", "s-bbbbbb") == "queued"
+            assert first_task_transcript(chat).count("No space left") == 1
             # Nobody else takes the address with the message meanwhile
             assert addresses.claim("s-bbbbbb") is None
             # Chosen once more, as if it hadn't been saved with this chat's address: that's still this chat's own
             saved(live, "bbbbbbbbbbbb", address="s-bbbbbb")
             chat.handle("/sessions bbbbbbbbbbbb")
-            assert chat.owns_address and shown(chat).count("No space left") == 1
+            assert chat.owns_address and first_task_transcript(chat).count("No space left") == 1
             if not closes:
                 full.clear()
-                assert await soon(lambda: state("m2") == "done")
+                assert await soon(lambda: message_state("m2") == "done")
         if closes:
             full.clear()
             async with running(again):
-                assert await soon(lambda: state("m2") == "done")
+                assert await soon(lambda: message_state("m2") == "done")
         assert await soon(lambda: "left_at" not in session_store.saved_session("code", str(live), "bbbbbbbbbbbb"))
         later = addresses.claim("s-bbbbbb")
         assert later is not None
@@ -464,11 +471,11 @@ def test_a_message_that_comes_along_while_a_request_has_it_is_over_with_that_req
     messages.keep("s-bbbbbb", messages.Message("m1", "message", 1, "look", {"session": BOSS}))
     chat.sent.behind["s-bbbbbb"] = None
     assert chat.sent.joins(task, with_id(SentText("look"), "m1"))
-    assert state("m1", "s-bbbbbb") == "started"
+    assert message_state("m1", "s-bbbbbb") == "started"
     chat.sent.bring_rest()
     assert not chat.sent.behind
     chat.sent.ended(task)
-    assert state("m1") == "done"
+    assert message_state("m1") == "done"
 
 
 def test_sessions_leaves_a_conversation_whose_workers_report_elsewhere(live):
@@ -578,9 +585,6 @@ def test_a_job_with_parts_left_is_told_as_left_and_never_as_done(live, monkeypat
 
 
 def test_a_fresh_task_reaches_a_busy_worker_after_the_new_that_came_with_it(live, monkeypatch):
-    from code_tools.coordination import rex
-    from code_tools.coordination.sessions import send_to_session
-
     monkeypatch.setattr(rex, "_rex_panes", set())
     turns, gate, held_in = [], Gate(), []
     chat = chat_of(turns, gate, reports_to=BOSS)
@@ -643,8 +647,6 @@ def test_a_name_goes_through_new_and_restart_and_belongs_to_one_live_chat(live):
 
 
 def test_a_question_can_be_answered_by_the_workers_name(live):
-    from code_tools.coordination.sessions import answer_session, list_sessions
-
     turns, answers = [], []
     worker = chat_as(WORKER, BOSS, asker(answers, "Go on?"))
     worker.name = "worker-b"
@@ -666,14 +668,11 @@ def test_a_question_can_be_answered_by_the_workers_name(live):
 # ---------- what goes by which id ----------
 
 def test_files_and_hooks_go_by_conversation_and_mail_by_address(live, monkeypatch):
-    from code_tools import state as code_state
-    from code_tools.git import rewind
-
     monkeypatch.setattr(rewind, "_origin", lambda: live)
     with with_session_context("s-aaaaaa", 1, str(live), CONVERSATION):
-        assert str(code_state.session_folder()).endswith(f"/{CONVERSATION}")
+        assert str(state.session_folder()).endswith(f"/{CONVERSATION}")
         assert rewind._store().parts[-2:] == (CONVERSATION, "1")
         assert session_env()["MODULUS_SESSION"] == "s-aaaaaa"
     # What an older caller gives has no conversation: its session id is one
     with with_session_context(WORKER, 1, str(live)):
-        assert str(code_state.session_folder()).endswith(f"/{WORKER}")
+        assert str(state.session_folder()).endswith(f"/{WORKER}")

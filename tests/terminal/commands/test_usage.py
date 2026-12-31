@@ -20,9 +20,9 @@ from modulus.core.resources.provider.claude_code_provider import ClaudeCodeProvi
 from modulus.core.resources.provider.provider import PlanLimit, PlanUsage, Provider
 from modulus.terminal.commands.usage import limit_lines
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
-from tests.core.llm.test_claude_code import fake_claude  # noqa: F401  (a fixture)
-from tests.core.sessions.test_bus import _wait_for, make_chat
+from tests.support.sessions import make_chat
 from tests.support.tui import _chat
+from tests.support.waiting import wait_for
 
 # 27 December 2026, 12:00 UTC
 NOW = 1798372800.0
@@ -77,7 +77,7 @@ def percents(text):
     return {name: int(p) for name, p in re.findall(r"^    (Current .+?)\n    [█░]+ +(\d+)% used", text, re.MULTILINE)}
 
 
-def test_usage_shows_the_plans_limits_then_the_chats_totals(fake_claude, monkeypatch, tmp_path):  # noqa: F811
+def test_usage_shows_the_plans_limits_then_the_chats_totals(fake_claude, monkeypatch, tmp_path):
     llm, _ = fake_claude()
     monkeypatch.setenv("FAKE_CLAUDE_USAGE", answer(FULL))
     chat, buf = _chat()
@@ -103,7 +103,7 @@ def test_usage_shows_the_plans_limits_then_the_chats_totals(fake_claude, monkeyp
     ({"five_hour": window(5, resets="soon"), "seven_day": window(6, resets=17), "model_scoped": "none"},
      {"Current session": 5, "Current week (all models)": 6}),
 ], ids=["one window", "null fields", "no percentage", "wrong types", "unreadable reset times"])
-def test_what_is_missing_or_malformed_is_left_out(fake_claude, monkeypatch, limits, shown):  # noqa: F811
+def test_what_is_missing_or_malformed_is_left_out(fake_claude, monkeypatch, limits, shown):
     llm, _ = fake_claude()
     monkeypatch.setenv("FAKE_CLAUDE_USAGE", answer(limits))
     text = usage(Agent("a", llm))
@@ -122,7 +122,7 @@ def test_what_is_missing_or_malformed_is_left_out(fake_claude, monkeypatch, limi
      "this version can't tell its plan limits"),
     ("hang", "no answer about its plan limits within 0.3s"),
 ], ids=["null", "empty", "not an object", "no output", "malformed", "too old", "too slow"])
-def test_a_claude_that_cannot_tell_its_limits_gives_one_line(fake_claude, monkeypatch, printed, line):  # noqa: F811
+def test_a_claude_that_cannot_tell_its_limits_gives_one_line(fake_claude, monkeypatch, printed, line):
     llm, _ = fake_claude()
     monkeypatch.setenv("FAKE_CLAUDE_USAGE", printed)
     if printed == "hang":
@@ -136,14 +136,14 @@ def test_a_claude_that_cannot_tell_its_limits_gives_one_line(fake_claude, monkey
     ({"loggedIn": False, "authMethod": "none"}, "Claude Code: signed out, run `claude /login`"),
     ({"loggedIn": True, "authMethod": "api_key"}, "Claude Code: no plan limits for this login"),
 ])
-def test_signed_out_and_an_api_key_login_are_told_apart(fake_claude, monkeypatch, auth, line):  # noqa: F811
+def test_signed_out_and_an_api_key_login_are_told_apart(fake_claude, monkeypatch, auth, line):
     llm, _ = fake_claude()
     monkeypatch.setenv("FAKE_CLAUDE_USAGE", answer(None, available=False))
     monkeypatch.setenv("FAKE_CLAUDE_AUTH", json.dumps(auth))
     assert line in usage(Agent("a", llm)).splitlines()[0]
 
 
-def test_an_api_key_in_the_environment_is_said_without_starting_claude(fake_claude, monkeypatch, tmp_path):  # noqa: F811
+def test_an_api_key_in_the_environment_is_said_without_starting_claude(fake_claude, monkeypatch, tmp_path):
     llm, _ = fake_claude()
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     assert "no plan limits, an API key in the environment pays" in usage(Agent("a", llm))
@@ -158,7 +158,7 @@ def test_a_missing_claude_is_one_line(tmp_path, monkeypatch):
     assert "Claude Code: not installed here ('no-claude' isn't on PATH)" in text and "Nothing spent yet" in text
 
 
-def test_limits_that_requests_reported_stand_in_with_their_age(fake_claude, monkeypatch):  # noqa: F811
+def test_limits_that_requests_reported_stand_in_with_their_age(fake_claude, monkeypatch):
     def event(kind, used, resets=NOW + 2 * HOUR):
         return {"limit": {"status": "allowed", "rateLimitType": kind, "utilization": used, "resetsAt": resets}}
     clock = [NOW]
@@ -183,7 +183,7 @@ def test_limits_that_requests_reported_stand_in_with_their_age(fake_claude, monk
     assert percents(text) == {"Current session": 1} and "as of" not in text
 
 
-def test_each_provider_is_shown_once_agents_that_are_tools_included(fake_claude, monkeypatch, tmp_path):  # noqa: F811
+def test_each_provider_is_shown_once_agents_that_are_tools_included(fake_claude, monkeypatch, tmp_path):
     llm, _ = fake_claude()
     monkeypatch.setenv("FAKE_CLAUDE_USAGE", answer(FULL))
     tool = AgentTool("explore", "explore")
@@ -256,14 +256,14 @@ def test_usage_runs_during_a_request_without_holding_up_the_screen():
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(80, 24)) as pilot:
             app._dispatch_text("go")
-            assert await _wait_for(lambda: chat.tasks.current.activity is not None)
+            assert await wait_for(lambda: chat.tasks.current.activity is not None)
             await pilot.press(*"/usage", "enter")
-            assert await _wait_for(provider.asked.is_set)
+            assert await wait_for(provider.asked.is_set)
             # The provider hasn't answered, and the keys still work
             await pilot.press(*"abc")
             assert chat._draft == "abc" and "Current session" not in shown()
             provider.go.set()
-            assert await _wait_for(lambda: percents(shown()) == {"Current session": 42} and "Nothing spent yet" in shown())
+            assert await wait_for(lambda: percents(shown()) == {"Current session": 42} and "Nothing spent yet" in shown())
             assert not release.is_set() and chat.tasks.current.activity is not None
 
             # From an attached viewer or `modulus send`, the output is the answer
@@ -271,7 +271,7 @@ def test_usage_runs_during_a_request_without_holding_up_the_screen():
             assert sent["queued"] is False and percents("    " + sent["output"]) == {"Current session": 42}
             assert "Nothing spent yet" in sent["output"]
             release.set()
-            assert await _wait_for(lambda: chat.tasks.current.activity is None)
+            assert await wait_for(lambda: chat.tasks.current.activity is None)
     try:
         asyncio.run(run())
     finally:

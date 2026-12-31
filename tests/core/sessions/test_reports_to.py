@@ -10,21 +10,18 @@ import asyncio
 import importlib
 import json
 import shutil
-import sys
 from types import SimpleNamespace
 
 import pytest
+from code_tools.coordination import rex
+from code_tools.coordination.sessions import list_sessions, send_to_session
 from typer.testing import CliRunner
 
 from modulus.cli.main import app
 from modulus.core.sessions import reports
-from modulus.core.sessions.bus import AttachConnection, SessionBusServer, list_live_sessions, with_session_context
-from modulus.terminal.screen.textual_app import ModulusTerminalApp
-from tests.core.sessions.test_bus import _wait_for, make_chat
-from tests.core.sessions.test_bus import short_home as short_home
-from tests.support.paths import FUNCTIONS
-
-BOSS, WORKER, MANAGER = "cccc11112222", "wwww33334444", "mmmm77778888"
+from modulus.core.sessions.bus import AttachConnection, SessionBusServer, with_session_context
+from tests.support.sessions import BOSS, MANAGER, WORKER, chat_as, entry_of, running
+from tests.support.waiting import wait_for
 
 
 def test_a_circle_that_is_already_there_ends_the_chain(short_home):
@@ -38,38 +35,7 @@ def test_a_circle_that_is_already_there_ends_the_chain(short_home):
     assert "b -> a -> b" in reports.circle("b", "a", short_home)
 
 
-@pytest.fixture
-def live(short_home, monkeypatch):
-    """A home and folder of their own, with the session bus on and no Rex pane."""
-    monkeypatch.setenv("MODULUS_HOME", str(short_home))
-    monkeypatch.setenv("MODULUS_CWD", str(short_home))
-    monkeypatch.chdir(short_home)
-    monkeypatch.delenv("MODULUS_DISABLE_SESSION_BUS", raising=False)
-    monkeypatch.delenv("REX_BLOCK", raising=False)
-    if str(FUNCTIONS) not in sys.path:
-        monkeypatch.syspath_prepend(str(FUNCTIONS))
-    return short_home
-
-
-def chat_as(session_id, reports_to=None, responder=None):
-    """A chat as `modulus --resume <session_id>` starts it, with --reports-to when given."""
-    chat = make_chat(responder)
-    chat.session_id = session_id
-    chat.reports_to = reports_to
-    return chat
-
-
-def running(chat):
-    return ModulusTerminalApp(chat).run_test(size=(100, 30))
-
-
-def entry_of(session_id):
-    return next(e for e in list_live_sessions() if e["session_id"] == session_id)
-
-
 def test_a_worker_shows_who_it_reports_to(live):
-    from code_tools.coordination.sessions import list_sessions
-
     async def _run():
         async with running(chat_as(BOSS)), running(chat_as(WORKER, BOSS)):
             assert entry_of(WORKER)["reports_to"] == BOSS
@@ -172,9 +138,6 @@ def test_a_restarting_terminal_is_told_the_workers_current_session(live):
 
 
 def test_a_worker_is_still_the_coordinators_after_it_restarts(live, monkeypatch):
-    from code_tools.coordination import rex
-    from code_tools.coordination.sessions import send_to_session
-
     # What a restarted coordinator knows of the panes it opened
     monkeypatch.setattr(rex, "_rex_panes", set())
     got: list[str] = []
@@ -187,10 +150,10 @@ def test_a_worker_is_still_the_coordinators_after_it_restarts(live, monkeypatch)
             async with running(chat_as(BOSS)):
                 with with_session_context(BOSS, 1, str(live)):
                     assert "as a request" in send_to_session(WORKER, "task 1")
-                    assert await _wait_for(lambda: got == ["task 1"])
+                    assert await wait_for(lambda: got == ["task 1"])
                     sent = send_to_session(WORKER, "task 2", fresh=True)
                     assert "as a request" in sent and f"Sent to session {WORKER[:8]}" in sent and "its new session" not in sent
-                    assert await _wait_for(lambda: got == ["task 1", "task 2"])
+                    assert await wait_for(lambda: got == ["task 1", "task 2"])
 
     asyncio.run(_run())
 
@@ -222,8 +185,6 @@ LINK = f"--reports-to {BOSS}"
     ("cat <<EOF\nmodulus\nEOF", None),
 ])
 def test_open_terminal_links_the_modulus_chats_it_starts(live, monkeypatch, command, runs):
-    from code_tools.coordination import rex
-
     ran = []
 
     def fake_rex(args, timeout=30):
@@ -324,8 +285,6 @@ def test_a_resumed_session_whose_link_now_closes_a_circle_starts_without_it(live
 
 @pytest.mark.parametrize("resumed, refused", [(BOSS, True), (MANAGER[:6], True), (WORKER, False)])
 def test_open_terminal_doesnt_make_a_worker_of_a_session_above(live, monkeypatch, resumed, refused):
-    from code_tools.coordination import rex
-
     reports.note_link(BOSS, MANAGER)
     boss = SessionBusServer(session_id=BOSS, deployment="code", folder=str(live), on_message=lambda *a: 1,
                             reports_to=MANAGER)

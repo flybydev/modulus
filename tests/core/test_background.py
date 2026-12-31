@@ -8,7 +8,6 @@ session snapshot and its events, and the counts in the chat's bar and the attach
 from __future__ import annotations
 
 import asyncio
-import sys
 import tempfile
 import threading
 import time
@@ -18,6 +17,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from code_tools.coordination.sessions import list_sessions, watch_session
 
 from modulus.core.crash import list_crashes
 from modulus.core.resources.background import Background, Shell, background_of, stop_one
@@ -30,33 +30,15 @@ from modulus.terminal.screen.background_pane import BackgroundPane, Entry, Polle
 from modulus.terminal.screen.running import Running
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from modulus.terminal.tasks.task import _TaskConsole
-from tests.core.sessions.test_bus import make_chat
-from tests.support.paths import FUNCTIONS
-from tests.terminal.screen.test_attach_app import FakeConn, _screen, _snap
-
-if str(FUNCTIONS) not in sys.path:
-    sys.path.insert(0, str(FUNCTIONS))
-
-
-def _until(check: Callable[[], Any], timeout: float = 10.0) -> bool:
-    deadline = time.monotonic() + timeout
-    while not check() and time.monotonic() < deadline:
-        time.sleep(0.02)
-    return bool(check())
-
-
-async def _soon(check: Callable[[], Any], timeout: float = 10.0) -> bool:
-    """Like _until, letting the app run meanwhile."""
-    deadline = time.monotonic() + timeout
-    while not check() and time.monotonic() < deadline:
-        await asyncio.sleep(0.02)
-    return bool(check())
+from tests.support.helper_views import transcript_text
+from tests.support.sessions import first_task_transcript, make_chat
+from tests.support.tool_parts import shell as module
+from tests.support.tui import FakeConn, attach_snapshot, screen_text
+from tests.support.waiting import happened, soon
 
 
 @pytest.fixture
 def shell(tmp_path, monkeypatch) -> Iterator[Any]:
-    from tests.support.tool_parts import shell as module
-
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
     monkeypatch.setattr(module, "_approve", lambda _command: None)
     yield module
@@ -81,11 +63,6 @@ def live_home(monkeypatch) -> Iterator[Path]:
         yield Path(folder)
 
 
-def _said(chat) -> str:
-    """Everything printed in the chat's first task."""
-    return "\n".join(str(item) for item in chat.tasks.tasks[1].transcript)
-
-
 # ---------- shells ----------
 
 
@@ -102,7 +79,7 @@ def test_a_background_command_is_a_shell_until_it_exits(shell, inbox, tmp_path):
     assert background_of(inbox).shell_count == 1
 
     (tmp_path / "go").touch()
-    assert _until(lambda: background_of(inbox).shell_count == 0)
+    assert happened(lambda: background_of(inbox).shell_count == 0)
     row = background_of(inbox).shells[0].row()
     assert (row["status"], row["code"]) == ("exited", 3)
 
@@ -164,7 +141,7 @@ def test_a_wakeup_is_a_monitor_with_its_note_and_interval_and_its_last_firing(sh
     assert monitor.kind == "wakeup" and monitor.last_event is None and monitor.live
     assert monitor.watches["note"] == "check the build" and monitor.watches["every"] == 60
     assert before <= monitor.since <= time.time()
-    assert _until(lambda: background_of(inbox).monitors[0].last_event)
+    assert happened(lambda: background_of(inbox).monitors[0].last_event)
     [monitor] = background_of(inbox).monitors
     assert monitor.live and monitor.last_event["what"] == "woke the task"
     assert monitor.last_event["at"] >= monitor.since
@@ -182,12 +159,12 @@ def test_exit_and_output_watches_are_monitors_of_their_command(shell, inbox, tmp
     assert on_exit.last_event is None and on_output.last_event is None
 
     (tmp_path / "go").touch()
-    assert _until(lambda: background_of(inbox).monitors[1].last_event)
+    assert happened(lambda: background_of(inbox).monitors[1].last_event)
     assert background_of(inbox).monitors[1].last_event["what"] == "matched: server ready"
     assert background_of(inbox).monitor_count == 2
 
     (tmp_path / "end").touch()
-    assert _until(lambda: background_of(inbox).monitor_count == 0)
+    assert happened(lambda: background_of(inbox).monitor_count == 0)
     on_exit, on_output = background_of(inbox).monitors
     assert on_exit.last_event["what"] == "exited with code 0"
     assert on_exit.ended["reason"] == on_output.ended["reason"] == "its command exited with code 0"
@@ -237,8 +214,6 @@ def _in_a_chat(scenario: Callable[[Any, Any], Any], chat=None) -> None:
 
 def _watched_and_watching(live_home, scenario) -> None:
     """Run scenario(watching chat, watched app) with the first chat's task watching the second's session."""
-    from code_tools.coordination.sessions import watch_session
-
     watched = make_chat()
     watched.session_id = "04fb6fc5aaaa"
     chat = make_chat()
@@ -259,14 +234,14 @@ def test_a_session_watch_shows_what_it_saw_and_says_when_the_session_closed(live
         [monitor] = chat.background().monitors
         assert (monitor.kind, monitor.watches, monitor.last_event) == ("session", {"session": "04fb6fc5aaaa"}, None)
         watched_app._dispatch_text("go")
-        assert await _soon(lambda: chat.background().monitors[0].last_event)
+        assert await soon(lambda: chat.background().monitors[0].last_event)
         assert "task #1 finished (done)" in chat.background().monitors[0].last_event["what"]
 
         watched_app._stop_session_bus()
-        assert await _soon(lambda: chat.background().monitor_count == 0)
-        assert await _soon(lambda: "watch on 04fb6fc5 ended: its session closed" in _said(chat))
+        assert await soon(lambda: chat.background().monitor_count == 0)
+        assert await soon(lambda: "watch on 04fb6fc5 ended: its session closed" in first_task_transcript(chat))
         chat.handle("/watchers")
-        listed = _said(chat).rsplit("Task #1", 1)[1]
+        listed = first_task_transcript(chat).rsplit("Task #1", 1)[1]
         assert "watch on 04fb6fc5 ended" in listed and "its session closed" in listed
 
     _watched_and_watching(live_home, scenario)
@@ -287,7 +262,7 @@ def test_a_session_watch_whose_thread_fails_says_the_error_and_wakes_the_task(li
         chat._deliver_automatic = lambda _task, text: woken.append(text)
         go.set()
         ended = "watch on 04fb6fc5 ended: TypeError: 'int' object is not iterable"
-        assert await _soon(lambda: ended in _said(chat) and woken), _said(chat)
+        assert await soon(lambda: ended in first_task_transcript(chat) and woken), first_task_transcript(chat)
         assert woken[0].startswith(f"[automatic] {ended}")
         [monitor] = chat.background().monitors
         assert not monitor.live and monitor.ended["reason"] == "TypeError: 'int' object is not iterable"
@@ -308,10 +283,10 @@ def test_an_output_watch_that_fails_wakes_the_task_and_the_output_is_still_read(
                           notify_on="ready")
     [running] = inbox.shells()
     (tmp_path / "go").touch()
-    assert _until(lambda: woken and not running.live)
+    assert happened(lambda: woken and not running.live)
     assert woken[0].startswith(f"[automatic] watch on {running.id} for /ready/ ended: RuntimeError: no such batch")
     assert len(woken) == 1
-    assert _until(lambda: running.tail(2) == "ready\nafter\n")
+    assert happened(lambda: running.tail(2) == "ready\nafter\n")
     assert inbox.monitors()[0].ended["reason"] == "RuntimeError: no such batch"
 
 
@@ -321,10 +296,10 @@ def test_a_wakeup_that_cannot_reach_the_task_is_listed_with_the_error():
 
     inbox = TaskInbox(broken)
     inbox.schedule_wakeup(0.05, "check the build", every=60)
-    assert _until(lambda: inbox.monitors()[0].ended)
+    assert happened(lambda: inbox.monitors()[0].ended)
     assert inbox.monitors()[0].ended["reason"] == "RuntimeError: the queue is gone"
     # The crash log comes after that, and would go to the next test's folder
-    assert _until(list_crashes)
+    assert happened(list_crashes)
     assert [crash["exception_message"] for crash in list_crashes()] == ["the queue is gone"]
 
 
@@ -334,8 +309,8 @@ def test_a_wakeup_that_fired_and_a_command_that_exited_say_so_in_the_chat(live_h
             shell.schedule_wakeup(0.05, "check the build")
             shell.run_command("exit 2", background=True, notify=True)
         pid = chat.background().shells[0].id
-        assert await _soon(lambda: 'wake-up "check the build" ended: it fired' in _said(chat))
-        assert await _soon(lambda: f"watch on {pid} ended: its command exited with code 2" in _said(chat))
+        assert await soon(lambda: 'wake-up "check the build" ended: it fired' in first_task_transcript(chat))
+        assert await soon(lambda: f"watch on {pid} ended: its command exited with code 2" in first_task_transcript(chat))
         assert chat.background().counts() == {"shell_count": 0, "monitor_count": 0}
         # A new conversation starts without them
         chat.handle("/new")
@@ -375,9 +350,9 @@ def test_an_attached_client_starts_with_the_lists_and_hears_of_each_change(live_
                 assert [(m["kind"], m["watches"]["process"]) for m in part["monitors"]] == [("process_exit", running.id)]
 
             chat.tasks.current.inbox.schedule_wakeup(60, "later")
-            assert await _soon(lambda: last_counts() == (1, 2)), got
+            assert await soon(lambda: last_counts() == (1, 2)), got
             await asyncio.to_thread(running.stop)
-            assert await _soon(lambda: last_counts() == (0, 1)), got
+            assert await soon(lambda: last_counts() == (0, 1)), got
             [task] = [m for m in got if m.get("type") == "tasks"][-1]["tasks"]
             assert task["shells"][0]["status"] == "exited"
             assert [m["status"] for m in task["monitors"]] == ["ended", "live"]
@@ -394,7 +369,7 @@ def test_a_client_hears_of_a_change_back_to_what_an_earlier_client_was_sent(live
         first = AttachConnection(chat.session_id, interactive=False)
         chat.publish_attach({"type": "notification", "text": "hi"})
         first.close()
-        assert await _soon(lambda: not app._session_bus.attached)
+        assert await soon(lambda: not app._session_bus.attached)
         unregister, _ = inbox.register(lambda: None, kind="session", meta={"session": "04fb6fc5"})
         second = AttachConnection(chat.session_id, interactive=False)
         try:
@@ -402,7 +377,7 @@ def test_a_client_hears_of_a_change_back_to_what_an_earlier_client_was_sent(live
             got: list[dict[str, Any]] = []
             threading.Thread(target=_collect, args=(second, got), daemon=True).start()
             unregister()
-            assert await _soon(lambda: any(m.get("monitor_count") == 0 for m in list(got))), got
+            assert await soon(lambda: any(m.get("monitor_count") == 0 for m in list(got))), got
         finally:
             second.close()
 
@@ -410,8 +385,6 @@ def test_a_client_hears_of_a_change_back_to_what_an_earlier_client_was_sent(live
 
 
 def test_list_sessions_and_a_finished_request_give_the_counts(live_home):
-    from code_tools.coordination.sessions import list_sessions
-
     async def scenario(chat, app) -> None:
         chat.tasks.current.inbox.schedule_wakeup(60, "one")
         chat.tasks.current.inbox.schedule_wakeup(60, "two")
@@ -419,7 +392,7 @@ def test_list_sessions_and_a_finished_request_give_the_counts(live_home):
         published: list[dict[str, Any]] = []
         chat.publish_attach = published.append
         app._dispatch_text("go")
-        assert await _soon(lambda: any(m["type"] == "task_done" for m in published))
+        assert await soon(lambda: any(m["type"] == "task_done" for m in published))
         [done] = [m for m in published if m["type"] == "task_done"]
         assert (done["shell_count"], done["monitor_count"]) == (0, 2)
 
@@ -454,9 +427,9 @@ def test_a_selected_shell_shows_its_command_and_its_output_as_it_is_printed(shel
     assert "\nfirst\n" in view and "\nsecond" not in view
 
     (tmp_path / "go").touch()
-    assert _until(lambda: "\nfirst\nsecond\n" in _view(pane, entry))
+    assert happened(lambda: "\nfirst\nsecond\n" in _view(pane, entry))
     (tmp_path / "end").touch()
-    assert _until(lambda: "exited with code 3 · since " in _view(pane, entry) and ", ended " in _view(pane, entry))
+    assert happened(lambda: "exited with code 3 · since " in _view(pane, entry) and ", ended " in _view(pane, entry))
     # It's over: still there to read, with nothing to stop
     assert pane.entries() == [entry] and "ctrl+x" not in _view(pane, entry)
     assert not pane.stop(entry)
@@ -527,7 +500,7 @@ def test_the_entries_are_the_shells_then_the_monitors_with_the_live_ones_first(s
     first, second = inbox.schedule_wakeup(60, "one"), inbox.schedule_wakeup(60, "two")
     with with_inbox(inbox):
         shell.run_command("true", background=True)
-        assert _until(lambda: background_of(inbox).shell_count == 0)
+        assert happened(lambda: background_of(inbox).shell_count == 0)
         shell.run_command("sleep 60", background=True)
     over, running = (s.id for s in inbox.shells())
     inbox.cancel(first)
@@ -552,13 +525,13 @@ def test_stopping_the_selected_entry_stops_only_it_and_its_view_says_so(shell, i
     assert background_of(inbox).counts() == {"shell_count": 2, "monitor_count": 2}
 
     assert pane.stop(chosen)
-    assert _until(lambda: f"stopped {chosen.id}" in _view(pane, chosen))
+    assert happened(lambda: f"stopped {chosen.id}" in _view(pane, chosen))
     assert "exited with code" in _view(pane, chosen)
     assert [s.id for s in inbox.shells() if s.live] == [other.id] and background_of(inbox).monitor_count == 2
     assert "stopped" not in _view(pane, other)
 
     assert pane.stop(one)
-    assert _until(lambda: 'stopped wake-up "one"' in _view(pane, one))
+    assert happened(lambda: 'stopped wake-up "one"' in _view(pane, one))
     assert [m.id for m in inbox.monitors() if m.live] == [two.id] and background_of(inbox).shell_count == 1
 
 
@@ -590,7 +563,7 @@ def test_a_second_press_while_stopping_does_nothing_and_a_failure_is_shown():
     assert pane.stop(entry) and not pane.stop(entry)
     assert "stopping" in _view(pane, entry) and "ctrl+x" not in _view(pane, entry)
     go.set()
-    assert _until(lambda: "could not stop p1: the session is gone" in _view(pane, entry))
+    assert happened(lambda: "could not stop p1: the session is gone" in _view(pane, entry))
     assert calls == [entry] and "ctrl+x stops it" in _view(pane, entry)
 
 
@@ -616,14 +589,14 @@ def test_polled_output_never_waits_asks_again_and_keeps_what_it_read_when_the_se
     output = PolledOutput(fetch, every=0.0)
     assert output("p1", 5) is None and output("p1", 5) is None
     go.set()
-    assert _until(lambda: output("p1", 5) == "two\n")
-    assert _until(lambda: output("p1", 5) and len(asked) > 4) and output("p1", 5) == "two\n"
+    assert happened(lambda: output("p1", 5) == "two\n")
+    assert happened(lambda: output("p1", 5) and len(asked) > 4) and output("p1", 5) == "two\n"
 
     def gone(_shell: str, _lines: int) -> str:
         raise OSError("closed")
 
     never = PolledOutput(gone, every=0.0)
-    assert _until(lambda: never("p1", 5)) and "could not be read: closed" in str(never("p1", 5))
+    assert happened(lambda: never("p1", 5)) and "could not be read: closed" in str(never("p1", 5))
 
 
 def test_a_client_reads_a_shells_output_and_only_an_interactive_one_stops_it(live_home, shell):
@@ -644,10 +617,10 @@ def test_a_client_reads_a_shells_output_and_only_an_interactive_one_stops_it(liv
             watching.stop_background(1, "shell", running.id)
             # The session answers the other client's request, which came later, and the shell still runs
             typing.stop_background(1, "monitor", "w0")
-            assert await _soon(lambda: any(m.get("id") == "w0" for m in list(got)))
+            assert await soon(lambda: any(m.get("id") == "w0" for m in list(got)))
             assert running.live
             typing.stop_background(1, "shell", running.id)
-            assert await _soon(lambda: any(m.get("id") == running.id for m in list(got)))
+            assert await soon(lambda: any(m.get("id") == running.id for m in list(got)))
             [answer] = [m for m in got if m.get("id") == running.id]
             assert answer == {"type": "stop_result", "task": 1, "kind": "shell", "id": running.id,
                               "result": f"stopped {running.id}"}
@@ -670,10 +643,10 @@ def test_a_shell_that_is_slow_to_stop_does_not_hold_up_the_clients_other_request
         try:
             conn.stop_background(1, "shell", "p9")
             conn.stop_background(1, "monitor", "w0")
-            assert await _soon(lambda: any(m.get("id") == "w0" for m in list(got)))
+            assert await soon(lambda: any(m.get("id") == "w0" for m in list(got)))
             assert not any(m.get("id") == "p9" for m in list(got))
             over.set()
-            assert await _soon(lambda: any(m.get("result") == "stopped p9" for m in list(got)))
+            assert await soon(lambda: any(m.get("result") == "stopped p9" for m in list(got)))
         finally:
             over.set()
             conn.close()
@@ -687,13 +660,9 @@ def test_a_shell_that_is_slow_to_stop_does_not_hold_up_the_clients_other_request
 REQUEST = "the request's own line"
 
 
-def _transcript(app) -> str:
-    return "\n".join(line.text.rstrip() for line in app.query_one("#transcript").lines)
-
-
 def _chosen(app) -> str:
     """What's in brackets in the bar."""
-    for line in _screen(app).splitlines():
+    for line in screen_text(app).splitlines():
         if ("agents (" in line or "[shell " in line or "[monitor " in line) and "[" in line:
             return line[line.index("[") + 1:line.rindex("]")]
     return ""
@@ -725,22 +694,22 @@ def test_down_goes_through_the_agents_the_shells_and_the_monitors_and_back(live_
         task.activity.on_event({"event": "step", **lead})
         task.activity.on_event({"event": "step", **lead, "step": "explore", "agent": "explore", "depth": 1, "helper": "h1",
                                 "from": ["code"]})
-        assert await _soon(lambda: _chosen(app) == "code")
-        before = _transcript(app)
+        assert await soon(lambda: _chosen(app) == "code")
+        before = transcript_text(app)
         assert REQUEST in before
 
         await pilot.press("down")
-        assert await _soon(lambda: _chosen(app) == "2: explore")
-        assert "↓ shells and monitors, then the whole request" in _screen(app)
+        assert await soon(lambda: _chosen(app) == "2: explore")
+        assert "↓ shells and monitors, then the whole request" in screen_text(app)
         await pilot.press("down")
-        assert await _soon(lambda: _chosen(app) == f"shell {running.id}" and "from the shell" in _transcript(app))
-        assert REQUEST not in _transcript(app) and "· 1 shell · 1 monitor" in _screen(app)
+        assert await soon(lambda: _chosen(app) == f"shell {running.id}" and "from the shell" in transcript_text(app))
+        assert REQUEST not in transcript_text(app) and "· 1 shell · 1 monitor" in screen_text(app)
         await pilot.press("down")
-        assert await _soon(lambda: _chosen(app) == f"monitor {monitor.id}" and "watches: check the build" in _transcript(app))
-        assert "↓ back to the whole request" in _screen(app)
+        assert await soon(lambda: _chosen(app) == f"monitor {monitor.id}" and "watches: check the build" in transcript_text(app))
+        assert "↓ back to the whole request" in screen_text(app)
         await pilot.press("down")
-        assert await _soon(lambda: _chosen(app) == "code")
-        assert _transcript(app) == before
+        assert await soon(lambda: _chosen(app) == "code")
+        assert transcript_text(app) == before
         task.activity = None
 
     _with_keys(scenario)
@@ -754,12 +723,12 @@ def test_what_the_lead_is_writing_isnt_drawn_under_the_monitor_that_is_shown(liv
         lead = {"flow": "coding", "step": "lead", "agent": "code", "type": "agent", "depth": 0}
         task.activity.on_event({"event": "step", **lead})
         task.activity.on_event({"event": "delta", **lead, "kind": "text", "text": "half an answer"})
-        assert await _soon(lambda: "half an answer" in _screen(app))
+        assert await soon(lambda: "half an answer" in screen_text(app))
         await pilot.press("down")
-        assert await _soon(lambda: _chosen(app).startswith("monitor ") and "half an answer" not in _screen(app))
-        assert "code is writing its answer" in _screen(app)
+        assert await soon(lambda: _chosen(app).startswith("monitor ") and "half an answer" not in screen_text(app))
+        assert "code is writing its answer" in screen_text(app)
         await pilot.press("down")
-        assert await _soon(lambda: "half an answer" in _screen(app))
+        assert await soon(lambda: "half an answer" in screen_text(app))
         task.activity = None
 
     _with_keys(scenario)
@@ -779,17 +748,17 @@ def test_opening_an_agent_or_the_session_in_the_dashboard_leaves_the_monitor_tha
                 if task.picked is None:
                     await pilot.press("down")
                     await pilot.pause(0.05)
-            assert await _soon(lambda: _chosen(app).startswith("monitor "))
+            assert await soon(lambda: _chosen(app).startswith("monitor "))
             app.open_dashboard()
             await pilot.pause(0.1)
             await pilot.press(*["down"] * row, "enter")
-            assert await _soon(lambda want=chosen: _chosen(app) == want), chosen
-            assert "watches: check the build" not in _transcript(app)
+            assert await soon(lambda want=chosen: _chosen(app) == want), chosen
+            assert "watches: check the build" not in transcript_text(app)
         task.activity = None
         await pilot.press("down")
-        assert await _soon(lambda: task.picked is not None)
+        assert await soon(lambda: task.picked is not None)
         apply_dashboard_action(chat, {"action": "open", "item": {"kind": "main"}})
-        assert await _soon(lambda: REQUEST in _transcript(app)) and _chosen(app) == ""
+        assert await soon(lambda: REQUEST in transcript_text(app)) and _chosen(app) == ""
 
     _with_keys(scenario)
 
@@ -800,15 +769,15 @@ def test_with_only_a_shell_down_shows_it_as_it_prints_and_down_again_is_the_whol
             shell.run_command("echo first; while [ ! -f go ]; do sleep 0.05; done; echo second; sleep 60", background=True)
         [running] = chat.background().shells
         await pilot.press("down")
-        assert await _soon(lambda: _transcript(app).endswith("\nfirst"))
-        assert _transcript(app).startswith("$ echo first; while") and f"shell {running.id} · running · since" in _screen(app)
+        assert await soon(lambda: transcript_text(app).endswith("\nfirst"))
+        assert transcript_text(app).startswith("$ echo first; while") and f"shell {running.id} · running · since" in screen_text(app)
         # What the task prints meanwhile isn't in the shell's view, and is there afterwards
         _TaskConsole(chat, chat.tasks.current).print("printed meanwhile")
         (tmp_path / "go").touch()
-        assert await _soon(lambda: _transcript(app).endswith("\nfirst\nsecond"))
-        assert "printed meanwhile" not in _transcript(app)
+        assert await soon(lambda: transcript_text(app).endswith("\nfirst\nsecond"))
+        assert "printed meanwhile" not in transcript_text(app)
         await pilot.press("down")
-        assert await _soon(lambda: _transcript(app).endswith(f"{REQUEST}\nprinted meanwhile"))
+        assert await soon(lambda: transcript_text(app).endswith(f"{REQUEST}\nprinted meanwhile"))
         assert not app.query_one("#view-line").display and _chosen(app) == ""
 
     _with_keys(scenario)
@@ -824,21 +793,21 @@ def test_ctrl_x_stops_only_the_shell_or_monitor_that_is_shown(live_home, shell):
         first, second = chat.background().shells
         # With none shown, and with a letter while one is, nothing stops
         await pilot.press("ctrl+x", "down", "x", "backspace")
-        assert await _soon(lambda: "ctrl+x stops it" in _screen(app))
+        assert await soon(lambda: "ctrl+x stops it" in screen_text(app))
         assert chat.background().counts() == {"shell_count": 2, "monitor_count": 1}
 
         await pilot.press("ctrl+x")
-        assert await _soon(lambda: f"· stopped {first.id} ·" in _screen(app))
-        assert not first.live and second.live and "exited with code" in _screen(app)
-        assert "· 1 shell · 1 monitor" in _screen(app) and "ctrl+x" not in _screen(app)
+        assert await soon(lambda: f"· stopped {first.id} ·" in screen_text(app))
+        assert not first.live and second.live and "exited with code" in screen_text(app)
+        assert "· 1 shell · 1 monitor" in screen_text(app) and "ctrl+x" not in screen_text(app)
 
         # The one that ended keeps its place, so the other shell is next and then the monitor
         await pilot.press("down")
-        assert await _soon(lambda: _chosen(app) == f"shell {second.id}")
+        assert await soon(lambda: _chosen(app) == f"shell {second.id}")
         await pilot.press("down", "ctrl+x")
-        assert await _soon(lambda: 'stopped wake-up "check the build"' in _screen(app))
+        assert await soon(lambda: 'stopped wake-up "check the build"' in screen_text(app))
         assert second.live and chat.background().monitor_count == 0
-        assert "stopped" in _transcript(app).splitlines()[-1]
+        assert "stopped" in transcript_text(app).splitlines()[-1]
 
     _with_keys(scenario)
 
@@ -847,20 +816,20 @@ def test_a_message_or_a_new_conversation_leaves_the_shells_view_and_a_refresh_as
     async def scenario(chat, app, pilot) -> None:
         chat.tasks.current.inbox.schedule_wakeup(60, "check the build")
         await pilot.press("down")
-        assert await _soon(lambda: "watches: check the build" in _transcript(app))
+        assert await soon(lambda: "watches: check the build" in transcript_text(app))
         await pilot.press(*"/cost", "enter")
-        assert await _soon(lambda: REQUEST in _transcript(app) and "watches:" not in _transcript(app))
+        assert await soon(lambda: REQUEST in transcript_text(app) and "watches:" not in transcript_text(app))
 
         await pilot.press("down")
-        assert await _soon(lambda: "watches: check the build" in _transcript(app))
+        assert await soon(lambda: "watches: check the build" in transcript_text(app))
         # Cleared from elsewhere: there's nothing left to show
         chat.tasks.current.inbox.cancel_all()
-        assert await _soon(lambda: REQUEST in _transcript(app) and chat.tasks.current.picked is None)
+        assert await soon(lambda: REQUEST in transcript_text(app) and chat.tasks.current.picked is None)
 
         # A refresh while the chat closes, its top line already gone, raises nothing
         chat.tasks.current.inbox.schedule_wakeup(60, "check the build")
         await pilot.press("down")
-        assert await _soon(lambda: "watches: check the build" in _transcript(app))
+        assert await soon(lambda: "watches: check the build" in transcript_text(app))
         with app.batch_update():
             await app.query_one("#view-line").remove()
             app._refresh_bottom()
@@ -874,12 +843,12 @@ def test_down_leaves_a_selected_queued_message_before_it_goes_to_a_monitor(live_
         chat.tasks.current.status = "running"       # an idle task starts what's queued at the app's next tick
         chat._queued.append("later")
         await pilot.press("up")
-        assert await _soon(lambda: chat._selected_queued == 0)
+        assert await soon(lambda: chat._selected_queued == 0)
         await pilot.press("down")
-        assert await _soon(lambda: chat._selected_queued is None)
+        assert await soon(lambda: chat._selected_queued is None)
         assert chat.tasks.current.picked is None
         await pilot.press("down")
-        assert await _soon(lambda: chat.tasks.current.picked is not None)
+        assert await soon(lambda: chat.tasks.current.picked is not None)
 
     _with_keys(scenario)
 
@@ -890,12 +859,12 @@ def test_someone_who_scrolled_back_in_a_shells_output_stays_there_as_it_prints(l
             shell.run_command("seq 100; while [ ! -f go ]; do sleep 0.05; done; echo more; sleep 60", background=True)
         await pilot.press("down")
         log = app.query_one("#transcript")
-        assert await _soon(lambda: _transcript(app).endswith("\n100") and log.is_vertical_scroll_end)
+        assert await soon(lambda: transcript_text(app).endswith("\n100") and log.is_vertical_scroll_end)
         await pilot.press("pageup")
-        assert await _soon(lambda: not log.is_vertical_scroll_end and log.scroll_y == log.scroll_target_y)
+        assert await soon(lambda: not log.is_vertical_scroll_end and log.scroll_y == log.scroll_target_y)
         at = log.scroll_y
         (tmp_path / "go").touch()
-        assert await _soon(lambda: _transcript(app).endswith("\nmore"))
+        assert await soon(lambda: transcript_text(app).endswith("\nmore"))
         await pilot.pause()
         assert log.scroll_y == at
 
@@ -911,25 +880,25 @@ def test_the_attached_viewer_shows_them_too_and_stops_one_unless_it_is_read_only
         [running], [monitor] = chat.background().shells, chat.background().monitors
         viewer = AttachApp(AttachConnection(chat.session_id, interactive=not read_only), read_only=read_only)
         async with viewer.run_test(size=(120, 30)) as pilot:
-            before = _transcript(viewer)
+            before = transcript_text(viewer)
             assert REQUEST in before
             await pilot.press("down")
-            assert await _soon(lambda: _transcript(viewer).endswith("\nfirst"))
-            assert _chosen(viewer) == f"shell {running.id}" and REQUEST not in _transcript(viewer)
+            assert await soon(lambda: transcript_text(viewer).endswith("\nfirst"))
+            assert _chosen(viewer) == f"shell {running.id}" and REQUEST not in transcript_text(viewer)
             (tmp_path / "go").touch()
-            assert await _soon(lambda: _transcript(viewer).endswith("\nfirst\nsecond"))
+            assert await soon(lambda: transcript_text(viewer).endswith("\nfirst\nsecond"))
 
             await pilot.press("ctrl+x")
             if read_only:
-                assert "ctrl+x" not in _screen(viewer)
+                assert "ctrl+x" not in screen_text(viewer)
             else:
-                assert await _soon(lambda: f"· stopped {running.id} ·" in _screen(viewer) and "· 1 shell" not in _screen(viewer))
-                assert "exited with code" in _screen(viewer)
+                assert await soon(lambda: f"· stopped {running.id} ·" in screen_text(viewer) and "· 1 shell" not in screen_text(viewer))
+                assert "exited with code" in screen_text(viewer)
             await pilot.press("down")
-            assert await _soon(lambda: "watches: check the build" in _transcript(viewer))
+            assert await soon(lambda: "watches: check the build" in transcript_text(viewer))
             assert _chosen(viewer) == f"monitor {monitor.id}"
             await pilot.press("down")
-            assert await _soon(lambda: _transcript(viewer) == before and _chosen(viewer) == "")
+            assert await soon(lambda: transcript_text(viewer) == before and _chosen(viewer) == "")
             assert running.live is read_only and chat.background().monitor_count == 1
             assert chat.tasks.current.picked is None      # what a viewer looks at is its own
             viewer.action_detach()
@@ -939,7 +908,7 @@ def test_the_attached_viewer_shows_them_too_and_stops_one_unless_it_is_read_only
 
 @pytest.mark.parametrize("read_only", [False, True])
 def test_the_attached_viewer_goes_from_the_last_agent_to_the_monitors(read_only):
-    snapshot = _snap()
+    snapshot = attach_snapshot()
     ended = {"reason": "its session closed", "at": 5.0}
     snapshot["tasks"][0].update(shell_count=0, monitor_count=0, shells=[], monitors=[
         {"id": "w1", "kind": "session", "watches": {"session": "04fb6fc5"}, "status": "ended", "since": 1.0,
@@ -955,7 +924,7 @@ def test_the_attached_viewer_goes_from_the_last_agent_to_the_monitors(read_only)
                 await pilot.pause()
                 seen.append(_chosen(app))
                 if seen[-1] == "monitor w1":
-                    assert "its session closed" in _transcript(app)
+                    assert "its session closed" in transcript_text(app)
                 await pilot.press("down")
             assert seen == ["code", "2: explore", "monitor w1", "code"]
 
@@ -965,7 +934,7 @@ def test_the_attached_viewer_goes_from_the_last_agent_to_the_monitors(read_only)
 @pytest.mark.parametrize("message", [{"type": "error", "error": "no such request"},
                                      {"type": "closed", "message": "no such request"}])
 def test_the_attached_viewer_says_so_when_a_stop_is_refused_or_the_session_goes(message):
-    snapshot = _snap()
+    snapshot = attach_snapshot()
     snapshot["tasks"][0].update(shell_count=0, monitor_count=1, shells=[], monitors=[
         {"id": "w1", "kind": "session", "watches": {"session": "04fb6fc5"}, "status": "live",
          "since": time.time(), "last_event": None, "ended": None}])
@@ -978,16 +947,16 @@ def test_the_attached_viewer_says_so_when_a_stop_is_refused_or_the_session_goes(
         app = AttachApp(Silent(snapshot))
         async with app.run_test(size=(120, 30)) as pilot:
             await pilot.press("down", "ctrl+x")
-            assert await _soon(lambda: "· stopping ·" in _screen(app))
+            assert await soon(lambda: "· stopping ·" in screen_text(app))
             app.handle_message(message)
-            assert await _soon(lambda: "could not stop w1: no such request" in _screen(app) and "ctrl+x stops it" in _screen(app))
+            assert await soon(lambda: "could not stop w1: no such request" in screen_text(app) and "ctrl+x stops it" in screen_text(app))
 
     asyncio.run(run())
 
 
 @pytest.mark.parametrize("gone", ["#view-line", "#transcript", "#agents"])
 def test_a_refresh_while_the_attached_viewer_closes_and_a_widget_is_gone_raises_nothing(gone):
-    snapshot = _snap()
+    snapshot = attach_snapshot()
     monitor = {"id": "w1", "kind": "session", "watches": {"session": "04fb6fc5"}, "status": "live", "since": time.time(),
                "last_event": None, "ended": None}
     snapshot["tasks"][0].update(shell_count=0, monitor_count=1, shells=[], monitors=[monitor])
@@ -996,7 +965,7 @@ def test_a_refresh_while_the_attached_viewer_closes_and_a_widget_is_gone_raises_
         app = AttachApp(FakeConn(snapshot))
         async with app.run_test(size=(120, 30)) as pilot:
             await pilot.press("down")
-            assert await _soon(lambda: "watches: session 04fb6fc5" in _transcript(app))
+            assert await soon(lambda: "watches: session 04fb6fc5" in transcript_text(app))
             await app.query_one(gone).remove()
             # Something new to draw
             app.tasks[0]["monitors"] = [{**monitor, "last_event": {"what": "it finished", "at": time.time()}}]
@@ -1032,7 +1001,7 @@ def test_the_chat_shows_the_counts_idle_and_at_work(live_home, counts, text):
             inbox.schedule_wakeup(60, f"note {n}")
         app._refresh_bottom()
         await asyncio.sleep(0.2)
-        assert _counted(_screen(app)) == ([text] if text else [])
+        assert _counted(screen_text(app)) == ([text] if text else [])
 
         # At work without another agent beside the lead: a line of its own
         lead = Running(flow="code", step="code", name="code", is_agent=True, depth=0, started=time.monotonic())
@@ -1040,7 +1009,7 @@ def test_the_chat_shows_the_counts_idle_and_at_work(live_home, counts, text):
         activity.running = [lead]
         app._refresh_bottom()
         await asyncio.sleep(0.2)
-        screen = _screen(app)
+        screen = screen_text(app)
         assert _counted(screen) == ([text] if text else []) and "agents (" not in screen
 
         # With one: at the end of the agents bar
@@ -1048,7 +1017,7 @@ def test_the_chat_shows_the_counts_idle_and_at_work(live_home, counts, text):
                                           started=time.monotonic())]
         app._refresh_bottom()
         await asyncio.sleep(0.2)
-        [bar] = [line for line in _screen(app).splitlines() if "agents (" in line]
+        [bar] = [line for line in screen_text(app).splitlines() if "agents (" in line]
         assert "explore" in bar and _behind(bar) == text
         chat.tasks.current.activity = None
 
@@ -1059,7 +1028,7 @@ def test_the_chat_shows_the_counts_idle_and_at_work(live_home, counts, text):
 @pytest.mark.parametrize(("counts", "text"), BAR)
 def test_the_attached_viewer_shows_the_counts_and_follows_them(counts, text, read_only):
     shells, monitors = counts
-    snapshot = _snap()
+    snapshot = attach_snapshot()
     snapshot["tasks"][0].update(shell_count=shells, monitor_count=monitors)
     conn = FakeConn(snapshot)
 
@@ -1067,8 +1036,8 @@ def test_the_attached_viewer_shows_the_counts_and_follows_them(counts, text, rea
         app = AttachApp(conn, read_only=read_only)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause(0.2)
-            assert _counted(_screen(app)) == ([text] if text else [])
+            assert _counted(screen_text(app)) == ([text] if text else [])
             conn.inbox.put({"type": "tasks", "tasks": [{**snapshot["tasks"][0], "shell_count": 3, "monitor_count": 0}]})
-            assert await _soon(lambda: _counted(_screen(app)) == ["· 3 shells"])
+            assert await soon(lambda: _counted(screen_text(app)) == ["· 3 shells"])
 
     asyncio.run(run())

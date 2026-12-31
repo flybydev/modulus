@@ -24,7 +24,7 @@ from modulus.core.resources.attachments import (
 )
 from modulus.core.resources.llm.messages import Image, Message, ToolCall, ToolResult
 from modulus.core.resources.memory import LocalConversationMemory, Turn
-from tests.core.llm.test_llm_golden import _capture_request
+from tests.support.llm_requests import capture_request
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"pixels"
 
@@ -128,7 +128,7 @@ MESSAGES = [Message(role="user", content="what is this?", images=[Image("image/p
 
 @pytest.mark.parametrize("provider", ["openai", "anthropic", "gemini", "ollama"])
 def test_adapters_send_the_image(provider):
-    request = _capture_request(provider, "", MESSAGES, None)
+    request = capture_request(provider, "", MESSAGES, None)
     text = json.dumps(request, default=repr)
     assert base64.b64encode(PNG).decode() in text or repr(PNG) in text or PNG.decode("latin-1") in text
 
@@ -138,7 +138,7 @@ def test_images_false_leaves_images_out_and_warns_once(provider, capsys, monkeyp
     from modulus.core.resources.llm.llm import LLM
 
     monkeypatch.setattr(LLM, "accepts_images", lambda self: False)
-    request = _capture_request(provider, "", MESSAGES, None)
+    request = capture_request(provider, "", MESSAGES, None)
     assert base64.b64encode(PNG).decode() not in json.dumps(request, default=repr)
     assert "can't take images" in capsys.readouterr().out
 
@@ -247,7 +247,7 @@ def test_images_false_also_leaves_out_a_tools_images_with_a_note(provider, monke
     from modulus.core.resources.llm.llm import LLM
 
     monkeypatch.setattr(LLM, "accepts_images", lambda self: False)
-    text = json.dumps(_capture_request(provider, "", TOOL_TURNS, None), default=repr)
+    text = json.dumps(capture_request(provider, "", TOOL_TURNS, None), default=repr)
     assert base64.b64encode(PNG).decode() not in text
     assert "can't take images" in text
     assert TOOL_TURNS[2].tool_results[0].images
@@ -255,5 +255,5 @@ def test_images_false_also_leaves_out_a_tools_images_with_a_note(provider, monke
 
 @pytest.mark.parametrize("provider", ["openai", "anthropic", "gemini", "ollama"])
 def test_a_tools_images_reach_a_model_that_takes_them(provider):
-    text = json.dumps(_capture_request(provider, "", TOOL_TURNS, None), default=repr)
+    text = json.dumps(capture_request(provider, "", TOOL_TURNS, None), default=repr)
     assert base64.b64encode(PNG).decode() in text or repr(PNG) in text or PNG.decode("latin-1") in text

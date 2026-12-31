@@ -9,7 +9,6 @@ from types import SimpleNamespace
 import pytest
 
 from modulus.core import settings
-from tests.support.paths import FUNCTIONS
 from tests.support.tui import _chat
 
 
@@ -214,17 +213,10 @@ def test_set_changes_any_var_or_agent_setting_and_settings_lists_them():
 
 
 def test_tools_read_a_var_changed_for_the_session():
-    import importlib
-    import sys
+    from code_tools import state
 
-    home = FUNCTIONS
-    sys.path.insert(0, str(home))
-    try:
-        state = importlib.import_module("code_tools.state")
-        settings.set_var("REVIEW_LINES", "123")
-        assert state._var("REVIEW_LINES") == "123"
-    finally:
-        sys.path.remove(str(home))
+    settings.set_var("REVIEW_LINES", "123")
+    assert state._var("REVIEW_LINES") == "123"
 
 
 def test_a_flow_without_setting_commands_has_only_the_built_in_ones():

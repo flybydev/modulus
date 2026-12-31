@@ -8,7 +8,6 @@ import io
 import json
 import queue
 import sys
-import tempfile
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,175 +24,13 @@ from modulus.core.resources.llm.messages import Message, ToolCall, ToolResult
 from modulus.core.resources.memory.conversation import LocalConversationMemory
 from modulus.core.resources.provider.claude_code_provider import ClaudeCodeProvider
 from modulus.core.resources.tool import Function
-from tests.core.agent.test_purpose import SCHEMAS, Raw, check_offered
+from tests.support.claude_code import SUBSCRIPTION, resumed_session
+from tests.support.tool_purposes import SCHEMAS, RawTool, check_offered
 from tests.support.tui import _chat
 
-# The stand-in: follows the steps in $FAKE_CLAUDE_STEPS (one list per run, by run number), logs what it got
-FAKE = r'''
-import json, os, sys, threading, urllib.request, uuid
-args = sys.argv[1:]
-if args == ["auth", "status"]:
-    open(os.environ["FAKE_CLAUDE_LOG"] + ".auth", "a").write("asked\n")
-    print(os.environ["FAKE_CLAUDE_AUTH"])
-    sys.exit(0)
-if "--no-session-persistence" in args:    # asked about the plan's limits: what it prints, or "hang"
-    open(os.environ["FAKE_CLAUDE_LOG"] + ".usage", "a").write(sys.stdin.readline())
-    if os.environ["FAKE_CLAUDE_USAGE"] == "hang":
-        sys.stdin.read()
-    print(os.environ["FAKE_CLAUDE_USAGE"], flush=True)
-    sys.exit(0)
-log = os.environ["FAKE_CLAUDE_LOG"]
-partial = "--include-partial-messages" in args
-if partial and os.environ.get("FAKE_CLAUDE_OLD"):    # one from before the flag
-    open(log + ".refused", "a").write("refused\n")
-    print("error: unknown option '--include-partial-messages'", file=sys.stderr)
-    sys.exit(1)
-runs = [json.loads(l) for l in open(log)] if os.path.exists(log) else []
-steps = json.load(open(os.environ["FAKE_CLAUDE_STEPS"]))[len(runs)]
-raw = sys.stdin.read()
-entry = {"args": args, "prompt": raw, "results": [], "images": 0}
-if "--input-format" in args:
-    content = json.loads(raw.splitlines()[0])["message"]["content"]
-    entry["images"] = sum(1 for b in content if b["type"] == "image")
-    entry["prompt"] = "".join(b.get("text", "") for b in content if b["type"] == "text")
-# Sessions are kept by the folder they ran in, as Claude Code does; a resumed one goes on under a new id when forked
-known = open("sessions").read().split() if os.path.exists("sessions") else []
-if "--resume" in args:
-    resumed = args[args.index("--resume") + 1]
-    if resumed not in known:
-        open(log, "a").write(json.dumps(entry) + "\n")
-        if steps and steps[0].get("unknown") == "result":
-            print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True,
-                              "session_id": str(uuid.uuid4())}), flush=True)
-        print(f"No conversation found with session ID: {resumed}", file=sys.stderr)
-        sys.exit(1)
-    session = str(uuid.uuid4()) if "--fork-session" in args else resumed
-else:
-    session = args[args.index("--session-id") + 1] if "--session-id" in args else str(uuid.uuid4())
-entry["session"] = session
-if "--no-session-persistence" not in args:
-    open("sessions", "a").write(session + "\n")
-server = json.load(open(args[args.index("--mcp-config") + 1]))["mcpServers"]["modulus"]
-url = server["url"]
-entry["window"] = os.environ.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
-entry["ttl"] = os.environ.get("CLAUDE_CODE_PROMPT_CACHE_TTL")
-entry["tool_limits"] = [os.environ.get("MCP_TOOL_TIMEOUT"), server.get("timeout")]
-model = args[args.index("--model") + 1]
-
-def rpc(method, params, id=1):
-    body = json.dumps({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).encode()
-    request = urllib.request.Request(url, body, {"Content-Type": "application/json"})
-    return json.load(urllib.request.urlopen(request, timeout=60))
-
-def emit(event):
-    # The adapter kills this process once it reads a result, so the run is logged before that
-    if event["type"] == "result":
-        open(log, "a").write(json.dumps(entry) + "\n")
-    print(json.dumps(event), flush=True)
-
-def stream(event):
-    emit({"type": "stream_event", "event": event, "session_id": session, "parent_tool_use_id": None})
-
-def say(id, block, usage, chunks=None, last=True):
-    # One content block as Claude Code sends it: its partial messages, then the block whole, then its stop event
-    streamed = partial and block["type"] in ("text", "thinking") and chunks != []
-    if streamed:
-        kind = block["type"]
-        text = block[kind]
-        stream({"type": "content_block_start", "index": 0, "content_block": {"type": kind, kind: ""}})
-        for chunk in chunks or [text[:3], text[3:]]:
-            stream({"type": "content_block_delta", "index": 0, "delta": {"type": kind + "_delta", kind: chunk}})
-    if last:
-        emit({"type": "assistant", "message": {"id": id, "model": model, "content": [block], "usage": usage}})
-        if streamed:
-            stream({"type": "content_block_stop", "index": 0})
-
-def begin(id):
-    if partial:
-        stream({"type": "message_start", "message": {"id": id, "model": model, "content": [], "usage": {}}})
-
-emit({"type": "system", "subtype": "init", "model": model, "session_id": session,
-      "apiKeySource": os.environ["FAKE_CLAUDE_KEY_SOURCE"]})
-rpc("initialize", {"protocolVersion": "2025-06-18"})
-listed = rpc("tools/list", {})["result"]["tools"]
-entry["tools"] = [t["name"] for t in listed]
-entry["schemas"] = {t["name"]: t["inputSchema"] for t in listed}
-for n, step in enumerate(steps):
-    usage = {"input_tokens": 10, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 100, "output_tokens": 20}
-    if "signin" in step:
-        emit({"type": "result", "subtype": "success", "is_error": True, "result": "Invalid API key · Please run /login"})
-        sys.exit(1)
-    if "raw" in step:    # events as given
-        for event in step["raw"]:
-            emit(event)
-        if step.get("die"):
-            open(log, "a").write(json.dumps(entry) + "\n")
-            sys.exit(1)
-        continue
-    if "limit" in step:
-        emit({"type": "rate_limit_event", "rate_limit_info": step["limit"], "session_id": session})
-    elif "outputs" in step:    # one reply whose calls run one after the other: each block repeats its usage, with these output tokens
-        begin(f"m{n}")
-        for i, (c, output) in enumerate(zip(step["call"], step["outputs"], strict=True)):
-            say(f"m{n}", {"type": "tool_use", "id": f"u{n}{i}", "name": "mcp__modulus__" + c["name"], "input": c["arguments"]},
-                {**usage, "output_tokens": output})
-            done = rpc("tools/call", {"name": c["name"], "arguments": c["arguments"]}, id=10 + i)["result"]
-            entry["results"].append([done["content"][0]["text"]])
-    elif "call" in step:
-        uses = [{"type": "tool_use", "id": f"u{n}{i}", "name": "mcp__modulus__" + c["name"], "input": c["arguments"]}
-                for i, c in enumerate(step["call"])]
-        # A call's blocks come in separate events with the same usage: counted once
-        begin(f"m{n}")
-        for block in [{"type": "thinking", "thinking": f"Hm {n}"}] * bool(step.get("think")) + [
-                {"type": "text", "text": f"Step {n}."}] + uses:
-            say(f"m{n}", block, usage)
-        results = [None] * len(step["call"])
-        def call(i, c):
-            results[i] = rpc("tools/call", {"name": c["name"], "arguments": c["arguments"]}, id=10 + i)["result"]
-        threads = [threading.Thread(target=call, args=(i, c)) for i, c in enumerate(step["call"])]
-        [t.start() for t in threads]
-        [t.join() for t in threads]
-        entry["results"].append([r["content"][0]["text"] for r in results])
-        entry.setdefault("result_images", []).append(sum(1 for r in results for c in r["content"] if c["type"] == "image"))
-    else:
-        begin(f"m{n}")
-        if "cut" in step:    # the connection dropped, and the answer comes again as another message
-            say(f"m{n}", {"type": "text", "text": ""}, usage, [step["cut"]], last=False)
-            begin(f"m{n}b")
-        say(f"m{n}b" if "cut" in step else f"m{n}", {"type": "text", "text": step["answer"]}, usage, step.get("chunks"))
-        emit({"type": "result", "subtype": "success", "is_error": False, "result": step["answer"], "total_cost_usd": 0.01,
-              "session_id": session, **({"usage": step["total"]} if "total" in step else {})})
-'''
-
-
-SUBSCRIPTION = json.dumps({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty"})
 PRICE = {"input": 4.0, "output": 20.0, "cached_input": 0.2, "cache_write": 5.0}
 # One call of the stand-in at PRICE: 10 fresh, 1000 cached and 100 written tokens in, 20 out
 CALL_COST = (10 * 4.0 + 1000 * 0.2 + 100 * 5.0 + 20 * 20.0) / 1_000_000
-
-
-@pytest.fixture
-def fake_claude(tmp_path, monkeypatch):
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))    # the folder sessions are kept by
-    program = tmp_path / "claude"
-    program.write_text(f"#!{sys.executable}\n" + FAKE)
-    program.chmod(0o755)
-    log, steps = tmp_path / "log.jsonl", tmp_path / "steps.json"
-    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
-    monkeypatch.setenv("FAKE_CLAUDE_STEPS", str(steps))
-    monkeypatch.setenv("FAKE_CLAUDE_AUTH", SUBSCRIPTION)
-    monkeypatch.setenv("FAKE_CLAUDE_KEY_SOURCE", "none")
-    monkeypatch.setenv("FAKE_CLAUDE_USAGE", "")
-    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
-                 "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT",
-                 "CLAUDE_CODE_PROMPT_CACHE_TTL", "ENABLE_PROMPT_CACHING_1H", "FORCE_PROMPT_CACHING_5M"):
-        monkeypatch.delenv(name, raising=False)
-
-    def run(*runs):
-        steps.write_text(json.dumps(list(runs)))
-        llm = ClaudeCodeLLM(ClaudeCodeProvider(params={"command": str(program)}), "claude-opus-5-6")
-        return llm, lambda: [json.loads(line) for line in log.read_text().splitlines()]
-    return run
 
 
 @pytest.fixture(autouse=True)
@@ -384,7 +221,7 @@ def test_a_claude_code_from_before_partial_messages_runs_without_them(fake_claud
     # Asked once, and a session it's to resume is still resumed
     assert agent.message("again", resume=agent.last_conversation) == "hello again"
     first, second = runs()
-    assert _resumed(second) == first["session"] and "--include-partial-messages" not in first["args"]
+    assert resumed_session(second) == first["session"] and "--include-partial-messages" not in first["args"]
     assert (tmp_path / "log.jsonl.refused").read_text() == "refused\n" and _the_server().requests == {}
 
 
@@ -395,7 +232,7 @@ def test_refusing_the_flag_does_not_lose_the_session_to_resume(fake_claude, monk
     assert "--include-partial-messages" not in runs()[0]["args"]    # nobody watched
     monkeypatch.setenv("FAKE_CLAUDE_OLD", "1")
     assert llm.chat(messages, on_delta=lambda *_: None).text == "two"
-    assert _resumed(runs()[1]) == runs()[0]["session"] and runs()[1]["prompt"] == "second"
+    assert resumed_session(runs()[1]) == runs()[0]["session"] and runs()[1]["prompt"] == "second"
 
 
 def test_claude_code_does_not_give_up_on_a_tool_that_waits_in_silence(fake_claude):
@@ -412,7 +249,7 @@ def test_claude_code_gets_a_valid_schema_whatever_the_tools_own(fake_claude, kin
     own, arguments = SCHEMAS[kind]
     llm, runs = fake_claude([{"call": [{"name": "look", "arguments": {**arguments, "purpose": "Find the parser"}}]},
                              {"call": [{"name": "look", "arguments": arguments}]}, {"answer": "done"}])
-    tool = Raw(own)
+    tool = RawTool(own)
     agent = Agent("a", llm, tools={"look": tool})
     events = []
     agent.on_event = events.append
@@ -680,11 +517,6 @@ def test_the_dashboard_does_not_ask_claude_who_pays(fake_claude, tmp_path):
     assert not (tmp_path / "log.jsonl.auth").exists()
 
 
-def _resumed(run):
-    """The session a run of the stand-in was told to resume, if any."""
-    return run["args"][run["args"].index("--resume") + 1] if "--resume" in run["args"] else None
-
-
 def test_a_second_request_resumes_the_session_and_sends_only_the_new_text(fake_claude, tmp_path):
     llm, runs = fake_claude([{"call": [{"name": "add", "arguments": {"a": 2, "b": 3}}]}, {"answer": "It's 5."}],
                             [{"answer": "6"}], [{"answer": "7"}])
@@ -697,9 +529,9 @@ def test_a_second_request_resumes_the_session_and_sends_only_the_new_text(fake_c
     agent().message("plus one?", session_id="s")
     agent().message("and one more?", session_id="s")
     first, second, third = runs()
-    assert _resumed(first) is None and "--no-session-persistence" not in first["args"]
-    assert second["prompt"] == "plus one?" and _resumed(second) == first["session"]
-    assert third["prompt"] == "and one more?" and _resumed(third) == second["session"]
+    assert resumed_session(first) is None and "--no-session-persistence" not in first["args"]
+    assert second["prompt"] == "plus one?" and resumed_session(second) == first["session"]
+    assert third["prompt"] == "and one more?" and resumed_session(third) == second["session"]
     assert "Be brief." in second["args"][second["args"].index("--system-prompt") + 1]
     # A copy of the session, so the first request's stays as its reply left it
     assert second["session"] != first["session"]
@@ -711,7 +543,7 @@ def test_work_sent_back_in_the_same_conversation_resumes_the_session(fake_claude
     agent.message("change it")
     assert agent.message("a test fails", resume=agent.last_conversation) == "fixed"
     first, second = runs()
-    assert second["prompt"] == "a test fails" and _resumed(second) == first["session"]
+    assert second["prompt"] == "a test fails" and resumed_session(second) == first["session"]
 
 
 @pytest.mark.parametrize("refusal", [[], [{"unknown": "result"}]], ids=["stderr only", "error result"])
@@ -722,8 +554,8 @@ def test_a_session_claude_code_no_longer_has_falls_back_to_the_transcript(fake_c
                 Message(role="user", content="hi again")]
     response = llm.chat(messages)
     failed, fresh = runs()
-    assert _resumed(failed) == "gone" and failed["prompt"] == "hi again"
-    assert _resumed(fresh) is None and fresh["prompt"] == _prompt(messages) and "You: hello" in fresh["prompt"]
+    assert resumed_session(failed) == "gone" and failed["prompt"] == "hi again"
+    assert resumed_session(fresh) is None and fresh["prompt"] == _prompt(messages) and "You: hello" in fresh["prompt"]
     assert response.text == "hello again" and response.raw == {**gone, "session": fresh["session"]}
     assert _the_server().requests == {}
 
@@ -736,9 +568,9 @@ def test_a_session_is_not_resumed_by_another_model(fake_claude):
     messages += [other.chat(messages).to_message(), Message(role="user", content="third")]
     llm.chat(messages)
     first, second, third = runs()
-    assert _resumed(second) is None and "You: one" in second["prompt"]
+    assert resumed_session(second) is None and "You: one" in second["prompt"]
     # Back on the first model: its own session, told what the other one did since
-    assert _resumed(third) == first["session"]
+    assert resumed_session(third) == first["session"]
     assert "You: two" in third["prompt"] and "You: one" not in third["prompt"] and third["prompt"].endswith("third")
 
 
@@ -756,7 +588,7 @@ def test_a_message_sent_during_a_tool_call_replaces_the_waiting_request(fake_cla
     assert llm.chat(messages).text == "ok"
     assert waiting.closed and waiting.process.poll() is not None and _the_server().requests == {}
     [second] = runs()
-    assert _resumed(second) == asked.raw["session"]
+    assert resumed_session(second) == asked.raw["session"]
     assert "Result of add: 3" in second["prompt"] and second["prompt"].endswith("Now:\n\nstop there")
 
 
@@ -768,8 +600,8 @@ def test_compacting_a_conversation_leaves_its_claude_code_session_behind(fake_cl
         agent.message(f"request {n}", session_id="s")
     memory.compact("s", keep=1)
     agent.message("next", session_id="s")
-    assert _resumed(runs()[2]) is not None
-    assert _resumed(runs()[3]) is None and "[compacted earlier conversation]" in runs()[3]["prompt"]
+    assert resumed_session(runs()[2]) is not None
+    assert resumed_session(runs()[3]) is None and "[compacted earlier conversation]" in runs()[3]["prompt"]
 
 
 def test_a_request_past_compact_at_is_left_to_claude_code(fake_claude):
@@ -789,7 +621,7 @@ def test_compact_at_sets_when_claude_code_shortens_its_session(fake_claude, comp
     for text in ("first", "second"):
         agent.message(text, session_id="s")
     # Also for a request that resumes the session: it's a new process
-    assert _resumed(runs()[1]) and [run["window"] for run in runs()] == [window] * 2
+    assert resumed_session(runs()[1]) and [run["window"] for run in runs()] == [window] * 2
     assert agent.context_report()["compact_at"] == (int(window) - 33_000 if window else None)
 
 
@@ -918,7 +750,7 @@ def test_a_resumed_round_after_a_shortening_still_brings_the_request_back(fake_c
     llm, runs = fake_claude([{"answer": "ok"}])
     assert Agent("a", llm, tools={"ask": tool}).message(asked, checkpoint=checkpoint) == "ok"
     [resumed] = runs()
-    assert _resumed(resumed) and resumed["prompt"].count("heron") == 1 and resumed["prompt"].count("was shortened") == 1
+    assert resumed_session(resumed) and resumed["prompt"].count("heron") == 1 and resumed["prompt"].count("was shortened") == 1
     assert resumed["prompt"].endswith("LAST")
 
 

@@ -6,25 +6,22 @@
 Git commands that reach beyond a flow's worktree (its refs, settings and objects are the whole repository's): there they
 are asked about each time, whatever is allowed. What only reads, or changes only the worktree, is as it was.
 """
-
 import os
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+from code_tools import state
+from code_tools.approvals import permissions
+from code_tools.coordination import rex
+from code_tools.shell import git_reach
 
-from modulus.cli.commands.init import HOME_TEMPLATE
-from modulus.core.build import load_function
 from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 from modulus.core.resources.human import asking
+from tests.support.approvals import never_asked, write_rules
+from tests.support.git_repos import git
 from tests.support.tool_parts import shell
-
-load_function(f"{HOME_TEMPLATE}/functions/code.run_command")    # puts code_tools within reach
-
-from code_tools import state  # noqa: E402
-from code_tools.approvals import permissions  # noqa: E402
-from code_tools.coordination import rex  # noqa: E402
 
 BEYOND = """
 git push
@@ -255,20 +252,6 @@ for f in a b; do git checkout -- $f; done
 MENTIONS = ["echo git push", "grep -rn 'git push' .", "echo 'say `git push` or $(git push)'", "cat <<'E'\ngit push\nE"]
 
 
-def git(folder, *args):
-    return subprocess.run(["git", *args], cwd=folder, check=True, capture_output=True, text=True).stdout.strip()
-
-
-def rules(text):
-    file = permissions._user_file()
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(text)
-
-
-def nobody(question, choices):
-    pytest.fail(f"asked: {question}")
-
-
 def unjudged(action):
     pytest.fail(f"left to the model: {action.command}")
 
@@ -366,7 +349,7 @@ def test_what_reaches_beyond_a_flow_worktree_asks_whatever_is_allowed(origin, tr
         command = row.replace("ORIGIN", str(origin))
         # Nothing runs, so the checkouts stay as they are; rules and answers are kept in a home of the case's own
         monkeypatch.setenv("MODULUS_HOME", str(tmp_path / f"home{number}"))
-        rules('allow = ["*", "git", "git *", "git push *", "git tag *"]\n')
+        write_rules('allow = ["*", "git", "git *", "git push *", "git tag *"]\n')
         state._approved.clear()
         state._approved.update({"git", "git push", "git tag", "git branch", "git config", permissions.ONLY_THIS + command})
         ran.clear()
@@ -386,14 +369,14 @@ def test_what_reads_or_changes_only_the_worktree_is_allowed_as_before(origin, tr
     for number, row in enumerate([*READS, *HERE, *MENTIONS]):
         command = row.replace("ORIGIN", str(origin))
         monkeypatch.setenv("MODULUS_HOME", str(tmp_path / f"home{number}"))
-        rules('allow = ["*"]\n')
+        write_rules('allow = ["*"]\n')
         state._approved.clear()
         ran.clear()
         try:
             assert shell.reaches_beyond(command) is None
             # A rule doesn't cover everything (a destructive form, a dangerous one), but what it does, it still does
             if shell.command_is_safe(command):
-                with asking(nobody):
+                with asking(never_asked):
                     shell.run_command(command)
                 assert ran
         except (Exception, pytest.fail.Exception) as e:
@@ -431,9 +414,9 @@ def test_what_asks_though_it_looks_harmless_really_reaches_the_rest(origin, tree
 
 
 def test_a_rule_for_git_still_covers_the_worktrees_own_changes(tree, ran):
-    rules('allow = ["git *"]\n')
+    write_rules('allow = ["git *"]\n')
     commands = ["git add -A", "git commit -m x", "git checkout pkg/calc.py", "git cherry-pick --no-commit HEAD"]
-    with asking(nobody):
+    with asking(never_asked):
         for command in commands:
             shell.run_command(command)
     assert len(ran) == len(commands)
@@ -441,8 +424,8 @@ def test_a_rule_for_git_still_covers_the_worktrees_own_changes(tree, ran):
 
 @pytest.mark.parametrize("command", ["git push origin main", "git fetch", "git -C .. status", "ls && git push origin main"])
 def test_a_rule_that_names_the_command_exactly_counts(tree, ran, command):
-    rules('allow = ["git push origin main", "git fetch", "git -C .. status"]\n')
-    with asking(nobody):
+    write_rules('allow = ["git push origin main", "git fetch", "git -C .. status"]\n')
+    with asking(never_asked):
         shell.run_command(command)
     assert ran == [command]
 
@@ -451,7 +434,7 @@ def test_a_rule_that_names_the_command_exactly_counts(tree, ran, command):
     "git push origin main --tags", "git push origin", "git push origin main && git push origin v1", "cd ORIGIN && git push origin main",
     "export GIT_DIR=ORIGIN/.git; git push origin main", "echo x | xargs git push origin main --", "git push origin $B"])
 def test_it_covers_no_more_than_that_command(origin, tree, ran, command):
-    rules('allow = ["git push origin main", "git push origin $B", "cd *", "export *", "xargs *", "ls", "echo"]\n')
+    write_rules('allow = ["git push origin main", "git push origin $B", "cd *", "export *", "xargs *", "ls", "echo"]\n')
     asked = []
     with asking(lambda question, choices: asked.append(question) or "no"), pytest.raises(ValueError, match="declined"):
         shell.run_command(command.replace("ORIGIN", str(origin)))
@@ -483,14 +466,14 @@ def test_a_dangerous_one_is_still_only_the_persons(tree):
 
 
 def test_with_no_one_to_ask_it_isnt_run(tree, ran):
-    rules('allow = ["git *"]\n')
+    write_rules('allow = ["git *"]\n')
     with pytest.raises(ValueError, match="names it exactly"):
         shell.run_command("git push")
     assert ran == []
 
 
 def test_it_asks_before_a_terminal_pane_runs_it(tree, monkeypatch):
-    rules('allow = ["git *", "rex:open"]\n')
+    write_rules('allow = ["git *", "rex:open"]\n')
     monkeypatch.setenv("CODE_APPROVALS", "allow")
     monkeypatch.setattr(rex, "_rex_available", lambda: "rex")
     # Only the pane's label may be looked up, for the question
@@ -507,8 +490,8 @@ def test_it_asks_before_a_terminal_pane_runs_it(tree, monkeypatch):
 
 @pytest.mark.parametrize("command", ["git push origin main", "git tag v1", "git -C .. status", "git fetch"])
 def test_in_the_persons_own_checkout_a_rule_for_git_allows_it_as_before(origin, ran, command):
-    rules('allow = ["git *"]\n')
-    with asking(nobody):
+    write_rules('allow = ["git *"]\n')
+    with asking(never_asked):
         shell.run_command(command)
     assert ran == [command]
 
@@ -524,6 +507,5 @@ def test_a_yes_really_runs_it_and_a_no_leaves_the_refs_alone(origin, tree):
 
 
 def test_every_git_command_that_isnt_known_to_stay_counts_as_reaching_beyond():
-    from code_tools.shell import git_reach
     assert not git_reach._READS & git_reach._HERE and not (git_reach._READS | git_reach._HERE) & set(git_reach._CHECKS)
     assert git_reach.reach(["a-command-git-adds-later"], Path(".")) == "beyond"

@@ -8,6 +8,7 @@ from itertools import count
 from typing import Any
 
 import pytest
+from code_tools import session_tools
 
 from modulus.core.resources.agent import Agent, Budget
 from modulus.core.resources.agent.budget import TimeBudget
@@ -15,16 +16,9 @@ from modulus.core.resources.human import NoOneToAsk, PausableClock, asking, cloc
 from modulus.core.resources.tool import Function
 from modulus.core.sessions import messages
 from modulus.core.sessions.brief import Work, current_brief, from_dict, read, with_brief
-from tests.code_agent.git.test_merge_gate import (  # noqa: F401
-    _flow_branches,
-    _git,
-    _template_home,
-    _write_in_worktree,
-    gated,
-    healthy,
-)
-from tests.core.test_cost import PricedLLM, call
-from tests.support.fakes import tool_call
+from tests.support.coding_flow import APPROVED, write_in_worktree
+from tests.support.fakes import PricedLLM, tool_call
+from tests.support.git_repos import flow_branches, git
 
 COST = 1.55     # of each PricedLLM call
 
@@ -37,7 +31,7 @@ def _agent(rounds: int, llm: Any = PricedLLM, look=None, **options) -> Any:
     """An agent that calls a tool so often, with another result each time, and then answers."""
     seen = count(1)
     tool = Function("look", look or (lambda: f"seen {next(seen)}"))
-    return Agent("worker", llm(*[call()] * rounds, "done"), tools={"look": tool}, max_iter=30, **options)
+    return Agent("worker", llm(*[tool_call("look")] * rounds, "done"), tools={"look": tool}, max_iter=30, **options)
 
 
 def _run(agent: Agent, work: Work, above: Budget, answer=None) -> tuple[str, list[tuple[str, list[str]]]]:
@@ -100,8 +94,6 @@ def test_the_prompt_has_the_text_and_the_fields_but_never_what_was_spent():
 
 
 def test_both_environments_have_the_brief_only_inside_its_job(repo):
-    from code_tools import session_tools
-
     work = Work(read({"files": ["pkg/a.py"]}, "Build the parser")[0])
     for environment in (session_tools.environment, session_tools.environment_brief):
         without = environment()
@@ -315,16 +307,13 @@ SWAPPED = "def add(a, b):\n    return b + a\n"
 def _change_that_spends(budget: Budget, dollars: float):
     def reply():
         budget.charge(dollars)
-        _write_in_worktree({"pkg/calc.py": SWAPPED})
+        write_in_worktree({"pkg/calc.py": SWAPPED})
         return tool_call("read_file", path="pkg/calc.py")
     return reply
 
 
-APPROVED = '{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'
-
-
 @pytest.mark.parametrize("answered, request_text", [(True, "@task swap them"), (False, "@task swap them, don't commit")])
-def test_work_stopped_at_its_briefs_limit_stays_on_its_branch(gated, healthy, answered, request_text):  # noqa: F811
+def test_work_stopped_at_its_briefs_limit_stays_on_its_branch(gated, healthy, answered, request_text):
     script, _ = gated
     work, asked, events = _work(max_cost=1), [], []
 
@@ -332,7 +321,7 @@ def test_work_stopped_at_its_briefs_limit_stays_on_its_branch(gated, healthy, an
         asked.append(question)
         return choices[-1]
     repo = healthy
-    before = _git(repo, "rev-parse", "HEAD")
+    before = git(repo, "rev-parse", "HEAD")
     with with_brief(work) as budget:
         assert budget is not None
         flow = script(code=[_change_that_spends(budget, 2.0), "Swapped them, the docs are open"], code_review=[APPROVED])
@@ -342,9 +331,9 @@ def test_work_stopped_at_its_briefs_limit_stays_on_its_branch(gated, healthy, an
         else:
             result = flow.run(request_text, session_id="s", on_event=events.append, budget=Budget(None, budget))
     assert len(asked) == answered and all("code isn't done" in question for question in asked)
-    assert _git(repo, "rev-parse", "HEAD") == before and _git(repo, "status", "--porcelain") == ""
-    [branch] = _flow_branches(repo)
-    assert _git(repo, "show", f"{branch}:pkg/calc.py") == SWAPPED.strip()
+    assert git(repo, "rev-parse", "HEAD") == before and git(repo, "status", "--porcelain") == ""
+    [branch] = flow_branches(repo)
+    assert git(repo, "show", f"{branch}:pkg/calc.py") == SWAPPED.strip()
     [facts] = [e for e in events if e["event"] == "merge"]
     assert facts["merged"] is False and facts["branch"] == branch
     assert facts["why_not_merged"].startswith("the work stopped at its brief's limit (max_cost), and wasn't finished since")
@@ -356,22 +345,23 @@ def test_work_stopped_at_its_briefs_limit_stays_on_its_branch(gated, healthy, an
 
 def test_a_tool_that_merges_refuses_stopped_work_too(repo, tmp_path):
     """No agent of the home project has merge_to_origin, but another project's can."""
-    from tests.code_agent.git.test_merge_origin import _merge, _worktree
+    from tests.support.coding_flow import merge_worktree
+    from tests.support.git_repos import add_worktree
 
-    folder = _worktree(repo, tmp_path)
+    folder = add_worktree(repo, tmp_path)
     (folder / "new.txt").write_text("x\n")
-    _git(folder, "add", "-A")
-    _git(folder, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "half of it")
-    before, work = _git(repo, "rev-parse", "HEAD"), _work(max_cost=2)
+    git(folder, "add", "-A")
+    git(folder, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "half of it")
+    before, work = git(repo, "rev-parse", "HEAD"), _work(max_cost=2)
     work.cut = {"max_cost": ["code"]}
     with with_brief(work, resumed=True):
-        said = _merge(repo, folder)
-    assert "its brief's limit (max_cost)" in said and _git(repo, "rev-parse", "HEAD") == before
+        said = merge_worktree(repo, folder)
+    assert "its brief's limit (max_cost)" in said and git(repo, "rev-parse", "HEAD") == before
     # Also in the next request, until it's released
     with with_brief(work):
-        assert "Not merged" in _merge(repo, folder)
+        assert "Not merged" in merge_worktree(repo, folder)
         work.release()
-        _merge(repo, folder)
+        merge_worktree(repo, folder)
     assert (repo / "new.txt").exists()
 
 
@@ -402,11 +392,11 @@ def test_a_resumed_run_counts_what_it_spent_before_once(tmp_path, crashed):
 
     from modulus.core.parser import TomlParser
     from modulus.core.resources.flow import Flow, FlowError
-    from tests.core.test_runs import CHAIN, stop_at, store
+    from tests.support.deployments import CHAIN, new_run, stop_at
 
     priced: Any = PricedLLM
     team = {name: Agent(name, priced(name.upper())) for name in "abc"}
-    flow, record, cancel = Flow(TomlParser().parse_flow_text("f", CHAIN), team), store(tmp_path), threading.Event()
+    flow, record, cancel = Flow(TomlParser().parse_flow_text("f", CHAIN), team), new_run(tmp_path), threading.Event()
     work = _work(max_cost=50)
     work.cost = 4
     with with_brief(work) as budget:

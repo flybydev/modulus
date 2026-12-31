@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from code_tools.approvals import permissions
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -22,13 +23,11 @@ from modulus.core.approvals.scope import persons_words, with_also
 from modulus.core.resources.agent import Agent, current_request
 from modulus.core.resources.memory.conversation import LocalConversationMemory
 from modulus.core.runs import RunStore
-from tests.core.agent.test_purpose import looker
-from tests.core.sessions.test_messages import chat_of
-from tests.core.sessions.test_reports_to import live as live
-from tests.core.sessions.test_reports_to import running
-from tests.core.sessions.test_reports_to import short_home as short_home
 from tests.support.fakes import ScriptedLLM, tool_call
-from tests.terminal.sessions.test_outcomes import soon
+from tests.support.sessions import chat_of, running
+from tests.support.tool_parts import git_and_checks
+from tests.support.tool_purposes import looker
+from tests.support.waiting import soon
 from tests.terminal.tasks.test_held import one_an_hour as one_an_hour
 from tests.terminal.tasks.test_held import paused
 
@@ -63,8 +62,6 @@ def test_a_flows_functions_get_the_persons_request_and_its_agents_all_of_it(tmp_
 
 
 def test_the_classifier_reads_only_the_persons_words_as_theirs(live):
-    from code_tools.approvals import permissions
-
     memory = LocalConversationMemory("chat")
     said = []
 
@@ -101,9 +98,7 @@ def test_an_agents_tools_and_hooks_get_the_persons_request_and_its_model_all_of_
 
 @pytest.mark.parametrize("asked, route", [("commit this", "quick"), ("git status", "ask")])
 def test_a_short_request_keeps_its_route(live, asked, route):
-    from tests.support.tool_parts import git_flow
-
-    assert json.loads(git_flow.route_rules(with_also(asked, CAME)))["route"] == route
+    assert json.loads(git_and_checks.route_rules(with_also(asked, CAME)))["route"] == route
 
 
 def test_the_list_of_runs_shows_the_persons_words(tmp_path):

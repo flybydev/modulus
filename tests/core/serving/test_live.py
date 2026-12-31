@@ -7,61 +7,17 @@ Reloading a running deployment from the files on disk (modulus.core.serving.live
 """
 import importlib
 import sys
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from modulus.core.serving.fastapi_runtime import build_app
 from modulus.core.serving.live import LiveDeployment, remove_run_file, running_deployments, write_run_file
-
-AGENT = """[agent]
-prompt = "@file:prompts/helper.prompt"
-llm = "m"
-memory = "session"
-
-[provider.p]
-type = "ollama"
-
-[llm.m]
-provider = "p"
-model = "qwen3:8b"
-
-[memory.session]
-type = "conversation"
-"""
-
-APP = """[node.chat]
-type = "web.chat"
-port = 8123
-next = ["f"]
-
-[node.f]
-flow = "f"
-next = ["reply"]
-
-[node.reply]
-type = "web.reply"
-"""
-
-
-def project(tmp_path: Path, monkeypatch) -> Path:
-    monkeypatch.chdir(tmp_path)
-    files = {
-        "modulus.toml": "",
-        "agents/helper.toml": AGENT,
-        "prompts/helper.prompt": "Be helpful.",
-        "flows/f.toml": '[node.helper]\nagent = "helper"\n',
-        "flows/default.toml": APP,
-    }
-    for path, text in files.items():
-        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / path).write_text(text)
-    return tmp_path
+from tests.support.projects import CHAT_APP, HELPER, chat_project
 
 
 def test_reload_swaps_in_changes_and_keeps_conversations(tmp_path, monkeypatch):
-    root = project(tmp_path, monkeypatch)
+    root = chat_project(tmp_path, monkeypatch)
     live = LiveDeployment("default", root)
     first = live.start()
     client = TestClient(build_app(live, token="secret"))
@@ -74,7 +30,7 @@ def test_reload_swaps_in_changes_and_keeps_conversations(tmp_path, monkeypatch):
 
     # A prompt edit and a new chat page: both live after the reload, no restart
     (root / "prompts/helper.prompt").write_text("Be brief.")
-    (root / "flows/default.toml").write_text(APP.replace('[node.f]', '[node.second]\ntype = "web.chat"\nport = 8123\n'
+    (root / "flows/default.toml").write_text(CHAT_APP.replace('[node.f]', '[node.second]\ntype = "web.chat"\nport = 8123\n'
                                                          'next = ["f"]\n\n[node.f]'))
     assert client.get("/second").status_code == 404
     result = reload().json()
@@ -88,13 +44,13 @@ def test_reload_swaps_in_changes_and_keeps_conversations(tmp_path, monkeypatch):
     assert live.deployment.memories["helper"]["session"] is session
 
     # Changing the memory's settings gives a fresh one
-    (root / "agents/helper.toml").write_text(AGENT + "max_turns = 5\n")
+    (root / "agents/helper.toml").write_text(HELPER + "max_turns = 5\n")
     assert reload().json()["ok"]
     assert live.deployment.memories["helper"]["session"] is not session
 
 
 def test_a_broken_change_keeps_the_running_version(tmp_path, monkeypatch):
-    root = project(tmp_path, monkeypatch)
+    root = chat_project(tmp_path, monkeypatch)
     live = LiveDeployment("default", root)
     first = live.start()
     client = TestClient(build_app(live, token="secret"))
@@ -107,10 +63,10 @@ def test_a_broken_change_keeps_the_running_version(tmp_path, monkeypatch):
 
 
 def test_port_changes_wait_for_a_restart(tmp_path, monkeypatch):
-    root = project(tmp_path, monkeypatch)
+    root = chat_project(tmp_path, monkeypatch)
     live = LiveDeployment("default", root)
     live.start()
-    (root / "flows/default.toml").write_text(APP.replace("8123", "9000"))
+    (root / "flows/default.toml").write_text(CHAT_APP.replace("8123", "9000"))
     result = live.reload()
     assert result["ok"] and "restarts" in result["notes"][0]
     assert live.ports() == {8123: ["chat"]}
@@ -143,14 +99,14 @@ def test_apply_starts_deployments_that_werent_running(tmp_path, monkeypatch):
     from modulus.cli.commands.run import Runner
     from modulus.core.serving.live import apply_running
 
-    root = project(tmp_path, monkeypatch)
+    root = chat_project(tmp_path, monkeypatch)
     first, second = free_port(), free_port()
-    (root / "flows/default.toml").write_text(APP.replace("8123", str(first)))
+    (root / "flows/default.toml").write_text(CHAT_APP.replace("8123", str(first)))
     runner = Runner(pull=False)
     try:
         assert runner.start("default")["ok"]
         # Added while it runs, next to one that can't start
-        (root / "flows/extra.toml").write_text(APP.replace("8123", str(second)))
+        (root / "flows/extra.toml").write_text(CHAT_APP.replace("8123", str(second)))
         (root / "flows/broken.toml").write_text('[node.chat]\ntype = "web.chat"\nport = 1\nnext = ["nope"]\n')
 
         results = {r["deployment"]: r for r in apply_running(root)}
@@ -186,9 +142,9 @@ def _count_checks(monkeypatch) -> list[int]:
 
     checks, real = [], core_verify.verify_project
 
-    def counted(project):
+    def counted(checked):
         checks.append(1)
-        return real(project)
+        return real(checked)
     monkeypatch.setattr(core_verify, "verify_project", counted)
     # The module, not the verify() function modulus.cli.commands exports under the same name
     monkeypatch.setattr(importlib.import_module("modulus.cli.commands.verify"), "verify_project", counted)
@@ -198,7 +154,7 @@ def _count_checks(monkeypatch) -> list[int]:
 def test_a_start_checks_the_project_once_and_every_reload_checks_it_again(tmp_path, monkeypatch):
     from modulus.cli.commands.run import Runner
 
-    root = project(tmp_path, monkeypatch)
+    root = chat_project(tmp_path, monkeypatch)
     (root / "flows/default.toml").write_text(SCHEDULED)
     checks = _count_checks(monkeypatch)
     runner = Runner(pull=False)
@@ -218,19 +174,19 @@ def test_a_start_checks_the_project_once_and_every_reload_checks_it_again(tmp_pa
 
 @pytest.mark.parametrize("path, text, problem", [
     ("flows/f.toml", '[node.helper]\nagent = "ghost"\n', "ghost"),
-    ("agents/helper.toml", AGENT.replace('llm = "m"', 'llm = "gone"'), "gone"),
+    ("agents/helper.toml", HELPER.replace('llm = "m"', 'llm = "gone"'), "gone"),
     ("prompts/helper.prompt", None, "helper.prompt"),
     ("elsewhere/other.prompt", None, "other.prompt"),
 ], ids=["flow", "agent", "prompt removed", "prompt outside the project's folders removed"])
 def test_a_file_changed_between_the_check_and_the_build_is_checked_too(tmp_path, monkeypatch, path, text, problem):
     from modulus.cli.commands.run import Runner
 
-    root = project(tmp_path, monkeypatch)
+    root = chat_project(tmp_path, monkeypatch)
     (root / "flows/default.toml").write_text(SCHEDULED)
     if path.startswith("elsewhere/"):
         (root / "elsewhere").mkdir()
         (root / path).write_text("Be helpful.")
-        (root / "agents/helper.toml").write_text(AGENT.replace("prompts/helper.prompt", path))
+        (root / "agents/helper.toml").write_text(HELPER.replace("prompts/helper.prompt", path))
     checks = _count_checks(monkeypatch)
 
     def change(*_):    # pulling models comes between the two, and can take minutes
@@ -245,9 +201,9 @@ def test_a_file_changed_between_the_check_and_the_build_is_checked_too(tmp_path,
 def test_a_valid_change_between_the_check_and_the_build_is_what_runs(tmp_path, monkeypatch):
     from modulus.cli.commands.run import Runner
 
-    root = project(tmp_path, monkeypatch)
+    root = chat_project(tmp_path, monkeypatch)
     (root / "flows/default.toml").write_text(SCHEDULED)
-    changed = AGENT.replace("qwen3:8b", "qwen3:14b")
+    changed = HELPER.replace("qwen3:8b", "qwen3:14b")
     monkeypatch.setattr(importlib.import_module("modulus.cli.commands.apply"), "apply_ollama_models",
                         lambda *_: (root / "agents/helper.toml").write_text(changed) > 0)
     checks = _count_checks(monkeypatch)
@@ -267,10 +223,10 @@ def test_a_profile_and_the_sessions_settings_reach_a_start_checked_once(tmp_path
     from modulus.cli.commands.run import Runner
     from modulus.core import settings
 
-    root = project(tmp_path, monkeypatch)
+    root = chat_project(tmp_path, monkeypatch)
     (root / "flows/default.toml").write_text(SCHEDULED)
     (root / "modulus.toml").write_text('[vars]\nMODEL = "small"\n\n[profile.big]\nMODEL = "large"\n')
-    (root / "agents/helper.toml").write_text(AGENT.replace("qwen3:8b", "@var:MODEL"))
+    (root / "agents/helper.toml").write_text(HELPER.replace("qwen3:8b", "@var:MODEL"))
     settings.set_agent_param("compact_at", 1234)
     checks = _count_checks(monkeypatch)
     runner = Runner(pull=False, profile="big")
@@ -289,11 +245,11 @@ def test_a_profile_and_the_sessions_settings_reach_a_start_checked_once(tmp_path
 def test_a_model_without_a_price_is_said_once_and_stops_neither_a_start_nor_a_reload(tmp_path, monkeypatch, capsys):
     from modulus.cli.commands.run import Runner
 
-    root = project(tmp_path, monkeypatch)
+    root = chat_project(tmp_path, monkeypatch)
     (root / "flows/default.toml").write_text(SCHEDULED)
     (root / "modulus.toml").write_text("[budget]\nmonthly = 50\n")
     (root / "agents/helper.toml").write_text(
-        AGENT.replace('type = "ollama"', 'type = "claude_code"').replace("qwen3:8b", "claude-imaginary-9"))
+        HELPER.replace('type = "ollama"', 'type = "claude_code"').replace("qwen3:8b", "claude-imaginary-9"))
     runner = Runner(pull=False)
     try:
         assert runner.start("default")["ok"]
@@ -315,7 +271,7 @@ def test_the_editor_tests_an_agent_or_flow_in_the_running_deployment(tmp_path, m
     from modulus.core.serving.fastapi_runtime import FastAPIServer
     from modulus.editor.server import serve
 
-    root = project(tmp_path, monkeypatch)
+    root = chat_project(tmp_path, monkeypatch)
     (root / "flows/shout.toml").write_text('[node.say]\ntype = "template"\ntemplate = "HEARD: {input}"\n')
     # The agent answers without a model: its tool loop is replaced
     monkeypatch.setattr(Agent, "_answer", lambda self, text, system, *a, **k: (f"{self.name} got: {text}", True))
@@ -365,15 +321,13 @@ def test_the_editor_tests_an_agent_or_flow_in_the_running_deployment(tmp_path, m
         remove_run_file(root, "default")
 
 
-
-
 def test_verify_and_apply_dont_stop_at_files_no_flow_uses(tmp_path, monkeypatch):
     from typer.testing import CliRunner
 
     from modulus.cli import main as cli
 
-    root = project(tmp_path, monkeypatch)
-    monkeypatch.setattr(sys.modules["modulus.cli.commands.apply"], "apply_ollama_models", lambda project, agents: True)
+    root = chat_project(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys.modules["modulus.cli.commands.apply"], "apply_ollama_models", lambda *_: True)
 
     def run(*args):
         return CliRunner().invoke(cli.app, ["--project", str(root), *args])
@@ -386,12 +340,12 @@ def test_verify_and_apply_dont_stop_at_files_no_flow_uses(tmp_path, monkeypatch)
     assert run("verify", "other").exit_code == 1 and run("verify", "nope").exit_code == 1
 
     # One of its own files, however far down, is its problem
-    (root / "agents/helper.toml").write_text(AGENT.replace('llm = "m"', 'llm = "gone"'))
+    (root / "agents/helper.toml").write_text(HELPER.replace('llm = "m"', 'llm = "gone"'))
     assert run("verify", "default").exit_code == 1
 
 
 def test_every_task_in_a_chat_starts_with_the_files_as_they_are(tmp_path, monkeypatch):
-    from tests.core.sessions.test_bus import make_chat
+    from tests.support.sessions import make_chat
 
     chat = make_chat()
     reloads = []
@@ -404,7 +358,7 @@ def test_every_task_in_a_chat_starts_with_the_files_as_they_are(tmp_path, monkey
 
 def test_a_reload_brings_in_new_tools_and_deferred_tools_and_keeps_the_conversation(tmp_path, monkeypatch):
     """Editing an agent's tools or deferred_tools in a running chat applies at its next request, no restart."""
-    root = project(tmp_path, monkeypatch)
+    root = chat_project(tmp_path, monkeypatch)
     (root / "functions").mkdir()
     (root / "functions/tools.py").write_text(
         "from modulus.core.resources.tool import function\n\n\n"
@@ -413,14 +367,14 @@ def test_a_reload_brings_in_new_tools_and_deferred_tools_and_keeps_the_conversat
     tools = ('\n[tool.hi]\ntype = "function"\nfunction = "functions/tools.hi"\n'
              '\n[tool.bye]\ntype = "function"\nfunction = "functions/tools.bye"\n')
     agent_file = root / "agents/helper.toml"
-    agent_file.write_text(AGENT.replace('memory = "session"', 'memory = "session"\ntools = ["hi"]') + tools)
+    agent_file.write_text(HELPER.replace('memory = "session"', 'memory = "session"\ntools = ["hi"]') + tools)
     live = LiveDeployment("default", root)
     first = live.start()
     session = first.memories["helper"]["session"]
     helper = first.flows["f"].agents["helper"]
     assert set(helper.tools) == {"hi"} and helper.deferred == []
 
-    agent_file.write_text(AGENT.replace('memory = "session"', 'memory = "session"\ntools = ["hi", "bye"]\n'
+    agent_file.write_text(HELPER.replace('memory = "session"', 'memory = "session"\ntools = ["hi", "bye"]\n'
                                         'deferred_tools = ["bye"]') + tools)
     result = live.reload()
     assert result["ok"] and result["changed"] == ["agents/helper.toml"]

@@ -12,21 +12,16 @@ import subprocess
 import time
 
 import pytest
+from code_tools.approvals import permissions
+from code_tools.coordination import rex
+from code_tools.editing import files
+from code_tools.git import rewind
 
-from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.approvals.scope import Scope, with_scope
-from modulus.core.build import load_function
 from modulus.core.git.worktree import merge_flow_branch
 from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 from modulus.core.resources.human import NoOneToAsk, _person_only, asking, unattended
 from tests.support.tool_parts import shell
-
-load_function(f"{HOME_TEMPLATE}/functions/code.run_command")    # puts code_tools within reach
-
-from code_tools.approvals import permissions  # noqa: E402
-from code_tools.coordination import rex  # noqa: E402
-from code_tools.editing import files  # noqa: E402
-from code_tools.git import rewind  # noqa: E402
 
 ASK, ALLOW = '[vars]\nCODE_APPROVALS = "ask"\n', '[vars]\nCODE_APPROVALS = "allow"\n'
 HOOK = '[[hook]]\nevent = "request_start"\ncommand = "echo hi"\n'
