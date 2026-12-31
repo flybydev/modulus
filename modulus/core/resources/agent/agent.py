@@ -11,8 +11,7 @@ import inspect
 import json
 import threading
 import time
-import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from typing import Any
 
 from modulus.core.approvals.scope import persons_words
@@ -20,6 +19,7 @@ from modulus.core.budget import has_active_budget
 from modulus.core.hooks import MAX_STOP_CONTINUES
 from modulus.core.resources.agent import model_errors, structured
 from modulus.core.resources.agent.budget import Budget, used_up
+from modulus.core.resources.agent.checkpoint import restore, save_checkpoint
 from modulus.core.resources.agent.conversation import Conversation, _check_tool_call_results, _rebuild, _replay
 from modulus.core.resources.agent.deferred import CALL_SPEC, unwrapped
 from modulus.core.resources.agent.model_errors import SignInExpired, sign_in_refused, worth_retrying
@@ -60,7 +60,6 @@ from modulus.core.resources.llm.messages import (
     ToolResult,
     join_system,
     message_from_dict,
-    message_to_dict,
 )
 from modulus.core.resources.llm.prices import cost, warn_unpriced
 from modulus.core.resources.memory import ConversationMemory, Memory, NotesMemory, Turn, VectorMemory
@@ -136,10 +135,6 @@ def _prompt_key(system: str | None, tool_specs: list[Any]) -> str:
     tools = sorted(json.dumps({"name": t.name, "description": t.description, "parameters": t.parameters},
                               sort_keys=True, default=str) for t in tool_specs or [])
     return hashlib.sha256(json.dumps([system or "", tools]).encode()).hexdigest()[:12]
-
-
-# Tells a retry in this process (the flow budget already holds the spending) from a resume in a new one
-_PROCESS = uuid.uuid4().hex
 
 
 class Agent:
@@ -666,53 +661,9 @@ class Agent:
             self._save(query, reply, session_id, self.last_answered)
         return reply
 
-    def _provider_key(self) -> str:
-        return type(self.llm).__module__
-
-    def _save_checkpoint(self, input_text: str, messages: list[Message], start: int, system: str | None,
-                         pending_wait: dict[str, Any] | None = None) -> None:
-        if self._checkpoint is None:
-            return
-        state: dict[str, Any] = {
-            "done": False, "process": _PROCESS, "input": input_text, "provider": self._provider_key(), "start": start, "system": system,
-            "messages": [message_to_dict(m) for m in messages], "spent": self.budget.spent,
-            "flow_budget": self.budget.parent.id if self.budget.parent is not None else None,
-            "last_turns": self.last_turns, "tool_calls": [vars(c) for c in self.last_tool_calls],
-            "thinking": self.last_thinking,
-        }
-        request = _request.get()
-        if self.depth == 0 and request is not None:
-            state["request"] = {"text": request.text, "earlier": request.earlier}
-        if pending_wait is not None:
-            state["pending_wait"] = pending_wait
-        if self._restate:
-            state["restate"] = self._restate
-        self._checkpoint.save(state)
-
     def _continue(self, saved: dict[str, Any]) -> str:
         """Carry on a request from its checkpoint: its conversation, spending and records as they were."""
-        messages = [message_from_dict(m) for m in saved["messages"]]
-        # Thinking blocks only hold for the provider that made them
-        if saved.get("provider") != self._provider_key():
-            _rebuild(messages)
-        spent = saved.get("spent", 0.0)
-        if spent:
-            same_flow_budget = (
-                saved.get("process") == _PROCESS
-                and saved.get("flow_budget") is not None
-                and self.budget.parent is not None
-                and saved.get("flow_budget") == self.budget.parent.id
-            )
-            if same_flow_budget:
-                # A retry in the same flow.run(): the chain above was charged live for these rounds
-                self.budget.spent = spent
-            else:
-                # A resumed run (same or new process): this flow.run()'s budget started at 0
-                self.budget.carry(spent)
-        self.last_turns = list(saved.get("last_turns", []))
-        self.last_tool_calls = [ToolCallRecord(**c) for c in saved.get("tool_calls", [])]
-        self.last_thinking = list(saved.get("thinking", []))
-        self._restate = saved.get("restate", "")
+        messages = restore(self, saved)
         pw = saved.get("pending_wait")
         if isinstance(pw, dict):
             wait_key = pw.get("wait_key", "")
@@ -734,8 +685,8 @@ class Agent:
                 try:
                     rc_result = self._run_tool(rc_call)
                 except Waiting as w:
-                    self._save_checkpoint(
-                        saved["input"], messages, saved["start"], saved.get("system"),
+                    save_checkpoint(
+                        self, messages, saved["start"], saved.get("system"),
                         pending_wait={
                             "call_id": rc_call.id,
                             "call_name": rc_call.name,
@@ -1262,8 +1213,8 @@ class Agent:
                     if s["done"].is_set():
                         if s["error"] is not None:
                             if isinstance(s["error"], Waiting):
-                                self._save_checkpoint(
-                                    self._original_input, messages, start, system,
+                                save_checkpoint(
+                                    self, messages, start, system,
                                     pending_wait={
                                         "call_id": c.id,
                                         "call_name": c.name,
@@ -1311,8 +1262,8 @@ class Agent:
                         result = timed_out(call)
                     except Waiting as w:
                         args_by_id = {tc.id: tc.arguments for tc in response.tool_calls}
-                        self._save_checkpoint(
-                            self._original_input, messages, start, system,
+                        save_checkpoint(
+                            self, messages, start, system,
                             pending_wait={
                                 "call_id": call.id,
                                 "call_name": call.name,
@@ -1391,8 +1342,7 @@ class Agent:
                         messages, start, cleared, chat_raw, warn, size, guard)
                     # An empty summary is asked for once more
                     exhausted = compacted == "summarized" or compacted == before == "empty"
-            if self._checkpoint is not None:
-                self._save_checkpoint(self._original_input, messages, start, system)
+            save_checkpoint(self, messages, start, system)
 
         questions.take_back()
         # Out of tool budget (or going round in circles): tools stay defined (providers require it
