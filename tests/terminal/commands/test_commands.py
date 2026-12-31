@@ -11,11 +11,19 @@ from types import SimpleNamespace
 
 import pytest
 from rich.console import Console
+from rich.text import Text
+from typer.testing import CliRunner
 
+from modulus.cli.main import app
 from modulus.cli.serve import start_flows
+from modulus.core import settings
+from modulus.core.resources.agent import Agent
 from modulus.core.resources.memory.conversation import LocalConversationMemory
-from modulus.terminal import DONE, Activity, TerminalChat, append_log
-from tests.support.deployments import parse_deployment
+from modulus.core.resources.memory.memory import Turn
+from modulus.terminal import DONE, Activity, Running, TerminalChat, append_log
+from modulus.terminal.screen.formatting import CODE_STYLE, diff_lines, inline_markdown
+from tests.support.deployments import source_with
+from tests.support.fakes import ScriptedLLM
 from tests.support.tui import _chat, _render_activity_to_text
 
 run_cmd = importlib.import_module("modulus.cli.commands.run")
@@ -48,7 +56,6 @@ def test_bang_prints_rich_markup_literally_and_times_out(tmp_path, monkeypatch):
 
 
 def test_compact_summarizes_older_turns_and_keeps_recent():
-    from modulus.core.resources.memory.memory import Turn
     mem = LocalConversationMemory("conv", max_turns=10)
     for i in range(4):
         mem.append("s1", "agent", Turn(f"question {i}", f"answer {i}"))
@@ -88,8 +95,6 @@ def test_sessions_list_switch_and_legacy_format(tmp_path, monkeypatch):
 
 
 def test_progress_bar_fills_green_proportionally():
-    from rich.text import Text
-
     line = Text()
     append_log(line, "." * 72 + " [ 74%]", width=94)
     assert line.plain == "\n  " + "." * 72 + " [ 74%]"
@@ -116,9 +121,6 @@ def test_progress_bar_fills_green_proportionally():
 
 
 def test_new_and_resume_update_session_order_and_snippets(tmp_path, monkeypatch):
-    import importlib
-    run_cmd = importlib.import_module("modulus.cli.commands.run")
-
     monkeypatch.setattr("modulus.core.sessions.store.SESSIONS", tmp_path / "sessions")
     ws = str(tmp_path / "repo")
     monkeypatch.setenv("MODULUS_CWD", ws)
@@ -148,9 +150,6 @@ def test_new_and_resume_update_session_order_and_snippets(tmp_path, monkeypatch)
 
 
 def test_pick_session_reprompts_on_invalid_input(tmp_path, monkeypatch, capsys):
-    import importlib
-    run_cmd = importlib.import_module("modulus.cli.commands.run")
-
     monkeypatch.setattr("modulus.core.sessions.store.SESSIONS", tmp_path / "sessions")
     ws = str(tmp_path / "repo")
     s1 = run_cmd.session_for("demo", ws, carry_on=False)
@@ -391,8 +390,6 @@ def test_a_background_helper_left_running_is_not_said_to_have_answered():
 
 
 def test_activity_render_narrow_console_does_not_raise():
-    from modulus.terminal import Running
-
     narrow_buf = io.StringIO()
     narrow_console = Console(file=narrow_buf, force_terminal=False, color_system=None, width=18)
     activity = Activity(narrow_console)
@@ -691,27 +688,9 @@ def test_image_command_holds_a_file_or_the_clipboard_for_the_next_message(tmp_pa
 
 
 def test_a_chat_can_start_with_a_first_message():
-    import io
-
-    from rich.console import Console
-
-    from modulus.core.parser import TomlParser
-    from modulus.core.resources.agent import Agent
-    from modulus.core.resources.flow import Flow
-    from modulus.core.serving.deployment import Deployment
-    from modulus.terminal import TerminalChat
-    from tests.support.fakes import ScriptedLLM
-
     llm = ScriptedLLM("Started on it")
-    parser = TomlParser()
-    flows = {"f": Flow(parser.parse_flow_text("f", '[node.a]\nagent = "a"'), {"a": Agent("a", llm)})}
-    config = parse_deployment("d", '[terminal.t]\ninput = "f"\n[flow.f]\ninput = "t"')
-
-    class Source:
-        deployment = Deployment(config, flows)
-
     out = io.StringIO()
-    chat = TerminalChat(Source(), "t", console=Console(file=out, width=100, color_system=None),
+    chat = TerminalChat(source_with(Agent("coder", llm)), "term", console=Console(file=out, width=100, color_system=None),
                         read=lambda: None, first_message="fix the flaky test")
     chat.run()
     assert "fix the flaky test" in str(llm.messages[0])
@@ -719,8 +698,6 @@ def test_a_chat_can_start_with_a_first_message():
 
 
 def test_inline_markdown_draws_code_and_bold_without_the_marks():
-    from modulus.terminal.screen.formatting import CODE_STYLE, inline_markdown
-
     text = inline_markdown("The bug is in `pkg/calc.py:2`: **add** subtracts.")
     assert text.plain == "The bug is in pkg/calc.py:2: add subtracts."
     styles = {text.plain[s.start:s.end]: str(s.style) for s in text.spans}
@@ -729,8 +706,6 @@ def test_inline_markdown_draws_code_and_bold_without_the_marks():
 
 
 def test_the_agents_notes_between_tool_calls_are_drawn_as_markdown():
-    from modulus.terminal.screen.activity import Activity
-
     out = io.StringIO()
     console = Console(file=out, width=80, color_system=None)
     act = Activity(console, show_thinking=True, reports=None)
@@ -746,8 +721,6 @@ def test_the_agents_notes_between_tool_calls_are_drawn_as_markdown():
 
 
 def _transcript_of(events, monkeypatch, show_steps=False):
-    from modulus.terminal.screen.activity import Activity
-
     if show_steps:
         monkeypatch.setenv("MODULUS_SHOW_STEPS", "1")
     out = io.StringIO()
@@ -811,8 +784,6 @@ def test_a_tool_result_shows_its_last_line_where_test_runners_put_the_verdict(mo
 
 
 def test_the_diff_command_shows_what_the_last_request_changed(monkeypatch):
-    from tests.support.tui import _chat
-
     chat, buf = _chat()
     task = chat.tasks.current
     task.requests.append({"started": 100.0, "text": "fix add", "at": 100.0})
@@ -826,8 +797,6 @@ def test_the_diff_command_shows_what_the_last_request_changed(monkeypatch):
 
 
 def test_a_diff_of_code_is_highlighted_and_keeps_its_change_colors():
-    from modulus.terminal.screen.formatting import diff_lines
-
     diff = "--- a/pkg/calc.py\n+++ b/pkg/calc.py\n@@ -1,2 +1,2 @@\n def add(a, b):\n-    return a - b\n+    return a + b\n"
     rows, added, removed = diff_lines(diff, 80)
     assert (added, removed) == (1, 1)
@@ -868,8 +837,6 @@ TWO_HUNKS = ("--- a/pkg/calc.py\n+++ b/pkg/calc.py\n@@ -1,2 +1,2 @@\n def add(a,
 
 
 def test_review_goes_hunk_by_hunk_and_takes_back_the_chosen_ones(monkeypatch):
-    from tests.support.tui import _chat
-
     chat, buf = _chat()
     task = chat.tasks.current
     task.requests.append({"started": 100.0, "text": "fix add", "at": 100.0})
@@ -886,8 +853,6 @@ def test_review_goes_hunk_by_hunk_and_takes_back_the_chosen_ones(monkeypatch):
 
 
 def test_review_with_a_number_still_sets_the_threshold(monkeypatch):
-    from tests.support.tui import _chat
-
     chat, _ = _chat()
     called = []
     monkeypatch.setattr(chat, "_hook", lambda name: (lambda *a: "") if name == "revert" else None)
@@ -937,12 +902,14 @@ def test_restart_and_update_keep_the_active_profile(monkeypatch, command, starte
     assert chat.restart_argv is not None and chat.restart_argv[3:] == [*kept, "--resume", "sess1"]
 
 
+def _in_a_new_process(monkeypatch, environment):
+    """From here on nothing is in memory: a restarted chat has only its command line and this environment."""
+    settings.clear()
+    for name in set(environment) - set(os.environ):
+        monkeypatch.setenv(name, environment[name])
+
+
 def test_a_restarted_chat_has_the_settings_changed_before_it(tmp_path, monkeypatch):
-    from typer.testing import CliRunner
-
-    from modulus.cli.main import app
-    from modulus.core import settings
-
     (tmp_path / "modulus.toml").write_text('[vars]\nGREETING = "hi"\n[profile.formal]\nGREETING = "hello"\n')
     (tmp_path / "flows").mkdir()
     (tmp_path / "flows" / "app.toml").write_text(
@@ -968,10 +935,7 @@ def test_a_restarted_chat_has_the_settings_changed_before_it(tmp_path, monkeypat
     argv, environment = started[0]
     assert "secret-value" not in " ".join(argv)      # `ps` shows a command line to every user
 
-    # The new process: nothing in memory, only its command line and environment
-    settings.clear()
-    for name in set(environment) - set(os.environ):
-        monkeypatch.setenv(name, environment[name])
+    _in_a_new_process(monkeypatch, environment)
     monkeypatch.setattr(TerminalChat, "run", lambda chat: chats.append((chat, dict(os.environ))))
     result = CliRunner().invoke(app, argv[3:])
     assert result.exit_code == 0 and len(chats) == 1, result.output
@@ -988,11 +952,6 @@ def test_a_restarted_chat_has_the_settings_changed_before_it(tmp_path, monkeypat
 
 @pytest.mark.parametrize("command", ["/restart", "/update"])
 def test_a_restarted_chats_agents_use_the_kept_profiles_provider(tmp_path, monkeypatch, command):
-    from typer.testing import CliRunner
-
-    from modulus.cli.main import app
-    from modulus.core import settings
-
     (tmp_path / "modulus.toml").write_text(
         '[vars]\nPROVIDER = "anthropic"\nPROVIDER_CHEAP = "@var:PROVIDER"\nMODEL_CHEAP = "claude-haiku-5-5"\n'
         '[profile.claude_code]\nPROVIDER = "claude_code"\nMODEL_CHEAP = "claude-opus-5-5"\n')
@@ -1030,11 +989,8 @@ def test_a_restarted_chats_agents_use_the_kept_profiles_provider(tmp_path, monke
     result = CliRunner().invoke(app, argv)
     assert result.exit_code == 0 and len(started) == 1, result.output
 
-    # The new process: nothing in memory, only its command line and environment
     argv, environment = started[0]
-    settings.clear()
-    for name in set(environment) - set(os.environ):
-        monkeypatch.setenv(name, environment[name])
+    _in_a_new_process(monkeypatch, environment)
     monkeypatch.setattr(TerminalChat, "run", lambda chat: used.append(models(chat)))
     result = CliRunner().invoke(app, argv[3:])
     assert result.exit_code == 0 and settings.var("NAME") == "kept", result.output
@@ -1045,10 +1001,6 @@ def test_a_restarted_chats_agents_use_the_kept_profiles_provider(tmp_path, monke
 @pytest.fixture
 def modes(tmp_path, monkeypatch):
     """A project with a chat that has /approvals: modes(*args) runs `modulus run app` with them, and gives the result."""
-    from typer.testing import CliRunner
-
-    from modulus.cli.main import app
-
     (tmp_path / "modulus.toml").write_text('[vars]\nMODE = "auto"\n')
     (tmp_path / "flows").mkdir()
     chat = ('[node.chat]\ntype = "terminal.chat"\nnext = ["say"]\n{settings}'
@@ -1069,8 +1021,6 @@ def modes(tmp_path, monkeypatch):
 
 
 def test_approvals_at_the_start_set_the_mode_of_that_session_only(modes, tmp_path, monkeypatch):
-    from modulus.core import settings
-
     seen = []
     monkeypatch.setattr(TerminalChat, "run", lambda chat: seen.append((settings.var("MODE"), chat.deployment.vars["MODE"])))
     before = (tmp_path / "modulus.toml").read_text()
@@ -1084,8 +1034,6 @@ def test_approvals_at_the_start_set_the_mode_of_that_session_only(modes, tmp_pat
 
 @pytest.mark.parametrize("prompt", [[], ["-p", "hi"]])
 def test_an_unknown_approvals_value_is_refused_with_the_valid_ones(modes, monkeypatch, prompt):
-    from modulus.core import settings
-
     started = []
     monkeypatch.setattr(TerminalChat, "run", lambda chat: started.append(chat))
     monkeypatch.setattr(run_cmd, "headless_flow", lambda *a, **kw: started.append(a))
@@ -1100,17 +1048,11 @@ def test_an_unknown_approvals_value_is_refused_with_the_valid_ones(modes, monkey
 
 
 def test_approvals_before_the_command_is_refused():
-    from typer.testing import CliRunner
-
-    from modulus.cli.main import app
-
     refused = CliRunner().invoke(app, ["--approvals", "ask", "run", "app"])
     assert refused.exit_code == 2 and "it goes after the command" in refused.output
 
 
 def test_a_single_request_runs_with_the_approvals_it_was_given(modes, monkeypatch):
-    from modulus.core import settings
-
     seen = []
     monkeypatch.setattr(run_cmd, "headless_flow", lambda *a, **kw: seen.append(settings.var("MODE")) or True)
     assert modes("-p", "hi", "--approvals", "ask").exit_code == 0 and seen == ["ask"]
@@ -1118,8 +1060,6 @@ def test_a_single_request_runs_with_the_approvals_it_was_given(modes, monkeypatc
 
 @pytest.mark.parametrize("typed, after", [([], "ask"), (["/approvals allow"], "allow"), (["/approvals default"], None)])
 def test_a_restart_keeps_the_approvals_in_use(modes, monkeypatch, typed, after):
-    from modulus.core import settings
-
     started, seen = [], []
     monkeypatch.setattr(run_cmd.os, "execv", lambda program, argv: started.append((argv, dict(os.environ))))
 
@@ -1129,16 +1069,12 @@ def test_a_restart_keeps_the_approvals_in_use(modes, monkeypatch, typed, after):
     monkeypatch.setattr(TerminalChat, "run", first)
     assert modes("--approvals", "ask").exit_code == 0
     argv, environment = started[0]
-    settings.clear()    # the new process: only its command line and environment
-    for name in set(environment) - set(os.environ):
-        monkeypatch.setenv(name, environment[name])
+    _in_a_new_process(monkeypatch, environment)
     monkeypatch.setattr(TerminalChat, "run", lambda chat: seen.append(settings.var("MODE")))
     assert modes(*argv[argv.index("app") + 1:]).exit_code == 0 and seen == [after]
 
 
 def test_the_approval_mode_stays_when_other_settings_stop_a_chat_from_starting():
-    from modulus.core import settings
-
     settings.set_var("PROVIDER", "nonsense")
     settings.set_var("MODE", "ask")
     runner = SimpleNamespace(start=lambda name: {"ok": settings.var("PROVIDER") is None})
@@ -1148,8 +1084,6 @@ def test_the_approval_mode_stays_when_other_settings_stop_a_chat_from_starting()
 
 @pytest.mark.parametrize("raises", [False, True])
 def test_settings_that_stop_a_restarted_chat_from_starting_are_dropped(capsys, raises):
-    from modulus.core import settings
-
     def start(name):
         if settings.all_vars() and raises:
             raise TypeError("bad value")
@@ -1161,8 +1095,6 @@ def test_settings_that_stop_a_restarted_chat_from_starting_are_dropped(capsys, r
 
 def test_the_terminal_is_put_back_before_a_restart_starts_the_new_chat():
     """/restart and /update replace the process: the keyboard protocol and modes the chat turned on are turned off."""
-    import io
-
     from modulus.cli.commands.run import TERMINAL_RESET, reset_terminal
 
     class Tty(io.StringIO):
