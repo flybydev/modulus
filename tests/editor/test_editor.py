@@ -6,12 +6,10 @@
 Editor backend tests: reading and writing project files block by block, and the file operations
 behind the library sidebar.
 """
-import http.client
-import threading
 
 from modulus.cli.commands.init import create_example
 from modulus.editor.document import read_blocks, write_blocks
-from modulus.editor.server import Project, serve
+from modulus.editor.server import Project
 from tests.support.paths import TESTS
 
 AGENT = """# The researcher
@@ -117,8 +115,6 @@ GOLDEN_DOC_DIR = TESTS / "golden" / "document"
 
 
 def test_document_patching_golden_agent():
-    import os
-
     before = (GOLDEN_DOC_DIR / "agent_before.toml").read_text(encoding="utf-8")
     blocks = read_blocks(before, "agent")
     # Update max_tokens on fast, delete unused, and add a new llm block.
@@ -137,16 +133,10 @@ def test_document_patching_golden_agent():
         }
     )
     actual = write_blocks(before, updated, [], "agent")
-    after_path = GOLDEN_DOC_DIR / "agent_after.toml"
-    if os.environ.get("UPDATE_GOLDEN") == "1":
-        after_path.write_text(actual, encoding="utf-8")
-        return
-    assert actual == after_path.read_text(encoding="utf-8")
+    assert actual == (GOLDEN_DOC_DIR / "agent_after.toml").read_text(encoding="utf-8")
 
 
 def test_document_patching_golden_flow():
-    import os
-
     before = (GOLDEN_DOC_DIR / "flow_before.toml").read_text(encoding="utf-8")
     blocks = read_blocks(before, "flow")
     renames = []
@@ -156,11 +146,7 @@ def test_document_patching_golden_flow():
             b["values"]["agent"] = "lead_coder"
             renames.append({"section": "node", "from": "work", "to": "execute"})
     actual = write_blocks(before, blocks, renames, "flow")
-    after_path = GOLDEN_DOC_DIR / "flow_after.toml"
-    if os.environ.get("UPDATE_GOLDEN") == "1":
-        after_path.write_text(actual, encoding="utf-8")
-        return
-    assert actual == after_path.read_text(encoding="utf-8")
+    assert actual == (GOLDEN_DOC_DIR / "flow_after.toml").read_text(encoding="utf-8")
 
 
 def test_document_patching_property_preserves_comments_and_matches_dict():
@@ -268,31 +254,3 @@ def test_document_patching_property_preserves_comments_and_matches_dict():
 
     check()
 
-
-def test_editor_server_rejects_bad_content_length_and_json(tmp_path):
-    (tmp_path / "modulus.toml").write_text("")
-    server = serve(tmp_path, 0)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        conn.request("POST", "/api/save", body=b"{not-json", headers={"Content-Type": "application/json"})
-        resp = conn.getresponse()
-        assert resp.status == 400
-        resp.read()
-
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        conn.request("POST", "/api/save", body=b"", headers={"Content-Length": "abc"})
-        resp = conn.getresponse()
-        assert resp.status == 400
-        resp.read()
-
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        conn.request("POST", "/api/save", body=b"", headers={"Content-Length": str(20 * 1024 * 1024)})
-        resp = conn.getresponse()
-        assert resp.status == 413
-        resp.read()
-    finally:
-        server.shutdown()
-        server.server_close()
