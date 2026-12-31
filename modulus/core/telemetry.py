@@ -37,11 +37,11 @@ def settings(table: dict[str, Any] | None, vars: dict[str, Any] | None = None) -
     """The [telemetry] settings in force, or None when it's off: endpoint, headers, service_name, content."""
     if not table or table.get("enabled") is False:
         return None
-    from modulus.core.nodes import _resolve
+    from modulus.core.nodes import resolve_references
 
-    endpoint = _resolve(table.get("endpoint"), vars or {}) or os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT") \
+    endpoint = resolve_references(table.get("endpoint"), vars or {}) or os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT") \
         or DEFAULT_ENDPOINT
-    headers = {str(k): str(_resolve(v, vars or {})) for k, v in (table.get("headers") or {}).items()}
+    headers = {str(k): str(resolve_references(v, vars or {})) for k, v in (table.get("headers") or {}).items()}
     return {"endpoint": str(endpoint).rstrip("/"), "headers": headers,
             "service_name": str(table.get("service_name") or "modulus"), "content": bool(table.get("content"))}
 

@@ -311,12 +311,12 @@ class Deployment:
 
     def ports(self) -> dict[int, list[str]]:
         """The ports this serves HTTP on, and the trigger (source) nodes each one serves."""
-        from modulus.core.nodes import _resolve
+        from modulus.core.nodes import resolve_references
         configured = self.config.params.get("ports")
         if isinstance(configured, dict):
             result: dict[int, list[str]] = {}
             for name, value in configured.items():
-                result.setdefault(int(_resolve(value, self.vars)), []).append(name)
+                result.setdefault(int(resolve_references(value, self.vars)), []).append(name)
             return dict(sorted(result.items()))
         if self.serves_http and self.config.port is not None:
             listening = [n.name for n in self.source_nodes() if n not in self.scheduled_nodes()]

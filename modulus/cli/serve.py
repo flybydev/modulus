@@ -108,8 +108,8 @@ class Runner:
 
     def _free_ports(self, project: Project, config: DeploymentConfig) -> list[int]:
         """The ports the flow's triggers name. ReloadError when one of them is taken."""
-        from modulus.core.nodes import _resolve
-        wanted = sorted({int(_resolve(v, project.vars.values)) for v in config.params.get("ports", {}).values()})
+        from modulus.core.nodes import resolve_references
+        wanted = sorted({int(resolve_references(v, project.vars.values)) for v in config.params.get("ports", {}).values()})
         used = {port: name for name, live in self.lives.items() for port in running(live).ports()}
         for port in wanted:
             if port in used:

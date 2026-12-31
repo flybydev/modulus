@@ -124,11 +124,7 @@ class NodeContext:
 
     def path(self, relative: str) -> Path:
         """A path inside the project. Raises NodeError for one outside it (e.g. "../" from a request)."""
-        root = self.root.resolve()
-        path = (root / relative).resolve()
-        if path != root and root not in path.parents:
-            raise NodeError(f"'{relative}' is outside the project", retry=False)
-        return path
+        return _safe_path(self.root, relative)
 
     def log(self, text: str) -> None:
         """A line for the chat's activity view."""
@@ -306,7 +302,7 @@ class NodeType:
 
     def resolve_config(self, config: dict[str, Any], vars: dict[str, Any]) -> dict[str, Any]:
         """Merge defaults with config and resolve @env: and @var: references."""
-        return {k: _resolve(v, vars) for k, v in {**self.defaults(), **config}.items()}
+        return {k: resolve_references(v, vars) for k, v in {**self.defaults(), **config}.items()}
 
     def has_callable(self, name: str) -> bool:
         """Whether this node type's module defines a callable with the given name."""
@@ -357,7 +353,7 @@ class NodeType:
     def run(self, input_text: str, config: dict[str, Any], ctx: NodeContext) -> str:
         """Fill in template fields, call the node, and turn what it returns into text."""
         from modulus.core.nodes.text import as_text
-        settings = {k: _resolve(v, ctx.vars) for k, v in {**self.defaults(), **config}.items()}
+        settings = self.resolve_config(config, ctx.vars)
         ctx.written = dict(settings)
         for f in self.fields:
             if f.get("template") and f["key"] in settings:
@@ -402,16 +398,16 @@ def _strings(value: Any) -> Iterable[str]:
             yield from _strings(v)
 
 
-def _resolve(value: Any, vars: dict[str, Any]) -> Any:
+def resolve_references(value: Any, vars: dict[str, Any]) -> Any:
     """@env:NAME and @var:NAME values, as everywhere else in a project (missing ones become None)."""
     if isinstance(value, str) and value.startswith("@env:"):
         return os.environ.get(value[len("@env:"):])
     if isinstance(value, str) and value.startswith("@var:"):
         return vars.get(value[len("@var:"):])
     if isinstance(value, dict):
-        return {k: _resolve(v, vars) for k, v in value.items()}
+        return {k: resolve_references(v, vars) for k, v in value.items()}
     if isinstance(value, list):
-        return [_resolve(v, vars) for v in value]
+        return [resolve_references(v, vars) for v in value]
     return value
 
 
@@ -518,45 +514,38 @@ def bundled_pack_names() -> set[str]:
     return {name.split(".", 1)[0] for name in bundled_types()}
 
 
+def _folders(parent: Path) -> list[Path]:
+    """The folders in `parent`, except hidden ones and those whose name starts with _."""
+    found = sorted(parent.iterdir()) if parent.is_dir() else []
+    return [folder for folder in found if folder.is_dir() and not folder.name.startswith((".", "_"))]
+
+
 def load_node_types(root: Path = Path(".")) -> NodeTypes:
     """The built-in node types, the bundled packs', the project's nodes/<name>/ folders, and installed packs' node types."""
+    root = Path(root)
     result = NodeTypes({**builtin_types(), **bundled_types()})
-    folder = Path(root) / PROJECT_NODES_DIR
-    if folder.is_dir():
-        for sub in sorted(folder.iterdir()):
-            if not sub.is_dir() or sub.name.startswith((".", "_")):
-                continue
-            where = f"{PROJECT_NODES_DIR}/{sub.name}"
-            if sub.name in result.types:
-                result.errors[where] = f"'{sub.name}' is a built-in node type; give this one another name"
-                continue
-            try:
-                result.types[sub.name] = read_manifest(sub)
-            except ValueError as e:
-                result.errors[where] = str(e)
 
-    packs_dir = Path(root) / "packs"
-    if packs_dir.is_dir():
-        for pack in sorted(packs_dir.iterdir()):
-            if not pack.is_dir() or pack.name.startswith((".", "_")):
-                continue
-            if pack.name in bundled_pack_names():
-                result.errors[f"packs/{pack.name}"] = f"'{pack.name}' is a pack Modulus ships with; give this one another name"
-                continue
-            pack_nodes = pack / PROJECT_NODES_DIR
-            if not pack_nodes.is_dir():
-                continue
-            for sub in sorted(pack_nodes.iterdir()):
-                if not sub.is_dir() or sub.name.startswith((".", "_")):
-                    continue
-                where = f"packs/{pack.name}/{PROJECT_NODES_DIR}/{sub.name}"
-                try:
-                    nt = read_manifest(sub)
-                    qualified = f"{pack.name}.{nt.name}"
-                    nt.name = qualified
-                    result.types[qualified] = nt
-                except ValueError as e:
-                    result.errors[where] = str(e)
+    def add(folder: Path, prefix: str = "") -> None:
+        where = folder.relative_to(root).as_posix()
+        if prefix + folder.name in result.types:
+            result.errors[where] = f"'{folder.name}' is a built-in node type; give this one another name"
+            return
+        try:
+            node_type = read_manifest(folder)
+        except ValueError as e:
+            result.errors[where] = str(e)
+            return
+        node_type.name = prefix + node_type.name
+        result.types[node_type.name] = node_type
+
+    for folder in _folders(root / PROJECT_NODES_DIR):
+        add(folder)
+    for pack in _folders(root / "packs"):
+        if pack.name in bundled_pack_names():
+            result.errors[f"packs/{pack.name}"] = f"'{pack.name}' is a pack Modulus ships with; give this one another name"
+            continue
+        for folder in _folders(pack / PROJECT_NODES_DIR):
+            add(folder, prefix=f"{pack.name}.")
     return result
 
 

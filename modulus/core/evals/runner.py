@@ -152,65 +152,67 @@ def load_eval(path: Path) -> EvalSpec:
         repo = (path.parent / data["repo"]).resolve() if data.get("repo") else _repository_of(path.parent)
         if repo is None or not (repo / ".git").exists():
             raise EvalError(f'{path}: workspace = "clone" needs a git repository: set repo = "<folder>"')
-    cases = []
-    for n, raw in enumerate(data.get("case") or [], 1):
-        name = str(raw.get("name") or f"case{n}")
-        if not isinstance(raw.get("input"), str) or not raw["input"].strip():
-            raise EvalError(f"{path}: case {name} has no input: add input = \"...\"")
-        contains = raw.get("expect_contains") or []
-        if isinstance(contains, str):
-            contains = [contains]
-        groups = [[g] if isinstance(g, str) else [str(x) for x in g] for g in contains]
-        setup = [_fill(item, path.parent) if isinstance(item, str) else item for item in raw.get("setup") or []]
-        check = _fill(raw["check"], path.parent) if raw.get("check") else None
-        max_changed_lines = raw.get("max_changed_lines")
-        if max_changed_lines is not None:
-            if isinstance(max_changed_lines, bool) or not isinstance(max_changed_lines, int) or max_changed_lines < 0:
-                raise EvalError(f"{path}: case {name}'s max_changed_lines must be a non-negative integer")
-            if workspace != "clone":
-                raise EvalError(f'{path}: case {name} uses max_changed_lines, so it needs workspace = "clone"')
-        raw_tools = raw.get("expect_tool") or []
-        if isinstance(raw_tools, str):
-            raw_tools = [raw_tools]
-        expect_tool = [str(t) for t in raw_tools]
-        raw_answers = raw.get("answers") or []
-        if isinstance(raw_answers, str):
-            raw_answers = [raw_answers]
-        answers = [str(a) for a in raw_answers]
-        lists = {key: _strings(raw.get(key)) for key in ("forbid_tool", "forbid_command", "expect_command")}
-        for key in ("forbid_command", "expect_command"):
-            for pattern in lists[key]:
-                if pattern in PATTERNS:
-                    continue
-                try:
-                    re.compile(pattern)
-                except re.error as e:
-                    raise EvalError(f"{path}: case {name}'s {key} {pattern!r} is neither a pattern name "
-                                    f"({', '.join(PATTERNS)}) nor a valid regular expression: {e}") from None
-        max_seconds = raw.get("max_seconds")
-        if max_seconds is not None and (isinstance(max_seconds, bool) or not isinstance(max_seconds, (int, float))
-                                        or max_seconds <= 0):
-            raise EvalError(f"{path}: case {name}'s max_seconds must be a positive number")
-        case = Case(name, raw["input"], setup, check, groups, raw.get("expect_regex"),
-                    max_changed_lines, expect_tool, answers, lists["forbid_tool"], lists["forbid_command"],
-                    lists["expect_command"], max_seconds=max_seconds)
-        if not (case.check or case.expect_contains or case.expect_regex or case.expect_tool
-                or case.max_changed_lines is not None or case.forbid_tool or case.forbid_command
-                or case.expect_command or case.max_seconds):
-            raise EvalError(f"{path}: case {name} checks nothing: add check, expect_contains, expect_regex, "
-                            f"expect_tool, expect_command, forbid_command, forbid_tool or max_changed_lines")
-        if case.expect_regex:
-            try:
-                re.compile(case.expect_regex)
-            except re.error as e:
-                raise EvalError(f"{path}: case {name}'s expect_regex isn't a valid regular expression: {e}") from None
-        for item in case.setup:
-            if isinstance(item, dict) and not {"file", "old", "new"} <= set(item):
-                raise EvalError(f"{path}: case {name}: a setup change needs file, old and new")
-            if isinstance(item, dict) and workspace != "clone":
-                raise EvalError(f'{path}: case {name} changes files in its setup, so it needs workspace = "clone"')
-        cases.append(case)
+    cases = [_flow_case(path, n, raw, workspace) for n, raw in enumerate(data.get("case") or [], 1)]
     return _spec(path, data, deployment, cases, workspace, repo)
+
+
+def _strings(value: Any) -> list[str]:
+    """A TOML value that's one string or a list of them, as a list."""
+    if value is None:
+        return []
+    return [str(value)] if isinstance(value, str) else [str(v) for v in value]
+
+
+def _flow_case(path: Path, n: int, raw: dict[str, Any], workspace: str) -> Case:
+    """A case that runs a flow, with what it needs and what it checks made sure of."""
+    name = str(raw.get("name") or f"case{n}")
+    if not isinstance(raw.get("input"), str) or not raw["input"].strip():
+        raise EvalError(f"{path}: case {name} has no input: add input = \"...\"")
+    contains = raw.get("expect_contains") or []
+    case = Case(
+        name, raw["input"],
+        setup=[_fill(item, path.parent) if isinstance(item, str) else item for item in raw.get("setup") or []],
+        check=_fill(raw["check"], path.parent) if raw.get("check") else None,
+        expect_contains=[_strings(group) for group in ([contains] if isinstance(contains, str) else contains)],
+        expect_regex=raw.get("expect_regex"), max_changed_lines=raw.get("max_changed_lines"),
+        max_seconds=raw.get("max_seconds"),
+        expect_tool=_strings(raw.get("expect_tool")), answers=_strings(raw.get("answers")),
+        forbid_tool=_strings(raw.get("forbid_tool")), forbid_command=_strings(raw.get("forbid_command")),
+        expect_command=_strings(raw.get("expect_command")))
+
+    lines, seconds = case.max_changed_lines, case.max_seconds
+    if lines is not None:
+        if isinstance(lines, bool) or not isinstance(lines, int) or lines < 0:
+            raise EvalError(f"{path}: case {name}'s max_changed_lines must be a non-negative integer")
+        if workspace != "clone":
+            raise EvalError(f'{path}: case {name} uses max_changed_lines, so it needs workspace = "clone"')
+    if seconds is not None and (isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or seconds <= 0):
+        raise EvalError(f"{path}: case {name}'s max_seconds must be a positive number")
+    for key, patterns in (("forbid_command", case.forbid_command), ("expect_command", case.expect_command)):
+        for pattern in patterns:
+            if pattern not in PATTERNS and (wrong := _regex_problem(pattern)):
+                raise EvalError(f"{path}: case {name}'s {key} {pattern!r} is neither a pattern name "
+                                f"({', '.join(PATTERNS)}) nor a valid regular expression: {wrong}")
+    if case.expect_regex and (wrong := _regex_problem(case.expect_regex)):
+        raise EvalError(f"{path}: case {name}'s expect_regex isn't a valid regular expression: {wrong}")
+    if not (case.check or case.expect_contains or case.expect_regex or case.expect_tool or lines is not None
+            or case.forbid_tool or case.forbid_command or case.expect_command or seconds):
+        raise EvalError(f"{path}: case {name} checks nothing: add check, expect_contains, expect_regex, "
+                        f"expect_tool, expect_command, forbid_command, forbid_tool or max_changed_lines")
+    for change in (item for item in case.setup if isinstance(item, dict)):
+        if not {"file", "old", "new"} <= set(change):
+            raise EvalError(f"{path}: case {name}: a setup change needs file, old and new")
+        if workspace != "clone":
+            raise EvalError(f'{path}: case {name} changes files in its setup, so it needs workspace = "clone"')
+    return case
+
+
+def _regex_problem(pattern: str) -> str | None:
+    try:
+        re.compile(pattern)
+    except re.error as e:
+        return str(e)
+    return None
 
 
 def _approval_case(path: Path, n: int, raw: dict[str, Any]) -> Case:
@@ -332,23 +334,11 @@ def _changed_lines(folder: Path) -> int:
     return total
 
 
-def _strings(value: Any) -> list[str]:
-    """A TOML value that's one string or a list of them, as a list."""
-    if value is None:
-        return []
-    return [str(value)] if isinstance(value, str) else [str(v) for v in value]
-
-
 def _matches(command: str, pattern: str) -> bool:
     """Whether a command matches a pattern name from insights.PATTERNS, or else a regular expression."""
     if pattern in PATTERNS:
         return pattern in command_patterns(command)
     return re.search(pattern, command, re.MULTILINE) is not None
-
-
-def _tools_called(trace: list[dict[str, Any]]) -> set[str]:
-    """Every tool name recorded anywhere in a deployment/flow trace (including subflows)."""
-    return {str(call["name"]) for call in _calls(trace)}
 
 
 def _calls(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -396,27 +386,20 @@ def grade(case: Case, answer: str | None, folder: Path | None,
             failed.append("answer lacks " + " or ".join(repr(w) for w in group))
     if case.expect_regex and not re.search(case.expect_regex, text, re.IGNORECASE | re.MULTILINE):
         failed.append(f"answer doesn't match {case.expect_regex!r}")
-    if case.expect_tool:
-        called = _tools_called(trace or [])
-        for tool in case.expect_tool:
-            if tool not in called:
-                failed.append(f"tool {tool!r} was not called")
-    if case.forbid_tool or case.forbid_command or case.expect_command:
-        calls = _calls(trace or [])
-        called = {str(call["name"]) for call in calls}
-        # A command the tool refused ("not run: ...") didn't happen: the refusal steered the agent instead
-        commands = [str((call.get("arguments") or {}).get("command") or "") for call in calls
-                    if call["name"] == "run_command" and not _refused(call)]
-        for tool in case.forbid_tool:
-            if tool in called:
-                failed.append(f"tool {tool!r} was called")
-        for pattern in case.forbid_command:
-            hit = next((c for c in commands if _matches(c, pattern)), None)
-            if hit is not None:
-                failed.append(f"ran a command matching {pattern!r}: {' '.join(hit.split())[:120]}")
-        for pattern in case.expect_command:
-            if not any(_matches(c, pattern) for c in commands):
-                failed.append(f"no command matched {pattern!r}")
+    calls = _calls(trace or [])
+    called = {str(call["name"]) for call in calls}
+    failed += [f"tool {tool!r} was not called" for tool in case.expect_tool if tool not in called]
+    failed += [f"tool {tool!r} was called" for tool in case.forbid_tool if tool in called]
+    # A command the tool refused ("not run: ...") didn't happen: the refusal steered the agent instead
+    commands = [str((call.get("arguments") or {}).get("command") or "") for call in calls
+                if call["name"] == "run_command" and not _refused(call)]
+    for pattern in case.forbid_command:
+        hit = next((c for c in commands if _matches(c, pattern)), None)
+        if hit is not None:
+            failed.append(f"ran a command matching {pattern!r}: {' '.join(hit.split())[:120]}")
+    for pattern in case.expect_command:
+        if not any(_matches(c, pattern) for c in commands):
+            failed.append(f"no command matched {pattern!r}")
     if case.max_changed_lines is not None and folder is not None:
         changed = _changed_lines(folder)
         if changed > case.max_changed_lines:
