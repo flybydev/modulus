@@ -11,7 +11,6 @@ line says so. Scripted models.
 import asyncio
 import io
 import json
-import subprocess
 import threading
 import time
 import tomllib
@@ -37,14 +36,14 @@ from modulus.terminal.screen import listening
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from tests.support.coding_flow import FAILING_ROUNDS
 from tests.support.fakes import ScriptedLLM, tool_call
+from tests.support.git_repos import git
 from tests.support.sessions import make_chat
 from tests.support.waiting import wait_for
 from tests.support.working_flow import REPORT, escalated, live_worker, scripted_working_flow
 
 
 def _branches(repo):
-    out = subprocess.run(["git", "branch", "--list"], cwd=repo, capture_output=True, text=True, check=True).stdout
-    return [line.strip("* ").strip() for line in out.splitlines() if line.strip()]
+    return git(repo, "branch", "--format=%(refname:short)").splitlines()
 
 
 def _notices(events):
@@ -391,8 +390,7 @@ def _stopped(request, where):
 def _place():
     """The worktree and the branch a request works in."""
     folder = str(WORKSPACE_OVERRIDE.get())
-    branch = subprocess.run(["git", "branch", "--show-current"], cwd=folder, capture_output=True, text=True, check=True)
-    return folder, branch.stdout.strip()
+    return folder, git(folder, "branch", "--show-current")
 
 
 def test_after_a_stop_the_next_message_carries_on_in_the_same_worktree_and_branch(in_worktrees, chat_app, monkeypatch):
@@ -512,16 +510,15 @@ def test_the_word_merge_in_the_old_task_doesnt_ask_for_a_merge_now(in_worktrees,
 
 def _refused_merge(request, repo):
     """A coder request whose merge is refused, as the person's checkout is on another branch by then."""
-    main = subprocess.run(["git", "branch", "--show-current"], cwd=repo, capture_output=True, text=True,
-                          check=True).stdout.strip()
+    main = git(repo, "branch", "--show-current")
 
     def finish_as_the_person_switches_branch():
-        subprocess.run(["git", "checkout", "-qb", "elsewhere"], cwd=repo, check=True)
+        git(repo, "checkout", "-qb", "elsewhere")
         return "Added the notes"
     said = request("add notes", modulus=_to_coder("Add notes on merge rules"),
                    code=[WRITE, finish_as_the_person_switches_branch])
     assert "Not merged yet" in said
-    subprocess.run(["git", "checkout", "-q", main], cwd=repo, check=True)
+    git(repo, "checkout", "-q", main)
 
 
 @pytest.mark.parametrize("answer, listens", [
@@ -591,6 +588,13 @@ def _start_job(script, session="s"):
                         "Two workers started"]).run(ASKED, session_id=session)
 
 
+@pytest.fixture
+def job(working_flow):
+    """The working flow, with a coordinator that has a job, a plan and a decision."""
+    _start_job(working_flow[0])
+    return working_flow
+
+
 def _report(script, agents, text="", session="s"):
     """One worker's report, and what the coordinator's model was sent for it: (system prompt, history, message)."""
     script(coordinator=["Noted"]).run(f"{REPORT}\n{text}", session_id=session)
@@ -602,9 +606,8 @@ def _size(messages):
     return sum(len(m.content) for m in messages)
 
 
-def test_a_long_run_of_reports_leaves_the_job_in_the_coordinators_view(working_flow, tmp_path):
-    script, agents = working_flow
-    _start_job(script)
+def test_a_long_run_of_reports_leaves_the_job_in_the_coordinators_view(job, tmp_path):
+    script, agents = job
     first, _, _ = _report(script, agents)
     for n in range(12):
         system, history, message = _report(script, agents, f"part {n} " + "x" * 10_000)
@@ -624,9 +627,8 @@ def test_a_long_run_of_reports_leaves_the_job_in_the_coordinators_view(working_f
     assert ASKED not in system and PLAN[1] not in message and DECISION not in message
 
 
-def test_the_coordinator_is_sent_more_of_the_conversation_and_the_first_agent_no_more_than_before(working_flow):
-    script, agents = working_flow
-    _start_job(script)
+def test_the_coordinator_is_sent_more_of_the_conversation_and_the_first_agent_no_more_than_before(job):
+    script, agents = job
     for n in range(45):
         agents["coordinator"].memories[0].append("s", "coordinator", _turn(n, 1500))
     _, history, _ = _report(script, agents)
@@ -646,9 +648,8 @@ def _turn(n, size):
     return Turn(f"report {n} " + "x" * size, "Noted", at=time.time())
 
 
-def test_the_job_survives_a_request_that_is_shortened(working_flow):
-    script, agents = working_flow
-    _start_job(script)
+def test_the_job_survives_a_request_that_is_shortened(job):
+    script, agents = job
     agents["coordinator"].compact_at = 1000
     agents["coordinator"].compact_llm = ScriptedLLM(*["Looked for files"] * 8)
     looks = [LLMResponse(text="", input_tokens=5000, tool_calls=[ToolCall(str(n), "list_files", {"pattern": f"*.{n}"})])
@@ -662,9 +663,8 @@ def test_the_job_survives_a_request_that_is_shortened(working_flow):
     assert ASKED in llm.systems[shortened[-1]] and any(DECISION in m.content and PLAN[1] in m.content for m in last)
 
 
-def test_a_new_job_replaces_one_whose_plan_is_done(working_flow):
-    script, agents = working_flow
-    _start_job(script)
+def test_a_new_job_replaces_one_whose_plan_is_done(job):
+    script, agents = job
     script(coordinator=[tool_call("todo_write", items=["[x] Client", "[x] Reports"]), "All merged"]).run(
         REPORT, session_id="s")
     script(modulus=escalated("Split the docs"), coordinator=["One worker"]).run("Now split up the docs", session_id="s")
@@ -673,10 +673,9 @@ def test_a_new_job_replaces_one_whose_plan_is_done(working_flow):
     assert ASKED not in system and "Client" not in message and DECISION not in message
 
 
-def test_a_request_while_the_job_is_under_way_is_added_to_it(working_flow):
+def test_a_request_while_the_job_is_under_way_is_added_to_it(job):
     """A question or a correction is escalated the same way as a new job: it must not push the job out."""
-    script, agents = working_flow
-    _start_job(script)
+    script, agents = job
     script(modulus=escalated("The person wants the reports part first"), coordinator=["Will do"]).run(
         "do the reports first", session_id="s")
     system, _, message = _report(script, agents)
@@ -702,9 +701,8 @@ def _view(script, agents, *calls):
     return returned, message[message.index("## Your plan"):]
 
 
-def test_one_item_of_the_plan_changes_without_writing_the_others_again(working_flow):
-    script, agents = working_flow
-    _start_job(script)
+def test_one_item_of_the_plan_changes_without_writing_the_others_again(job):
+    script, agents = job
     returned, view = _view(script, agents, tool_call("todo_write", change=1, to="[x]"),
                            tool_call("todo_write", add="[ ] Docs (worker b3)"),
                            tool_call("todo_write", items=[], change=2, to="2. [>] Reports (worker b9)"))
@@ -715,16 +713,14 @@ def test_one_item_of_the_plan_changes_without_writing_the_others_again(working_f
     assert returned == [f"1/2 done\n1. [x] {PLAN[0][4:]}\n2. [ ] Docs (worker b3)"] and "Reports" not in view
 
 
-def test_a_plan_with_nothing_left_says_so(working_flow):
-    script, agents = working_flow
-    _start_job(script)
+def test_a_plan_with_nothing_left_says_so(job):
+    script, agents = job
     _, view = _view(script, agents, tool_call("todo_write", change=1, to="[x]"), tool_call("todo_write", change=2, to="[x]"))
     assert "## Your plan for the job\n\n(all done: 2 finished items left out)\n\n" in view and PLAN[0][4:] not in view
 
 
-def test_a_plan_is_left_alone_by_a_change_that_cant_be_made(working_flow):
-    script, agents = working_flow
-    _start_job(script)
+def test_a_plan_is_left_alone_by_a_change_that_cant_be_made(job):
+    script, agents = job
     changes = [({"change": 3, "to": "[x]"}, "no item 3"), ({"change": -1, "to": "[x]"}, "no item -1"),
                ({"remove": 9}, "no item 9"), ({"change": 1}, "go together"), ({"add": "Docs"}, "start each item"),
                ({"add": "[ ] a", "remove": 1}, "give one of these"), ({}, "give one of these")]
@@ -733,9 +729,8 @@ def test_a_plan_is_left_alone_by_a_change_that_cant_be_made(working_flow):
     assert not wrong and f"## Your plan for the job\n\n1. {PLAN[0]}\n2. {PLAN[1]}\n\n## Decisions" in view, (wrong, view)
 
 
-def test_a_decision_is_replaced_or_dropped_and_the_others_keep_their_numbers(working_flow):
-    script, agents = working_flow
-    _start_job(script)
+def test_a_decision_is_replaced_or_dropped_and_the_others_keep_their_numbers(job):
+    script, agents = job
     _view(script, agents, tool_call("record_decision", decision="Release as 2.1"),
           tool_call("record_decision", decision="Docs come last"))
     returned, view = _view(script, agents, tool_call("record_decision", decision="Release as 3.0", replaces=2),
@@ -744,9 +739,8 @@ def test_a_decision_is_replaced_or_dropped_and_the_others_keep_their_numbers(wor
     assert "3. Docs come last\n2. Release as 3.0" in view and "2.1" not in view and DECISION not in view
 
 
-def test_the_number_of_a_dropped_decision_isnt_used_again(working_flow):
-    script, agents = working_flow
-    _start_job(script)
+def test_the_number_of_a_dropped_decision_isnt_used_again(job):
+    script, agents = job
     _view(script, agents, tool_call("record_decision", decision="Release as 2.1"), tool_call("record_decision", drop=2),
           tool_call("todo_write", change=1, to="[x]"))
     returned, view = _view(script, agents, tool_call("record_decision", decision="Docs come last"))
@@ -757,9 +751,8 @@ def test_the_number_of_a_dropped_decision_isnt_used_again(working_flow):
     assert "Dropped decision 3 (0 for" in returned[1] and "decision 4 (1 for" in returned[2] and "4. Two workers" in view
 
 
-def test_items_taken_out_from_the_highest_number_down_are_the_ones_meant(working_flow):
-    script, agents = working_flow
-    _start_job(script)
+def test_items_taken_out_from_the_highest_number_down_are_the_ones_meant(job):
+    script, agents = job
     _, view = _view(script, agents, tool_call("todo_write", items=["[ ] A", "[ ] B", "[ ] C", "[ ] D"]),
                     tool_call("todo_write", remove=3), tool_call("todo_write", remove=1))
     assert "1. [ ] B\n2. [ ] D" in view
@@ -767,9 +760,8 @@ def test_items_taken_out_from_the_highest_number_down_are_the_ones_meant(working
     assert "begin with the highest" in described
 
 
-def test_decisions_kept_by_an_older_version_get_numbers(working_flow):
-    script, agents = working_flow
-    _start_job(script)
+def test_decisions_kept_by_an_older_version_get_numbers(job):
+    script, agents = job
     [file] = Path(".modulus/jobs").glob("*.json")
     file.write_text(json.dumps({**json.loads(file.read_text()), "decisions": ["First", "7. Second", "Third"]}))
     _, view = _view(script, agents, tool_call("record_decision", drop=7))
@@ -821,7 +813,7 @@ def test_the_coordinator_can_have_a_question_looked_up(working_flow):
 def test_two_parts_in_the_same_file_go_to_one_helper_that_leaves_the_checkout_alone(working_flow, repo, monkeypatch):
     script, agents = working_flow
     monkeypatch.setenv("MODULUS_CWD", str(repo))
-    before = subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True, check=True).stdout
+    before = git(repo, "status", "--porcelain")
     flow = script(modulus=escalated("Add subtract() and multiply() to pkg/calc.py"),
                   coordinator=[tool_call("delegate", task="Draft subtract() and multiply() in pkg/more.py"), "Drafted"],
                   code_worker=[tool_call("write_file", path="pkg/more.py", content="def multiply(a, b):\n    return a * b\n"),
@@ -830,13 +822,10 @@ def test_two_parts_in_the_same_file_go_to_one_helper_that_leaves_the_checkout_al
     result = agents["coordinator"].llm.messages[1][-1].tool_results[0].content
     # The draft reaches it as a patch, and an uncommitted change never reaches the checkout workers merge into
     assert '"status": "patch"' in result and "+def multiply(a, b):" in result
-    after = subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True, check=True).stdout
-    assert after == before and not (repo / "pkg/more.py").exists()
+    assert git(repo, "status", "--porcelain") == before and not (repo / "pkg/more.py").exists()
 
 
 def test_the_coordinator_writes_in_its_session_folder_and_never_code(working_flow, repo, tmp_path, monkeypatch):
-    from modulus.core.sessions.bus import with_session_context
-
     script, agents = working_flow
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
     brief = tmp_path / "home/.modulus/session-files/s/brief.md"
@@ -863,9 +852,8 @@ def test_the_coordinators_prompt_says_when_a_part_is_a_session_and_when_a_subage
     assert "one-line fix" not in prompt and "queued to merge" in prompt
 
 
-def test_a_message_that_goes_straight_to_the_coordinator_is_added_to_its_job(working_flow, tmp_path):
-    script, agents = working_flow
-    _start_job(script)
+def test_a_message_that_goes_straight_to_the_coordinator_is_added_to_its_job(job, tmp_path):
+    script, agents = job
     with live_worker():
         script(coordinator=["Will do"]).run("do the reports first", session_id="s")
         assert _asked(agents) == {"coordinator"}
@@ -881,9 +869,8 @@ def test_a_message_that_goes_straight_to_the_coordinator_is_added_to_its_job(wor
     assert "One worker for the docs" in message and DECISION not in message and PLAN[0] not in message
 
 
-def test_a_message_after_the_plan_is_done_keeps_the_job_while_its_workers_are_open(working_flow):
-    script, agents = working_flow
-    _start_job(script)
+def test_a_message_after_the_plan_is_done_keeps_the_job_while_its_workers_are_open(job):
+    script, agents = job
     done = ["[x] Client", "[x] Reports"]
     with live_worker():
         script(coordinator=[tool_call("todo_write", items=done), "All merged"]).run(REPORT, session_id="s")
@@ -894,9 +881,8 @@ def test_a_message_after_the_plan_is_done_keeps_the_job_while_its_workers_are_op
 
 
 @pytest.mark.parametrize("ending", ["stopped", "asked"])
-def test_the_message_after_a_coordinators_unfinished_request_keeps_the_job(working_flow, ending):
-    script, agents = working_flow
-    _start_job(script)
+def test_the_message_after_a_coordinators_unfinished_request_keeps_the_job(job, ending):
+    script, agents = job
     if ending == "asked":
         script(modulus=escalated("Check the names"), coordinator=["Keep both names?"]).run("and the names?", session_id="s")
     else:
