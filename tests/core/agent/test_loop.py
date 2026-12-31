@@ -6,13 +6,15 @@
 The agent's loop: tools called in one turn, the wait before a model call is tried again, and what the person says while it
 works.
 """
+import json
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
-from modulus.core.resources.agent import Agent
-from modulus.core.resources.human import steering
+from modulus.core.resources.agent import Agent, Request, answering, current_request
+from modulus.core.resources.human import Waiting, steering
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 from modulus.core.resources.tool import Function, Tool, function
 from tests.support.fakes import ScriptedLLM
@@ -49,6 +51,56 @@ def test_calls_that_change_things_run_in_order():
                   tools={"slow_read": Function("slow_read", slow_read), "slow_write": Function("slow_write", slow_write)})
     agent.message("go")
     assert all("MainThread" in r.result for r in agent.last_tool_calls if r.name == "slow_read")
+
+
+def test_a_call_that_takes_too_long_doesnt_hold_back_the_others_of_its_turn():
+    release = threading.Event()
+
+    @function("Read", read_only=True)
+    def read(path: str) -> str:
+        if path == "stuck":
+            release.wait(10)
+        return f"read {path}"
+    agent = Agent("a", ScriptedLLM(calls("read", "a", "stuck", "b"), "done"), tool_timeout=0.2,
+                  tools={"read": Function("read", read)})
+    try:
+        assert agent.message("go") == "done"
+    finally:
+        release.set()
+    assert [(r.result, r.is_error) for r in agent.last_tool_calls] == [
+        ("read a", False), ("Error: tool 'read' timed out after 0.2s", True), ("read b", False)]
+
+
+@pytest.mark.parametrize("together", [False, True])
+def test_a_turn_whose_calls_wait_for_answers_goes_on_with_the_results_it_had(together):
+    """Two of its calls wait, one after the other: what ran before each is kept, and only what came after it runs."""
+    ran, saved, answers = [], {}, {}
+    checkpoint = SimpleNamespace(load=lambda: json.loads(json.dumps(saved)) if saved else None,
+                                 save=lambda state: (saved.clear(), saved.update(state)),
+                                 record=SimpleNamespace(data={"wait_answers": answers}))
+
+    @function("Read", read_only=together)
+    def read(path: str) -> str:
+        if path.startswith("ask"):
+            raise Waiting(path, "May I?")
+        ran.append(path)
+        if path == "b":
+            raise ValueError("no b")
+        return f"read {path}"
+    tools = {"read": Function("read", read)}
+    llm = ScriptedLLM(calls("read", "a", "b", "ask 1", "c", "ask 2", "d"))
+    for key in ("ask 1", "ask 2"):
+        with pytest.raises(Waiting):
+            Agent("a", llm, tools=tools).message("go", checkpoint=checkpoint)
+        assert saved["pending_wait"]["wait_key"] == key
+        answers[key] = f"answer to {key}"
+    agent = Agent("a", ScriptedLLM("done"), tools=tools)
+    assert agent.message("go", checkpoint=checkpoint) == "done"
+    assert ran.count("a") == ran.count("b") == 1
+    results = [("a", "read a", False), ("b", "Error: no b", True), ("ask 1", "answer to ask 1", False), ("c", "read c", False),
+               ("ask 2", "answer to ask 2", False), ("d", "read d", False)]
+    assert [(r.arguments["path"], r.result, r.is_error) for r in agent.last_tool_calls] == results
+    assert [(r.content, r.is_error) for r in agent.llm.messages[0][-1].tool_results] == [r[1:] for r in results]
 
 
 def test_a_retry_inside_a_helper_waits_on_its_combined_stop_signal():
@@ -112,6 +164,64 @@ def test_steer_now_handled_on_final_forced_answer_turn(said):
         reply = agent.message("start")
     assert reply == "done"
     assert llm.calls == 3
+
+
+@pytest.mark.parametrize("depth, latest", [(0, "and the docs"), (1, "fix it")], ids=["the person's agent", "a helper"])
+def test_only_what_the_person_adds_counts_as_their_latest_message(depth, latest):
+    """A helper's come from the agent that called it: it can't grant itself permission that way."""
+    queued, seen = ["and the docs"], []
+
+    def look() -> str:
+        seen.append(current_request().text)
+        return "page"
+    once = LLMResponse(text="", tool_calls=[ToolCall("1", "look", {})])
+    agent = Agent("a", ScriptedLLM(once, once, "done"), tools={"look": Function("look", look)})
+    agent.depth = depth
+    with answering(Request("fix it"), agent), steering(lambda: [queued.pop()] if seen and queued else [], threading.Event()):
+        agent.message("fix it")
+    assert seen == ["fix it", latest]
+
+
+def test_the_request_given_again_moves_to_the_words_that_interrupt_the_reply_to_it():
+    """A provider that starts over gets long tool results cut, so the request can't stay with those."""
+    queued, steer = [], threading.Event()
+
+    class Shortened(ScriptedLLM):
+        def chat(self, messages, system=None, tools=None, on_delta=None):
+            if len(self.messages) == 1:
+                queued.append("faster")
+                steer.set()
+            reply = super().chat(messages)
+            on_delta("text", "part")
+            return reply
+
+    def drain():
+        steer.clear()
+        return [queued.pop()] if queued else []
+    first = calls("slow_write", "a")
+    first.compacted = 1000
+    agent = Agent("a", Shortened(first, "cut off", "done"), tools={"slow_write": Function("slow_write", slow_write)})
+    agent.on_event = lambda event: None
+    with steering(drain, steer):
+        assert agent.message("code word heron") == "done"
+    result, said = agent.llm.messages[-1][-2:]
+    assert result.tool_results[0].content == "wrote a"
+    assert said.content.count("code word heron") == 1 and said.content.endswith("faster")
+
+
+def test_a_request_to_interrupt_that_stays_without_words_cuts_off_only_one_reply():
+    steer = threading.Event()
+    steer.set()
+
+    class Streaming(ScriptedLLM):
+        def chat(self, messages, system=None, tools=None, on_delta=None):
+            reply = super().chat(messages)
+            on_delta("text", reply.text)
+            return reply
+    agent = Agent("a", Streaming("cut off", "whole", "too many"))
+    agent.on_event = lambda event: None
+    with steering(lambda: [], steer):
+        assert agent.message("go") == "whole"
 
 
 @pytest.mark.parametrize("said", [["stop, do something else"], []])     # nothing when the queued message is being edited

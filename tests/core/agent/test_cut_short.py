@@ -18,6 +18,7 @@ import pytest
 from modulus.core.models.agent import AgentConfig
 from modulus.core.resources.agent import Agent, AgentTool
 from modulus.core.resources.agent import loop as agent_loop
+from modulus.core.resources.agent.budget import Budget
 from modulus.core.resources.flow import FlowError
 from modulus.core.resources.human import steering
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
@@ -75,6 +76,18 @@ def test_a_message_from_the_person_doesnt_hide_the_warning(looks, told):
         assert agent.message("go") == "done again"
     newest = llm.messages[-1][-1]
     assert newest.content.startswith("also the docs") and f"[modulus: {told} of tool calls" in newest.content
+
+
+def test_an_agent_is_told_once_that_a_budget_is_nearly_used_and_again_when_it_was_raised():
+    budget = Budget(10.0, owner="this brief", warn_at=0.5)
+    budget.charge(6)
+    agent = looker(4)
+    agent.parent_budget = budget
+    agent.tools["look"] = Function("look", lambda n: "page" if n != 2 else (budget.raise_limit(), budget.charge(6))[0] or "raised")
+    agent.message("go")
+    results = last_results(agent)
+    assert ["of this brief is used" in text for text in results] == [True, False, True, False]
+    assert "$6.00 of the $10.00" in results[0] and "$12.00 of the $20.00" in results[2]
 
 
 # ---------- going on ----------
