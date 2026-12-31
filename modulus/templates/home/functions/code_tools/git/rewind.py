@@ -28,8 +28,10 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
-from code_tools.state import SENSITIVE, NoOneToAsk, _is_git, _run, ask_person, workspace
+from code_tools.state import SENSITIVE, _is_git, _run, workspace
 from modulus.core.git.run import git, git_bytes
+from modulus.core.resources.human import NoOneToAsk
+from modulus.core.resources.human import ask_user as ask_person
 
 KEEP_REQUESTS = 50
 MAX_FILE_BYTES = 5_000_000

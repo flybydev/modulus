@@ -19,6 +19,7 @@ from code_tools.approvals.permissions import (
     reach,
     settings_action,
 )
+from code_tools.approvals.secret_files import _secrets_allowed
 from code_tools.coordination import ownership
 from code_tools.editing import diagnostics
 from code_tools.editing.line_matcher import LineMatcher, TooSlow
@@ -35,7 +36,6 @@ from code_tools.state import (
     _read,
     _rel,
     _run,
-    _secrets_allowed,
     _shown,
     git_ignores,
     readable_outside,
@@ -71,7 +71,7 @@ def may_read(path: str) -> Path:
     if not file.is_file():
         raise ValueError(f"{path} doesn't exist" + _did_you_mean(path))
     if SENSITIVE.search(file.as_posix()) and (not _outside(file) or readable_outside(file)):
-        _secrets_allowed(path)    # any other file outside the workspace was asked about by reach()
+        _secrets_allowed(path, file)    # any other file outside the workspace was asked about by reach()
     return file
 
 
@@ -257,7 +257,7 @@ def search(pattern: Annotated[str, "Regular expression, e.g. def build_agent|cla
     outside = _outside(target)
     named = _may_hold_secrets(target)
     if named and (not outside or readable_outside(target)):
-        _secrets_allowed(path)    # as in read_file
+        _secrets_allowed(path, target)    # as in read_file
     # Files that may hold secrets are only searched when they're asked for by name
     without = () if named else SENSITIVE_GLOBS
     # What's named is searched whether git ignores it or not

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Annotated
 
 from code_tools.approvals.permissions import reach
+from code_tools.approvals.secret_files import _secrets_allowed
 from code_tools.editing import language_server
 from code_tools.editing.diagnostics import tells_errors
 from code_tools.editing.files import _outside, python_definitions
@@ -33,7 +34,6 @@ from code_tools.state import (
     SKIP_DIRS,
     _is_git,
     _run,
-    _secrets_allowed,
     _shown,
     _stop_flag,
     readable_outside,
@@ -478,7 +478,7 @@ def _use_at(root: Path, path: str, lineno: int, query: str) -> tuple[str, int, i
     if file.suffix.lower() not in language_server.LANGUAGES:
         raise language_server.ServerError(f"no language server is used for {file.suffix} files")
     if SENSITIVE.search(file.as_posix()):
-        _secrets_allowed(name)
+        _secrets_allowed(name, file)
     lines = _source_lines(file.read_text(encoding="utf-8", errors="replace"))
     column = _utf16_column(lines[lineno - 1], query) if lineno <= len(lines) else None
     if column is None:
@@ -589,7 +589,7 @@ def _server_definition(root: Path, files: dict[str, dict], query: str, places: l
             # As read_file does: outside the workspace the person may be asked, and so for what may hold secrets
             file = reach(str(target), "read")
             if SENSITIVE.search(file.as_posix()) and _without_asking(file):
-                _secrets_allowed(_shown(file))
+                _secrets_allowed(_shown(file), file)
             text = file.read_text(encoding="utf-8", errors="replace")
         except (ValueError, OSError) as exc:
             blocks.append(f"{_shown(target)}:{lineno}\n(its code can't be shown: {exc})")
@@ -644,7 +644,7 @@ def definition(
     for _, _, file_path, lineno, end_lineno in shown:
         target = root / file_path
         if SENSITIVE.search(target.as_posix()):
-            _secrets_allowed(file_path)
+            _secrets_allowed(file_path, target)
         try:
             text = target.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:

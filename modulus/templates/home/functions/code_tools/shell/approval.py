@@ -27,7 +27,6 @@ from code_tools.approvals.permissions import (
     _rules,
     _tilde,
     permit,
-    secrets_action,
 )
 from code_tools.shell.dangers import dangerous_reason, destructive_reason
 from code_tools.shell.git_calls import CONNECTS, _changes_stash, _in_flow_worktree, reaches_beyond
@@ -204,13 +203,6 @@ def _secrets_in(text: str, between: str = r"[\s=()`<;|&]+") -> str:
     if snippet:
         text = f"{snippet[0]} -c {_without_attributes(snippet[1])}"
     return ", ".join([t for t in re.split(between, text) if SENSITIVE.search(os.path.expanduser(t.strip("'\"")))][:3])
-
-
-def _secrets_allowed(what: str) -> None:
-    """Ask before something that would read secrets; raise when the person says no or no one can answer."""
-    refused = permit(secrets_action(what))
-    if refused:
-        raise ValueError(refused)
 
 
 def _refuse_denied(command: str) -> None:

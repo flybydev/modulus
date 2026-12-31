@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from code_tools.approvals.permissions import _matches  # noqa: F401  (code.py imports it from here)
+from code_tools.approvals.secret_files import _secrets_allowed
 from code_tools.checks.running_tests import _full_suite, _processes_of, _share, test_command
 from code_tools.editing.diagnostics import tells_errors
 from code_tools.git import rewind
@@ -25,7 +26,6 @@ from code_tools.shell.approval import (  # noqa: F401  (others import some of th
     _refuse_denied,
     _sandbox_or_approve,
     _scripts_outside,
-    _secrets_allowed,
     _secrets_in,
     _unapproved,
     _without_attributes,

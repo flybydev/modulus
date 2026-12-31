@@ -19,8 +19,6 @@ from pathlib import Path
 from modulus.core.approvals.session_grants import granted
 from modulus.core.git.run import git, git_bytes
 from modulus.core.hooks import MAX_OUTPUT as MAX_OUTPUT
-from modulus.core.resources.human import NoOneToAsk, QuestionWithdrawn
-from modulus.core.resources.human import ask_user as ask_person
 
 SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".ruff_cache",
              "dist", "build", ".next", "target", ".tox", ".idea", ".DS_Store"}
@@ -290,20 +288,6 @@ SENSITIVE_GLOBS = (
     *(f"**/*{word}*.{ending}" for word in ("password", "passwd") for ending in ("txt", "csv")),
     *(f"**/*{word}*.json" for word in ("serviceaccount", "service[-_]account", "firebase-adminsdk")),
 )
-
-
-def _secrets_allowed(what: str) -> None:
-    """Ask before something that would read secrets; raise when the person says no or no one can answer."""
-    try:
-        answer = ask_person(f"The code agent wants to read {what}, which may hold secrets (keys, passwords). Its "
-                            f"contents would be sent to the model's provider. Allow it?", ["yes", "no"])
-    except QuestionWithdrawn as e:
-        raise ValueError(f"{what} wasn't read: {e}. If it's needed after all, try again: the person is asked anew")
-    except NoOneToAsk:
-        answer = "no"
-    if answer != "yes":
-        raise ValueError(f"{what} may hold secrets, and reading it wasn't allowed. Work without it; ask the "
-                         f"person for the specific value you need if there's no other way")
 
 
 def _rel(path: Path) -> str:

@@ -454,7 +454,7 @@ def test_definition_guards_secrets_clips_long_lines_and_handles_closing_brace(rm
     # 1. Sensitive file triggers _secrets_allowed
     make(repo, {".secrets/keys.py": "def api_key():\n    return 'supersecret'\n"})
     seen: list[str] = []
-    monkeypatch.setattr(rm, "_secrets_allowed", lambda path: seen.append(path))
+    monkeypatch.setattr(rm, "_secrets_allowed", lambda what, path: seen.append(what))
     code("definition")("api_key")
     assert seen == [".secrets/keys.py"]
 

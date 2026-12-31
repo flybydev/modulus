@@ -26,10 +26,10 @@ from code_tools.approvals.permissions import (
     permit,
     secrets_action,
 )
+from code_tools.approvals.secret_files import _secrets_allowed
 from code_tools.shell.approval import agent_says
 from code_tools.shell.commands import (
     _refuse_denied,
-    _secrets_allowed,
     _secrets_in,
     _unapproved,
     command_action,

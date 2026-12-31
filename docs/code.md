@@ -388,7 +388,9 @@ The coder can read anything in the workspace and change files freely when the wo
 Beyond that:
 
 - **Secrets stay put.**
-  Files that hold secrets (keys, `.env` files, SSH and cloud credentials) would be sent to the model's provider if read, so reading one asks you first, whether by `read_file`, `search` or a command.
+  Files that hold secrets (keys, `.env` files, SSH and cloud credentials) would be sent to the model's provider if read, so reading one asks you first, whether by `read_file`, `search`, `definition` or a command.
+  Only you can say yes, and it counts for that one read.
+  For the file tools, a deny rule such as `read: /Users/me/code/app/.secrets` refuses it without a question.
   A `search` that doesn't name such a file leaves it out (before 0.57, `search` showed matches in them without asking).
   Which files those are goes by the name, in any letter case: `.env` and other dotfiles made for credentials (`.netrc`, `.npmrc`, `.git-credentials`), keys (`*.pem`, `*.key`, `id_rsa`), folders such as `.ssh` and `.aws`, and, since 0.57, data files named after what they hold (`credentials-prod.json`, `client_secret.json`, `secrets.yaml`, `github_token.txt`, `passwords.txt`, `service-account.json`).
   Code and documents that only mention it (`tokenizer.py`, `secrets.md`) don't count, nor does `tokens.json`.
