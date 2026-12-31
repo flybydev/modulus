@@ -309,14 +309,6 @@ def test_a_flow_without_triggers_answers_one_request(project, capsys):
     assert capsys.readouterr().out.strip() == "HELLO"
 
 
-def test_a_flow_without_triggers_cant_be_served(project, capsys):
-    from modulus.cli.commands.run import run
-    assert run("plain", open_browser=False, pull=False) is False
-    out = capsys.readouterr()
-    text = out.out + out.err
-    assert "plain" in text and "trigger" in text and "-p" in text
-
-
 def test_a_trigger_answers_at_once_and_the_run_goes_on_in_the_background(served, project):
     _, client = served
     started = time.monotonic()

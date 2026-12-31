@@ -56,9 +56,11 @@ def test_create_rename_and_delete_keep_references_in_step(tmp_path, monkeypatch)
     assert '[llm.default]' in writer and 'model = "gpt-4o"' in writer   # starts on an existing agent's model
     assert "already" in project.create("agent", "writer")
     assert project.create("flow", "bad name") is not None
+    (tmp_path / "agents/writer.toml").write_text(writer + '\n[tool.ask]\ntype = "agent"\nagent = "analyst"\n')
 
     assert project.rename("agent", "analyst", "analyzer") is None
-    assert 'agent = "analyzer"' in (tmp_path / "flows/research.toml").read_text()
+    for file in ("flows/research.toml", "agents/writer.toml"):
+        assert 'agent = "analyzer"' in (tmp_path / file).read_text()
     assert project.rename("flow", "research", "loop") is None
     assert 'flow = "loop"' in (tmp_path / "flows/app.toml").read_text()
 

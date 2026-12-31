@@ -161,11 +161,10 @@ def test_push_branch_uses_upstream_and_blocks_protected_detached_base_and_missin
     assert ["git", "push"] in calls
 
 
-def test_pr_command_push_guards_dirty_tree_and_zero_commits_ahead(tmp_path, monkeypatch, capsys):
+def _failing_pr(tmp_path, monkeypatch, fixed: bool = True) -> list[dict]:
+    """PR 12, whose branch is checked out and has a failing check. Returns what the code agent is asked, and where."""
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
-    fake_home = tmp_path / "home"
-    monkeypatch.setattr("modulus.cli.commands.pr.home", lambda: fake_home)
-
+    monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
     info = PRInfo(
         number=12,
         title="Fix bug",
@@ -179,11 +178,41 @@ def test_pr_command_push_guards_dirty_tree_and_zero_commits_ahead(tmp_path, monk
     monkeypatch.setattr("modulus.cli.commands.pr.current_git_branch", lambda cwd: "fix/bug")
     monkeypatch.setattr("modulus.cli.commands.pr.git_status_summary", lambda cwd: " M modulus/foo.py")
     monkeypatch.setattr("modulus.cli.commands.pr.upstream_ref", lambda cwd: "fork/fix/bug")
-
-    code_calls: list[dict] = []
+    asked: list[dict] = []
     code_mod = importlib.import_module("modulus.cli.commands.code")
-    monkeypatch.setattr(code_mod, "code", lambda **kw: code_calls.append(kw) or True)
+    monkeypatch.setattr(code_mod, "code", lambda **kw: asked.append({**kw, "cwd": Path.cwd()}) or fixed)
+    return asked
 
+
+def test_pr_command_says_why_it_goes_no_further(tmp_path, monkeypatch, capsys):
+    _failing_pr(tmp_path, monkeypatch)
+    monkeypatch.setattr("modulus.cli.commands.pr.git_status_porcelain", lambda cwd: "")
+    monkeypatch.setattr("modulus.cli.commands.pr.commits_ahead_of_upstream", lambda cwd: (1, "abc1234 Fix test"))
+    pushed: list[str] = []
+    monkeypatch.setattr("modulus.cli.commands.pr.push_branch", lambda branch, **kw: pushed.append(branch) or "ok")
+    here, wrong = Path.cwd(), []
+    for given, branch, said in (
+            ({"push": True}, "fix/bug", "--push requires --fix"),
+            ({"fix": True, "push": True, "output_format": "json"}, "fix/bug", "--push requires interactive text mode"),
+            ({"fix": True}, "main", "Current branch is 'main', but PR #12 is on 'fix/bug'"),
+            ({"fix": True, "push": True}, "fix/bug", "non-interactive mode: explicit go-ahead required")):
+        monkeypatch.setattr("modulus.cli.commands.pr.current_git_branch", lambda cwd, now=branch: now)
+        worked, printed = pr_command("12", **given), capsys.readouterr()
+        if worked or pushed or said not in printed.out + printed.err:
+            wrong.append((given, printed))
+    assert not wrong, wrong
+
+    asked = _failing_pr(tmp_path, monkeypatch, fixed=False)
+    assert pr_command("12", fix=True) is False and len(asked) == 1
+    assert "Local changes" not in capsys.readouterr().out and Path.cwd() == here
+
+    assert pr_command("12", output_format="json")
+    described = json.loads(capsys.readouterr().out)
+    assert (described["number"], described["fixed"], described["pushed"]) == (12, False, False)
+
+
+def test_pr_command_push_guards_dirty_tree_and_zero_commits_ahead(tmp_path, monkeypatch, capsys):
+    code_calls = _failing_pr(tmp_path, monkeypatch)
     push_calls: list[tuple] = []
     monkeypatch.setattr("modulus.cli.commands.pr.push_branch",
                         lambda branch, **kw: push_calls.append((branch, kw)) or "ok")
@@ -225,30 +254,11 @@ def test_pr_cli_does_not_pollute_repo_with_modulus_toml(tmp_path, monkeypatch):
     repo_dir.mkdir()
     original_toml = '[vars]\napp = "demo"\n'
     (repo_dir / "modulus.toml").write_text(original_toml, encoding="utf-8")
-    fake_home = tmp_path / "modulus_home"
-
     monkeypatch.chdir(repo_dir)
-    monkeypatch.setenv("MODULUS_HOME", str(fake_home))
+    asked = _failing_pr(tmp_path, monkeypatch)
 
-    info = PRInfo(
-        number=21,
-        title="App fix",
-        url="https://github.com/org/app/pull/21",
-        head_branch="fix/app",
-        base_branch="main",
-        state="OPEN",
-        failing_checks=[CheckFailure(name="pytest", state="FAILURE", log="FAILED")],
-    )
-    monkeypatch.setattr("modulus.cli.commands.pr.inspect_pr", lambda *a, **kw: info)
-    monkeypatch.setattr("modulus.cli.commands.pr.current_git_branch", lambda cwd: "fix/app")
-    monkeypatch.setattr("modulus.cli.commands.pr.git_status_summary", lambda cwd: "")
-
-    seen_cwds: list[Path] = []
-    code_mod = importlib.import_module("modulus.cli.commands.code")
-    monkeypatch.setattr(code_mod, "code", lambda **kw: seen_cwds.append(Path.cwd()) or True)
-
-    result = CliRunner().invoke(app, ["pr", "21", "--fix"])
+    result = CliRunner().invoke(app, ["pr", "12", "--fix"])
     assert result.exit_code == 0, result.output
-    assert seen_cwds == [fake_home.resolve()]
+    assert [call["cwd"] for call in asked] == [(tmp_path / "home").resolve()]
     assert sorted(p.name for p in repo_dir.iterdir()) == ["modulus.toml"]
     assert (repo_dir / "modulus.toml").read_text(encoding="utf-8") == original_toml
