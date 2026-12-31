@@ -2,13 +2,16 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Files replaced whole (modulus/core/state/files.py)."""
+"""Files replaced whole, and files that are held (modulus/core/state/files.py)."""
 import os
 import stat
+import subprocess
+import threading
 
 import pytest
 
-from modulus.core.state.files import write_atomic
+from modulus.core.state.files import hold_file, is_held, write_atomic
+from tests.support.python_process import start_python
 
 
 @pytest.fixture
@@ -79,4 +82,56 @@ def test_text_is_utf_8_and_the_name_may_be_as_long_as_a_name_can_be(tmp_path):
 def test_a_missing_folder_isnt_made(tmp_path):
     with pytest.raises(FileNotFoundError):
         write_atomic(tmp_path / "gone" / "file.json", "new")
+    with pytest.raises(FileNotFoundError):
+        hold_file(tmp_path / "gone" / "file.lock")
     assert not (tmp_path / "gone").exists()
+
+
+def test_who_may_hold_a_file_that_is_held(tmp_path):
+    path, wrong = tmp_path / "file.lock", []
+    for first, second, both in ((False, False, False), (False, True, False), (True, False, False), (True, True, True)):
+        with hold_file(path, shared=first):
+            try:
+                hold_file(path, shared=second, wait=False).close()
+                could = True
+            except BlockingIOError:
+                could = False
+            if (could, is_held(path)) != (both, not first):
+                wrong.append((first, second))
+        assert not is_held(path)
+    assert not wrong
+    assert not is_held(tmp_path / "never made")
+
+
+def test_holding_waits_for_another_thread(tmp_path):
+    path, order = tmp_path / "file.lock", []
+
+    def second():
+        with hold_file(path):
+            order.append("second")
+    with hold_file(path):
+        thread = threading.Thread(target=second)
+        thread.start()
+        thread.join(0.2)
+        order.append("first")
+    thread.join(30)
+    assert order == ["first", "second"]
+
+
+def test_a_file_isnt_held_any_more_when_its_process_is_killed(tmp_path):
+    path = tmp_path / "file.lock"
+    process = start_python("-c", "import sys, time; from pathlib import Path; from modulus.core.state.files import hold_file; "
+                           "held = hold_file(Path(sys.argv[1])); print('held', flush=True); time.sleep(60)", str(path),
+                           stdout=subprocess.PIPE)
+    try:
+        assert process.stdout is not None and process.stdout.readline() == "held\n" and is_held(path)
+    finally:
+        process.kill()
+        process.communicate()
+    assert not is_held(path)
+
+
+def test_a_private_lock_is_made_private(tmp_path, usual_umask):
+    for name, private, expected in (("own", True, 0o600), ("shared", False, 0o644)):
+        hold_file(tmp_path / name, private=private).close()
+        assert _mode(tmp_path / name) == expected, name

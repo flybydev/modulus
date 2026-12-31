@@ -33,7 +33,7 @@ from modulus.core.git.branches import (
     without_empty_commits,
     work_start,
 )
-from modulus.core.state.files import write_atomic
+from modulus.core.state.files import hold_file, write_atomic
 
 # The message of the commit that carries the person's uncommitted files into a flow's worktree
 SNAPSHOT_MESSAGE = "modulus worktree snapshot"
@@ -127,40 +127,31 @@ def _git_merge_lock(repo_root: str, stopped: Callable[[], bool] | None = None):
     lock_path = lock_dir / "modulus-merge.lock"
     from modulus.core.resources.human import clocks_paused
 
-    def wait_for(take: Callable[[bool], bool]) -> None:
-        """`take(True)` waits by itself; `take(False)` only tries, so that a stop is seen between two tries."""
+    def wait_for(take: Callable[[bool], Any]) -> Any:
+        """
+        What `take` got. `take(True)` waits by itself; `take(False)` only tries, so that a stop is seen between two tries.
+        """
         from modulus.core.resources.agent import Stopped
 
         # Another merge can hold this for as long as it waits its turn to run the tests: that's not this one's time
         with clocks_paused():
-            while not take(stopped is None):
+            while not (taken := take(stopped is None)):
                 if stopped is not None and stopped():
                     raise Stopped()
                 time.sleep(0.1)
+            return taken
+
+    def hold(wait: bool) -> IO[bytes] | None:
+        try:
+            return hold_file(lock_path, wait=wait)
+        except BlockingIOError:
+            return None
 
     wait_for(lambda wait: _MERGE_THREAD_LOCK.acquire(blocking=wait))
     try:
-        try:
-            import fcntl
-        except ImportError:
-            fcntl = None
-        if fcntl is None:
-            yield
-            return
         lock_dir.mkdir(parents=True, exist_ok=True)
-        with open(lock_path, "a+") as f:
-            def take(wait: bool) -> bool:
-                try:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-                except BlockingIOError:
-                    return False
-                return True
-
-            wait_for(take)
-            try:
-                yield
-            finally:
-                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+        with wait_for(hold):
+            yield
     finally:
         _MERGE_THREAD_LOCK.release()
 
@@ -957,44 +948,29 @@ def _hold_worktree(path: str, only_if_free: bool = False) -> IO[bytes] | None:
     Mark the worktree at `path` as in use until what this returns is closed, or its process ends, however it ends. Flows
     share the mark. `only_if_free` is for removing the worktree: None when a flow uses it.
     """
-    import fcntl
-
     place = _in_use_file(path)
     if place is None:
         return None
     try:
-        held = open(place, "ab")
+        return hold_file(place, shared=not only_if_free, wait=not only_if_free)
     except OSError:
         return None
-    try:
-        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB if only_if_free else fcntl.LOCK_SH)
-    except OSError:
-        held.close()
-        return None
-    return held
 
 
 @contextmanager
-def _repo_lock(repo_root: str, name: str, how: int):
+def _repo_lock(repo_root: str, name: str, *, shared: bool = False, wait: bool = True):
     """
-    Hold the lock file `name` in the repository's git folder, across processes and threads; `how` is flock's. Yields
-    whether it's held: not when LOCK_NB was given and another has it, or when the file can't be opened.
+    Hold the lock file `name` in the repository's git folder, across processes and threads (see hold_file). Yields
+    whether it's held: not without `wait` when another has it, or when the file can't be opened.
     """
-    import fcntl
-
     common = git(repo_root, "rev-parse", "--git-common-dir").stdout.strip()
-    held = None
     try:
-        held = open(Path(repo_root) / (common or ".git") / name, "ab")
-        fcntl.flock(held, how)
-        locked = True
+        held = hold_file(Path(repo_root) / (common or ".git") / name, shared=shared, wait=wait)
     except OSError:
-        locked = False
-    try:
-        yield locked
-    finally:
-        if held is not None:
-            held.close()
+        yield False
+        return
+    with held:
+        yield True
 
 
 def _making_worktree(repo_root: str):
@@ -1002,9 +978,7 @@ def _making_worktree(repo_root: str):
     Keep tidying from deleting a branch while `git worktree add` runs: git makes or looks up the branch first, and
     protects it from deletion only once the worktree is there. Others can make worktrees at the same time.
     """
-    import fcntl
-
-    return _repo_lock(repo_root, _BRANCHES_LOCK, fcntl.LOCK_SH)
+    return _repo_lock(repo_root, _BRANCHES_LOCK, shared=True)
 
 
 def _snapshot_at_start(folder: str, ref: str) -> str | None:
@@ -1247,8 +1221,6 @@ def tidy_flow_branches(repo_root: str, origin_branch: str, store: Any = None) ->
       still go on from them. `store` is where this project's runs are; the home project's are looked at too.
     Any other branch is kept: it may be work to carry on. Returns the branches deleted.
     """
-    import fcntl
-
     from modulus.core.git import merge_queue
     from modulus.core.state.machine_lock import machine_store
 
@@ -1278,7 +1250,7 @@ def tidy_flow_branches(repo_root: str, origin_branch: str, store: Any = None) ->
                     continue
             elif not landed(repo_root, ref, tip) or runs.at_work_on(name):
                 continue
-        with _repo_lock(repo_root, _BRANCHES_LOCK, fcntl.LOCK_EX) as alone:
+        with _repo_lock(repo_root, _BRANCHES_LOCK) as alone:
             # A commit may have been made since it was listed. A worktree may have been too: git keeps its branch then
             if (alone and git(repo_root, "rev-parse", ref).stdout.strip() == tip
                     and git(repo_root, "branch", "-D", name).returncode == 0):
@@ -1295,11 +1267,9 @@ def _tidy_in_background(repo_root: str, origin_branch: str, store: Any = None) -
     Tidy up after earlier flows (see tidy_flow_branches) while this one goes on, unless another process already is.
     Nothing waits for it, and nothing is said when it fails or the process ends first: the next flow tidies again.
     """
-    import fcntl
-
     def work() -> None:
         try:
-            with _repo_lock(repo_root, _TIDY_LOCK, fcntl.LOCK_EX | fcntl.LOCK_NB) as mine:
+            with _repo_lock(repo_root, _TIDY_LOCK, wait=False) as mine:
                 if mine:
                     tidy_flow_branches(repo_root, origin_branch, store)
         except Exception:

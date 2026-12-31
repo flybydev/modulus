@@ -10,17 +10,14 @@ The steps of flows/coding.toml keep it (`keep`), a queued merge says how it ende
 in the question's message (`brief`), so the system prompt stays the same and memory doesn't save it.
 """
 
-import fcntl
 import json
 import re
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from modulus.core.crash import scrub_secrets
-from modulus.core.state.files import write_atomic
+from modulus.core.state.files import hold_file, write_atomic
 
 # In the home project, one file per conversation, until nothing has touched it for this long
 FOLDER = Path(".modulus") / "last-change"
@@ -52,13 +49,10 @@ def _cleaned(work: dict[str, Any]) -> dict[str, Any]:
     return {**work, "why_not_merged": _clip(str(reason), REASON_CHARS)} if reason else work
 
 
-@contextmanager
-def _locked(folder: Path) -> Iterator[None]:
-    """One writer at a time, threads and processes alike: a queued merge ends while the next request goes on."""
+def _locked(folder: Path) -> IO[bytes]:
+    """One writer at a time, until this is closed: a queued merge ends while the next request goes on."""
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with open(folder / ".lock", "w") as held:
-        fcntl.flock(held, fcntl.LOCK_EX)
-        yield
+    return hold_file(folder / ".lock")
 
 
 def _read(file: Path) -> dict[str, Any]:

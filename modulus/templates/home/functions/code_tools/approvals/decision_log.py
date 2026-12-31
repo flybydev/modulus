@@ -66,7 +66,7 @@ def _append(file: Path, line: str, limit: int | None = None) -> None:
             return
         # One session renames it, and only while it's still the current file: a second rename would put the new, nearly
         # empty file in place of the older one. Who has it open writes on in the renamed file. Nobody waits: when
-        # another session has the lock, it's being done.
+        # another session has the lock, it's being done. Not hold_file: it's the open log itself that is locked.
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if os.path.samestat(os.fstat(handle), os.stat(file)):
             os.replace(file, file.with_name(f"{file.stem}.1{file.suffix}"))

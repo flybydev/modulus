@@ -538,10 +538,10 @@ def test_a_branch_is_not_deleted_while_a_worktree_is_made_on_it(origin, flow, tm
     """git makes the branch first: until the worktree is there, nothing else says that it's in use."""
     name, real, at_the_lock = _landed_branch(origin, flow, "0000000a"), worktree._repo_lock, threading.Event()
 
-    def lock(repo_root, lock_name, how):
+    def lock(repo_root, lock_name, **how):
         if threading.current_thread() is tidying:
             at_the_lock.set()
-        return real(repo_root, lock_name, how)
+        return real(repo_root, lock_name, **how)
     removed = []
     tidying = threading.Thread(target=lambda: removed.extend(_tidy(origin)))
     monkeypatch.setattr(worktree, "_repo_lock", lock)
@@ -590,14 +590,12 @@ def test_a_worktree_just_made_survives_tidying_before_its_flow_holds_it(origin, 
 
 def test_flows_make_their_worktrees_under_the_lock_tidying_waits_for(origin, tmp_path, monkeypatch):
     """A new one, and one made again for a resumed run."""
-    import fcntl
-
     monkeypatch.setenv("MODULUS_CWD", str(origin))
     real, free = subprocess.run, []
 
     def run(args, *rest, **options):
         if "worktree" in args and "add" in args:
-            with worktree._repo_lock(str(origin), worktree._BRANCHES_LOCK, fcntl.LOCK_EX | fcntl.LOCK_NB) as alone:
+            with worktree._repo_lock(str(origin), worktree._BRANCHES_LOCK, wait=False) as alone:
                 free.append(alone)
         return real(args, *rest, **options)
     record = RunStore(tmp_path / "project", "code").create("r1", "n", "do it", "s")

@@ -41,9 +41,9 @@ from dataclasses import MISSING, asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
-from modulus.core.process import is_held
 from modulus.core.sessions import protocol
 from modulus.core.sessions.bus import _pid_alive, _registry_entry, live_dir, owner_gone, session_alive
+from modulus.core.state.files import is_held
 from modulus.core.state.store import Conflict, LocalStateStore
 
 # How long a pane that was just opened may take until the worker in it is live
@@ -143,7 +143,7 @@ _IF_GONE = "if-gone"
 
 def post_if_gone(report: Report, lock: Path | str, home: Path | None = None) -> None:
     """
-    Leave a report that becomes news once `lock` (process.hold_file) isn't held any more: what the worker can't say
+    Leave a report that becomes news once `lock` (files.hold_file) isn't held any more: what the worker can't say
     itself when it crashes. The same id again replaces it, and `forget_if_gone` takes it back.
     """
     raw = json.dumps({**asdict(report), "lock": str(lock)}, default=str).encode("utf-8")

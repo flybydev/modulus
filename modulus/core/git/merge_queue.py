@@ -11,7 +11,7 @@ the order is kept here, in one list per repository in the home project's state f
 (~/.modulus/.modulus/merges/<repository>.json). A merge joins at the end of the list, and its turn comes when it's the
 first; every change is a compare-and-swap of the whole list, so two that join at once have an order too.
 
-An entry counts for as long as its process holds the entry's lock file (process.hold_file). When a session dies, the
+An entry counts for as long as its process holds the entry's lock file (files.hold_file). When a session dies, the
 next one to look takes its entries out of the list, and what became of the work is told by the report the merge left
 for that case (reports.post_if_gone).
 """
@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from modulus.core.git.branches import commit_tree, git, is_ancestor, merge_trees, work_start
-from modulus.core.process import hold_file, is_held
+from modulus.core.state.files import hold_file, is_held
 from modulus.core.state.machine_lock import machine_store
 from modulus.core.state.store import Conflict
 
@@ -121,6 +121,7 @@ class QueuedMerge:
         self._settling = threading.Lock()
         self._key = _key(repo)
         self.lock = _folder() / f"{self.id}.lock"
+        self.lock.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._held = hold_file(self.lock)
         self._entry = {"id": self.id, "branch": branch, "worktree": worktree, "lock": str(self.lock),
                        "pid": os.getpid(), "pane": os.environ.get("REX_BLOCK", ""), "since": time.time(),

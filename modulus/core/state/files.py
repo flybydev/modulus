@@ -2,13 +2,18 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Files that other threads and processes read while they're written: each is replaced whole."""
+"""
+Files that several threads and processes use at once: one that's replaced whole, so that nobody reads half of it, and
+one that's held, so that only one of them does something.
+"""
 
 import contextlib
+import fcntl
 import os
 import secrets
 import stat
 from pathlib import Path
+from typing import IO
 
 
 def write_atomic(path: Path, data: bytes | str, *, private: bool = False, durable: bool = False) -> None:
@@ -43,3 +48,36 @@ def _permissions(path: Path) -> int | None:
         return stat.S_IMODE(path.stat().st_mode)
     except FileNotFoundError:
         return None
+
+
+def hold_file(path: Path, *, shared: bool = False, wait: bool = True, private: bool = False) -> IO[bytes]:
+    """
+    Hold the file at `path`, made when it isn't there (its folder has to be), until what this returns is closed. The
+    system lets go of it when the process ends, however it ends, and when it becomes another one (os.execv): unlike a pid,
+    it's never taken for someone else's. Two threads of one process keep each other out too.
+
+    Several can hold it `shared`, and none alone then. Without `wait`, BlockingIOError when it can't be had now. `private`
+    makes a new file one only its owner can open, and so hold.
+    """
+    held = open(path, "ab", opener=lambda name, flags: os.open(name, flags, 0o600 if private else 0o666))
+    try:
+        fcntl.flock(held, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | (0 if wait else fcntl.LOCK_NB))
+    except BaseException:
+        held.close()
+        raise
+    return held
+
+
+def is_held(path: Path | str) -> bool:
+    """
+    Whether someone has the file with `hold_file`, and not shared. Yes too when that can't be seen now (too many open
+    files, say): what's done for a process that is gone can't be taken back.
+    """
+    try:
+        with open(path, "rb") as file:
+            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return False

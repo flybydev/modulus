@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from datetime import UTC
 from pathlib import Path
 
-from modulus.core.state.files import write_atomic
+from modulus.core.state.files import hold_file, write_atomic
 
 # The last conversation of each deployment in each folder, for --continue
 _DEFAULT_SESSIONS = Path(".modulus") / "sessions"
@@ -35,9 +35,8 @@ def _sessions_dir() -> Path:
 @contextlib.contextmanager
 def _changing(deployment: str) -> Iterator[None]:
     """Held from reading the saved sessions to writing them, so that two chats don't undo each other's change."""
-    from modulus.core.process import hold_file
-
     try:
+        _sessions_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
         held = hold_file(_sessions_dir() / f"{deployment}.lock")
     except OSError:
         # A home folder that can't be locked, say

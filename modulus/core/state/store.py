@@ -14,16 +14,15 @@ key in a project's .modulus folder; SQLiteStateStore keeps them all in one SQLit
 """
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import os
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import IO, Any, Protocol
 
-from modulus.core.state.files import write_atomic
+from modulus.core.state.files import hold_file, write_atomic
 
 
 class Conflict(Exception):
@@ -135,37 +134,29 @@ class LocalStateStore:
     def get(self, key: str) -> Entry | None:
         return self._read(self._path(key))
 
-    def _locked(self):
+    def _locked(self) -> IO[bytes]:
         self.root.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self.root / LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        return fd
+        return hold_file(self.root / LOCK_NAME, private=True)
 
     def put(self, key: str, data: bytes, *, if_generation: Any = ANY) -> str:
         path = self._path(key)
-        fd = self._locked()
-        try:
+        with self._locked():
             current = self._read(path)
             _check(current.generation if current else None, if_generation, key)
             path.parent.mkdir(parents=True, exist_ok=True)
             write_atomic(path, data, private=True)
             written = self._read(path)
             return written.generation if written else ""
-        finally:
-            os.close(fd)
 
     def delete(self, key: str, *, if_generation: Any = ANY) -> None:
         path = self._path(key)
         if not self.root.is_dir():
             _check(None, if_generation, key)
             return
-        fd = self._locked()
-        try:
+        with self._locked():
             current = self._read(path)
             _check(current.generation if current else None, if_generation, key)
             path.unlink(missing_ok=True)
-        finally:
-            os.close(fd)
 
     def list(self, prefix: str) -> list[str]:
         keys = []

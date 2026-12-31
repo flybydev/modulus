@@ -22,7 +22,6 @@ whom to trust: that's for the link to a coordinator (`reports_to`).
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import os
 import re
 import secrets
@@ -31,6 +30,7 @@ from pathlib import Path
 from typing import IO, Any
 
 from modulus.core.sessions.bus import _registry_entry, list_live_sessions, live_dir, session_alive
+from modulus.core.state.files import hold_file
 
 # Without the characters that are taken for each other
 _ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
@@ -82,17 +82,16 @@ def claim(address: str, home: Path | None = None) -> Claim | None:
     path = live_dir(home) / f"{address}.lock"
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     while True:
-        held = open(path, "ab")
         try:
-            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held = hold_file(path, wait=False)
+        except BlockingIOError:
+            return None
+        try:
             if os.fstat(held.fileno()).st_ino != path.stat().st_ino:
                 raise FileNotFoundError
         except FileNotFoundError:
             held.close()        # released and removed after it was opened: again, with the file that counts
             continue
-        except BlockingIOError:
-            held.close()
-            return None
         except OSError:
             held.close()
             raise

@@ -12,29 +12,22 @@ worktrees and the origin checkout share one memory.
 """
 from __future__ import annotations
 
-import contextlib
-import fcntl
 import hashlib
 import os
 import re
 import subprocess
-import threading
-from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from modulus.core.crash import scrub_secrets
 from modulus.core.resources.memory.memory import Memory
-from modulus.core.state.files import write_atomic
+from modulus.core.state.files import hold_file, write_atomic
 
 NOTE_TYPES = ("user", "feedback", "project", "reference")
 INDEX_FILENAME = "MEMORY.md"
 DEFAULT_MAX_INDEX_LINES = 200
 DEFAULT_MAX_INDEX_CHARS = 8000
-
-_LOCKS_GUARD = threading.Lock()
-_FOLDER_LOCKS: dict[str, threading.Lock] = {}
 
 
 @dataclass(frozen=True)
@@ -46,32 +39,10 @@ class Note:
     filename: str
 
 
-def _folder_thread_lock(folder: Path) -> threading.Lock:
-    key = str(folder.resolve())
-    with _LOCKS_GUARD:
-        lock = _FOLDER_LOCKS.get(key)
-        if lock is None:
-            lock = threading.Lock()
-            _FOLDER_LOCKS[key] = lock
-        return lock
-
-
-@contextlib.contextmanager
-def _locked_folder(folder: Path) -> Iterator[None]:
-    """Serialize writes across threads and processes sharing the same notes folder."""
+def _locked_folder(folder: Path) -> IO[bytes]:
+    """One writer at a time in a notes folder, threads and processes alike, until what this returns is closed."""
     folder.mkdir(parents=True, exist_ok=True)
-    tlock = _folder_thread_lock(folder)
-    lock_path = folder / ".lock"
-    with tlock:
-        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-        finally:
-            os.close(fd)
+    return hold_file(folder / ".lock", private=True)
 
 
 def _slugify(name: str) -> str:
