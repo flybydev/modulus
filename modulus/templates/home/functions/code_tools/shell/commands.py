@@ -14,14 +14,14 @@ import threading
 import time
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, TextIO
 
 from code_tools.approvals.secret_files import _secrets_allowed
 from code_tools.checks.running_tests import TEST_TIMEOUT
 from code_tools.editing.diagnostics import tells_errors
 from code_tools.git import rewind
 from code_tools.git.coauthor import with_coauthor
-from code_tools.processes import StillRunning, project_env, run_process, sandbox_on, sandboxed
+from code_tools.processes import StillRunning, command_env, run_process, sandbox_on, sandboxed
 from code_tools.shell.approval import (
     PYTHON_BETWEEN,
     _refuse_denied,
@@ -33,6 +33,7 @@ from code_tools.shell.dangers import _EDIT_TOOLS, _PYTHON_WRITES, trap_reason, w
 from code_tools.shell.parsing import SEPARATORS, _folders
 from code_tools.shell.rules import REMOTE_READS, _program, _remote_segments, _stood_in_for, command_is_safe
 from code_tools.shell.suite_turn import _turn
+from code_tools.shell.watching import ExitWatch, PatternWatch
 from code_tools.state import _processes, _read, _resolve, output_file, workspace
 from code_tools.stopping import _stop_flag
 from modulus.core.git.worktree import in_read_only_checkout
@@ -131,16 +132,18 @@ def run_command(command: Annotated[str, "The command line"],
         if background:
             return _start_background(command, notify=notify, notify_on=compiled_pattern, notify_cooldown=cooldown,
                                      suite=suite)
-        return _run_to_the_end(command, max(1, min(int(timeout or COMMAND_TIMEOUT), TEST_TIMEOUT)), read_only, suite)
+        return _run_to_the_end(command, timeout, read_only, suite)
 
 
-def _run_to_the_end(command: str, seconds: int, read_only: bool, suite: MachineLock | None) -> str:
+def _run_to_the_end(command: str, timeout: int, read_only: bool = False, suite: MachineLock | None = None,
+                    env: dict[str, str] | None = None) -> str:
     """Run a command and return its output, or leave it in the background when it goes quiet (with its `suite`: _turn)."""
+    seconds = max(1, min(int(timeout or COMMAND_TIMEOUT), TEST_TIMEOUT))
     # Nothing it does needs undoing, and what the person saves meanwhile isn't this request's
     scanned = None if read_only else rewind.before_command()
     try:
         use_sandbox = sandbox_on()
-        code, output = run_process(command, workspace(), seconds, _stop_flag(), sandbox=use_sandbox,
+        code, output = run_process(command, workspace(), seconds, _stop_flag(), env=env, sandbox=use_sandbox,
                                    quiet=_quiet_limit())
     except StillRunning as e:
         rewind.after_command(scanned)
@@ -214,28 +217,7 @@ def run_python(
     refused = _sandbox_or_approve(cmd)
     if refused:
         raise ValueError(refused)
-    seconds = max(1, min(int(timeout or COMMAND_TIMEOUT), TEST_TIMEOUT))
-    env = {"PYTHONPATH": _pythonpath_for(folder)}
-    scanned = rewind.before_command()
-    try:
-        use_sandbox = sandbox_on()
-        exit_code, output = run_process(cmd, folder, seconds, _stop_flag(), env=env, sandbox=use_sandbox,
-                                        quiet=_quiet_limit())
-    except StillRunning as e:
-        rewind.after_command(scanned)
-        pid = _keep_in_background(cmd, e)
-        so_far = "".join(e.output).rstrip()
-        return (f"Still running after {e.elapsed:.0f}s, the last {e.quiet:.0f}s without output or using the CPU here, "
-                f"so it was moved to the background as {pid} (nothing was stopped).\n"
-                f"{clip_middle(so_far, 4000) if so_far else '(no output yet)'}\n"
-                f"read_process(\"{pid}\", wait=60) waits for what it prints next; stop_process(\"{pid}\") stops it.")
-    except TimeoutError as e:
-        rewind.after_command(scanned)
-        raise ValueError(f"stopped after {seconds}s without finishing. Output so far:\n"
-                         f"{_clip_saved(str(e), 4000)}")
-    rewind.after_command(scanned)
-    output = output.rstrip()
-    return f"exit code {exit_code}\n{_clip_saved(output) if output else '(no output)'}"
+    return _run_to_the_end(cmd, timeout, env={"PYTHONPATH": _pythonpath_for(folder)})
 
 
 _saved = itertools.count(1)
@@ -287,140 +269,6 @@ def _note_reads(command: str) -> None:
 BACKGROUND_OUTPUT = 200000
 
 
-class _PatternWatcher:
-    """Watches lines from a background process's existing reader thread and batches regex matches."""
-
-    def __init__(
-        self,
-        pid: str,
-        command: str,
-        pattern: re.Pattern[str],
-        cooldown: float,
-        inbox: Any,
-        generation: int,
-        watch: Any,
-    ) -> None:
-        self._pid = pid
-        self._command = command
-        self._pattern = pattern
-        self._cooldown = cooldown
-        self._inbox = inbox
-        self._generation = generation
-        self._watch = watch
-        self._lock = threading.Lock()
-        self._pending: list[dict[str, Any]] = []
-        self._last_delivered: float | None = None
-        self._timer: threading.Timer | None = None
-        self._cancelled = False
-        self.match_count = 0
-
-    def label(self) -> str:
-        with self._lock:
-            n = self.match_count
-        noun = "match" if n == 1 else "matches"
-        return f"{self._command} (/{self._pattern.pattern}/, {n} {noun})"
-
-    def cancel(self) -> None:
-        with self._lock:
-            self._cancelled = True
-            self._pending.clear()
-            timer = self._timer
-            self._timer = None
-        if timer is not None:
-            timer.cancel()
-        self._watch.end("its command was stopped")
-
-    def fail(self, error: Exception) -> None:
-        with self._lock:
-            self._cancelled = True
-        self._watch.fail(error)
-
-    def on_line(self, line: str, output: list[str]) -> None:
-        text = line.rstrip("\r\n")
-        to_deliver: list[dict[str, Any]] | None = None
-        with self._lock:
-            if self._cancelled:
-                return
-            for rec in self._pending:
-                if len(rec["after"]) < 2:
-                    rec["after"].append(text)
-            if not self._pattern.search(text):
-                return
-            self.match_count += 1
-            before = [line_item.rstrip("\r\n") for line_item in output[-3:-1]]
-            rec = {"line": text, "before": before, "after": []}
-            now = time.monotonic()
-            if self._last_delivered is None or (now - self._last_delivered) >= self._cooldown:
-                self._last_delivered = now
-                to_deliver = self._pending + [rec]
-                self._pending = []
-                if self._timer is not None:
-                    self._timer.cancel()
-                    self._timer = None
-            else:
-                self._pending.append(rec)
-                if self._timer is None:
-                    delay = max(0.0, self._cooldown - (now - self._last_delivered))
-                    timer = threading.Timer(delay, self._flush_timer)
-                    timer.daemon = True
-                    self._timer = timer
-                    timer.start()
-        if to_deliver is not None:
-            self._deliver(to_deliver)
-
-    def _flush_timer(self) -> None:
-        try:
-            self._flush()
-        except Exception as exc:
-            self.fail(exc)
-
-    def _flush(self) -> None:
-        to_deliver: list[dict[str, Any]] | None = None
-        with self._lock:
-            self._timer = None
-            if self._cancelled or not self._pending:
-                return
-            self._last_delivered = time.monotonic()
-            to_deliver = list(self._pending)
-            self._pending.clear()
-        if to_deliver is not None:
-            self._deliver(to_deliver)
-
-    def on_eof(self, reason: str) -> None:
-        to_deliver: list[dict[str, Any]] | None = None
-        with self._lock:
-            timer = self._timer
-            self._timer = None
-            if not self._cancelled and self._pending:
-                to_deliver = list(self._pending)
-                self._pending.clear()
-            self._cancelled = True
-        if timer is not None:
-            timer.cancel()
-        if to_deliver is not None:
-            self._deliver(to_deliver)
-        self._watch.end(reason)
-
-    def _deliver(self, batch: list[dict[str, Any]]) -> None:
-        blocks: list[str] = []
-        for rec in batch:
-            lines: list[str] = []
-            for ctx in rec["before"]:
-                lines.append(f"  {ctx}")
-            lines.append(f"> {rec['line']}")
-            for ctx in rec["after"]:
-                lines.append(f"  {ctx}")
-            blocks.append("\n".join(lines))
-        body = clip_middle("\n---\n".join(blocks), 4000)
-        noun = "match" if len(batch) == 1 else "matches"
-        msg = (
-            f"[automatic] background {self._pid} ({self._command}) matched "
-            f"/{self._pattern.pattern}/ ({len(batch)} {noun}):\n{body}"
-        )
-        self._watch.event(f"matched: {batch[-1]['line']}")
-        self._inbox.deliver(msg, generation=self._generation)
-
-
 _process_seq = 0
 _process_seq_lock = threading.Lock()
 
@@ -463,20 +311,68 @@ def _show_shell(pid: str, entry: dict) -> None:
                           log=entry.get("log")))
 
 
-def _keep_in_background(command: str, running: StillRunning, suite: MachineLock | None = None) -> str:
-    """Carry on with a command run_process handed over, as one started in the background."""
+def _new_id(process: subprocess.Popen, suite: MachineLock | None) -> str:
+    """The id of a command that goes on in the background, which modulus stops when it exits. It keeps its `suite` (_turn)."""
     import atexit
     if suite is not None:
-        suite.keep_until_exit(running.process)
+        suite.keep_until_exit(process)
     if not _processes:
         atexit.register(stop_all)
-    pid = _next_process_id()
-    _processes[pid] = {"process": running.process, "output": running.output, "read": len(running.output),
-                       "size": 0, "dropped": 0, "command": command, "started": time.time() - running.elapsed,
-                       "stop_watchers": None, "reader": running.reader,
-                       "suite_in": workspace() if suite is not None and suite.name == FULL_TEST_RUN else None}
+    return _next_process_id()
+
+
+def _entry(command: str, process: subprocess.Popen, output: list[str], suite: MachineLock | None, **more: Any) -> dict:
+    """What `_processes` keeps of a command in the background, whose `output` so far the agent was shown."""
+    return {"process": process, "output": output, "read": len(output), "size": 0, "dropped": 0, "command": command,
+            "started": time.time(), "stop_watchers": None,
+            "suite_in": workspace() if suite is not None and suite.name == FULL_TEST_RUN else None, **more}
+
+
+def _keep_in_background(command: str, running: StillRunning, suite: MachineLock | None = None) -> str:
+    """Carry on with a command run_process handed over, as one started in the background."""
+    pid = _new_id(running.process, suite)
+    _processes[pid] = _entry(command, running.process, running.output, suite, started=time.time() - running.elapsed,
+                             reader=running.reader)
     _show_shell(pid, _processes[pid])
     return pid
+
+
+def _why_ended(process: subprocess.Popen) -> str:
+    """Why the output ended: the command exited, or it closed its output and goes on."""
+    try:
+        return f"its command exited with code {process.wait(1)}"
+    except subprocess.TimeoutExpired:
+        return "its command closed its output"
+
+
+def _read_output(entry: dict, log: TextIO, lines: PatternWatch | None) -> None:
+    """Keep and log what a command prints until it ends, and show each line to the watch for a pattern."""
+    process = entry["process"]
+    try:
+        assert process.stdout is not None
+        for line in process.stdout:
+            log.write(line)
+            log.flush()
+            entry["output"].append(line)
+            entry["size"] += len(line)
+            while entry["size"] > BACKGROUND_OUTPUT and len(entry["output"]) > 1:
+                gone = entry["output"].pop(0)
+                entry["size"] -= len(gone)
+                entry["dropped"] += 1
+                entry["read"] = max(0, entry["read"] - 1)
+            if lines is not None:
+                try:
+                    lines.on_line(line, entry["output"])
+                except Exception as exc:
+                    # The watch is over, but the command's output is still read and logged
+                    lines.fail(exc)
+    finally:
+        log.close()
+        if lines is not None:
+            try:
+                lines.on_eof(_why_ended(process))
+            except Exception as exc:
+                lines.fail(exc)
 
 
 def _start_background(
@@ -486,178 +382,43 @@ def _start_background(
     notify_cooldown: float = 30.0,
     suite: MachineLock | None = None,
 ) -> str:
-    import atexit
-
-    inbox = None
-    exit_watch = None
-    gen = None
-    cancel_notify = threading.Event()
-    pattern_watch = None
-    pattern_gen = None
-    pattern_watcher_ref: list[_PatternWatcher | None] = [None]
-
-    if notify or notify_on is not None:
-        from modulus.core.resources.inbox import require_inbox
-
-        inbox = require_inbox()
-
-    notify_meta: dict[str, object] | None = None
-    pattern_meta: dict[str, object] | None = None
-
-    if notify:
-        assert inbox is not None
-        notify_meta = {"pid": "", "command": command}
-        exit_watch, gen = inbox.register(cancel_notify.set, kind="notify", label=command, meta=notify_meta)
-
-    if notify_on is not None:
-        assert inbox is not None
-
-        def _cancel_pattern() -> None:
-            pw = pattern_watcher_ref[0]
-            if pw is not None:
-                pw.cancel()
-
-        def _pattern_label() -> str:
-            pw = pattern_watcher_ref[0]
-            if pw is not None:
-                return pw.label()
-            return f"{command} (/{notify_on.pattern}/, 0 matches)"
-
-        pattern_meta = {
-            "pid": "",
-            "command": command,
-            "pattern": notify_on.pattern,
-            "cooldown": float(notify_cooldown),
-        }
-        try:
-            pattern_watch, pattern_gen = inbox.register(
-                _cancel_pattern,
-                kind="notify_on",
-                label=_pattern_label,
-                meta=pattern_meta,
-            )
-        except Exception:
-            if exit_watch is not None:
-                exit_watch()
-            raise
-
-    from modulus.core.sessions.bus import session_env
-
+    inbox = exits = lines = None
+    watches: list[ExitWatch | PatternWatch] = []
     try:
+        if notify or notify_on is not None:
+            from modulus.core.resources.inbox import require_inbox
+            inbox = require_inbox()
+        if notify:
+            watches.append(exits := ExitWatch(command, inbox))
+        if notify_on is not None:
+            watches.append(lines := PatternWatch(command, notify_on, notify_cooldown, inbox))
         process = subprocess.Popen(sandboxed(command, workspace()), cwd=workspace(), stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, errors="replace",
-                                   start_new_session=True,
-                                   env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "CI": "1",
-                                        **session_env(), **project_env(workspace())})
+                                   start_new_session=True, env=command_env(workspace()))
     except Exception:
-        if exit_watch is not None:
-            exit_watch()
-        if pattern_watch is not None:
-            pattern_watch()
+        for watch in watches:
+            watch.forget()
         raise
-    if suite is not None:
-        suite.keep_until_exit(process)
-    if not _processes:
-        atexit.register(stop_all)
-    pid = _next_process_id()
-    if notify_meta is not None:
-        notify_meta["pid"] = pid
-    if pattern_meta is not None:
-        pattern_meta["pid"] = pid
-    if inbox is not None and (notify_meta is not None or pattern_meta is not None):
+    pid = _new_id(process, suite)
+    log_path = output_file(f"{pid}.log")
+    for watch in watches:
+        # Saved with the watch, so after a restart the agent can read what the command printed before it was lost
+        watch.meta.update(pid=pid, log=log_path.as_posix())
+    if inbox is not None:
         inbox._notify_change()
 
-    pattern_watcher: _PatternWatcher | None = None
-    if notify_on is not None:
-        assert inbox is not None and pattern_watch is not None and pattern_gen is not None
-        pattern_watcher = _PatternWatcher(
-            pid=pid,
-            command=command,
-            pattern=notify_on,
-            cooldown=notify_cooldown,
-            inbox=inbox,
-            generation=pattern_gen,
-            watch=pattern_watch,
-        )
-        pattern_watcher_ref[0] = pattern_watcher
+    def stop_watchers() -> None:
+        for watch in watches:
+            watch.cancel()
 
-    def _stop_watchers() -> None:
-        cancel_notify.set()
-        if exit_watch is not None:
-            exit_watch.end("its command was stopped")
-        if pattern_watcher is not None:
-            pattern_watcher.cancel()
-
-    log_path = output_file(f"{pid}.log")
-    log = log_path.open("w", encoding="utf-8")
-    # Saved with the watchers, so after a restart the agent can read what the command printed before it was lost
-    for meta in (notify_meta, pattern_meta):
-        if meta is not None:
-            meta["log"] = log_path.as_posix()
-    entry = {"process": process, "output": [], "size": 0, "read": 0, "dropped": 0, "command": command,
-             "started": time.time(), "stop_watchers": _stop_watchers, "log": log_path.as_posix(),
-             "suite_in": workspace() if suite is not None and suite.name == FULL_TEST_RUN else None}
-
-    def ended() -> str:
-        """Why the output ended: the command exited, or it closed its output and goes on."""
-        try:
-            return f"its command exited with code {process.wait(1)}"
-        except subprocess.TimeoutExpired:
-            return "its command closed its output"
-
-    def read() -> None:
-        try:
-            assert process.stdout is not None
-            for line in process.stdout:
-                log.write(line)
-                log.flush()
-                entry["output"].append(line)
-                entry["size"] += len(line)
-                while entry["size"] > BACKGROUND_OUTPUT and len(entry["output"]) > 1:
-                    gone = entry["output"].pop(0)
-                    entry["size"] -= len(gone)
-                    entry["dropped"] += 1
-                    entry["read"] = max(0, entry["read"] - 1)
-                if pattern_watcher is not None:
-                    try:
-                        pattern_watcher.on_line(line, entry["output"])
-                    except Exception as exc:
-                        # The watch is over, but the command's output is still read and logged
-                        pattern_watcher.fail(exc)
-        finally:
-            log.close()
-            if pattern_watcher is not None:
-                try:
-                    pattern_watcher.on_eof(ended())
-                except Exception as exc:
-                    pattern_watcher.fail(exc)
-
-    entry["reader"] = threading.Thread(target=read, daemon=True)
+    entry = _entry(command, process, [], suite, stop_watchers=stop_watchers, log=log_path.as_posix())
+    entry["reader"] = threading.Thread(target=_read_output, args=(entry, log_path.open("w", encoding="utf-8"), lines),
+                                       daemon=True)
     entry["reader"].start()
     _processes[pid] = entry
     _show_shell(pid, entry)
-
-    if notify and inbox is not None and exit_watch is not None:
-        def _watch_exit() -> None:
-            try:
-                while process.poll() is None:
-                    if cancel_notify.wait(0.1):
-                        return
-                entry["reader"].join(timeout=1.0)
-                if cancel_notify.is_set():
-                    return
-                code = process.returncode
-                tail = "".join(entry["output"][-30:]).rstrip()
-                tail_text = clip_middle(tail, 4000) if tail else "(no output)"
-                msg = (f"[automatic] background {pid} ({command}) exited {code}; last 30 lines:\n{tail_text}\n"
-                       f"[its whole output is in {entry['log']}]")
-                exit_watch.event(f"exited with code {code}")
-                inbox.deliver(msg, generation=gen)
-                exit_watch.end(f"its command exited with code {code}")
-            except Exception as exc:
-                exit_watch.fail(exc)
-
-        threading.Thread(target=_watch_exit, daemon=True).start()
+    if exits is not None:
+        exits.follow(entry)
 
     time.sleep(0.5)
     first = _new_output(entry)

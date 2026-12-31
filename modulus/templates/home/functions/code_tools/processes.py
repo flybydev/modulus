@@ -95,6 +95,13 @@ def project_env(folder: Path) -> dict[str, str]:
     return env
 
 
+def command_env(folder: Path, env: dict[str, str] | None = None) -> dict[str, str]:
+    """The environment of a command in `folder`: no pager to wait in, its session's and the repository's own, then `env`."""
+    from modulus.core.sessions.bus import session_env
+    return {**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "CI": "1",
+            **session_env(), **project_env(folder), **(env or {})}
+
+
 # Starts "$@" beside a process that waits for the end of its standard input, which only this process holds open, and then
 # ends their process group. It's nobody's child, so a program that waits for all of its own doesn't wait for it,
 # and a signal the run sends its whole group doesn't end it
@@ -119,7 +126,6 @@ def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[]
     import threading
 
     from modulus.core.resources.agent import Stopped, report_progress, running_agent
-    from modulus.core.sessions.bus import session_env
 
     agent = running_agent()
     args = sandboxed(command, folder, sandbox=sandbox)
@@ -128,8 +134,7 @@ def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[]
         process = subprocess.Popen(
             ["/bin/sh", "-c", _ENDS_WITH_US, "sh", *args] if leaves_nothing else args, cwd=folder, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, stdin=stdin, text=True, errors="replace", start_new_session=True,
-            env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "CI": "1",
-                 **session_env(), **project_env(folder), **(env or {})})
+            env=command_env(folder, env))
     except BaseException:
         if held is not None:
             os.close(held)

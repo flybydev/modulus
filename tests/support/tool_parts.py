@@ -60,7 +60,7 @@ git_and_checks = Parts("git.merge_step", "stopping", "checks.static_checks", "gi
                        "git.commit_step", "checks.verify_merged", "git.commit_intent", "checks.check_step",
                        "checks.related_run", "checks.evidence", "git.land", "git.give_up")
 shell = Parts("shell.commands", "shell.parsing", "shell.dangers", "shell.git_calls", "shell.rules", "shell.approval",
-              "shell.suite_turn")
+              "shell.suite_turn", "shell.watching")
 
 
 @contextmanager

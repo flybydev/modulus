@@ -226,7 +226,7 @@ def test_an_output_watch_that_fails_wakes_the_task_and_the_output_is_still_read(
     def broken(_self, _batch):
         raise RuntimeError("no such batch")
 
-    monkeypatch.setattr(shell._PatternWatcher, "_deliver", broken)
+    monkeypatch.setattr(shell.PatternWatch, "_deliver", broken)
     woken: list[str] = []
     inbox = TaskInbox(woken.append)
     with with_inbox(inbox):

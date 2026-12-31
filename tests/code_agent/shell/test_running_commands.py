@@ -324,7 +324,7 @@ def test_run_python_guards_secrets_file_writes_and_still_running(repo, monkeypat
         raise StillRunning(None, ["waiting\n"], None, 10.0, 5.0)  # type: ignore[arg-type]
 
     monkeypatch.setattr(shell, "run_process", _raise_still)
-    monkeypatch.setattr(shell, "_keep_in_background", lambda _cmd, _e: "p99")
+    monkeypatch.setattr(shell, "_keep_in_background", lambda *_: "p99")
     handoff = code("run_python")("import time; time.sleep(10)")
     assert "moved to the background as p99" in handoff
     assert "waiting" in handoff
