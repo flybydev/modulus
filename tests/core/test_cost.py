@@ -386,7 +386,7 @@ def test_a_retry_wait_honours_retry_after_and_stops_when_cancelled(monkeypatch):
 
 def test_an_agent_whose_tool_calls_keep_failing_is_told_it_may_be_stuck_unless_one_succeeds():
     from modulus.core.resources.agent import Agent
-    from modulus.core.resources.agent.agent import FAILURE_STREAK
+    from modulus.core.resources.agent.tool_calls import FAILURE_STREAK
     from modulus.core.resources.tool import Function
     from tests.support.fakes import tool_call
 

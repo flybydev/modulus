@@ -2,11 +2,9 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import contextvars
 import copy
 import dataclasses
 import datetime
-import json
 import threading
 import time
 from collections.abc import Callable
@@ -23,28 +21,23 @@ from modulus.core.resources.agent.conversation import Conversation, _replay
 from modulus.core.resources.agent.deferred import CALL_SPEC
 from modulus.core.resources.agent.model_call import reply_to
 from modulus.core.resources.agent.records import (
-    DIFF_CHARS,
-    EVENT_CHARS,
     TOOL_RESULT_CHARS,
     MemoryEvent,
     ToolCallRecord,
     _clip,
-    _tool_event,
 )
 from modulus.core.resources.agent.request import Request, _request, _running, _said
 from modulus.core.resources.agent.rounds import Rounds
 from modulus.core.resources.agent.run import AgentRun
-from modulus.core.resources.agent.stopping import Stopped, ToolLimit, ToolTimedOut
+from modulus.core.resources.agent.stopping import Stopped
+from modulus.core.resources.agent.tool_calls import REPEAT_STOP, ToolCalls, finish_round
 from modulus.core.resources.agent.watchdog import StallWatchdog
 from modulus.core.resources.agent.with_results import give_again
 from modulus.core.resources.attachments import take_images
 from modulus.core.resources.human import (
     PausableClock,
     Waiting,
-    asking_together,
-    drain_interjections,
     pause_on_ask,
-    steer_requested,
 )
 from modulus.core.resources.llm.llm import LLM
 from modulus.core.resources.llm.messages import (
@@ -79,19 +72,6 @@ HISTORY_NOTE = ("## Conversation\n\nThis is an ongoing conversation. The message
 NOTE_CHARS = 600
 # How much a saved turn keeps of what the agent wrote before its tool calls
 SAID_CHARS = 3000
-# The same tool call, with the same result, this many times in one step: probably going round in circles.
-# The model is told so (not just the person watching), and after REPEAT_STOP times it has to answer.
-REPEAT_WARNING = 3
-REPEAT_STOP = 5
-# Tool calls failing one after another, each a little different (an edit whose old text never matches, a command
-# retried with new flags): no repeat above catches it, so after this many the model is told to step back
-FAILURE_STREAK = 6
-FAILURE_NOTE = ("\n\n[modulus: your last {n} tool calls all failed. Stop and rethink rather than trying another "
-                "variation: read the file or the error again, check your assumptions, or ask the person.]")
-_STREAK = "\0failed in a row"
-REPEAT_NOTE = ("\n\n[modulus: this is the {n}th time you've made exactly this call and got exactly this result. "
-               "Doing it again won't change anything: read the result above, and fix what it says needs fixing "
-               "somewhere else, or try another approach.]")
 # Why an agent had to answer before it was finished with its tools (Agent.last_cut_short), in words
 CUT_SHORT = {"rounds": "it reached its limit of rounds of tool calls", "budget": "its budget was used up",
              "repeats": "it kept making the same tool call with the same result"}
@@ -621,62 +601,8 @@ class Agent:
     def _continue(self, saved: dict[str, Any]) -> str:
         """Carry on a request from its checkpoint: its conversation, spending and records as they were."""
         messages = restore(self, saved)
-        pw = saved.get("pending_wait")
-        if isinstance(pw, dict):
-            wait_key = pw.get("wait_key", "")
-            answers = self._checkpoint.record.data.get("wait_answers", {}) if self._checkpoint is not None else {}
-            answer = answers.get(wait_key, "")
-            results: list[ToolResult] = []
-            args_by_id: dict[str, Any] = {}
-            for r in pw.get("completed_results", []):
-                results.append(ToolResult(r["id"], r["name"], r["content"], r.get("is_error", False)))
-                args_by_id[r["id"]] = r.get("arguments", {})
-            call_id = pw["call_id"]
-            call_name = pw["call_name"]
-            call_args = pw.get("call_arguments", {})
-            results.append(ToolResult(call_id, call_name, answer))
-            args_by_id[call_id] = call_args
-            remaining = list(pw.get("remaining_calls", []))
-            for idx, rc in enumerate(remaining):
-                rc_call = ToolCall(rc["id"], rc["name"], rc.get("arguments", {}))
-                try:
-                    rc_result = self._run_tool(rc_call)
-                except Waiting as w:
-                    save_checkpoint(
-                        self, messages, saved["start"], saved.get("system"),
-                        pending_wait={
-                            "call_id": rc_call.id,
-                            "call_name": rc_call.name,
-                            "call_arguments": rc_call.arguments,
-                            "wait_key": w.wait_key,
-                            "completed_results": [
-                                {
-                                    "id": res.tool_call_id,
-                                    "name": res.name,
-                                    "arguments": args_by_id.get(res.tool_call_id, {}),
-                                    "content": res.content,
-                                    "is_error": res.is_error,
-                                }
-                                for res in results
-                            ],
-                            "remaining_calls": remaining[idx + 1:],
-                        },
-                    )
-                    raise
-                results.append(rc_result)
-                args_by_id[rc_call.id] = rc_call.arguments
-            for r in results:
-                if self.last_turns:
-                    self.last_turns[-1].setdefault("calls", []).append(len(self.last_tool_calls))
-                own, purpose = self._split_purpose(r.name, args_by_id.get(r.tool_call_id, {}))
-                self.last_tool_calls.append(ToolCallRecord(r.name, own, r.content, r.is_error,
-                                                           *self._timings.pop(r.tool_call_id, (None, None)),
-                                                           purpose=purpose))
-            messages.append(Message(
-                role="tool",
-                content="\n".join(r.content for r in results),
-                tool_results=results,
-            ))
+        if isinstance(saved.get("pending_wait"), dict):
+            finish_round(self, saved, messages)
         if self._restate and messages[-1].role == "tool":
             # The provider's process may be gone, and a new one gets long tool results cut: as a message of its own
             messages.append(Message(role="user", content=""))
@@ -761,16 +687,7 @@ class Agent:
 
     def _loop_body(self, run: AgentRun) -> tuple[str, bool]:
         messages, system, start = run.messages, run.system, run.start
-        emit, warn, guard, questions = run.emit, run.warn, run.guard, run.questions
-        repeats: dict[str, int] = {}
-
-        def tool_limit() -> ToolLimit | None:
-            return ToolLimit(self.tool_timeout) if self.tool_timeout and self.tool_timeout > 0 else None
-
-        def timed_out(call: ToolCall) -> ToolResult:
-            return ToolResult(call.id, call.name, f"Error: tool '{call.name}' timed out after {self.tool_timeout:g}s",
-                              is_error=True)
-
+        emit, warn, questions = run.emit, run.warn, run.questions
         # Nothing left to spend before it starts (the flow, or the agent that handed it this task, used it up)
         spent = used_up(self)
         if spent is not None:
@@ -782,7 +699,7 @@ class Agent:
 
         stuck = None
         broke = None
-        compaction = Compaction(run)
+        tools, compaction = ToolCalls(run), Compaction(run)
         stop_continues = 0
         corrections = 0
         # Rounds of tool use while there are any left, then one final turn without tools to force an answer
@@ -830,156 +747,8 @@ class Agent:
                         f"{problem}")
                 return response.text, bool(response.text)
 
-            results = []
-            # Each call's arguments as its tool takes them, and its purpose
-            given = [self._split_purpose(c.name, c.arguments) for c in response.tool_calls]
-            # Several calls that only look (reading files, searching) or run in isolated worktrees run at the same time
-            together = len(response.tool_calls) > 1 and all(
-                getattr(self.tools.get(c.name), "read_only", False)
-                or getattr(self.tools.get(c.name), "isolation", None) == "worktree"
-                for c in response.tool_calls)
-            if together:
-                guard.check()
-                guard.touch(f"tools:{','.join(c.name for c in response.tool_calls)}")
-                for call, (own, purpose) in zip(response.tool_calls, given):
-                    emit(_tool_event(call.name, own, json.dumps(own), purpose))
-                started = time.monotonic()
-                # Run parallel tool calls on daemon threads (bounded by a semaphore) rather than
-                # ThreadPoolExecutor, because concurrent.futures._python_exit joins all pool worker
-                # threads at interpreter shutdown and would hang quitting on a stuck tool.
-                sem = threading.Semaphore(min(8, len(response.tool_calls)))
-                slots: list[dict[str, Any]] = [
-                    {"done": threading.Event(), "result": None, "error": None}
-                    for _ in response.tool_calls
-                ]
-
-                def _run_slot(slot: dict[str, Any], ctx: contextvars.Context, call_obj) -> None:
-                    with sem:
-                        try:
-                            slot["result"] = ctx.run(self._run_tool, call_obj)
-                        except BaseException as exc:
-                            slot["error"] = exc
-                        finally:
-                            slot["done"].set()
-
-                time_limit = tool_limit()
-                with pause_on_ask(time_limit), asking_together():
-                    for slot, c in zip(slots, response.tool_calls):
-                        t = threading.Thread(
-                            target=_run_slot,
-                            args=(slot, contextvars.copy_context(), c),
-                            daemon=True,
-                        )
-                        t.start()
-                guard.wait([s["done"] for s in slots], time_limit)
-                ran = []
-                args_by_id = {tc.id: tc.arguments for tc in response.tool_calls}
-                for idx, (c, s) in enumerate(zip(response.tool_calls, slots)):
-                    if s["done"].is_set():
-                        if s["error"] is not None:
-                            if isinstance(s["error"], Waiting):
-                                save_checkpoint(
-                                    self, messages, start, system,
-                                    pending_wait={
-                                        "call_id": c.id,
-                                        "call_name": c.name,
-                                        "call_arguments": c.arguments,
-                                        "wait_key": s["error"].wait_key,
-                                        "completed_results": [
-                                            {
-                                                "id": r.tool_call_id,
-                                                "name": r.name,
-                                                "arguments": args_by_id.get(r.tool_call_id, {}),
-                                                "content": r.content,
-                                                "is_error": r.is_error,
-                                            }
-                                            for r in ran
-                                        ],
-                                        "remaining_calls": [
-                                            {"id": rem.id, "name": rem.name, "arguments": rem.arguments}
-                                            for rem in response.tool_calls[idx + 1:]
-                                        ],
-                                    },
-                                )
-                            raise s["error"]
-                        ran.append(s["result"])
-                    else:
-                        ran.append(timed_out(c))
-                guard.touch("processing")
-            taken: list[str] = []       # what the person interrupted these calls with: it goes after their results
-            for i, call in enumerate(response.tool_calls):
-                guard.check()
-                own, purpose = given[i]
-                arguments = json.dumps(own, ensure_ascii=False) if own is not None else call.raw_arguments
-                if together:
-                    result = ran[i]
-                # Interrupted for nothing (they selected that message, to edit it), the calls go on
-                elif taken or steer_requested() and (taken := drain_interjections()):
-                    result = ToolResult(tool_call_id=call.id, name=call.name,
-                                        content="Skipped: user interjected with a new message.", is_error=True)
-                else:
-                    guard.touch(f"tool:{call.name}")
-                    emit(_tool_event(call.name, own, arguments, purpose))
-                    started = time.monotonic()
-                    try:
-                        result = guard.run(self._run_tool, call, limit=tool_limit())
-                    except ToolTimedOut:
-                        result = timed_out(call)
-                    except Waiting as w:
-                        args_by_id = {tc.id: tc.arguments for tc in response.tool_calls}
-                        save_checkpoint(
-                            self, messages, start, system,
-                            pending_wait={
-                                "call_id": call.id,
-                                "call_name": call.name,
-                                "call_arguments": call.arguments,
-                                "wait_key": w.wait_key,
-                                "completed_results": [
-                                    {
-                                        "id": r.tool_call_id,
-                                        "name": r.name,
-                                        "arguments": args_by_id.get(r.tool_call_id, {}),
-                                        "content": r.content,
-                                        "is_error": r.is_error,
-                                    }
-                                    for r in results
-                                ],
-                                "remaining_calls": [
-                                    {"id": rem.id, "name": rem.name, "arguments": rem.arguments}
-                                    for rem in response.tool_calls[i + 1:]
-                                ],
-                            },
-                        )
-                        raise
-                    guard.touch("processing")
-                results.append(result)
-                emit({"event": "tool_done", "name": call.name, "is_error": result.is_error,
-                      "result": _clip(result.content, EVENT_CHARS), "elapsed": round(time.monotonic() - started, 3),
-                      **({"diff": result.diff[:DIFF_CHARS]} if result.diff else {})})
-                key = f"{call.name} {arguments} -> {result.content}"
-                repeats[key] = repeats.get(key, 0) + 1
-                if repeats[key] == REPEAT_WARNING:
-                    warn(f"called {call.name}({_clip(arguments or '', 80)}) {REPEAT_WARNING} times with the same result")
-                if repeats[key] >= REPEAT_WARNING:
-                    result.content += REPEAT_NOTE.format(n=repeats[key])
-                if repeats[key] >= REPEAT_STOP:
-                    stuck = call.name
-                repeats[_STREAK] = repeats.get(_STREAK, 0) + 1 if result.is_error else 0
-                if repeats[_STREAK] == FAILURE_STREAK:
-                    warn(f"{FAILURE_STREAK} tool calls failed in a row: it may be stuck")
-                    result.content += FAILURE_NOTE.format(n=FAILURE_STREAK)
-            for call, (own, purpose), result in zip(response.tool_calls, given, results):
-                self.last_turns[-1]["calls"].append(len(self.last_tool_calls))
-                self.last_tool_calls.append(ToolCallRecord(call.name, own, result.content, result.is_error,
-                                                           *self._timings.pop(call.id, (None, None)),
-                                                           purpose=purpose))
-            messages.append(Message(role="tool", tool_results=results))
-            run.unsent = results
-            run.interject(taken)
-            if self._restate:
-                give_again(messages, start)
-                self._restate = "told"
-            if stuck:
+            tools.do(response.tool_calls)
+            if (stuck := tools.stuck) is not None:
                 warn(f"stopped calling tools: it made the same {stuck} call {REPEAT_STOP} times with the same result")
                 break
             broke = used_up(self)

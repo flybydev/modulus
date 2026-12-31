@@ -224,6 +224,27 @@ def test_a_request_to_interrupt_that_stays_without_words_cuts_off_only_one_reply
         assert agent.message("go") == "whole"
 
 
+def test_a_message_that_comes_before_the_first_tool_call_skips_it():
+    queued, steer = [], threading.Event()
+
+    class Interrupted(ScriptedLLM):
+        def chat(self, messages, system=None, tools=None):
+            reply = super().chat(messages)
+            if len(self.messages) == 1:
+                queued.append("leave it")
+                steer.set()
+            return reply
+
+    def drain():
+        steer.clear()
+        return [queued.pop()] if queued else []
+    agent = Agent("a", Interrupted(calls("slow_write", "a"), "done"), tools={"slow_write": Function("slow_write", slow_write)})
+    with steering(drain, steer):
+        assert agent.message("go") == "done"
+    assert "interjected" in agent.last_tool_calls[0].result
+    assert agent.llm.messages[-1][-1].content == "leave it"
+
+
 @pytest.mark.parametrize("said", [["stop, do something else"], []])     # nothing when the queued message is being edited
 def test_interjecting_while_tools_run_one_at_a_time_skips_the_rest(said):
     """The skipped calls' results used to leave out the tool's name, which raised TypeError."""

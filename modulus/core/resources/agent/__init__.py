@@ -8,9 +8,6 @@ from modulus.core.resources.agent.agent import (
     HISTORY_NOTE,
     NOTE_CHARS,
     REMEMBER_MODES,
-    REPEAT_NOTE,
-    REPEAT_STOP,
-    REPEAT_WARNING,
     Agent,
 )
 from modulus.core.resources.agent.budget import Budget
@@ -38,6 +35,7 @@ from modulus.core.resources.agent.request import (
 )
 from modulus.core.resources.agent.stopping import Stopped
 from modulus.core.resources.agent.subagent import AgentTool
+from modulus.core.resources.agent.tool_calls import REPEAT_NOTE, REPEAT_STOP, REPEAT_WARNING
 from modulus.core.resources.agent.watchdog import StallError, StallWatchdog
 from modulus.core.resources.agent.workspace import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 
