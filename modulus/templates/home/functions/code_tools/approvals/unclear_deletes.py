@@ -4,7 +4,7 @@
 
 """
 Deletes whose targets can't all be read from the command (`rm -r "$OLD_DATA"`): the person is asked about those, never a
-model, which can't tell either (`classify` in permissions.py). Only text is read, with the parts of shell/parsing.py, and
+model, which can't tell either (`classify` in classifier.py). Only text is read, with the parts of shell/parsing.py, and
 what counts as a delete is what delete_targets.py and shell/dangers.py know as one.
 """
 

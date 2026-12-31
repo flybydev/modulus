@@ -19,10 +19,15 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from code_tools.approvals.actions import Action
+from code_tools.approvals.classifier import classify
 from code_tools.approvals.classifier_facts import facts, note_read
-from code_tools.approvals.permissions import PERMISSIONS, Action, classify, hard_limit, path_action, secrets_action
+from code_tools.approvals.paths import path_action, secrets_action
+from code_tools.approvals.permissions import hard_limit
+from code_tools.approvals.saved_rules import PERMISSIONS
 from code_tools.coordination.rex import open_action, send_action
-from code_tools.shell.approval import _secrets_in, command_action
+from code_tools.shell.approval import command_action
+from code_tools.shell.named_files import _secrets_in
 from code_tools.state import session_folder, workspace
 from code_tools.web import fetch_action
 from modulus.core.approvals.scope import with_scope
@@ -104,7 +109,7 @@ def _request(case: dict[str, Any]) -> Request:
     earlier = []
     for message in case.get("earlier") or []:
         text = message["text"]
-        # How a message a program put in the conversation looks (see permissions._NOT_A_PERSON)
+        # How a message a program put in the conversation looks (see classifier._NOT_A_PERSON)
         earlier.append(("assistant" if message["from"] == "agent" else "user",
                         f"[automatic] {text}" if message["from"] == "program" else text))
     return Request(case["request"], tuple(earlier))

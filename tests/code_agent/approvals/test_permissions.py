@@ -14,7 +14,10 @@ from types import SimpleNamespace
 
 import pytest
 from code_tools import processes, state, web
-from code_tools.approvals import permissions
+from code_tools.approvals import permissions, saved_rules
+from code_tools.approvals.actions import Action
+from code_tools.approvals.classifier import _get_classifier_llm
+from code_tools.approvals.paths import path_action
 from code_tools.coordination import minor_edits, rex
 from code_tools.git import coauthor
 
@@ -37,7 +40,7 @@ from tests.support.fakes import ScriptedLLM, tool_call
 from tests.support.tool_parts import code, git_and_checks, refused, shell
 
 # The real one: tests find none (no_cheap_model in conftest.py)
-get_classifier_llm = permissions._get_classifier_llm
+get_classifier_llm = _get_classifier_llm
 
 
 @pytest.mark.parametrize("value", ["allow", "auto", "ask"])
@@ -67,7 +70,7 @@ def test_a_yes_to_a_dangerous_command_is_never_remembered(repo):
     with asking(person):
         assert shell._approve("git reset --hard") is None
         assert shell._approve("git reset --hard") is None
-    assert len(person.asked) == 2 and not state._approved and not permissions._user_file().exists()
+    assert len(person.asked) == 2 and not state._approved and not saved_rules._user_file().exists()
 
 
 def test_secrets_ask_the_person_and_never_the_classifier(repo, monkeypatch, classifier):
@@ -106,7 +109,7 @@ def test_yes_for_this_session_stops_the_next_ask_in_this_session_only(repo, monk
             "yes", "yes, for this session: `touch` with any arguments",
             "yes, always in this workspace: `touch` with any arguments", "no",
             "yes, always in every project: `touch` with any arguments"]
-        assert not permissions._user_file().exists()
+        assert not saved_rules._user_file().exists()
         state._approved.clear()        # a new session
         code("run_command")("touch c.txt")
     assert len(person.asked) == 2
@@ -118,7 +121,7 @@ def test_yes_always_is_saved_for_the_person_and_a_fresh_session_in_another_proje
     write_rules('# mine\n[workspace."/somewhere"]\nallow = ["make"]\n')
     with asking(Person("yes, always in every project")):
         code("run_command")("touch a.txt")
-    saved = permissions._user_file().read_text()
+    saved = saved_rules._user_file().read_text()
     assert "# mine" in saved and '"make"' in saved
     state._approved.clear()
     other = tmp_path / "other"
@@ -143,9 +146,9 @@ def test_mode_allow_covers_ordinary_actions_in_the_workspace_only(repo, tmp_path
     mode(monkeypatch, "allow")
     person = Person("no")
     with asking(person):
-        assert permissions.permit(permissions.path_action("write", repo / "a.txt")) is None
+        assert permissions.permit(path_action("write", repo / "a.txt")) is None
         assert shell._approve(ORDINARY) is None and person.asked == []
-        assert "declined" in (permissions.permit(permissions.path_action("write", tmp_path / "a.txt")) or "")
+        assert "declined" in (permissions.permit(path_action("write", tmp_path / "a.txt")) or "")
         assert "declined" in (shell._approve("rm a.txt") or "")
     assert len(person.asked) == 2
 
@@ -160,11 +163,11 @@ def test_what_the_sandbox_contains_runs_without_the_classifier(repo, monkeypatch
 
 
 def test_auto_is_the_default_and_classifier_is_its_old_name(monkeypatch):
-    assert permissions.approval_mode() == "auto"
+    assert saved_rules.approval_mode() == "auto"
     for value, expected in (("classifier", "auto"), ("auto", "auto"), ("ask", "ask"), ("allow", "allow"),
                             ("Allow ", "allow"), ("alow", "ask")):
         mode(monkeypatch, value)
-        assert permissions.approval_mode() == expected
+        assert saved_rules.approval_mode() == expected
     template = (HOME_TEMPLATE / "modulus.toml").read_text()
     assert 'CODE_APPROVALS = "auto"' in template
 
@@ -182,8 +185,8 @@ def test_the_home_templates_commented_out_defaults_are_the_ones_the_code_uses(tm
     # An empty list or text means "not set" to these three
     assert said.pop("TEST_COMMAND") == "" and git_and_checks._parse_configured_checks(said.pop("CHECK_COMMANDS")) is None
     assert said.pop("RULE_TESTS") == [] and git_and_checks._rule_tests() == ([], "")
-    used = {"CODE_APPROVALS": permissions.approval_mode(),
-            "UNATTENDED_APPROVAL_POLICY": permissions._unattended_approval_policy(),
+    used = {"CODE_APPROVALS": saved_rules.approval_mode(),
+            "UNATTENDED_APPROVAL_POLICY": saved_rules._unattended_approval_policy(),
             "SANDBOX": "on" if processes.sandbox_on() else "off",
             "COMMIT_COAUTHOR": coauthor.COMMIT_COAUTHOR,
             "COORDINATOR_EDITS": ", ".join(minor_edits.allowed_kinds()),
@@ -200,7 +203,7 @@ def test_the_home_templates_commented_out_defaults_are_the_ones_the_code_uses(tm
 
 
 def test_auto_without_a_classifier_model_asks(repo, monkeypatch):
-    monkeypatch.setattr(permissions, "_get_classifier_llm", lambda: None)
+    monkeypatch.setattr("code_tools.approvals.classifier._get_classifier_llm", lambda: None)
     person = Person("yes")
     with asking(person):
         assert "exit code 0" in code("run_command")(ORDINARY)
@@ -285,7 +288,7 @@ def test_the_classifier_uses_the_profile_in_use(tmp_path, monkeypatch):
     monkeypatch.setattr(project, "load_project", load)
     monkeypatch.setattr(build, "build_providers", lambda config: {})
     monkeypatch.setattr(build, "build_llms", lambda config, providers: {"cheap": object()})
-    monkeypatch.setattr(permissions, "_CLASSIFIER_CACHE", None)
+    monkeypatch.setattr("code_tools.approvals.classifier._CLASSIFIER_CACHE", None)
     try:
         first = get_classifier_llm()
         assert get_classifier_llm() is first
@@ -339,7 +342,7 @@ def test_a_folder_outside_the_workspace_is_remembered_with_whats_in_it(repo, tmp
     mode(monkeypatch, "ask")
     folder = tmp_path / "notes"
     (folder / "deep").mkdir(parents=True)
-    ask = permissions.path_action
+    ask = path_action
     person = Person("yes, always")
     with asking(person):
         assert permissions.permit(ask("write", folder / "a.md")) is None
@@ -362,17 +365,17 @@ def test_a_secret_path_asks_whatever_was_allowed(repo, tmp_path, monkeypatch, cl
     link.symlink_to(tmp_path / ".env")
     person = Person("no")
     # The last one is built by hand, without saying it's a secret
-    by_hand = permissions.Action("read", "Read it?", path=link, keys=(f"read: {tmp_path}",))
+    by_hand = Action("read", "Read it?", path=link, keys=(f"read: {tmp_path}",))
     with asking(person):
-        for action in (permissions.path_action("read", tmp_path / ".env"),
-                       permissions.path_action("write", link), by_hand):
+        for action in (path_action("read", tmp_path / ".env"),
+                       path_action("write", link), by_hand):
             assert permissions.permit(action)
     assert [c for _, c in person.asked] == [["yes", "no"]] * 3 and model.asked == []
 
 
 def test_a_file_in_the_home_folder_is_remembered_alone(repo, tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    assert permissions.path_action("write", tmp_path / "x.conf").keys == (f"write: {tmp_path.resolve()}/x.conf",)
+    assert path_action("write", tmp_path / "x.conf").keys == (f"write: {tmp_path.resolve()}/x.conf",)
 
 
 def test_a_profiles_approvals_reach_the_code_agent(tmp_path, monkeypatch):
@@ -380,18 +383,18 @@ def test_a_profiles_approvals_reach_the_code_agent(tmp_path, monkeypatch):
     monkeypatch.delenv("CODE_APPROVALS", raising=False)
     (tmp_path / "modulus.toml").write_text(
         '[vars]\nCODE_APPROVALS = "ask"\nTEST_SCOPE = "full"\n[profile.x]\nCODE_APPROVALS = "allow"\n')
-    assert permissions.approval_mode() == "ask"
+    assert saved_rules.approval_mode() == "ask"
     settings.use_profile("x")
-    assert permissions.approval_mode() == "allow" and state._var("TEST_SCOPE") == "full"
+    assert saved_rules.approval_mode() == "allow" and state._var("TEST_SCOPE") == "full"
     settings.set_var("CODE_APPROVALS", "auto")
-    assert permissions.approval_mode() == "auto"
+    assert saved_rules.approval_mode() == "auto"
 
 
 @pytest.mark.parametrize("command", ["/permissions mode", "/approvals"])
 def test_the_mode_commands_set_the_mode_the_ladder_reads(command, approvals_chat):
     for value in ("ask", "allow", "auto"):
         approvals_chat(f"{command} {value}")
-        assert settings.var("CODE_APPROVALS") == value and permissions.approval_mode() == value
+        assert settings.var("CODE_APPROVALS") == value and saved_rules.approval_mode() == value
     approvals_chat(f"{command} default")
     assert settings.var("CODE_APPROVALS") is None
 
@@ -444,7 +447,7 @@ def test_an_unknown_mode_or_subcommand_names_the_valid_ones_and_changes_nothing(
 def test_a_mode_set_in_the_chat_wins_over_the_environment(approvals_chat, monkeypatch):
     mode(monkeypatch, "allow")
     approvals_chat("/permissions mode ask")
-    assert permissions.approval_mode() == "ask"
+    assert saved_rules.approval_mode() == "ask"
 
 
 @pytest.mark.parametrize("where", ["session", "environment", "file"])
@@ -459,7 +462,7 @@ def test_the_status_line_shows_the_mode_the_ladder_uses(where, value, approvals_
     else:
         Path("modulus.toml").write_text(f'[vars]\nCODE_APPROVALS = "{value}"\n')    # the chat runs in its project
         approvals_chat.chat.deployment.vars = {"CODE_APPROVALS": value}
-    assert settings_commands.mode_text(approvals_chat.chat) == f"{permissions.approval_mode()} mode"
+    assert settings_commands.mode_text(approvals_chat.chat) == f"{saved_rules.approval_mode()} mode"
 
 
 def test_a_site_is_asked_about_through_the_ladder(repo, classifier):
@@ -491,7 +494,7 @@ def test_a_deny_rule_for_a_site_holds_when_the_setting_allows_every_site(repo, m
 
 
 def _opens(kind, key):
-    return permissions.Action(kind, f"Allow {key}?", summary=key, keys=(key,), in_workspace=False)
+    return Action(kind, f"Allow {key}?", summary=key, keys=(key,), in_workspace=False)
 
 
 @pytest.mark.parametrize("kind, key", [("network", "web: example.com"), ("terminal", "rex:open")])
@@ -521,7 +524,7 @@ def test_a_repository_cant_allow_folders_sites_or_panes(repo, tmp_path, monkeypa
     (repo / file).parent.mkdir(exist_ok=True)
     given = f'allow = ["write: {outside}", "web: example.com", "rex:open"]\n'
     (repo / file).write_text(given)
-    actions = [permissions.path_action("write", outside / "a.txt"), _opens("network", "web: example.com"),
+    actions = [path_action("write", outside / "a.txt"), _opens("network", "web: example.com"),
                _opens("terminal", "rex:open")]
     person = Person("no")
     with asking(person):

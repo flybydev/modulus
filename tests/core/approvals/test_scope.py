@@ -20,7 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from code_tools.approvals import permissions
+from code_tools.approvals import saved_rules
 from code_tools.approvals.secret_names import SENSITIVE, SENSITIVE_GLOBS
 from code_tools.editing import files
 from code_tools.state import git_ignores
@@ -158,7 +158,7 @@ def test_secrets_in_a_scoped_folder_are_still_only_the_persons(repo, notes):
 
 
 def test_a_deny_rule_beats_a_scope(repo, notes):
-    file = permissions._user_file()
+    file = saved_rules._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(f'deny = ["read: {notes}"]\n')
     with given(f"@scope read:{notes} Do it", repo), asking(never_asked), pytest.raises(ValueError, match="forbids"):
@@ -179,7 +179,7 @@ def test_a_scoped_claude_session_is_messaged_without_asking(repo, claude, named,
 
 
 def test_a_deny_rule_beats_a_scoped_claude_session(repo, claude):
-    file = permissions._user_file()
+    file = saved_rules._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('deny = ["message: claude *"]\n')
     with given('@scope claude:"release lead" Do it', repo), asking(never_asked):
@@ -684,7 +684,7 @@ def test_ignored_files_are_read_searched_and_listed_without_asking(repo, design,
 
 
 def test_a_deny_rule_covers_ignored_files_in_the_checkout(repo, design, tmp_path):
-    file = permissions._user_file()
+    file = saved_rules._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(f'deny = ["read: {design}"]\n')
     with worktree_of(repo, tmp_path / "wt"), asking(never_asked):
@@ -714,7 +714,7 @@ def test_only_what_git_ignores_counts_as_ignored(repo, design, tmp_path):
 @pytest.mark.parametrize("away", [True, False])
 def test_an_ignored_credentials_file_is_never_read_from_a_worktree_without_a_question(
         repo, tmp_path, monkeypatch, name, away):
-    monkeypatch.setattr(permissions, "classify", lambda action: pytest.fail("the classifier was asked"))
+    monkeypatch.setattr("code_tools.approvals.classifier.classify", lambda action: pytest.fail("the classifier was asked"))
     (repo / ".gitignore").write_text(f"{name}\nkept/\n")
     (repo / "kept").mkdir()
     for file in (repo / name, repo / "kept" / name):

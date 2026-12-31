@@ -17,16 +17,11 @@ from collections.abc import Collection, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
+from code_tools.approvals.actions import ONLY_THIS
 from code_tools.approvals.decision_log import _scrubbed
 from code_tools.approvals.delete_targets import rules_for
-from code_tools.approvals.permissions import (
-    ONLY_THIS,
-    _folder,
-    _matches,
-    _permission_workspace,
-    _rules,
-    settings_files,
-)
+from code_tools.approvals.paths import settings_files
+from code_tools.approvals.saved_rules import _folder, _permission_workspace, _rules
 from code_tools.shell.dangers import _LONE_AMPERSAND, dangerous_reason, destructive_reason
 from code_tools.shell.git_calls import reaches_beyond
 from code_tools.shell.parsing import (
@@ -70,6 +65,7 @@ from code_tools.shell.parsing import (
     _unwrapped,
 )
 from code_tools.state import _approved
+from modulus.core.approvals.allow_rules import matches
 
 
 def _sure_options(args: list[str]) -> bool:
@@ -568,7 +564,7 @@ def _rule_covers(command: str, rule: str, destroys: bool) -> bool:
     Whether a saved rule covers a command. One for `git checkout` isn't one for throwing changes away with it
     (`destroys`), unless it says so: it names that, has a *, or is for all of a host (`ssh HOST`).
     """
-    if not _matches(command, rule):
+    if not matches(command, rule):
         return False
     host, _, remote = rule.partition(": ") if rule.startswith("ssh ") else ("", "", rule)
     return not destroys or "*" in rule or bool(host and not remote) or bool(destructive_reason(remote))
@@ -627,7 +623,7 @@ def denied_by(command: str) -> str | None:
             bare = list(itertools.dropwhile(lambda w: w in _SHELL_KEYWORDS or ASSIGNMENT.match(w), seg))
             parts += [" ".join(seg), " ".join(bare)]
         waiting += inner
-    return next((rule for rule in deny for part in parts if _matches(part, rule)), None)
+    return next((rule for rule in deny for part in parts if matches(part, rule)), None)
 
 
 def _saved_rule_covers(tokens: list[str], grant: Grant, allow: list[str]) -> bool:

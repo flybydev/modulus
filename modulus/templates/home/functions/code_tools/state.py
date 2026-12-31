@@ -19,7 +19,7 @@ from code_tools.approvals.secret_names import SENSITIVE
 from modulus.core.approvals.session_grants import granted
 from modulus.core.git.run import git, git_bytes
 
-# What the person said not to ask about again in this chat session (see approvals/permissions.py for the keys)
+# What the person said not to ask about again in this chat session (see `keys` in approvals/actions.py)
 _approved = granted
 # Commands running in the background: id -> {"process", "output", "read", "command", "started"}
 _processes: dict[str, dict] = {}

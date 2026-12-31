@@ -7,7 +7,8 @@
 from dataclasses import replace
 from pathlib import Path
 
-from code_tools.approvals.permissions import permit, secrets_action
+from code_tools.approvals.paths import secrets_action
+from code_tools.approvals.permissions import permit
 
 
 def _secrets_allowed(what: str, path: Path | None = None) -> None:

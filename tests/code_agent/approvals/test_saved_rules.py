@@ -12,7 +12,8 @@ import tempfile
 from pathlib import Path
 
 import pytest
-from code_tools.approvals import decision_log, delete_targets, permissions
+from code_tools import state
+from code_tools.approvals import decision_log, delete_targets, permissions, saved_rules
 from code_tools.coordination import rex
 
 from modulus.core.approvals import allow_rules
@@ -146,7 +147,7 @@ def test_a_broad_key_is_never_offered_or_saved_as_a_rule(ran, monkeypatch):
         run("npx")
         in_new_pane("npm run")
     assert person.asked and not any("always" in choice for _, choices in person.asked for choice in choices)
-    assert not permissions._user_file().exists()
+    assert not saved_rules._user_file().exists()
 
 
 def test_a_rule_set_aside_is_said_once_in_a_session_and_listed(ran, monkeypatch, classifier, approvals_chat):
@@ -166,7 +167,7 @@ def test_a_rule_set_aside_is_said_once_in_a_session_and_listed(ran, monkeypatch,
     assert "python3: `python3` runs any code" in listed and "git push:" not in listed
     mode(monkeypatch, "ask")
     assert "runs any code" not in approvals_chat("/permissions")
-    assert permissions._user_file().read_text() == text
+    assert saved_rules._user_file().read_text() == text
 
 
 # --- The log ---
@@ -184,7 +185,7 @@ def test_what_a_rule_or_the_mode_let_through_is_logged_and_counts_as_nobodys_dec
     assert not allow_rules.suggestions([{**line, "person": "yes", "session": f"s{i}"} for i, line in enumerate(lines)])
 
     # In a file of its own, which has a limit: the person's decisions keep theirs, whatever a rule lets through
-    assert not permissions.decisions_file().exists()
+    assert not decision_log.decisions_file().exists()
     monkeypatch.setattr(decision_log, "ALLOWED_LIMIT", 10)
     run("make x")
     assert len(all_decisions()) == 7 and decision_logs(home())[1].exists() and not decision_log.allowed_file().exists()
@@ -254,7 +255,7 @@ def test_deletes_inside_and_in_temporary_folders_are_covered_as_before(places, m
     outside, temp = places
     write_rules('allow = ["rm *", "find *", "cd *", "git *", "npm *", "bash *", "rsync"]\n')
     with with_session_context("abc123", 1, os.getcwd()):
-        folder = permissions.session_folder(create=True)
+        folder = state.session_folder(create=True)
         wrong = [command for command in (
             "rm -rf build", "rm -f link", "cd build && rm -rf x", f"rm -rf {temp}/x", f"rm -f {folder}/notes.md",
             "find build -name x -delete", "find build -exec rm {} +", "git rm -r build", "git commit -m 'Drop the rm call'",

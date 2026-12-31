@@ -11,7 +11,8 @@ import tomllib
 
 import pytest
 from code_tools import state, web
-from code_tools.approvals import permissions
+from code_tools.approvals import decision_log, paths, permissions, rule_commands
+from code_tools.approvals.saved_rules import _user_file
 from code_tools.coordination import claude_sessions, ownership, rex, sending
 from code_tools.editing import files
 
@@ -30,13 +31,13 @@ pytestmark = pytest.mark.usefixtures("ask_mode")
 
 
 def saved_rules():
-    file = permissions._user_file()
+    file = _user_file()
     return tomllib.loads(file.read_text()) if file.exists() else {}
 
 
 def home_project(monkeypatch):
     """Run in the home project's folder, as `modulus` does without a project of its own."""
-    folder = permissions._user_file().parent
+    folder = _user_file().parent
     folder.mkdir(parents=True, exist_ok=True)
     monkeypatch.chdir(folder)
 
@@ -83,7 +84,7 @@ def test_a_folder_allowed_for_this_workspace_is_honoured_when_modulus_runs_in_an
     monkeypatch.chdir(project)
     outside = tmp_path / "notes"
     outside.mkdir()
-    action = permissions.path_action("write", outside / "a.md")
+    action = paths.path_action("write", outside / "a.md")
     with asking(answers(HERE)[0]):
         assert permissions.permit(action) is None
     state._approved.clear()
@@ -100,7 +101,7 @@ UNSPLIT = "touch $(cat names)"
 def test_a_deny_rule_refuses_what_was_allowed_for_the_session(repo):
     with asking(answers(SESSION)[0]):
         assert shell._approve(UNSPLIT) is None and shell.command_is_safe(UNSPLIT)
-    file = permissions._user_file()
+    file = _user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('deny = ["touch"]\n')
     with asking(never_asked):
@@ -185,7 +186,7 @@ def test_a_hard_limit_is_never_put_with_others(repo):
     with asking(person):
         shell._approve("git reset --hard")
         shell._approve("git reset --hard")
-        permissions.permit(permissions.secrets_action(".env"))
+        permissions.permit(paths.secrets_action(".env"))
     assert items == [None] * 3 and not state._approved
 
 
@@ -219,7 +220,7 @@ def test_a_setting_that_changes_what_runs_is_allowed_only_as_it_is(repo):
 ])
 def test_always_isnt_offered_with_a_setting_that_changes_what_runs(repo, setting):
     state._approved.add("make")
-    file = permissions._user_file()
+    file = _user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('allow = ["make"]\n')
     person, asked = answers("yes, always")       # typed: it isn't offered
@@ -236,7 +237,7 @@ def test_always_isnt_offered_with_a_setting_that_changes_what_runs(repo, setting
     ("export PATH=/opt/x", "export PATH=/opt/x && make", "export PATH=/tmp/evil && make"),
 ])
 def test_a_saved_rule_doesnt_cover_a_setting_it_doesnt_name(repo, rule, covered, asks):
-    file = permissions._user_file()
+    file = _user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(f'allow = ["make", "{rule}"]\n')
     refuse, asked = answers("no")
@@ -258,7 +259,7 @@ def test_a_harmless_setting_is_covered_by_an_answer_or_a_rule_for_the_program(re
     with asking(never_asked):
         assert shell._approve(command) is None
         state._approved.clear()
-        file = permissions._user_file()
+        file = _user_file()
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(f'allow = ["{program}"]\n')
         assert shell._approve(command) is None
@@ -315,7 +316,7 @@ def pane(action, *args):
 KINDS = {
     "command": lambda repo, _: shell.command_action("touch a.txt && mkdir b.d"),
     "exact command": lambda repo, _: shell.command_action("rm a.txt"),
-    "folder": lambda repo, _: permissions.path_action("write", repo.parent / "notes" / "a.md"),
+    "folder": lambda repo, _: paths.path_action("write", repo.parent / "notes" / "a.md"),
     "files without git": files_without_git,
     "another worker's file": anothers_file,
     "site": page,
@@ -347,7 +348,7 @@ def remembered(repo, action, choice):
 
 def forget():
     state._approved.clear()
-    permissions._user_file().unlink(missing_ok=True)
+    _user_file().unlink(missing_ok=True)
 
 
 def test_each_choice_an_action_offers_does_what_it_says(repo, action):
@@ -501,7 +502,7 @@ def test_a_key_with_a_password_in_it_is_never_suggested(repo, monkeypatch):
     lines = [{**line, "session": f"s{i}"} for i, line in enumerate(decisions())]
     assert all(line["keys"] == ["deploy <redacted>"] and line["lasting"] for line in lines)
     write_log(lines)
-    assert permissions.suggested() == []
+    assert rule_commands.suggested() == []
 
 
 @pytest.mark.parametrize("broken", [
@@ -511,7 +512,7 @@ def test_a_key_with_a_password_in_it_is_never_suggested(repo, monkeypatch):
 ])
 def test_a_broken_log_doesnt_break_a_question_or_the_suggestions(repo, broken):
     write_log(thrice(repo.resolve()))
-    with permissions.decisions_file().open("ab") as file:
+    with decision_log.decisions_file().open("ab") as file:
         file.write(broken)
     refuse, asked = answers("no")
     with asking(refuse):
@@ -522,7 +523,7 @@ def test_a_broken_log_doesnt_break_a_question_or_the_suggestions(repo, broken):
 def test_anything_wrong_with_the_suggestions_leaves_the_question(repo, monkeypatch):
     def broken(*args, **kwargs):
         raise RuntimeError("boom")
-    monkeypatch.setattr(permissions, "suggestions", broken)
+    monkeypatch.setattr(rule_commands, "suggestions", broken)
     refuse, asked = answers("no")
     with asking(refuse):
         assert "declined" in (shell._approve("make x") or "") and len(asked) == 1
@@ -531,9 +532,9 @@ def test_anything_wrong_with_the_suggestions_leaves_the_question(repo, monkeypat
 def test_a_question_reads_only_the_end_of_a_long_log(repo, monkeypatch):
     from modulus.core import insights
     line = json.dumps(decision("cargo add", "old", workspace="/srv/app")) + "\n"
-    file = permissions.decisions_file()
+    file = decision_log.decisions_file()
     file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(line * (4 * permissions._HINT_LOG_BYTES // len(line))
+    file.write_text(line * (4 * rule_commands._HINT_LOG_BYTES // len(line))
                     + "".join(json.dumps(d) + "\n" for d in thrice(repo.resolve())))
     parsed = []
     loads = json.loads
@@ -542,5 +543,5 @@ def test_a_question_reads_only_the_end_of_a_long_log(repo, monkeypatch):
     started = time.monotonic()
     with asking(refuse):
         shell._approve("make x")
-    assert sum(parsed) <= permissions._HINT_LOG_BYTES and "You've allowed this 3 times" in asked[0][0]
+    assert sum(parsed) <= rule_commands._HINT_LOG_BYTES and "You've allowed this 3 times" in asked[0][0]
     assert time.monotonic() - started < 10

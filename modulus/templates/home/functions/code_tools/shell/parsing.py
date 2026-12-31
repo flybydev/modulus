@@ -19,7 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
-from code_tools.approvals.permissions import _folder, _permission_workspace, decides_what_runs
+from code_tools.approvals.paths import decides_what_runs
+from code_tools.approvals.saved_rules import _folder, _permission_workspace
 from code_tools.state import readable_outside, workspace
 
 SEPARATORS = {"&&", "||", ";", "|", ";;"}

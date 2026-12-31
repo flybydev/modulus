@@ -4,10 +4,10 @@
 
 """Fixtures of the tests of approvals."""
 import pytest
-from code_tools.approvals import permissions
+from code_tools.approvals import rule_commands
 
 
 @pytest.fixture
 def ask_mode(monkeypatch):
     monkeypatch.setenv("CODE_APPROVALS", "ask")
-    monkeypatch.setattr(permissions, "_listed", {})
+    monkeypatch.setattr(rule_commands, "_listed", {})

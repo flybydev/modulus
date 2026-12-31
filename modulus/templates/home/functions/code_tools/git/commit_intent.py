@@ -58,7 +58,7 @@ HELD_EARLIER = "work of an earlier request on this branch waits: "
 
 def _read_uncommitted(request: str, changed: list[str], earlier: bool) -> tuple[dict[str, Any], str]:
     """What the cheap model reads in `request` (UNCOMMITTED_SCHEMA), or {} and why there's no answer."""
-    from code_tools.approvals import permissions
+    from code_tools.approvals import classifier
     from modulus.core.resources.agent import running_agent, structured
     from modulus.core.resources.llm.messages import Message
 
@@ -68,7 +68,7 @@ def _read_uncommitted(request: str, changed: list[str], earlier: bool) -> tuple[
 
     def ask() -> None:
         try:
-            llm = permissions._get_classifier_llm()
+            llm = classifier._get_classifier_llm()
             if llm is None:
                 raise ValueError("none is set up")
             prompt = Path(__file__).resolve().parents[3] / "prompts" / "code_uncommitted.prompt"

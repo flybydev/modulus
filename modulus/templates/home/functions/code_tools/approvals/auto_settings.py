@@ -14,6 +14,8 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from code_tools.approvals.saved_rules import PERMISSIONS, _folder, _permission_workspace, _user_file
+
 # The warnings given, so that each is given once and not for every action
 _warned: set[str] = set()
 _warning = threading.Lock()
@@ -28,7 +30,7 @@ def _warn(text: str) -> None:
 
 
 def _auto(file: Path) -> Any:
-    """The file's `auto`, or None. permissions._rules warns about a file that can't be read."""
+    """The file's `auto`, or None. saved_rules._all_rules warns about a file that can't be read."""
     try:
         return tomllib.loads(file.read_text(encoding="utf-8")).get("auto") if file.is_file() else None
     except (OSError, ValueError):
@@ -40,7 +42,6 @@ def person_setup() -> dict[str, Any]:
     The field `person_setup` for the classifier, or nothing when the person wrote none. With a mistake anywhere in the
     table, only the sentences in `ask` count: what's wrong may be what was to limit the others.
     """
-    from code_tools.approvals.permissions import PERMISSIONS, _folder, _permission_workspace, _user_file
     from modulus.core.verify.approvals import AUTO_LISTS, auto_problems
 
     own = _user_file()

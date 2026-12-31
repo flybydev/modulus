@@ -14,26 +14,22 @@ from dataclasses import replace
 from functools import cached_property
 from typing import Annotated
 
+from code_tools.approvals.actions import ONLY_THIS, Action
 from code_tools.approvals.broad_rules import rules_behind
 from code_tools.approvals.classifier_facts import stays_inside
-from code_tools.approvals.permissions import (
-    ONLY_THIS,
-    Action,
-    _deny_rule,
-    _matches,
-    _named,
-    _rules,
-    permit,
-    secrets_action,
-)
+from code_tools.approvals.paths import _named, secrets_action
+from code_tools.approvals.permissions import _deny_rule, permit
+from code_tools.approvals.saved_rules import _rules
 from code_tools.approvals.secret_files import _secrets_allowed
 from code_tools.git.coauthor import with_coauthor
-from code_tools.shell.approval import _refuse_denied, _secrets_in, _unapproved, agent_says, command_action
+from code_tools.shell.approval import _refuse_denied, _unapproved, agent_says, command_action
 from code_tools.shell.dangers import dangerous_reason, destructive_reason
 from code_tools.shell.git_calls import CONNECT, CONNECTS, reaches_beyond
+from code_tools.shell.named_files import _secrets_in
 from code_tools.shell.rules import command_is_safe, denied_by, settings_changed
 from code_tools.state import _approved, _run, workspace
 from code_tools.stopping import _stop_flag
+from modulus.core.approvals.allow_rules import matches
 from modulus.core.hooks import MAX_OUTPUT
 from modulus.core.resources.tool import function
 from modulus.core.text import clip_middle, one_line
@@ -217,7 +213,7 @@ class _Pane:
         def matching(*names: str) -> str | None:
             also = [_tail(name) for name in names if name.startswith("block:")]
             return next((rule for rule in about for name in (*names, *also)
-                         if _matches(doing + name.casefold(), rules[rule])), None)
+                         if matches(doing + name.casefold(), rules[rule])), None)
         if rule := matching(self.name, self.id):
             return rule, False
         # Looked up only for a rule that may have its other name

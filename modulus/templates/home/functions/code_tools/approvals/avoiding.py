@@ -15,13 +15,13 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 from weakref import WeakKeyDictionary
 
-from code_tools.approvals import permissions
+from code_tools.approvals import classifier, permissions
 from code_tools.approvals.decision_log import _log
 from modulus.core.resources.human import can_ask_now, is_unattended
 from modulus.core.resources.inbox import current_inbox
 
 if TYPE_CHECKING:
-    from code_tools.approvals.permissions import Action, Verdict
+    from code_tools.approvals.actions import Action, Verdict
     from modulus.core.resources.agent import Agent, Request
 
 # After this many in a row, or in one request, the person is asked straight away: the agent and the model don't agree
@@ -99,7 +99,7 @@ def judge(action: "Action") -> "tuple[Verdict, str | None]":
     """
     if (before := _tried(action)) is not None:
         return replace(before, again=True), None
-    verdict = permissions.classify(action)
+    verdict = classifier.classify(action)
     if not _count(action, verdict) or not _second_try_is_asked():
         return verdict, None
     _log(action, verdict, None, "avoided")

@@ -8,8 +8,10 @@ and the classifier are told before they answer. Actions are made here directly, 
 """
 import pytest
 from code_tools import state
-from code_tools.approvals import permissions
-from code_tools.approvals.permissions import Action, permit
+from code_tools.approvals import permissions, rule_commands, saved_rules
+from code_tools.approvals.actions import Action
+from code_tools.approvals.paths import path_action, settings_action
+from code_tools.approvals.permissions import permit
 
 from modulus.core.resources.agent import ORIGIN_WORKSPACE, Agent
 from modulus.core.resources.human import asking, question_info, unattended
@@ -73,7 +75,7 @@ def test_a_yes_always_that_cant_be_saved_goes_ahead_and_holds_for_the_session(as
 
 def test_a_rule_is_saved_once_in_a_file_that_says_what_it_is(repo):
     for _ in range(2):
-        file = permissions.save_rule("make x", everywhere=True)
+        file = saved_rules.save_rule("make x", everywhere=True)
     text = file.read_text()
     assert text.startswith("# Commands the code agent may run without asking") and text.count("make x") == 1
 
@@ -86,16 +88,16 @@ def test_a_repositorys_rules_are_read_from_the_worktree_too_and_only_for_everyon
         (root / ".modulus" / "permissions.toml").write_text(text)
     token = ORIGIN_WORKSPACE.set(str(origin))
     try:
-        assert permissions._all_rules() == ([], ["make y"])
+        assert saved_rules._all_rules() == ([], ["make y"])
     finally:
         ORIGIN_WORKSPACE.reset(token)
 
 
 def test_what_makes_a_later_try_the_same_action(repo, tmp_path):
-    write = permissions.path_action("write", tmp_path / "a.txt", "one")
+    write = path_action("write", tmp_path / "a.txt", "one")
     first = permissions._same_action(write)
-    assert first == permissions._same_action(permissions.path_action("write", tmp_path / "a.txt", "one"))
-    assert first != permissions._same_action(permissions.path_action("write", tmp_path / "a.txt", "two"))
+    assert first == permissions._same_action(path_action("write", tmp_path / "a.txt", "one"))
+    assert first != permissions._same_action(path_action("write", tmp_path / "a.txt", "two"))
     token = ORIGIN_WORKSPACE.set(str(tmp_path / "another"))
     try:
         assert first != permissions._same_action(write)
@@ -127,14 +129,14 @@ def test_the_policy_classifier_isnt_asked_what_only_the_person_decides(repo, mon
 def test_what_is_asked_together_shows_that_theres_more(repo):
     several = permissions._batch_item(Action("command", "Run it?", command="make x\nmake y"))
     assert several and "make x (+1 more lines)" in several.line
-    settings = permissions.settings_action(repo / "modulus.toml", "a", "b")
+    settings = settings_action(repo / "modulus.toml", "a", "b")
     assert permissions._batch_item(settings) is None    # its change has to be seen whole
 
 
 def test_what_you_always_allow_is_said_but_not_of_a_destructive_action(repo):
     write_log([decision(session=f"s{n}", workspace=str(repo)) for n in range(4)])
-    assert "allowed this 4 times" in permissions._hint(Action("command", "Run it?", keys=("make x",)))
-    assert permissions._hint(Action("command", "Run it?", keys=("make x",), destructive="deletes files")) == ""
+    assert "allowed this 4 times" in rule_commands.hint(Action("command", "Run it?", keys=("make x",)))
+    assert rule_commands.hint(Action("command", "Run it?", keys=("make x",), destructive="deletes files")) == ""
 
 
 def test_the_classifier_is_told_what_is_destroyed_and_may_answer_in_a_fence(repo, classifier):

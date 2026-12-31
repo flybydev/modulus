@@ -17,7 +17,8 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Annotated, Any
 
-from code_tools.approvals.permissions import Action, permit
+from code_tools.approvals.actions import Action
+from code_tools.approvals.permissions import permit
 from code_tools.coordination.sending import message_action
 from modulus.core.approvals.scope import current_scope
 

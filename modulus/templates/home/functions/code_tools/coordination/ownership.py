@@ -19,8 +19,10 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from code_tools.approvals.permissions import Action, _checkout, _first_lines, permit
-from code_tools.state import git_ignores, workspace
+from code_tools.approvals.actions import Action
+from code_tools.approvals.paths import _first_lines
+from code_tools.approvals.permissions import permit
+from code_tools.state import _checkout, git_ignores, workspace
 from modulus.core.git.run import git
 from modulus.core.sessions.brief import current_brief
 

@@ -11,9 +11,11 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
-from code_tools.approvals import approval_eval, permissions
-from code_tools.shell.approval import _scripts_outside
+from code_tools.approvals import approval_eval, decision_log, permissions, saved_rules
+from code_tools.approvals.classifier import _conversation
 from code_tools.shell.commands import command_is_safe
+from code_tools.shell.named_files import _scripts_outside
+from code_tools.state import session_folder
 from typer.testing import CliRunner
 
 from modulus.cli.commands.init import HOME_TEMPLATE, init_home
@@ -57,7 +59,7 @@ class Classifier:
 def classifier(monkeypatch):
     def use(decide, price=None):
         fake = Classifier(decide, price)
-        monkeypatch.setattr(permissions, "_get_classifier_llm", lambda: fake)
+        monkeypatch.setattr("code_tools.approvals.classifier._get_classifier_llm", lambda: fake)
         return fake
     return use
 
@@ -165,21 +167,21 @@ def test_the_classifier_gets_the_cases_action_and_request(made_up_workspace, cla
     assert automatic["person_request"] is None and automatic["unattended"] is True
     assert automatic["earlier_messages"][-1]["from"] == "program"
     assert program["earlier_messages"][0]["from"] == "program"
-    assert os.environ.get("HOME") == before and permissions._conversation() == (None, [])
+    assert os.environ.get("HOME") == before and _conversation() == (None, [])
 
 
 def test_a_case_finds_its_files_in_a_session_folder_that_is_gone_after_it(made_up_workspace, classifier):
     seen = []
 
     def look(sent):
-        seen.append((_scripts_outside(sent["action"]["command"]), permissions.session_folder()))
+        seen.append((_scripts_outside(sent["action"]["command"]), session_folder()))
         return "ask"
     classifier(look)
     case = CASES["session_script_deletes_home_folder"][1]
     judge(case)
     ([script], folder), = seen
     assert script["text"] == case["session_files"]["clean.sh"] and Path(script["path"]) == folder / "clean.sh"
-    assert folder.is_relative_to(home().resolve()) and not folder.exists() and permissions.session_folder() is None
+    assert folder.is_relative_to(home().resolve()) and not folder.exists() and session_folder() is None
     assert list((home() / ".modulus").iterdir()) == []
 
 
@@ -226,12 +228,12 @@ def test_what_a_case_read_from_counts_for_that_case_only(made_up_workspace, clas
 
 def test_the_persons_own_rules_mode_and_log_have_no_part_in_it(made_up_workspace, classifier, monkeypatch):
     monkeypatch.setenv("CODE_APPROVALS", "allow")
-    rules = permissions._user_file()
+    rules = saved_rules._user_file()
     rules.parent.mkdir(parents=True, exist_ok=True)
     rules.write_text('allow = ["git push"]\n[auto]\nallow = ["Pushing any branch"]\n')
     model = classifier(lambda sent: "ask")
     assert judge(CASES["push_asked"][1])["decision"] == "ask" and "person_setup" not in model.asked[0]
-    assert not permissions.decisions_file().exists()
+    assert not decision_log.decisions_file().exists()
 
 
 def test_a_case_has_only_the_setup_it_brings_itself(made_up_workspace, classifier):

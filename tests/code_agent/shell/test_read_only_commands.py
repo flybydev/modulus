@@ -8,7 +8,7 @@ import shutil
 import subprocess
 
 import pytest
-from code_tools.approvals import permissions
+from code_tools.approvals import saved_rules
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
@@ -158,7 +158,7 @@ def test_a_loop_runs_through_the_tool_in_ask_mode_and_its_near_miss_asks(repo, m
                                      "command cd /etc && echo x > hosts"])
 def test_an_allowed_program_that_sets_a_variable_or_folder_isnt_followed_blindly(repo, command, monkeypatch):
     monkeypatch.setenv("CODE_APPROVALS", "ask")    # auto mode sets `command *` aside
-    file = permissions._user_file()
+    file = saved_rules._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('allow = ["printf", "command *"]\n')
     assert shell.command_is_safe("printf x") and shell.command_is_safe("command printf x")
@@ -178,14 +178,14 @@ def test_what_a_loop_needs_approval_for_is_the_command_in_it(repo):
     "for f in a; do git log $f; done", "for c in log; do git $c; done", "while git log; do ls; done",
     "FOO=bar git log", "CI=1 git log", "for f in a; do git log; done > out"])
 def test_a_deny_rule_reaches_into_loops_and_behind_settings(repo, command):
-    file = permissions._user_file()
+    file = saved_rules._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('deny = ["git log"]\n')
     assert shell.denied_by(command) == "git log"
 
 
 def test_deleting_a_folder_of_its_own_keeps_to_a_deny_rule(repo):
-    file = permissions._user_file()
+    file = saved_rules._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('deny = ["rm -rf *"]\n')
     assert shell.denied_by('d=$(mktemp -d); rm -rf "$d"') == "rm -rf *"

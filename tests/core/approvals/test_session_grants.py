@@ -10,7 +10,7 @@ import subprocess
 
 import pytest
 from code_tools import state
-from code_tools.approvals import permissions
+from code_tools.approvals import paths, permissions, saved_rules
 from code_tools.coordination.sending import message_action
 from code_tools.editing import files
 
@@ -125,7 +125,7 @@ def test_an_outside_file_offers_to_remember_its_folder_and_a_dangerous_command_n
     person, asked = answers("no")
     with asking(person):
         for kind in ("read", "write"):
-            assert permissions.permit(permissions.path_action(kind, outside / "a.md"))
+            assert permissions.permit(paths.path_action(kind, outside / "a.md"))
         assert shell._approve("git reset --hard")
     assert [choices for _, choices in asked] == [
         ["yes", SESSION, "yes, always in this workspace", "no", "yes, always in every project"]] * 2 + [["yes", "no"]]
@@ -139,8 +139,8 @@ def message(target="aaaa1111", text="hello"):
 @pytest.mark.parametrize("mode", ["auto", "allow"])
 def test_a_message_to_another_session_is_never_left_to_a_mode(repo, monkeypatch, mode):
     monkeypatch.setenv("CODE_APPROVALS", mode)
-    monkeypatch.setattr(permissions, "classify", lambda action: pytest.fail("the classifier was asked"))
-    permissions._user_file().write_text('allow = ["*"]\n')    # written for commands
+    monkeypatch.setattr("code_tools.approvals.classifier.classify", lambda action: pytest.fail("the classifier was asked"))
+    saved_rules._user_file().write_text('allow = ["*"]\n')    # written for commands
     person, asked = answers("no")
     with asking(person):
         assert "declined" in (permissions.permit(message()) or "")
@@ -149,7 +149,7 @@ def test_a_message_to_another_session_is_never_left_to_a_mode(repo, monkeypatch,
 
 def test_a_deny_rule_and_a_hard_limit_come_before_a_session_grant(repo):
     session_grants.granted.update(["message: session aaaa1111", "make", "git reset"])
-    permissions._user_file().write_text('deny = ["message: session aaaa1111", "make"]\n')
+    saved_rules._user_file().write_text('deny = ["message: session aaaa1111", "make"]\n')
     with asking(never_asked):
         assert "forbids" in (permissions.permit(message()) or "") and "forbids" in (shell._approve("make") or "")
     person, asked = answers("no")
@@ -164,7 +164,7 @@ def test_a_session_known_only_by_its_socket_cant_be_allowed_for_good(repo):
     with asking(person):
         assert permissions.permit(action) is None
     assert asked[0][1] == ["yes", f"{SESSION}: messages to Claude Code session pid 1", "no"]
-    assert not permissions._user_file().exists()
+    assert not saved_rules._user_file().exists()
 
 
 def test_a_plain_yes_to_a_message_is_for_that_message(repo):
@@ -205,7 +205,7 @@ def test_a_message_can_be_approved_from_a_folder_too_broad_to_work_in(monkeypatc
 
 def test_a_message_in_an_automatic_turn_waits_for_the_person_and_isnt_left_to_the_classifier(repo, monkeypatch):
     monkeypatch.setenv("UNATTENDED_APPROVAL_POLICY", "classifier")
-    monkeypatch.setattr(permissions, "classify", lambda action: pytest.fail("the classifier was asked"))
+    monkeypatch.setattr("code_tools.approvals.classifier.classify", lambda action: pytest.fail("the classifier was asked"))
     inbox = TaskInbox(lambda text: None)
     with with_inbox(inbox), with_session_context("s1", 1, str(repo)), unattended():
         assert "waiting" in (permissions.permit(message()) or "")
@@ -245,10 +245,10 @@ def test_a_deny_rule_for_a_folder_without_git_isnt_taken_for_a_no(tmp_path, monk
     folder = tmp_path / "plain"
     folder.mkdir()
     monkeypatch.setenv("CODE_WORKSPACE", str(folder))
-    permissions._user_file().write_text(f'deny = ["write: {folder.resolve()}"]\n')
+    saved_rules._user_file().write_text(f'deny = ["write: {folder.resolve()}"]\n')
     with asking(never_asked), pytest.raises(ValueError, match="permission rule deny"):
         files.write_file("a.txt", "a\n")
-    permissions._user_file().unlink()
+    saved_rules._user_file().unlink()
     with asking(answers("yes")[0]):
         files.write_file("a.txt", "a\n")
     assert (folder / "a.txt").exists()

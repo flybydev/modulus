@@ -17,7 +17,8 @@ from collections.abc import Callable, Collection, Iterable
 from pathlib import Path
 from typing import NamedTuple
 
-from code_tools.approvals.permissions import _folder, _too_broad
+from code_tools.approvals.paths import _too_broad
+from code_tools.approvals.saved_rules import _folder
 from code_tools.shell.parsing import (
     _GLOB,
     _MOST_FOLDERS,

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from code_tools import state
-from code_tools.approvals import classifier_facts, delete_targets, permissions
+from code_tools.approvals import classifier_facts, delete_targets
 from code_tools.coordination import rex
 
 from modulus.core.sessions.bus import with_session_context
@@ -19,7 +19,7 @@ from tests.support.approvals import Classifier
 def classifier(monkeypatch):
     def use(*replies):
         fake = Classifier(*replies)
-        monkeypatch.setattr(permissions, "_get_classifier_llm", lambda: fake)
+        monkeypatch.setattr("code_tools.approvals.classifier._get_classifier_llm", lambda: fake)
         return fake
     return use
 

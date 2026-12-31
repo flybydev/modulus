@@ -12,7 +12,7 @@ import subprocess
 import time
 
 import pytest
-from code_tools.approvals import permissions
+from code_tools.approvals import saved_rules
 from code_tools.coordination import rex
 from code_tools.editing import files
 from code_tools.git import rewind
@@ -44,7 +44,7 @@ def project(repo, monkeypatch):
 @pytest.fixture
 def allowed(project):
     """Everything the person can allow beforehand, in the shell."""
-    file = permissions._user_file()
+    file = saved_rules._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(RULES)
     return project
@@ -63,18 +63,18 @@ def asked():
 
 
 def test_the_agent_cant_turn_the_questions_off_for_its_own_session(project, asked):
-    assert permissions.approval_mode() == "ask"
+    assert saved_rules.approval_mode() == "ask"
     files.read_file("modulus.toml")
     with pytest.raises(ValueError, match="declined"):
         files.write_file("modulus.toml", ALLOW)
-    assert permissions.approval_mode() == "ask" and len(asked) == 1
+    assert saved_rules.approval_mode() == "ask" and len(asked) == 1
 
 
 def test_a_yes_makes_the_change_and_counts_for_it_alone(project):
     asked = []
     with asking(lambda question, choices: asked.append((question, choices, _person_only.get())) or "yes"):
         files.edit_file("modulus.toml", '"ask"', '"allow"')
-        assert permissions.approval_mode() == "allow"
+        assert saved_rules.approval_mode() == "allow"
         files.edit_file("modulus.toml", '"allow"', '"auto"')
     question, choices, only_the_person = asked[0]
     assert '-CODE_APPROVALS = "ask"' in question and '+CODE_APPROVALS = "allow"' in question
@@ -101,7 +101,7 @@ def test_the_question_shows_all_of_a_long_change(project, asked):
 ], ids=["write", "edit", "multi_edit", "letter case", "link", "dots"])
 def test_no_file_tool_changes_them_in_any_mode(project, asked, monkeypatch, mode, change):
     monkeypatch.setenv("CODE_APPROVALS", mode)
-    monkeypatch.setattr(permissions, "classify", lambda action: pytest.fail("the classifier was asked"))
+    monkeypatch.setattr("code_tools.approvals.classifier.classify", lambda action: pytest.fail("the classifier was asked"))
     (project / "link.toml").symlink_to("modulus.toml")
     if not (project / "Modulus.TOML").exists():
         (project / "Modulus.TOML").write_text(ASK)    # where letter case tells files apart
@@ -145,7 +145,7 @@ def test_every_redirect_is_read_as_one_operator():
 
 def test_no_saved_rule_covers_a_command_that_changes_them(allowed, asked, tmp_path, monkeypatch):
     (allowed / "change.patch").write_text("--- a/modulus.toml\n+++ b/modulus.toml\n")
-    home, wrong = permissions._user_file().parent, []
+    home, wrong = saved_rules._user_file().parent, []
     for number, command in enumerate(WRITES):
         # A project and a home of its own: an answer that's kept reaches no other case
         project = tmp_path / f"case{number}" / "repo"
@@ -275,7 +275,7 @@ def test_from_another_workspace_a_saved_folder_doesnt_open_them(repo, tmp_path, 
     (home / "modulus.toml").write_text(ASK)
     monkeypatch.chdir(home)
     if way == "rule":
-        permissions._user_file().write_text(f'allow = ["write: {home}"]\n')
+        saved_rules._user_file().write_text(f'allow = ["write: {home}"]\n')
     else:
         monkeypatch.setenv("CODE_ADDED_DIRS", str(home))
     files.write_file(str(home / "notes.txt"), "x\n")
@@ -297,7 +297,7 @@ def test_without_a_person_it_is_refused_with_what_to_do_instead(allowed):
 
 def test_an_automatic_turn_doesnt_leave_it_to_the_classifier(allowed, monkeypatch):
     monkeypatch.setenv("CODE_APPROVALS", "auto")
-    monkeypatch.setattr(permissions, "classify", lambda action: pytest.fail("the classifier was asked"))
+    monkeypatch.setattr("code_tools.approvals.classifier.classify", lambda action: pytest.fail("the classifier was asked"))
     with unattended():
         for change in (lambda: files.edit_file("modulus.toml", '"ask"', '"allow"'),
                        lambda: shell.run_command("rm modulus.toml")):

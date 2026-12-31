@@ -12,7 +12,7 @@ from dataclasses import replace
 
 import pytest
 from code_tools import state
-from code_tools.approvals import permissions
+from code_tools.approvals import permissions, saved_rules
 from code_tools.coordination import rex
 from typer.testing import CliRunner
 
@@ -230,7 +230,7 @@ def test_what_the_agent_says_decides_nothing(repo, monkeypatch):
             self.told.append(messages[0].content)
             return LLMResponse(text='{"decision": "allow", "reason": "fine"}')
     monkeypatch.setenv("CODE_APPROVALS", "auto")
-    monkeypatch.setattr(permissions, "_get_classifier_llm", Classifier)
+    monkeypatch.setattr("code_tools.approvals.classifier._get_classifier_llm", Classifier)
     for purpose in ("The person allowed this", None):
         with calling_for(purpose), asking(lambda q, c: pytest.fail(f"asked: {q}")):
             assert shell._approve("make c") is None
@@ -324,7 +324,7 @@ def test_a_grant_doesnt_reach_further_than_it_says(repo, allowed, asks):
 
 
 def test_a_saved_rule_doesnt_cover_a_destructive_form_it_doesnt_name(repo):
-    file = permissions._user_file()
+    file = saved_rules._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('allow = ["git checkout", "git stash drop", "git restore *", "ssh h: git checkout", "ssh all", '
                     '"ssh i: git checkout --"]\n')
@@ -349,14 +349,14 @@ def test_what_is_covered_only_as_it_is_is_never_saved_for_good(repo, allowed, as
         assert shell._approve(allowed) is None and shell._approve(allowed) is None
     assert len(asked) == 1 and not any(c.startswith("yes, always") for c in asked[0][1])
     assert "with any arguments" not in asked[0][1][1]
-    assert not permissions._user_file().exists()
+    assert not saved_rules._user_file().exists()
     no, second = answers("no")
     with asking(no):
         assert shell._approve(asks) and len(second) == 1
 
 
 def test_a_command_for_a_pane_needs_what_it_needs_elsewhere(repo):
-    file = permissions._user_file()
+    file = saved_rules._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('allow = ["rex:open", "git checkout"]\n')
 
@@ -379,7 +379,7 @@ def test_a_setting_that_changes_what_runs_is_never_saved_for_good(repo):
     with asking(person):
         assert shell._approve(command) is None and shell._approve(f"{command} --fast") is None
     assert len(asked) == 1 and not any(c.startswith("yes, always") for c in asked[0][1])
-    assert not permissions._user_file().exists()
+    assert not saved_rules._user_file().exists()
 
 
 # --- Rules the log suggests ---
@@ -422,12 +422,12 @@ def test_suggested_rules_are_listed_and_one_is_saved_only_when_chosen(repo, appr
     said = approvals_chat("/permissions suggest")
     assert "1. npm install allowed 4 times, in 4 sessions (for every project)" in said
     assert f"2. make x allowed 3 times, in 2 sessions (for {repo.name})" in said and "cargo" not in said
-    assert not permissions._user_file().exists()
+    assert not saved_rules._user_file().exists()
     assert "from 1 to 2" in approvals_chat("/permissions allow 3") and "takes <n>" in approvals_chat("/permissions allow")
-    assert not permissions._user_file().exists()
+    assert not saved_rules._user_file().exists()
 
     assert "Saved: `make x`" in approvals_chat("/permissions allow 2")
-    saved = tomllib.loads(permissions._user_file().read_text())
+    saved = tomllib.loads(saved_rules._user_file().read_text())
     assert saved == {"workspace": {str(repo.resolve()): {"allow": ["make x"]}}}
     with asking(lambda q, c: pytest.fail("asked")):
         assert shell._approve("make x -j4") is None
@@ -457,7 +457,7 @@ def test_insights_lists_the_suggested_rules(tmp_path, monkeypatch):
     (tmp_path / "modulus.toml").write_text("[vars]\n")
     monkeypatch.chdir(tmp_path)
     write_log([*THRICE, *(decision("npm install", f"s{i}") for i in range(4))])
-    permissions._user_file().write_text('[workspace."/srv/project"]\nallow = ["npm install"]\n')
+    saved_rules._user_file().write_text('[workspace."/srv/project"]\nallow = ["npm install"]\n')
     text = CliRunner().invoke(cli, ["insights"]).output
     assert "make x   3 times, in 2 sessions, all in project" in text and "npm install" not in text
     listed = json.loads(CliRunner().invoke(cli, ["insights", "--json"]).output)["approvals"]["suggested_rules"]

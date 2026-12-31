@@ -632,7 +632,8 @@ def _settings_refused(root: Path, plan: dict[str, tuple[Path, dict]]) -> dict[st
     The settings of the project in use that the agent's own undo may not put back, and why: that's a change to them like
     any other, so it's asked about, before any file is written.
     """
-    from code_tools.approvals.permissions import permit, project_settings, settings_action
+    from code_tools.approvals.paths import project_settings, settings_action
+    from code_tools.approvals.permissions import permit
 
     def text(file: Path) -> str | None:
         return file.read_bytes().decode("utf-8", errors="replace") if file.is_file() else None

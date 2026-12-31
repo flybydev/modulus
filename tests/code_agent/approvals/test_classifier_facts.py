@@ -15,8 +15,10 @@ from pathlib import Path
 import pytest
 from code_tools import web
 from code_tools.approvals import classifier_facts, permissions
+from code_tools.approvals.classifier import _load_classifier_prompt
+from code_tools.approvals.paths import path_action
 from code_tools.coordination import rex
-from code_tools.shell import approval
+from code_tools.shell import approval, named_files
 
 from modulus.core.resources.agent import AgentTool
 from modulus.core.resources.human import asking, unattended
@@ -226,7 +228,7 @@ def test_the_classifier_is_told_the_agents_own_folder_and_where_a_command_writes
     assert sent_for(classifier, "rm ~/x")["writes_outside"] == [str(places.me / "x")]
     model = classifier(says("allow"))
     for path, outside in ((places.me / "a.md", True), (places.tmp / "a.md", False)):
-        permissions.permit(permissions.path_action("write", path, "text"))
+        permissions.permit(path_action("write", path, "text"))
         assert model.asked[-1]["writes_outside"] == ([str(path)] if outside else [])
 
 
@@ -358,7 +360,7 @@ def test_a_script_replaced_by_a_link_after_it_was_looked_up_isnt_read(places):
     key.write_text("hunter2")
     script = places.own / "a.sh"
     script.symlink_to(key)
-    assert "text" not in (approval._script_text(script) or {})
+    assert "text" not in (named_files._script_text(script) or {})
 
 
 def test_the_classifier_is_told_what_was_read_from_also_for_a_helper(places, classifier, monkeypatch):
@@ -427,6 +429,6 @@ def test_a_site_counts_as_read_when_a_page_leads_there_and_a_search_and_a_connec
 
 
 def test_the_prompt_explains_each_fact_the_classifier_gets():
-    prompt = permissions._load_classifier_prompt()
+    prompt = _load_classifier_prompt()
     for name in ("own_folder", "scripts", "left_out", "writes_outside", "read_from"):
         assert f"`{name}`" in prompt, name

@@ -12,7 +12,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from code_tools.approvals import permissions
+from code_tools import state
+from code_tools.approvals import saved_rules
 from code_tools.editing import files
 
 from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
@@ -158,7 +159,7 @@ def test_a_script_written_in_the_session_folder_isnt_run_as_a_test_unasked(repo,
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
     asked = []
     with with_session_context("abc123", 1, str(repo)), asking(lambda question, choices: asked.append(question) or "no"):
-        folder = permissions.session_folder(create=True)
+        folder = state.session_folder(create=True)
         assert folder is not None
         files.write_file(str(folder / "test_x.py"), f"open({str(tmp_path / 'ran')!r}, 'w')\n")
         assert not asked
@@ -170,7 +171,7 @@ def test_a_script_written_in_the_session_folder_isnt_run_as_a_test_unasked(repo,
 
 def test_what_the_person_allowed_still_covers_these_commands(out, monkeypatch):
     monkeypatch.setenv("CODE_APPROVALS", "ask")    # auto mode sets rules this broad aside
-    file = permissions._user_file()
+    file = saved_rules._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('allow = ["git", "python"]\n')
     assert shell.command_is_safe(f"cd {out} && git status && python -m pytest")

@@ -14,12 +14,11 @@ import re
 import time
 from collections.abc import Collection
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
+from code_tools.approvals.actions import ONLY_THIS, Action, Verdict, _lasts
+from code_tools.approvals.saved_rules import _permission_workspace, approval_mode
 from modulus.core.text import one_line
-
-if TYPE_CHECKING:
-    from code_tools.approvals.permissions import Action, Verdict
 
 # What went ahead by a rule or a mode is only counted, so there's a limit to it: past this many bytes the file becomes
 # the older one, in place of the one before
@@ -102,7 +101,6 @@ def _log(action: "Action", verdict: "Verdict | None", person: str | None, outcom
     What the classifier said to avoid is logged when the agent is told so ("avoided", with no `person`: nobody decided).
     A question that waits for the person is logged when it's asked ("pending") and when it's answered, with its id.
     """
-    from code_tools.approvals.permissions import ONLY_THIS, _lasts, _permission_workspace, approval_mode
     from modulus.core.resources.human import is_unattended
     from modulus.core.sessions.bus import current_conversation
 

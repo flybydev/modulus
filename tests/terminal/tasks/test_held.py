@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from code_tools.approvals import permissions
+from code_tools.approvals import classifier
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -418,7 +418,7 @@ def test_the_classifier_reads_only_the_persons_words_as_theirs(live):
 
     class Look:
         def __call__(self, *_a, **_k):
-            said.append(permissions._conversation())
+            said.append(classifier._conversation())
             return "seen"
 
     llm: Any = ScriptedLLM("ok", tool_call("look", path="a"), "done")

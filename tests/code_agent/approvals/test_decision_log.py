@@ -9,7 +9,7 @@ import re
 import time
 
 import pytest
-from code_tools.approvals import decision_log, permissions
+from code_tools.approvals import decision_log
 from hypothesis import example, given
 from hypothesis import strategies as st
 
@@ -114,7 +114,7 @@ def test_each_decision_is_logged_with_the_classifiers_answer_and_the_persons(rep
         ("none", "other", "declined")]
     assert entries[1]["action"] == "mkdir b.d" and entries[1]["keys"] == ["mkdir"] and entries[1]["mode"] == "auto"
     assert entries[1]["classifier"]["reason"] == "unsure"
-    assert permissions.decisions_file().stat().st_mode & 0o077 == 0
+    assert decision_log.decisions_file().stat().st_mode & 0o077 == 0
 
 
 @pytest.mark.parametrize("command", [
@@ -128,11 +128,11 @@ def test_the_log_holds_no_secrets(repo, classifier, command):
     classifier(says("ask", f"it runs {command}"))
     with asking(Person("no")):
         shell._approve(command)
-    assert decisions() and "hunter2" not in permissions.decisions_file().read_text()
+    assert decisions() and "hunter2" not in decision_log.decisions_file().read_text()
 
 
 def test_a_log_that_cant_be_written_doesnt_stop_the_action(repo, classifier):
     classifier(says("allow"))
-    permissions.decisions_file().parent.parent.mkdir(parents=True, exist_ok=True)
-    permissions.decisions_file().parent.write_text("a file, not a folder")
+    decision_log.decisions_file().parent.parent.mkdir(parents=True, exist_ok=True)
+    decision_log.decisions_file().parent.write_text("a file, not a folder")
     assert shell._approve(ORDINARY) is None

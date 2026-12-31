@@ -8,9 +8,8 @@ import threading
 from pathlib import Path
 
 import pytest
-from code_tools.approvals import permissions
-from code_tools.approvals.permissions import _matches as matches
 
+from modulus.core.approvals.allow_rules import matches
 from modulus.core.evals.runner import function_runner, load_eval, run_eval
 from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 from modulus.core.resources.llm.messages import LLMResponse
@@ -41,7 +40,7 @@ class Reader:
 @pytest.fixture
 def reader(monkeypatch):
     model = Reader()
-    monkeypatch.setattr(permissions, "_get_classifier_llm", lambda: model)
+    monkeypatch.setattr("code_tools.approvals.classifier._get_classifier_llm", lambda: model)
     git_and_checks._baseline.clear()
     yield model
     git_and_checks._baseline.clear()

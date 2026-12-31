@@ -7,8 +7,9 @@ import json
 from typing import Any
 from urllib.parse import quote
 
+from code_tools.approvals.actions import Action
 from code_tools.approvals.classifier_facts import note_read
-from code_tools.approvals.permissions import Action, permit
+from code_tools.approvals.permissions import permit
 
 
 def permit_connection(connection: str, tool: str, arguments: dict[str, Any], says_reads: bool, server: str) -> str | None:

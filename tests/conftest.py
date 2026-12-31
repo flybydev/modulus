@@ -317,9 +317,7 @@ def no_cheap_model(monkeypatch):
     The code agent's own questions to the cheap model (whether to merge, whether to allow an action) find none unless a
     test scripts one. no_network doesn't stop a model that's reached through a program, such as Claude Code.
     """
-    from code_tools.approvals import permissions
-
-    monkeypatch.setattr(permissions, "_get_classifier_llm", lambda: None)
+    monkeypatch.setattr("code_tools.approvals.classifier._get_classifier_llm", lambda: None)
 
 
 @pytest.fixture(autouse=True)

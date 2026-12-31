@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 from code_tools import state
-from code_tools.approvals import permissions
+from code_tools.approvals import actions, permissions
 from code_tools.coordination import rex
 from code_tools.shell import git_reach
 
@@ -351,7 +351,7 @@ def test_what_reaches_beyond_a_flow_worktree_asks_whatever_is_allowed(origin, tr
         monkeypatch.setenv("MODULUS_HOME", str(tmp_path / f"home{number}"))
         write_rules('allow = ["*", "git", "git *", "git push *", "git tag *"]\n')
         state._approved.clear()
-        state._approved.update({"git", "git push", "git tag", "git branch", "git config", permissions.ONLY_THIS + command})
+        state._approved.update({"git", "git push", "git tag", "git branch", "git config", actions.ONLY_THIS + command})
         asked = []
         try:
             with asking(lambda question, choices, asked=asked: asked.append((question, choices)) or "no"), refused("declined"):
@@ -451,7 +451,7 @@ def test_a_yes_counts_once_and_the_question_says_why(tree, ran):
 @pytest.mark.parametrize("sandbox", [False, True])
 def test_neither_the_model_nor_the_sandbox_lets_it_through(tree, monkeypatch, sandbox):
     monkeypatch.setenv("CODE_APPROVALS", "auto")
-    monkeypatch.setattr(permissions, "classify", unjudged)
+    monkeypatch.setattr("code_tools.approvals.classifier.classify", unjudged)
     monkeypatch.setattr(shell, "sandbox_on", lambda: sandbox)
     with asking(lambda question, choices: "no"), refused("declined"):
         shell.run_command("git update-ref refs/heads/main HEAD")
@@ -559,7 +559,7 @@ def test_a_command_that_changes_the_stash_is_refused_in_a_flow_worktree(stashed,
 def test_no_saved_rule_answer_or_mode_allows_it_there(stashed, stash_tree, monkeypatch, rule, command):
     write_rules(f'allow = ["{rule}"]\n')
     monkeypatch.setenv("CODE_APPROVALS", "allow")
-    state._approved.update({"git stash", command, permissions.ONLY_THIS + command})
+    state._approved.update({"git stash", command, actions.ONLY_THIS + command})
     with asking(never_asked), refused("stash is shared by all worktrees"):
         shell.run_command(command)
     assert len(git(stashed, "stash", "list").splitlines()) == 1

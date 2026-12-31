@@ -7,7 +7,7 @@ Which shell commands run without a question, and what an answer or a rule allows
 .venv/bin first in PATH.
 """
 import pytest
-from code_tools.approvals import permissions
+from code_tools.approvals import saved_rules
 from code_tools.shell.commands import _only_reads
 
 from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
@@ -461,7 +461,7 @@ def test_a_worktree_may_use_the_environment_of_the_checkout_it_came_from(repo, v
 def test_a_yes_for_a_script_covers_it_with_the_projects_own_environment(venv):
     with_path = f"PATH={venv}:$PATH scripts/check.sh"
     assert not shell.command_is_safe(with_path) and shell.command_action(with_path).keys == ("check.sh",)
-    file = permissions._user_file()
+    file = saved_rules._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('allow = ["check.sh"]\ndeny = ["git push"]\n')
     assert shell.command_is_safe(with_path) and shell.command_is_safe(f"{with_path} fast")
@@ -477,7 +477,7 @@ def test_a_program_in_the_projects_environment_doesnt_stand_in_for_a_system_comm
     for name in ("ls", "git", "head"):
         program(repo / folder / name)
     assert not any(map(shell.command_is_safe, commands)) and not shell._only_reads("ls")
-    file = permissions._user_file()
+    file = saved_rules._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('allow = ["ls"]\n')
     assert not shell.command_is_safe("ls")

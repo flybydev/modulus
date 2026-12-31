@@ -22,14 +22,9 @@ from code_tools.editing.diagnostics import tells_errors
 from code_tools.git import rewind
 from code_tools.git.coauthor import with_coauthor
 from code_tools.processes import StillRunning, command_env, run_process, sandbox_on, sandboxed
-from code_tools.shell.approval import (
-    PYTHON_BETWEEN,
-    _refuse_denied,
-    _sandbox_or_approve,
-    _secrets_in,
-    _without_attributes,
-)
+from code_tools.shell.approval import _refuse_denied, _sandbox_or_approve
 from code_tools.shell.dangers import _EDIT_TOOLS, _PYTHON_WRITES, trap_reason, workaround_reason
+from code_tools.shell.named_files import PYTHON_BETWEEN, _secrets_in, _without_attributes
 from code_tools.shell.parsing import SEPARATORS, _folders
 from code_tools.shell.rules import REMOTE_READS, _program, _remote_segments, _stood_in_for, command_is_safe
 from code_tools.shell.suite_turn import _turn

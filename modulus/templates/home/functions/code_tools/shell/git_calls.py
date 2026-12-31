@@ -15,7 +15,7 @@ from collections.abc import Collection, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
-from code_tools.approvals.permissions import _folder, _rules
+from code_tools.approvals.saved_rules import _folder, _rules
 from code_tools.shell.git_reach import reach
 from code_tools.shell.parsing import (
     _GIT_VALUES,

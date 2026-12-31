@@ -5,8 +5,9 @@
 import re
 from typing import Annotated
 
+from code_tools.approvals.actions import Action
 from code_tools.approvals.classifier_facts import note_read
-from code_tools.approvals.permissions import Action, permit
+from code_tools.approvals.permissions import permit
 from code_tools.state import _var
 from modulus.core.resources.tool import function
 

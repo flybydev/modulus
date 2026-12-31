@@ -10,7 +10,7 @@ import tomllib
 from types import SimpleNamespace
 
 import pytest
-from code_tools.approvals import permissions
+from code_tools.approvals import decision_log, saved_rules
 
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.insights import decision_logs, load_decisions
@@ -67,7 +67,7 @@ def says(decision, reason="because"):
 
 
 def write_rules(text):
-    file = permissions._user_file()
+    file = saved_rules._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(text)
 
@@ -78,7 +78,7 @@ def agent_with_shell(*replies, name="lead", **more):
 
 
 def decisions():
-    file = permissions.decisions_file()
+    file = decision_log.decisions_file()
     return [json.loads(line) for line in file.read_text().splitlines()] if file.exists() else []
 
 
@@ -137,6 +137,6 @@ def decision(key="make x", session="s1", person="yes", **more):
 
 
 def write_log(lines):
-    file = permissions.decisions_file()
+    file = decision_log.decisions_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text("".join(json.dumps(line) + "\n" for line in lines))

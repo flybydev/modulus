@@ -4,14 +4,15 @@
 
 """
 Which saved rules let a command through, and which ones auto mode sets aside because they're broad (allow_rules.broad):
-for those the model decides, as it does without a rule. permissions._rules leaves them out for everyone who asks.
+for those the model decides, as it does without a rule. saved_rules._rules leaves them out for everyone who asks.
 """
 
 from collections.abc import Collection, Iterator
 from pathlib import Path
 
+from code_tools.approvals.actions import ONLY_THIS, Action
 from code_tools.approvals.delete_targets import rules_for
-from code_tools.approvals.permissions import ONLY_THIS, PERMISSIONS, Action, _all_rules, _rules, approval_mode
+from code_tools.approvals.saved_rules import PERMISSIONS, _all_rules, _rules, approval_mode
 from code_tools.shell.parsing import Known, _folders, _split
 from code_tools.shell.rules import _segment_safe
 from code_tools.state import _approved

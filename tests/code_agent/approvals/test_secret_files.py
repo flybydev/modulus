@@ -5,7 +5,7 @@
 """Files that may hold secrets: who may let the file tools read one (code_tools/approvals/secret_files.py)."""
 import pytest
 from code_tools import state
-from code_tools.approvals import permissions
+from code_tools.approvals import saved_rules
 
 from modulus.core.resources.human import QuestionWithdrawn, asking, question_info, unattended
 from tests.support.approvals import SESSION, decisions, never_asked, write_rules
@@ -56,7 +56,7 @@ def test_a_longer_yes_allows_one_read_of_secrets_and_no_other(secret):
                 with pytest.raises(ValueError, match="wasn't allowed"):
                     READS[read]()
             assert asked == [True, True], (said, read)
-            assert not state._approved and not permissions._user_file().exists(), (said, read)
+            assert not state._approved and not saved_rules._user_file().exists(), (said, read)
 
 
 def test_a_deny_rule_for_a_folder_refuses_its_secrets_without_a_question(secret):

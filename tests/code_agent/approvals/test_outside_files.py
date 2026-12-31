@@ -9,7 +9,7 @@ import shutil
 from pathlib import Path
 
 import pytest
-from code_tools.approvals import permissions
+from code_tools.approvals import paths, saved_rules
 from code_tools.approvals.secret_names import SENSITIVE
 from code_tools.git import rewind
 
@@ -47,7 +47,7 @@ def test_a_write_outside_the_workspace_the_person_asked_for_goes_through_with_a_
     result = agent.last_tool_calls[0].result
     backup = re.search(r"as it was: (\S+)\. ", result).group(1)
     assert Path(backup).read_text() == "[vars]\n" and Path(backup).stat().st_mode & 0o077 == 0
-    assert Path(backup).is_relative_to(permissions._user_file().parent)
+    assert Path(backup).is_relative_to(saved_rules._user_file().parent)
 
 
 def test_a_write_outside_the_classifier_isnt_sure_of_asks_naming_the_folder(repo, outside, classifier):
@@ -138,7 +138,7 @@ def test_with_no_one_to_ask_a_write_outside_is_declined_with_what_would_allow_it
     message = str(said.value)
     assert "outside the workspace" in message and "unsure" in message
     assert f"write: {outside.parent}" in message and f"/add-dir {outside.parent}" in message
-    assert outside.read_text() == "[vars]\n" and not (permissions._user_file().parent / ".modulus" / "backups").exists()
+    assert outside.read_text() == "[vars]\n" and not (saved_rules._user_file().parent / ".modulus" / "backups").exists()
 
 
 def test_a_read_only_checkout_refuses_a_write_outside(repo, outside):
@@ -180,7 +180,7 @@ def test_a_request_keeps_the_first_backup_and_a_file_its_last_ones(outside, requ
     for n in range(15):
         code("write_file")(str(outside.parent / "new.txt"), f"{n}\n")
         add_profile(outside)
-    [folder] = (permissions._user_file().parent / ".modulus" / "backups").iterdir()    # none for the new file
+    [folder] = (saved_rules._user_file().parent / ".modulus" / "backups").iterdir()    # none for the new file
     assert [f.read_text() for f in folder.iterdir()] == ["[vars]\n"]
     for n in range(15):
         request_running.begin_request(2.0 + n)
@@ -239,11 +239,11 @@ def test_the_merge_names_what_changed_outside_the_workspace(outside, request_run
 def test_a_projects_own_settings_cant_add_folders(outside, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "modulus.toml").write_text(f"[vars]\nCODE_ADDED_DIRS = '{outside.parent}'\n")
-    assert permissions.added_folders() == []
+    assert paths.added_folders() == []
     monkeypatch.setenv("CODE_ADDED_DIRS", f"{outside.parent}:~:/")
-    assert permissions.added_folders() == [outside.parent]
+    assert paths.added_folders() == [outside.parent]
     # The chat's folders come on top, and a relative one starts where the person did, not in the project's folder
     monkeypatch.setenv("MODULUS_CWD", str(outside.parent))
     monkeypatch.setenv("CODE_ADDED_DIRS", "../shared")
     settings.set_var("CODE_ADDED_DIRS", str(outside.parent))
-    assert permissions.added_folders() == [outside.parent, outside.parent.parent / "shared"]
+    assert paths.added_folders() == [outside.parent, outside.parent.parent / "shared"]

@@ -8,7 +8,7 @@ import json
 import threading
 
 import pytest
-from code_tools.approvals import permissions
+from code_tools.approvals import decision_log, permissions, rule_commands
 from code_tools.shell.approval import command_action
 
 from modulus.core.insights import Report, error_cause, load_decisions
@@ -215,10 +215,10 @@ def test_an_avoid_is_no_decision_of_the_persons(repo, classifier):
     with asking(Person("no")):
         agent_with_shell(*[run(f"touch made{n}.txt") for n in range(3)], "done").message("go")
     assert [line["outcome"] for line in decisions()] == ["allowed"] * 2 + ["avoided"] * 3
-    assert permissions.suggested() == [] and permissions._hint(_touch()) == ""
+    assert rule_commands.suggested() == [] and rule_commands.hint(_touch()) == ""
     allow_makes("b", 1)
-    assert [(s.pattern, s.count) for s in permissions.suggested()] == [("touch", 3)]
-    assert "allowed this 3 times" in permissions._hint(_touch())
+    assert [(s.pattern, s.count) for s in rule_commands.suggested()] == [("touch", 3)]
+    assert "allowed this 3 times" in rule_commands.hint(_touch())
 
 
 def _touch():
@@ -236,7 +236,7 @@ def test_insights_counts_avoids_second_tries_and_shows_what_was_done_instead(rep
                     strict=True)]
     report = Report()
     report.add_turns([{"tools": calls}])
-    report.add_decisions(load_decisions(permissions.decisions_file()))
+    report.add_decisions(load_decisions(decision_log.decisions_file()))
     found = report.to_dict()
     # The first was tried again, so nothing took its place; a look around isn't what the agent went on with
     assert found["went_another_way"] == 1
@@ -256,7 +256,7 @@ def test_insights_counts_an_avoid_that_became_a_question_or_was_declined(repo, c
 
     def counts():
         report = Report()
-        report.add_decisions(load_decisions(permissions.decisions_file()))
+        report.add_decisions(load_decisions(decision_log.decisions_file()))
         assert "times the classifier said to avoid an action" in report.summary()
         found = report.to_dict()["approvals"]
         return found["avoided"], found["sent_another_way"], found["avoided_again"]

@@ -14,7 +14,9 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, NamedTuple
 
-from code_tools.approvals.permissions import Action, _first_lines, permit
+from code_tools.approvals.actions import Action
+from code_tools.approvals.paths import _first_lines
+from code_tools.approvals.permissions import permit
 from code_tools.coordination.ownership import overlaps
 from code_tools.coordination.sessions import _find_session, _opened_here
 

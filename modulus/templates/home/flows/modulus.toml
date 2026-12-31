@@ -34,7 +34,7 @@ web = { var = "WEB_FETCH", values = ["ask", "allow", "off"], reads_as = { "" = "
 add-dir = { var = "CODE_ADDED_DIRS", folders = true, help = "read and change files in a folder outside the workspace without asking" }
 
 # The approval mode: /permissions mode as well as /approvals, shown in the status line, and cycled with shift+tab.
-# `env` and `reads_as` say how approval_mode (functions/code_tools/approvals/permissions.py) reads it
+# `env` and `reads_as` say how approval_mode (functions/code_tools/approvals/saved_rules.py) reads it
 [node.chat.settings.approvals]
 var = "CODE_APPROVALS"
 values = ["ask", "auto", "allow"]

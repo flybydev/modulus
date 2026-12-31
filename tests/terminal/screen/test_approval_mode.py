@@ -7,7 +7,7 @@ import asyncio
 import threading
 
 import pytest
-from code_tools.approvals import permissions
+from code_tools.approvals import saved_rules
 
 from modulus.terminal import Activity, TerminalChat
 from modulus.terminal.dashboard.textual_screen import DashboardScreen
@@ -70,10 +70,10 @@ def test_shift_tab_reaches_the_request_that_is_running():
 
         def request(task, _text):
             task.activity = Activity(chat.console)
-            seen.append(permissions.approval_mode())
+            seen.append(saved_rules.approval_mode())
             started.set()
             go_on.wait(10)
-            seen.append(permissions.approval_mode())
+            seen.append(saved_rules.approval_mode())
             task.activity = None
             done.set()
 

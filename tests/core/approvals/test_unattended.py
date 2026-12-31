@@ -13,7 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 from code_tools import session_tools
-from code_tools.approvals import permissions
+from code_tools.approvals import classifier, decision_log, paths, permissions, rule_commands, saved_rules
+from code_tools.approvals.actions import Action
 from code_tools.editing import files
 
 from modulus.core.approvals.scope import with_scope
@@ -30,7 +31,7 @@ from tests.support.sessions import make_chat
 from tests.support.tool_parts import shell
 
 # The real one: tests find none (no_cheap_model in conftest.py)
-get_classifier_llm = permissions._get_classifier_llm
+get_classifier_llm = classifier._get_classifier_llm
 
 
 def test_auto_turn_run_command_waits_for_the_person_without_blocking(tmp_path, monkeypatch):
@@ -99,7 +100,7 @@ def test_classifier_policy_approves_pytest_and_refuses_push_and_dangerous(tmp_pa
                 return LLMResponse(text=json.dumps({"decision": "allow", "reason": "local test run"}))
             return LLMResponse(text=json.dumps({"decision": "ask", "reason": "pushes to remote"}))
 
-    monkeypatch.setattr(permissions, "_get_classifier_llm", lambda: FakeClassifierLLM())
+    monkeypatch.setattr(classifier, "_get_classifier_llm", lambda: FakeClassifierLLM())
 
     reported: list[str] = []
     with unattended(reported.append):
@@ -183,19 +184,19 @@ def test_classifier_policy_from_modulus_toml_vars_and_real_llm_builder(tmp_path,
     )
     monkeypatch.delenv("UNATTENDED_APPROVAL_POLICY", raising=False)
     monkeypatch.chdir(home)
-    monkeypatch.setattr(permissions, "_CLASSIFIER_CACHE", None)
+    monkeypatch.setattr(classifier, "_CLASSIFIER_CACHE", None)
 
     # In ask mode only the file's own setting can say so
     monkeypatch.setenv("CODE_APPROVALS", "ask")
-    assert permissions._unattended_approval_policy() == "classifier"
+    assert saved_rules._unattended_approval_policy() == "classifier"
     llm = get_classifier_llm()
     assert isinstance(llm, LLM)
     # Second call returns the cached instance without re-loading the project
     assert get_classifier_llm() is llm
 
     # Builder errors are never an allow
-    monkeypatch.setattr(permissions, "_get_classifier_llm", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
-    verdict = permissions.classify(shell.command_action("pytest -q"))
+    monkeypatch.setattr(classifier, "_get_classifier_llm", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    verdict = classifier.classify(shell.command_action("pytest -q"))
     assert verdict.answer == "none"
     assert "boom" in verdict.reason
 
@@ -265,7 +266,7 @@ def _classifier(monkeypatch, decision, reason="because"):
         def chat(self, messages, system=None, tools=None, timeout=None):
             asked.append(messages[-1].content)
             return LLMResponse(text=json.dumps({"decision": decision, "reason": reason}))
-    monkeypatch.setattr(permissions, "_get_classifier_llm", lambda: Fake())
+    monkeypatch.setattr(classifier, "_get_classifier_llm", lambda: Fake())
     return asked
 
 
@@ -762,7 +763,7 @@ def test_a_yes_holds_once_and_the_longer_ones_as_always(inbox):
         assert shell._approve("touch b.txt") is None            # the session's answer covers `touch`
         shell._approve("mkdir c.d")
         _answer(inbox, "yes, always in every project")
-        assert shell._approve("mkdir other.d") is None and "mkdir" in permissions._user_file().read_text()
+        assert shell._approve("mkdir other.d") is None and "mkdir" in saved_rules._user_file().read_text()
         # The yes was for one action, not for others like it
         shell._approve("make a")
         _answer(inbox, "yes")
@@ -793,7 +794,7 @@ def test_hard_limits_are_never_left_waiting(inbox, monkeypatch, policy):
     asked = _classifier(monkeypatch, "allow")
     with unattended():
         assert "dangerous" in (shell._approve("git reset --hard") or "")
-        assert "wasn't allowed" in (permissions.permit(permissions.secrets_action(".env")) or "")
+        assert "wasn't allowed" in (permissions.permit(paths.secrets_action(".env")) or "")
     assert not inbox.box.kept_questions() and not asked
     assert [e["outcome"] for e in decisions()] == ["declined", "declined"]
 
@@ -857,7 +858,7 @@ def test_a_classifier_that_gives_no_clear_answer_leaves_the_question(inbox, monk
             if isinstance(answer, Exception):
                 raise answer
             return LLMResponse(text=answer)
-    monkeypatch.setattr(permissions, "_get_classifier_llm", lambda: None if answer is None else Fake())
+    monkeypatch.setattr(classifier, "_get_classifier_llm", lambda: None if answer is None else Fake())
     with unattended():
         assert "not done" in (shell._approve("touch a.txt") or "")
     assert len(inbox.box.kept_questions()) == 1
@@ -872,7 +873,7 @@ def test_the_classifier_isnt_asked_in_ask_mode_or_with_the_policy_deny(
         monkeypatch.setenv("UNATTENDED_APPROVAL_POLICY", policy)
     asked = _classifier(monkeypatch, "allow")
     with unattended():
-        assert "not done" in (permissions.permit(permissions.path_action("read", _outside(tmp_path))) or "")
+        assert "not done" in (permissions.permit(paths.path_action("read", _outside(tmp_path))) or "")
     assert not asked and len(inbox.box.kept_questions()) == 1
 
 
@@ -880,7 +881,7 @@ def test_in_allow_mode_the_classifier_decides_on_what_is_outside_the_workspace(i
     monkeypatch.setenv("CODE_APPROVALS", "allow")
     asked = _classifier(monkeypatch, "allow")
     with unattended():
-        assert permissions.permit(permissions.path_action("read", _outside(tmp_path))) is None
+        assert permissions.permit(paths.path_action("read", _outside(tmp_path))) is None
     assert len(asked) == 1 and inbox.box.kept_questions() == []
 
 
@@ -890,15 +891,15 @@ def test_the_policy_classifier_in_ask_mode_is_still_about_commands_only(inbox, m
     asked = _classifier(monkeypatch, "allow")
     with unattended():
         assert shell._approve("touch a.txt") is None
-        assert "not done" in (permissions.permit(permissions.path_action("read", _outside(tmp_path))) or "")
+        assert "not done" in (permissions.permit(paths.path_action("read", _outside(tmp_path))) or "")
     assert len(asked) == 1
 
 
 @pytest.mark.parametrize("action", [
-    permissions.Action("message", "Send it?", summary="message session a", keys=("message: session a",), person_decides=True),
-    permissions.Action("command", "Run it?", command="make x", secrets=".env"),
-    permissions.Action("terminal", "Type it?", command="git reset --hard", danger="it discards changes"),
-    permissions.secrets_action("client_secret.json")], ids=["message", "names_secrets", "dangerous", "secret"])
+    Action("message", "Send it?", summary="message session a", keys=("message: session a",), person_decides=True),
+    Action("command", "Run it?", command="make x", secrets=".env"),
+    Action("terminal", "Type it?", command="git reset --hard", danger="it discards changes"),
+    paths.secrets_action("client_secret.json")], ids=["message", "names_secrets", "dangerous", "secret"])
 def test_what_only_the_person_decides_never_reaches_the_classifier_in_an_automatic_turn(inbox, monkeypatch, action):
     asked = _classifier(monkeypatch, "allow")
     with unattended():
@@ -909,7 +910,7 @@ def test_what_only_the_person_decides_never_reaches_the_classifier_in_an_automat
 def test_a_message_the_scope_names_goes_ahead_without_the_classifier(inbox, monkeypatch):
     asked = _classifier(monkeypatch, "ask")
     with unattended():
-        assert permissions.permit(permissions.Action("message", "Send it?", summary="message lead", person_decides=True,
+        assert permissions.permit(Action("message", "Send it?", summary="message lead", person_decides=True,
                                                      scoped="claude:lead")) is None
     assert not asked and decisions()[-1]["scope"] == "claude:lead"
 
@@ -1021,12 +1022,12 @@ def test_insights_count_what_the_classifier_allowed_with_nobody_watching(inbox, 
     assert shell._approve("touch watched") is None
     report = Report()
     # A line of an older log has neither field
-    report.add_decisions([*load_decisions(permissions.decisions_file()), {"at": 1, "outcome": "allowed"}])
+    report.add_decisions([*load_decisions(decision_log.decisions_file()), {"at": 1, "outcome": "allowed"}])
     counts = report._approvals()
     assert (counts["classifier_allowed"], counts["classifier_allowed_unattended"]) == (5, 4)
     assert "4 of those the classifier allowed were in automatic turns" in report.approvals_summary()
     # Only the person's own yeses suggest a rule
-    assert permissions.suggested() == []
+    assert rule_commands.suggested() == []
 
 
 def test_with_no_chat_to_come_back_to_an_unattended_action_is_declined(repo, monkeypatch):
@@ -1073,7 +1074,7 @@ def test_insights_count_a_question_that_waited(inbox):
             if answer:
                 _answer(inbox, answer)
     report = Report()
-    report.add_decisions(load_decisions(permissions.decisions_file()))
+    report.add_decisions(load_decisions(decision_log.decisions_file()))
     counts = report._approvals()
     assert (counts["decisions"], counts["asked_person"], counts["pending"], counts["pending_unanswered"]) == (2, 2, 3, 1)
     assert "3 questions waited for the person to be back, 1 of them" in report.approvals_summary()

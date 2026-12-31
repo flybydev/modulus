@@ -12,7 +12,8 @@ import re
 import shlex
 from pathlib import Path
 
-from code_tools.approvals.permissions import _permission_workspace, decides_what_runs
+from code_tools.approvals.paths import decides_what_runs
+from code_tools.approvals.saved_rules import _permission_workspace
 from code_tools.shell.parsing import (
     _SHELL_KEYWORDS,
     _SHELL_READS_HEREDOC,

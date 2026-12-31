@@ -4,7 +4,8 @@
 
 """What the person tells the classifier about their setup ([auto] in permissions.toml), and who may change that file."""
 import pytest
-from code_tools.approvals import auto_settings, permissions
+from code_tools.approvals import auto_settings, saved_rules
+from code_tools.approvals.classifier import _load_classifier_prompt
 from code_tools.coordination import rex
 from code_tools.shell.rules import settings_changed
 
@@ -43,7 +44,7 @@ def test_the_classifier_is_told_the_persons_setup_in_an_automatic_turn_too(setup
         assert setup_sent(SETUP) == setup
     assert setup_sent('allow = ["make"]\n') is None and setup_sent("[auto]\nallow = []\n") is None
     assert "warning" not in capsys.readouterr().err
-    prompt = permissions._load_classifier_prompt()
+    prompt = _load_classifier_prompt()
     assert "`person_setup`" in prompt and "wins over everything else: over `allow`" in prompt
 
 
@@ -94,17 +95,17 @@ def test_the_setup_reaches_no_deny_rule_hard_limit_or_secret(repo, classifier):
 @pytest.mark.parametrize("before", ["", '# rules\ndeny = ["x"]\n\n', '[workspace."/w"]\nallow = ["make"]\n\n'])
 def test_saving_a_rule_keeps_the_setup_as_it_was_written(repo, monkeypatch, before, everywhere):
     write_rules(before + SETUP)
-    monkeypatch.chdir(permissions._user_file().parent)
-    permissions.save_rule("touch", everywhere=everywhere)
-    saved = permissions._user_file().read_text()
+    monkeypatch.chdir(saved_rules._user_file().parent)
+    saved_rules.save_rule("touch", everywhere=everywhere)
+    saved = saved_rules._user_file().read_text()
     # In one piece, so the rule isn't among the sentences
-    assert SETUP in saved and "touch" in permissions._rules()[0]
+    assert SETUP in saved and "touch" in saved_rules._rules()[0]
 
 
 @pytest.mark.parametrize("value", ["allow", "auto"])
 def test_the_agent_changes_the_persons_rules_only_with_their_yes(repo, monkeypatch, classifier, value):
     mode(monkeypatch, value)
-    file = permissions._user_file()
+    file = saved_rules._user_file()
     before = f'allow = ["*", "write: {file.parent.resolve()}"]\n'
     write_rules(before)
     model, person = classifier(says("allow")), Person("no")
@@ -120,7 +121,7 @@ def test_the_agent_changes_the_persons_rules_only_with_their_yes(repo, monkeypat
 
 def test_a_command_that_changes_the_persons_rules_is_found_however_it_names_the_file(repo, tmp_path, monkeypatch):
     write_rules("")
-    file = permissions._user_file()
+    file = saved_rules._user_file()
     home = file.parent
     (tmp_path / "link").symlink_to(home)
     changes = [f"cd {home} && sed -i '' s/a/b/ permissions.toml", f"cp permissions.toml {home}/", f"mv x {file}",
@@ -172,7 +173,7 @@ def test_a_question_names_the_persons_own_rules_as_theirs(repo, monkeypatch, cla
     mode(monkeypatch, "auto")
     write_rules("")
     model, person = classifier(says("allow")), Person("no")
-    file = permissions._user_file()
+    file = saved_rules._user_file()
     code("read_file")(str(file))
     model.asked.clear()    # reading it is an ordinary question for the model
     with asking(person):

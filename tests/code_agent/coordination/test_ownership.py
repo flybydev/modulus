@@ -40,7 +40,7 @@ pytestmark = pytest.mark.usefixtures("quick_briefs")
 def shared(live, repo, monkeypatch):
     """A repository that all sessions of a test work in."""
     monkeypatch.setenv("MODULUS_CWD", str(repo))
-    permissions._approved.clear()
+    state._approved.clear()
     git(repo, "config", "user.email", "t@example.com")
     (repo / ".gitignore").write_text("build/\n")
     (repo / "core").mkdir()

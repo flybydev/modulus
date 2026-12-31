@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 import pytest
-from code_tools.approvals import permissions
+from code_tools.approvals import actions, permissions
 from typer.testing import CliRunner
 
 from modulus.cli.main import app
@@ -507,7 +507,7 @@ def test_insights_reads_the_log_the_code_agent_writes(project):
     from modulus.core.resources.human import asking
 
     with asking(lambda question, choices: "no"):
-        assert permissions.permit(permissions.Action("command", "Run it?", command="git reset --hard", danger="x"))
+        assert permissions.permit(actions.Action("command", "Run it?", command="git reset --hard", danger="x"))
     approvals = json.loads(_insights("--json"))["approvals"]
     assert approvals["asked_person"] == approvals["hard_limits"] == 1
 

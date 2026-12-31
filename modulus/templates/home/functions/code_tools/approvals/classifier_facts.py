@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-What the code knows of an action and tells the model that decides on it (`classify` in permissions.py): the session's
+What the code knows of an action and tells the model that decides on it (`classify` in classifier.py): the session's
 own folder, the scripts a command runs, where it writes, and what was read from the network. All of it is worked out
 here, and none of it is taken from what an agent says. Mode "allow" goes by where a command writes too (`stays_inside`).
 """
@@ -18,11 +18,12 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from code_tools.approvals.actions import Action
 from code_tools.approvals.decision_log import _CREDENTIALS
 from code_tools.approvals.delete_targets import _DELETERS, _find_targets
-from code_tools.approvals.permissions import Action, _permission_workspace
-from code_tools.shell.approval import PYTHON_BETWEEN, _scripts_outside, _secrets_in, _shell_text, _without_attributes
+from code_tools.approvals.saved_rules import _permission_workspace
 from code_tools.shell.dangers import _LONE_AMPERSAND
+from code_tools.shell.named_files import PYTHON_BETWEEN, _scripts_outside, _secrets_in, _shell_text, _without_attributes
 from code_tools.shell.parsing import (
     _CHANGES_PROGRAMS,
     _EXPORTS,

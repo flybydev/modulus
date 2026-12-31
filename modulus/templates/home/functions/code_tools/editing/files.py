@@ -10,15 +10,9 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
 
-from code_tools.approvals.permissions import (
-    WITHDRAWN,
-    Action,
-    _deny_rule,
-    permit,
-    project_settings,
-    reach,
-    settings_action,
-)
+from code_tools.approvals.actions import Action
+from code_tools.approvals.paths import project_settings, settings_action
+from code_tools.approvals.permissions import WITHDRAWN, _deny_rule, permit, reach
 from code_tools.approvals.secret_files import _secrets_allowed
 from code_tools.approvals.secret_names import SENSITIVE, SENSITIVE_GLOBS
 from code_tools.coordination import ownership
