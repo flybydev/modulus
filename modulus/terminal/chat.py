@@ -75,6 +75,7 @@ from modulus.terminal.sessions.sent import (
     take_off,
     with_id,
 )
+from modulus.terminal.tasks.restore import RestoreMixin
 from modulus.terminal.tasks.runner import TaskRunnerMixin
 from modulus.terminal.tasks.task import REQUEST_STOPPED, Task, TaskManager, _clip_title, _TaskConsole
 
@@ -110,7 +111,7 @@ def run_headless(app) -> object:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
 
-class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, CommandsMixin, AskMixin):
+class TerminalChat(InputMixin, TaskRunnerMixin, RestoreMixin, OutcomesMixin, BtwMixin, CommandsMixin, AskMixin):
     # The session that started this one as its worker (`--reports-to`); None: the one saved with this session, if any
     reports_to: str | None = None
     # What people and agents may call the chat in place of its address (--name)

@@ -19,7 +19,5 @@ modulus.templates.home.functions.code_tools.editing.symbols
 modulus.terminal.dashboard
 modulus.terminal.dashboard.textual_screen
 modulus.terminal.dashboard.view
-modulus.terminal.sessions.addressing
 modulus.terminal.sessions.jobs
 modulus.terminal.sessions.reporting
-modulus.terminal.tasks.runner

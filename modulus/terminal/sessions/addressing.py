@@ -22,6 +22,7 @@ from modulus.core.sessions.brief import UNREADABLE, Work, from_dict
 from modulus.core.sessions.bus import workers_of
 from modulus.core.sessions.store import address_of, saved_session, session_tasks
 from modulus.terminal.screen.formatting import clip
+from modulus.terminal.sessions.sent import RESUMED_STATUSES
 from modulus.terminal.tasks.task import Task
 
 
@@ -121,8 +122,6 @@ def _keep_or_release(chat: Any, own: str, held: addresses.Claim | None) -> None:
 
 def bring_rest(chat: Any) -> None:
     """Try again to move the messages that a full disk, say, kept at another address, and take up those that came."""
-    from modulus.terminal.tasks.runner import RESUMED_STATUSES
-
     if not chat.sent.behind:
         return
     with chat._input_lock:

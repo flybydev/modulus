@@ -31,6 +31,8 @@ from modulus.core.sessions.messages import DONE, DROPPED, IDLE, MOVED, NEXT, NOW
 from modulus.terminal.screen.formatting import clip
 from modulus.terminal.tasks.task import Task, _TaskConsole
 
+# Runs that restoring a session carries on
+RESUMED_STATUSES = ("interrupted", "paused", "failed")
 # A message whose turns were cut off this often may be what ends the session: it isn't given again
 MAX_TRIES = 3
 STARTED_BEFORE = ("\n\n(This message may have been started before: the session ended while it was being handled. Look at "
