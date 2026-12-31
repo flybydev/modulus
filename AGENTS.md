@@ -55,7 +55,8 @@ you add or move a part.
 
 ```bash
 uv venv && uv pip install -e '.[dev]'     # or: python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
-scripts/check.sh                          # lint and full test suite, in parallel (~2.5 min, offline): run this before reporting, outside a flow
+scripts/check.sh                          # lint and full test suite, in parallel (~2.5 min, offline):
+                                          # run this before reporting, outside a flow
 .venv/bin/python -m pytest -q -m "not slow"  # skip slow subprocess/UI tests while iterating
 cd examples/memory && modulus verify      # check a project without running it
 ```
@@ -75,7 +76,8 @@ tagging a release, how full runs take turns, the fakes, and the test files that 
 - A test is ended as hung after 300 seconds. Give one another limit with `@pytest.mark.time_limit(600)`, under 700: the code
   agent ends a full run where no test has finished for 720 (`checks/suite_watch.py`).
 - Tests never call a real model or network service (enforced by `tests/conftest.py::no_network`): use the fakes in
-  `tests/support/`, and a temporary git repository for the code agent. Live model runs cost money: do them only when asked, against a copy of a repository, not the working tree.
+  `tests/support/`, and a temporary git repository for the code agent. Live model runs cost money: do them only when asked,
+  against a copy of a repository, not the working tree.
 - To patch a name of the code agent's git, check or shell modules, import `git_and_checks` or `shell` from
   `tests/support/tool_parts.py`, not `code_tools`: the patch reaches every module that has the name, and a name none of them has
   is an error.
