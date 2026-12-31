@@ -10,7 +10,7 @@ This table says which files each part of Modulus is in, for people and coding ag
 | Config checks | `modulus/core/verify/` (`resources.py`, `agents.py`, `flows.py`), thin CLI wrapper `modulus/cli/commands/verify.py` |
 | Building runtime objects | `modulus/core/build.py`, `modulus/core/resources/registry.py` |
 | Shared worktree and process helpers | `modulus/core/git/worktree.py`, `modulus/core/process.py` |
-| What the start of a flow clears of earlier ones, in the background, and how it's proved that their work has landed | `_tidy_in_background`, `tidy_flow_branches` and `_Landed` in `modulus/core/git/worktree.py`, `already_on` in `modulus/core/git/branches.py`, `tests/core/git/test_worktree_tidying.py` |
+| What the start of a flow clears of earlier ones, in the background, and how it's proved that their work has landed | `_tidy_in_background`, `tidy_flow_branches` and `_Landed` in `modulus/core/git/worktree.py`, `Runs` in `modulus/core/git/runs.py`, `already_on` in `modulus/core/git/branches.py`, `tests/core/git/test_worktree_tidying.py` |
 | Running git in a folder, for text (`git`) and for exact contents (`git_bytes`) | `modulus/core/git/run.py` |
 | What merging two commits gives, without a checkout; where a branch's own work starts, and whether it has landed already | `modulus/core/git/branches.py` |
 | Providers, LLMs, embeddings | `modulus/core/resources/{provider,llm,embedding}/` |
