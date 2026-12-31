@@ -406,7 +406,6 @@ LINE_LIMIT = 1000
 # The files that had more when the limit came, with the most each may have. Lower one in any change; raise one only when
 # the request asks for it
 LINES_OVER_LIMIT: dict[str, int] = {
-    "modulus/terminal/chat.py": 1849,
     "modulus/terminal/screen/textual_app.py": 1847,
     "modulus/core/git/worktree.py": 1452,
 }
