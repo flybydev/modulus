@@ -13,13 +13,15 @@ from typing import TYPE_CHECKING, Optional
 from rich.text import Text
 
 from modulus.terminal.host import ChatHost
-from modulus.terminal.screen.formatting import (
-    _match_slash_commands,
-)
+from modulus.terminal.screen.formatting import _match_slash_commands
 from modulus.terminal.sessions.reporting import taken_in
 
 if TYPE_CHECKING:
     from modulus.terminal.screen.activity import Activity
+
+
+# What a terminal sends around a pasted text (bracketed paste)
+PASTE_START, PASTE_END = "\x1b[200~", "\x1b[201~"
 
 
 class InputMixin(ChatHost):
@@ -78,12 +80,17 @@ class InputMixin(ChatHost):
         if nxt < 0:
             nxt = 0
         if nxt >= len(self._queued):
-            self._selected_queued = None
-            self._draft = self._saved_draft
-            self._saved_draft = ""
+            self._leave_queued()
         else:
             self._selected_queued = nxt
             self._draft = self._queued[nxt]
+
+    def _leave_queued(self) -> None:
+        """Go back from the selected queued message to the draft as it was (caller holds _input_lock)."""
+        self._selected_queued = None
+        self._draft = self._saved_draft
+        self._saved_draft = ""
+        self._cursor = len(self._draft)
 
     def _move_selected_queued(self, delta: int) -> None:
         """Reorder the selected queued message up (-1) or down (+1) (caller holds _input_lock)."""
@@ -141,9 +148,13 @@ class InputMixin(ChatHost):
 
     def _cut(self, start: int, end: int) -> None:
         """Remove draft[start:end] and put the cursor there."""
-        self._draft = self._draft[:start] + self._draft[end:]
-        self._cursor = start
+        self._edit_draft(self._draft[:start] + self._draft[end:], start)
         self._sel_anchor = None
+
+    def _edit_draft(self, text: str, cursor: int) -> None:
+        """Change the draft: the command menu opens afresh for it, and it's no longer the history's message."""
+        self._draft = text
+        self._cursor = cursor
         self._slash_idx = 0
         self._slash_dismissed = False
         self._history_idx = None
@@ -324,12 +335,7 @@ class InputMixin(ChatHost):
 
     def _reset_input(self) -> None:
         """Clear the live input draft and reset history/menu/task selection (caller holds _input_lock)."""
-        self._draft = ""
-        self._cursor = 0
-        self._slash_idx = 0
-        self._slash_dismissed = False
-        self._history_idx = None
-        self._history_saved = ""
+        self._edit_draft("", 0)
         self._selected_task = None
         self._last_esc_at = 0.0
 
@@ -340,248 +346,205 @@ class InputMixin(ChatHost):
             i = 0
             while i < len(data):
                 if self._in_paste:
-                    self._paste_buf += data[i:]
-                    end = self._paste_buf.find("\x1b[201~")
-                    if end == -1:
-                        break
-                    pasted = self._store_paste(self._paste_buf[:end])
-                    remainder = self._paste_buf[end + len("\x1b[201~"):]
-                    self._draft = self._draft[:self._cursor] + pasted + self._draft[self._cursor:]
-                    self._cursor += len(pasted)
-                    self._history_idx = None
-                    self._history_saved = ""
-                    self._paste_buf = ""
-                    self._in_paste = False
-                    self._last_esc_at = 0.0
-                    data = remainder
-                    i = 0
-                    continue
-                if data.startswith("\x1b[200~", i):
+                    data, i = self._take_paste(data[i:]), 0
+                elif data.startswith(PASTE_START, i):
                     self._in_paste = True
                     self._paste_buf = ""
-                    i += len("\x1b[200~")
-                    continue
-                ch = data[i]
-                if ch != "\x1b":
-                    self._last_esc_at = 0.0
-                if ch in ("\r", "\n"):
-                    if self._selected_queued is not None:
-                        self._commit_selected_queued(delete_if_empty=True)
-                        self._selected_queued = None
-                        self._draft = self._saved_draft
-                        self._saved_draft = ""
-                        self._cursor = len(self._draft)
-                    elif self._selected_task is not None:
-                        if self._selected_task in self._task_ids():
-                            self.tasks.focus(self._selected_task)
-                            self._selected_task = None
-                    else:
-                        msg = self._draft.strip()
-                        self._draft = ""
-                        self._cursor = 0
-                        self._slash_idx = 0
-                        self._slash_dismissed = False
-                        self._history_idx = None
-                        self._history_saved = ""
-                        if msg:
-                            self._record_history(msg)
-                            if self._can_run_while_busy(msg):
-                                self._immediate_commands.append(msg)
-                            else:
-                                self._queued.append(msg)
-                    i += 1
-                elif ch == "\t":
-                    if self._selected_queued is None:
-                        matches = _match_slash_commands(self._draft)
-                        if matches:
-                            cmd = matches[self._slash_idx % len(matches)][0]
-                            self._draft = cmd
-                            self._cursor = len(self._draft)
-                            self._slash_idx = 0
-                            self._slash_dismissed = False
-                            self._history_idx = None
-                            self._history_saved = ""
-                    i += 1
-                elif ch in ("\x7f", "\x08"):
-                    if self._selected_task is not None:
-                        self._selected_task = None
-                    elif self._cursor > 0:
-                        self._draft = self._draft[:self._cursor - 1] + self._draft[self._cursor:]
-                        self._cursor -= 1
-                        self._slash_idx = 0
-                        self._slash_dismissed = False
-                        self._history_idx = None
-                        self._history_saved = ""
-                    i += 1
-                elif ch == "\x16":
-                    # Ctrl-V: attach the clipboard's image, if it holds one
-                    pasted = self._clipboard_placeholder()
-                    if pasted:
-                        self._draft = self._draft[:self._cursor] + pasted + self._draft[self._cursor:]
-                        self._cursor += len(pasted)
-                    i += 1
-                elif ch == "\x0f":
-                    # Ctrl-O: flush any draft and immediately interject queued messages into the running agent
-                    if self._selected_queued is not None:
-                        self._commit_selected_queued(delete_if_empty=True)
-                        self._selected_queued = None
-                        self._draft = self._saved_draft
-                        self._saved_draft = ""
-                    msg = self._draft.strip()
-                    self._draft = ""
-                    self._cursor = 0
-                    self._slash_idx = 0
-                    self._slash_dismissed = False
-                    self._history_idx = None
-                    self._history_saved = ""
-                    if msg:
-                        self._record_history(msg)
-                        self._queued.append(msg)
-                    with self._input_lock:
-                        # Only for what the request then takes in: interrupted for nothing, it would fail
-                        if taken_in(self._queued, self._pastes.expand):
-                            self._steer_now.set()
-                    i += 1
-                elif ch == "\x18":
-                    # Ctrl-X: stop the shell or monitor that's shown, and nothing when none is
-                    self.tasks.current.stop_picked()
-                    i += 1
-                elif ch == "\x15":
-                    self._draft = ""
-                    self._cursor = 0
-                    self._slash_idx = 0
-                    self._slash_dismissed = False
-                    self._history_idx = None
-                    self._history_saved = ""
-                    i += 1
-                elif ch == "\x01":
-                    self._cursor = 0
-                    i += 1
-                elif ch == "\x05":
-                    self._cursor = len(self._draft)
-                    i += 1
-                elif ch == "\x1b":
-                    if data[i + 1:i + 2] == "\x1b" and i + 3 < len(data) and data[i + 2] in ("[", "O") and data[i + 3] in ("A", "B"):
-                        self._last_esc_at = 0.0
-                        self._move_selected_queued(-1 if data[i + 3] == "A" else 1)
-                        i += 4
-                    elif i + 1 >= len(data) or data[i + 1] == "\x1b":
-                        now = time.monotonic()
-                        double_esc = (now - self._last_esc_at) <= 1.0
-                        dismissed = False
-                        if self._selected_queued is not None:
-                            self._selected_queued = None
-                            self._draft = self._saved_draft
-                            self._saved_draft = ""
-                            self._cursor = len(self._draft)
-                            dismissed = True
-                        elif self._view.dismiss_btw():
-                            dismissed = True
-                        elif self._selected_task is not None:
-                            self._selected_task = None
-                            dismissed = True
-                        elif (
-                            self._history_idx is None
-                            and not self._slash_dismissed
-                            and self._draft.startswith("/")
-                            and " " not in self._draft
-                            and _match_slash_commands(self._draft)
-                        ):
-                            self._slash_dismissed = True
-                            dismissed = True
-                        if double_esc and not dismissed:
-                            self._reset_input()
-                        else:
-                            self._last_esc_at = now
-                        i += 1
-                    elif data[i + 1] in ("[", "O"):
-                        self._last_esc_at = 0.0
-                        start = i
-                        i += 2
-                        while i < len(data) and not ("@" <= data[i] <= "~"):
-                            i += 1
-                        if i < len(data):
-                            i += 1
-                        seq = data[start:i]
-                        if seq in ("\x1b[A", "\x1bOA"):
-                            if self._selected_task is not None:
-                                self._select_task(-1)
-                            elif (
-                                self._history_idx is None
-                                and self._selected_queued is None
-                                and not self._slash_dismissed
-                                and _match_slash_commands(self._draft)
-                            ):
-                                self._slash_idx -= 1
-                            elif self._selected_queued is not None or (self._queued and self._history_idx is None):
-                                self._select_queued(-1)
-                                self._cursor = len(self._draft)
-                            else:
-                                self._browse_history(-1)
-                        elif seq in ("\x1b[B", "\x1bOB"):
-                            # The plain terminal loop can't show a shell or monitor
-                            to_background = self._textual_app is not None
-                            if (
-                                self._history_idx is None
-                                and self._selected_queued is None
-                                and not self._slash_dismissed
-                                and _match_slash_commands(self._draft)
-                            ):
-                                self._slash_idx += 1
-                            elif self._selected_queued is not None:
-                                self._select_queued(1)
-                                self._cursor = len(self._draft)
-                            elif self._history_idx is not None:
-                                self._browse_history(1)
-                            elif self._selected_task is not None:
-                                self._select_task(1)
-                            elif self.tasks.current.view is not None and self.tasks.current.next_view(to_background):
-                                pass        # with several tasks too, or there'd be no way back
-                            elif len(self._task_ids()) > 1:
-                                self._select_task(1)
-                            elif self.tasks.current.next_view(to_background):
-                                pass
-                            else:
-                                self._select_queued(1)
-                                self._cursor = len(self._draft)
-                        elif seq in ("\x1b[D", "\x1bOD"):
-                            self._cursor = max(0, self._cursor - 1)
-                        elif seq in ("\x1b[C", "\x1bOC"):
-                            self._cursor = min(len(self._draft), self._cursor + 1)
-                        elif seq in ("\x1b[H", "\x1bOH"):
-                            self._cursor = 0
-                        elif seq in ("\x1b[F", "\x1bOF"):
-                            self._cursor = len(self._draft)
-                        elif seq == "\x1b[3~":
-                            if self._cursor < len(self._draft):
-                                self._draft = self._draft[:self._cursor] + self._draft[self._cursor + 1:]
-                                self._slash_idx = 0
-                                self._slash_dismissed = False
-                                self._history_idx = None
-                                self._history_saved = ""
-                        elif seq in ("\x1b[1;5A", "\x1b[5A", "\x1b[1;3A"):
-                            self._move_selected_queued(-1)
-                        elif seq in ("\x1b[1;5B", "\x1b[5B", "\x1b[1;3B"):
-                            self._move_selected_queued(1)
-                    else:
-                        i += 1
-                elif ch >= " ":
-                    if self._selected_task is not None and ch == "x":
-                        self._stop_selected_task()
-                    elif self._selected_task is not None and ch == "d":
-                        self._dismiss_selected_task()
-                    else:
-                        if self._selected_task is not None:
-                            self._selected_task = None
-                        self._draft = self._draft[:self._cursor] + ch + self._draft[self._cursor:]
-                        self._cursor += 1
-                        self._slash_idx = 0
-                        self._slash_dismissed = False
-                        self._history_idx = None
-                        self._history_saved = ""
-                    i += 1
+                    i += len(PASTE_START)
+                elif data[i] == "\x1b":
+                    i += self._escape_key(data[i:])
                 else:
+                    self._last_esc_at = 0.0
+                    self._character_key(data[i])
                     i += 1
+
+    # The steps of _feed_key, which holds _input_lock while they run
+
+    def _insert(self, text: str) -> None:
+        """Put text into the draft at the cursor, and the cursor after it."""
+        self._draft = self._draft[:self._cursor] + text + self._draft[self._cursor:]
+        self._cursor += len(text)
+
+    def _take_paste(self, data: str) -> str:
+        """Collect a paste until its end has come, then put it into the draft. Returns the keys that came after it."""
+        self._paste_buf += data
+        pasted, ended, rest = self._paste_buf.partition(PASTE_END)
+        if not ended:
+            return ""
+        self._insert(self._store_paste(pasted))
+        self._history_idx = None
+        self._history_saved = ""
+        self._paste_buf = ""
+        self._in_paste = False
+        self._last_esc_at = 0.0
+        return rest
+
+    def _character_key(self, ch: str) -> None:
+        """A key that comes as one character: Enter, Tab, Ctrl with a letter, or a character to type."""
+        if ch in ("\r", "\n"):
+            self._enter_key()
+        elif ch == "\t":
+            matches = _match_slash_commands(self._draft) if self._selected_queued is None else []
+            if matches:
+                command = matches[self._slash_idx % len(matches)][0]
+                self._edit_draft(command, len(command))
+        elif ch in ("\x7f", "\x08"):      # Backspace
+            if self._selected_task is not None:
+                self._selected_task = None
+            elif self._cursor > 0:
+                self._edit_draft(self._draft[:self._cursor - 1] + self._draft[self._cursor:], self._cursor - 1)
+        elif ch == "\x16":                # Ctrl-V: attach the clipboard's image, if it holds one
+            self._insert(self._clipboard_placeholder() or "")
+        elif ch == "\x0f":                # Ctrl-O
+            self._send_now()
+        elif ch == "\x18":                # Ctrl-X: stop the shell or monitor that's shown, and nothing when none is
+            self.tasks.current.stop_picked()
+        elif ch == "\x15":                # Ctrl-U
+            self._edit_draft("", 0)
+        elif ch == "\x01":                # Ctrl-A
+            self._cursor = 0
+        elif ch == "\x05":                # Ctrl-E
+            self._cursor = len(self._draft)
+        elif ch >= " ":
+            if self._selected_task is not None and ch == "x":
+                self._stop_selected_task()
+            elif self._selected_task is not None and ch == "d":
+                self._dismiss_selected_task()
+            else:
+                self._selected_task = None
+                self._insert(ch)
+                self._edit_draft(self._draft, self._cursor)
+
+    def _enter_key(self) -> None:
+        """Save the selected queued message, show the selected task, or send the draft: a command now, if it can."""
+        if self._selected_queued is not None:
+            self._commit_selected_queued(delete_if_empty=True)
+            self._leave_queued()
+        elif self._selected_task is not None:
+            if self._selected_task in self._task_ids():
+                self.tasks.focus(self._selected_task)
+                self._selected_task = None
+        elif msg := self._take_draft():
+            if self._can_run_while_busy(msg):
+                self._immediate_commands.append(msg)
+            else:
+                self._queued.append(msg)
+
+    def _send_now(self) -> None:
+        """Queue the draft and give the queued messages to the running agent at once."""
+        if self._selected_queued is not None:
+            self._commit_selected_queued(delete_if_empty=True)
+            self._leave_queued()
+        if msg := self._take_draft():
+            self._queued.append(msg)
+        # Only for what the request then takes in: interrupted for nothing, it would fail
+        if taken_in(self._queued, self._pastes.expand):
+            self._steer_now.set()
+
+    def _take_draft(self) -> str:
+        """Empty the draft and return what it said, noted in the history."""
+        msg = self._draft.strip()
+        self._edit_draft("", 0)
+        if msg:
+            self._record_history(msg)
+        return msg
+
+    def _escape_key(self, data: str) -> int:
+        """The key at the start of `data`, which begins with Esc: returns how many characters it took."""
+        if data[1:3] in ("\x1b[", "\x1bO") and data[3:4] in ("A", "B"):      # Alt with an arrow
+            self._last_esc_at = 0.0
+            self._move_selected_queued(-1 if data[3] == "A" else 1)
+            return 4
+        if data[1:2] in ("", "\x1b"):
+            self._esc_alone()
+            return 1
+        if data[1] not in ("[", "O"):
+            return 1
+        self._last_esc_at = 0.0
+        end = 2
+        while end < len(data) and not ("@" <= data[end] <= "~"):
+            end += 1
+        self._sequence_key(data[:end + 1])
+        return min(end + 1, len(data))
+
+    def _esc_alone(self) -> None:
+        """Esc closes one thing: the queued message, the /btw box, the task or the command menu. Twice, it clears the draft."""
+        now = time.monotonic()
+        dismissed = True
+        if self._selected_queued is not None:
+            self._leave_queued()
+        elif self._view.dismiss_btw():
+            pass
+        elif self._selected_task is not None:
+            self._selected_task = None
+        elif self._in_command_menu():
+            self._slash_dismissed = True
+        else:
+            dismissed = False
+        if not dismissed and now - self._last_esc_at <= 1.0:
+            self._reset_input()
+        else:
+            self._last_esc_at = now
+
+    def _sequence_key(self, seq: str) -> None:
+        """A key that comes as an escape sequence: arrows, Home, End and Delete, and Ctrl or Alt with an arrow."""
+        if seq in ("\x1b[A", "\x1bOA"):
+            self._up_key()
+        elif seq in ("\x1b[B", "\x1bOB"):
+            self._down_key()
+        elif seq in ("\x1b[D", "\x1bOD"):
+            self._cursor = max(0, self._cursor - 1)
+        elif seq in ("\x1b[C", "\x1bOC"):
+            self._cursor = min(len(self._draft), self._cursor + 1)
+        elif seq in ("\x1b[H", "\x1bOH"):
+            self._cursor = 0
+        elif seq in ("\x1b[F", "\x1bOF"):
+            self._cursor = len(self._draft)
+        elif seq == "\x1b[3~":
+            if self._cursor < len(self._draft):
+                self._edit_draft(self._draft[:self._cursor] + self._draft[self._cursor + 1:], self._cursor)
+        elif seq in ("\x1b[1;5A", "\x1b[5A", "\x1b[1;3A"):
+            self._move_selected_queued(-1)
+        elif seq in ("\x1b[1;5B", "\x1b[5B", "\x1b[1;3B"):
+            self._move_selected_queued(1)
+
+    def _in_command_menu(self) -> bool:
+        """Whether the menu of matching commands is open under the draft."""
+        return (self._history_idx is None and self._selected_queued is None and not self._slash_dismissed
+                and bool(_match_slash_commands(self._draft)))
+
+    def _up_key(self) -> None:
+        """Up: in the task list, the command menu or the queued messages, else back through the history."""
+        if self._selected_task is not None:
+            self._select_task(-1)
+        elif self._in_command_menu():
+            self._slash_idx -= 1
+        elif self._selected_queued is not None or (self._queued and self._history_idx is None):
+            self._select_queued(-1)
+            self._cursor = len(self._draft)
+        else:
+            self._browse_history(-1)
+
+    def _down_key(self) -> None:
+        """Down: on in whatever Up went through, else to the task's agents, shells and monitors, or the task list."""
+        # The plain terminal loop can't show a shell or monitor
+        to_background = self._textual_app is not None
+        if self._in_command_menu():
+            self._slash_idx += 1
+        elif self._selected_queued is not None:
+            self._select_queued(1)
+            self._cursor = len(self._draft)
+        elif self._history_idx is not None:
+            self._browse_history(1)
+        elif self._selected_task is not None:
+            self._select_task(1)
+        elif self.tasks.current.view is not None and self.tasks.current.next_view(to_background):
+            pass        # with several tasks too, or there'd be no way back
+        elif len(self._task_ids()) > 1:
+            self._select_task(1)
+        elif not self.tasks.current.next_view(to_background):
+            self._select_queued(1)
+            self._cursor = len(self._draft)
 
     def _drain_interjections(self) -> list[str]:
         """Pop non-command queued messages to interject into the running agent."""
