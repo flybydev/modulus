@@ -269,7 +269,10 @@ def test_one_holder_at_a_time_until_the_lease_expires(store):
     mine = leases.acquire(store, "run1", "a", ttl=30, now=clock)
     assert mine is not None
     assert leases.acquire(store, "run1", "b", ttl=30, now=clock) is None
+    assert leases.holder(store, "run1", now=clock) == "a"
     clock.t += 31
+    # Nobody holds it now, though its file is still there: a run that waits for it is resumed (Deployment)
+    assert leases.holder(store, "run1", now=clock) is None
     theirs = leases.acquire(store, "run1", "b", ttl=30, now=clock)
     assert theirs is not None and theirs.owner == "b"
     # The first holder finds out it lost the lease when it tries to renew
