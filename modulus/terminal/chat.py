@@ -48,6 +48,7 @@ from modulus.core.text import clip
 from modulus.terminal.commands import settings_commands
 from modulus.terminal.commands.btw import BtwMixin
 from modulus.terminal.commands.builtin import CommandsMixin
+from modulus.terminal.commands.changes import ChangesMixin
 from modulus.terminal.input.ask import AskMixin
 from modulus.terminal.input.draft import InputMixin
 from modulus.terminal.input.paste import _PasteStore
@@ -111,7 +112,8 @@ def run_headless(app) -> object:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
 
-class TerminalChat(InputMixin, TaskRunnerMixin, RestoreMixin, OutcomesMixin, BtwMixin, CommandsMixin, AskMixin):
+class TerminalChat(InputMixin, TaskRunnerMixin, RestoreMixin, OutcomesMixin, BtwMixin, CommandsMixin, ChangesMixin,
+                   AskMixin):
     # The session that started this one as its worker (`--reports-to`); None: the one saved with this session, if any
     reports_to: str | None = None
     # What people and agents may call the chat in place of its address (--name)
