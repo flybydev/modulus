@@ -31,6 +31,13 @@ def _section(text: str, name: str) -> tuple[int, int] | None:
     return start + 1, end
 
 
+def _comment_start(lines: list[str], at: int) -> int:
+    """Where the comment just above line `at` begins, or `at` when there is none."""
+    while at > 0 and lines[at - 1].lstrip().startswith("#"):
+        at -= 1
+    return at
+
+
 def merge_settings(current: str, template: str) -> tuple[str, list[str]] | None:
     """
     Add what a newer home template's modulus.toml has and this one lacks: each [vars] entry (with
@@ -50,10 +57,7 @@ def merge_settings(current: str, template: str) -> tuple[str, list[str]] | None:
         block = []
         for key in missing:
             at = next(i for i, line in enumerate(template_lines) if line.split("=")[0].strip().strip('"') == key)
-            first = at
-            while first > 0 and template_lines[first - 1].lstrip().startswith("#"):
-                first -= 1
-            block += template_lines[first:at + 1]
+            block += template_lines[_comment_start(template_lines, at):at + 1]
         span = _section("\n".join(lines), "vars")
         if span is None:
             lines += ["", "[vars]"] + block
@@ -70,25 +74,19 @@ def merge_settings(current: str, template: str) -> tuple[str, list[str]] | None:
             # The template has both tables (the index() below would fail without them too)
             assert span is not None
             header = template_lines.index(f"[{table}]")
-            first = header
-            while first > 0 and template_lines[first - 1].lstrip().startswith("#"):
-                first -= 1
-            lines += [""] + template_lines[first:span[1]]
+            lines += [""] + template_lines[_comment_start(template_lines, header):span[1]]
             added.append(f"[{table}]")
 
     if "profile" in want and "profile" not in have:
         starts = [i for i, line in enumerate(template_lines) if line.strip().startswith("[profile.")]
         if starts:
-            first = starts[0]
-            while first > 0 and template_lines[first - 1].lstrip().startswith("#"):
-                first -= 1
             end = len(template_lines)
             for i in range(starts[-1] + 1, len(template_lines)):
                 s = template_lines[i].strip()
                 if s.startswith("[") and not s.startswith("[profile."):
                     end = i
                     break
-            lines += [""] + template_lines[first:end]
+            lines += [""] + template_lines[_comment_start(template_lines, starts[0]):end]
             added.append("[profile.*]")
 
     return ("\n".join(lines).rstrip("\n") + "\n", added) if added else None
@@ -152,9 +150,7 @@ def _move_default(text: str, template: str, moved: MovedDefault) -> tuple[str, b
     at, match = next(((i, m) for i in range(*span) if (m := setting.match(lines[i]))), (0, None))
     if match is None:
         return None
-    first = at
-    while first > span[0] and lines[first - 1].lstrip().startswith("#"):
-        first -= 1
+    first = _comment_start(lines, at)
     comments = lines[first:at]
     if any(line.strip().startswith(moved.new_comment) for line in lines):
         return text, False

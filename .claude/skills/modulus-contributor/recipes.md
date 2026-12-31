@@ -104,7 +104,7 @@ test it in `tests/core/nodes/test_nodes.py`.
 `kinds.js` declares each block's fields (`key`, `kind`, `options`, `show`, `hint`, `placeholder`,
 plus flags like `dropdown` and `function_path`). `inspector.js` renders them in `fieldEditor` (the `case`
 per kind), and holds the inspector and dialogs. The file dialog (`openFileEditor`) edits any
-project text file through `/api/file` in `editor/server.py`, which refuses paths outside the project
+project text file through `/api/file` (`text_file` in `editor/project.py`), which refuses paths outside the project
 and the files the editor edits as graphs. Keyboard shortcuts are in the `keydown` handler near the
 end of `interaction.js`.
 
