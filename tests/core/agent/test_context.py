@@ -177,7 +177,10 @@ def test_a_step_sent_back_round_a_loop_carries_on_its_conversation_and_moves_to_
     })
     flow = Flow(config, {"lead": lead})
     flow._run_node = lambda step, *a, **k: next(checks)   # the check, without a function file
-    flow.run("fix the bug")
+    events = []
+    flow.run("fix the bug", on_event=events.append)
+    told = [e for e in events if e["event"] == "warning"]
+    assert [(e["round"], "(sent back 2 times)" in e["text"]) for e in told if e["step"] == "lead"] == [(3, True), (4, True)]
     second = llm.messages[-1]
     # Round 2: round 1 as it was (the request, the tool call and its result, the answer), then only the feedback
     assert second[0].content == "fix the bug" and second[2].tool_results[0].content == "contents of 1"

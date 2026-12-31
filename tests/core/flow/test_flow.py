@@ -5,19 +5,33 @@
 """
 Flow and deployment tests. Each agent gets a scripted LLM, so these run without models.
 """
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from modulus.core.models import DeploymentConfig, FlowConfig, NodeConfig, RouteConfig, StepConfig
 from modulus.core.models.flow import EXIT
+from modulus.core.nodes import NodeType, NodeTypes
 from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import Agent
-from modulus.core.resources.flow import Flow, pick_route
+from modulus.core.resources.flow import Flow, FlowError, pick_route
+from modulus.core.resources.human import Waiting
+from modulus.core.resources.memory import LocalConversationMemory
+from modulus.core.resources.tool import Function
 from modulus.core.serving.deployment import Deployment
 from tests.support.deployments import parse_deployment
-from tests.support.fakes import ScriptedLLM
+from tests.support.fakes import ScriptedLLM, look
 from tests.support.projects import AGENT, agents, last_input, project_problems
+
+
+def node_functions(**functions):
+    """Node types that each run a function of the text, the settings and the context."""
+    types = NodeTypes()
+    for name, run in functions.items():
+        types.types[name] = NodeType(name=name, folder=Path("."), _module=SimpleNamespace(run=run))
+    return types
 
 
 def research_loop(max_rounds=3, verifier_routes=None):
@@ -270,8 +284,6 @@ def test_verify_flow_problems(tmp_path, flow, message):
 
 
 def test_a_loop_saves_only_each_steps_final_answer():
-    from modulus.core.resources.memory import LocalConversationMemory
-
     session = LocalConversationMemory("session")
     team = agents(researcher=["draft 1", "draft 2"], analyst=[], verifier=["no\nROUTE: revise", "yes\nROUTE: approved"])
     team["researcher"].memories = [session]
@@ -438,7 +450,7 @@ def test_one_chat_page_reaches_every_running_deployment():
 
 
 def test_branches_that_are_ready_together_run_at_the_same_time():
-    import threading
+    import time
 
     class SyncLLM(ScriptedLLM):
         def __init__(self, *responses, barrier=None):
@@ -496,6 +508,7 @@ def test_branches_that_are_ready_together_run_at_the_same_time():
                 active[0] += 1
                 max_active[0] = max(max_active[0], active[0])
                 seq_events.append(("start", self.label))
+            time.sleep(0.05)    # long enough for the other branch to start, if it may
             try:
                 return super().chat(*args, **kwargs)
             finally:
@@ -857,24 +870,17 @@ def test_flow_token_totals():
 
 
 def test_an_on_max_rounds_step_can_grant_more_rounds():
-    from pathlib import Path
-    from types import SimpleNamespace
-
-    from modulus.core.nodes import NodeType, NodeTypes
-
     ran = []
 
     def work(text, cfg, ctx):
         ran.append("work")
-        return "good" if len(ran) >= 5 else "bad"
+        return "good" if ran.count("work") >= 5 else "bad"
 
     def limit(text, cfg, ctx):
         ran.append("limit")
         ctx.more_rounds()
         return "again"
-    types = NodeTypes()
-    for name, fn in {"work": work, "limit": limit, "same": lambda text, cfg, ctx: text}.items():
-        types.types[name] = NodeType(name=name, folder=Path("."), _module=SimpleNamespace(run=fn))
+    types = node_functions(work=work, limit=limit, same=lambda text, cfg, ctx: text)
     config = TomlParser().parse_flow_text("f", """
 [flow]
 start = "a"
@@ -891,4 +897,143 @@ type = "limit"
 next = ["a"]
 """)
     assert Flow(config, {}, node_types=types).run("go").output == "good"
-    assert ran == ["work", "work", "limit", "work", "work"], ran
+    # It's asked again each time the rounds it granted are used up
+    assert ran == ["work", "work", "limit", "work", "work", "limit", "work"], ran
+
+
+def test_an_on_max_rounds_step_out_of_rounds_itself_is_not_run_again():
+    ran = []
+
+    def noted(text, cfg, ctx):
+        ran.append(ctx.step)
+        return f"{ctx.step} {ran.count(ctx.step)}"
+    config = TomlParser().parse_flow_text("f", """
+[flow]
+start = "work"
+max_rounds = 2
+on_max_rounds = "check"
+[node.work]
+type = "noted"
+next = [{ to = "redo", if = { contains = "work 1" } }, { to = "check", else = true }]
+[node.redo]
+type = "noted"
+next = ["work"]
+[node.check]
+type = "noted"
+next = ["work"]
+""")
+    result = Flow(config, {}, node_types=node_functions(noted=noted)).run("go")
+    assert ran == ["work", "redo", "work", "check"]
+    assert result.trace[-1]["dropped"] == ["work"] and "gave_up" not in result.trace[-1]
+    assert result.output == "check 1"
+
+
+def test_a_flow_ends_after_the_most_steps_it_may_run(monkeypatch):
+    monkeypatch.setattr("modulus.core.resources.flow.engine.MAX_STEP_RUNS", 3)
+    team = agents(researcher=[], analyst=[], verifier=["no\nROUTE: revise"] * 9)
+    result = Flow(research_loop(max_rounds=9), team).run("question")
+    assert [e["step"] for e in result.trace] == ["researcher", "analyst", "verifier", None]
+    assert result.trace[-1]["error"] == "stopped after 3 steps"
+
+
+def test_step_done_has_the_whole_text_only_where_an_agent_wrote_it_or_works_on_it():
+    text = "x" * 400        # longer than the preview
+    types = node_functions(write=lambda *_: text)
+    config = TomlParser().parse_flow_text("f", """
+[node.one]
+type = "write"
+next = ["two"]
+[node.two]
+type = "write"
+next = ["a"]
+[node.a]
+agent = "a"
+next = ["three"]
+[node.three]
+type = "write"
+""")
+    events = []
+    Flow(config, agents(a=["my answer"]), node_types=types).run("go", on_event=events.append)
+    done = {e["step"]: e for e in events if e["event"] == "step_done"}
+    assert {name: e.get("answer") for name, e in done.items()} == {"one": None, "two": text, "a": "my answer", "three": None}
+    assert done["one"]["preview"] == "x" * 300
+
+
+def test_step_done_names_the_next_steps_as_people_see_them():
+    config = TomlParser().parse_flow_text("f", """
+[node.a]
+agent = "a"
+next = ["plain", "titled", "hidden", "node"]
+[node.plain]
+agent = "helper"
+[node.titled]
+agent = "helper"
+title = "The helper"
+[node.hidden]
+flow = "inner"
+title = ""
+[node.node]
+type = "say"
+""")
+    events, types = [], node_functions(say=lambda *_: "done")
+    inner = Flow(FlowConfig("inner", steps={"say": StepConfig("say", type="say")}), {}, node_types=types)
+    flow = Flow(config, agents(a=["go"], helper=["1", "2"]), node_types=types, flows={"inner": inner})
+    flow.run("go", on_event=events.append)
+    done = next(e for e in events if e["event"] == "step_done")
+    assert done["next"] == ["plain", "titled", "hidden", "node"]
+    assert done["next_shown"] == ["helper", "The helper"]
+
+
+def test_an_answer_is_remembered_when_a_later_step_fails_and_ends_the_flow():
+    team = {"a": Agent("a", ScriptedLLM("the answer"), memories=[LocalConversationMemory("m")])}
+
+    def fail(text, cfg, ctx):
+        raise ValueError("no")
+    config = TomlParser().parse_flow_text(
+        "f", '[node.a]\nagent = "a"\nnext = ["b"]\n[node.b]\ntype = "fail"\non_error = "@exit"\n')
+    assert "no" in Flow(config, team, node_types=node_functions(fail=fail)).run("go", session_id="s").output
+    assert [t.reply for t in team["a"].memories[0].history("s", "a")] == ["the answer"]
+
+
+def test_a_flow_that_waits_says_which_step_does():
+    def ask(text, cfg, ctx):
+        raise Waiting("key", "Which one?")
+    config = TomlParser().parse_flow_text("f", '[node.a]\ntype = "ask"\n[node.b]\ntype = "say"\n')
+    with pytest.raises(Waiting) as waiting:
+        Flow(config, {}, node_types=node_functions(ask=ask, say=lambda *_: "b")).run("go")
+    assert waiting.value.step == "a"
+
+
+def test_when_steps_side_by_side_fail_the_first_in_the_flows_order_is_reported():
+    second_failed = threading.Event()
+
+    def first(text, cfg, ctx):
+        second_failed.wait(5)
+        raise ValueError("the first")
+
+    def second(text, cfg, ctx):
+        second_failed.set()
+        raise ValueError("the second")
+    config = TomlParser().parse_flow_text("f", '[node.a]\ntype = "first"\n[node.b]\ntype = "second"\n')
+    with pytest.raises(FlowError, match="the first") as raised:
+        Flow(config, {}, node_types=node_functions(first=first, second=second)).run("go")
+    assert raised.value.step == "a"
+    assert [e["error"] for e in raised.value.trace] == ["ValueError: the first", "ValueError: the second"]
+
+
+def test_agents_stopped_side_by_side_each_keep_a_turn():
+    stop = threading.Event()
+    both_started = threading.Barrier(2, action=stop.set)
+
+    def reply():
+        both_started.wait(5)
+        return look(1)
+    team = {name: Agent(name, ScriptedLLM(reply, "never"), tools={"look": Function("look", lambda n: f"page {n}")},
+                        memories=[LocalConversationMemory("m")]) for name in "ab"}
+    flow = Flow(FlowConfig("f", steps={"a": StepConfig("a", "a"), "b": StepConfig("b", "b")}), team)
+    with pytest.raises(FlowError) as raised:
+        flow.run("look at both", session_id="s", cancel=stop)
+    assert raised.value.stopped
+    for name, agent in team.items():
+        [turn] = agent.memories[0].history("s", name)
+        assert turn.stopped and turn.reply == "[stopped by the person]"

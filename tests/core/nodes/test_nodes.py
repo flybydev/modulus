@@ -312,10 +312,27 @@ class FailingLLM(ScriptedLLM):
 def test_a_step_is_retried_before_it_fails():
     team = {"a": Agent("a", FailingLLM(2, "fine"))}
     events = []
-    flow = Flow(FlowConfig("f", steps={"a": step("a", retries=2, retry_delay=0)}), team)
+    flow = Flow(FlowConfig("f", steps={"a": step("a", retries=2, retry_delay=0.01)}), team)
     result = flow.run("q", on_event=events.append)
     assert result.output == "fine" and result.trace[0]["attempts"] == 3
-    assert [e["attempt"] for e in events if e["event"] == "retry"] == [2, 3]
+    # Each wait is twice the last
+    assert [(e["attempt"], e["delay"]) for e in events if e["event"] == "retry"] == [(2, 0.01), (3, 0.02)]
+
+
+def test_a_stop_while_a_step_waits_to_be_retried_ends_it():
+    import threading
+    failing, cancel = FailingLLM(1, "fine"), threading.Event()
+    flow = Flow(FlowConfig("f", steps={"a": step("a", retries=1, retry_delay=0.01)}), {"a": Agent("a", failing)})
+    events = []
+
+    def watch(event):
+        events.append(event["event"])
+        if event["event"] == "retry":
+            cancel.set()
+    with pytest.raises(FlowError) as raised:
+        flow.run("q", on_event=watch, cancel=cancel)
+    assert raised.value.stopped and "attempts" not in raised.value.trace[0]
+    assert events.count("turn") == 1 and events[-2:] == ["retry", "step_done"]
 
 
 def test_an_unhandled_error_fails_the_flow_with_what_ran():
@@ -723,7 +740,7 @@ routes = [{ label = "again", to = "w", when = "w" }, { label = "ok", to = "@exit
                                                                      ("w", "same answer as its round 2"),
                                                                      ("v", "same answer as its round 1"),
                                                                      ("v", "same answer as its round 2")}
-    assert "warnings" in result.trace[2]
+    assert result.trace[2]["warnings"] == ["same answer as its round 1: the loop isn't making progress"]
 
 
 def test_a_loop_out_of_rounds_goes_to_on_max_rounds():
