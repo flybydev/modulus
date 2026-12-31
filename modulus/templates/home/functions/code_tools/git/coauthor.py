@@ -2,7 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""The Co-authored-by trailer on the commits the agent makes."""
+"""Who the commits the agent makes are by: the Co-authored-by trailer, and an author where git has none."""
 
 import re
 import shlex
@@ -18,6 +18,15 @@ def with_coauthor(command: str) -> str:
     if not GIT_COMMIT.search(command) or (trailer := _trailer(command)) is None:
         return command
     return GIT_COMMIT.sub(lambda m: f"{m.group(1)} --trailer {shlex.quote(trailer)}", command)
+
+
+def _author_args() -> list[str]:
+    """Args for `git` before `commit`: modulus as the author, for what git has no user.name or user.email for."""
+    args: list[str] = []
+    for key, value in ("user.name", "modulus"), ("user.email", "modulus@localhost"):
+        if _run(["git", "config", key], 10)[0] != 0:
+            args += ["-c", f"{key}={value}"]
+    return args
 
 
 def _coauthor_trailer_args(message: str) -> list[str]:

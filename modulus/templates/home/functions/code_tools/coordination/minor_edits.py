@@ -25,7 +25,7 @@ from code_tools.editing import files
 from code_tools.environment import _NOT_NOTES
 from code_tools.git import rewind
 from code_tools.git.change_since import is_test_file
-from code_tools.git.coauthor import _coauthor_trailer_args
+from code_tools.git.coauthor import _author_args, _coauthor_trailer_args
 from code_tools.git.commit_step import _commit_rules, _recent_subjects, _usable_commit_message
 from code_tools.git.held_back import _secret_line
 from code_tools.state import _is_git, _read, _run, _var, git_ignores, workspace
@@ -244,16 +244,11 @@ def _commit(file: Path, message: str, new: bool) -> tuple[int, str]:
         code, out = _run(["git", "add", "--", _pathspec(file)], 60)
         if code != 0:
             return code, out
-    identity: list[str] = []
-    if _run(["git", "config", "user.name"], 10)[0] != 0:
-        identity += ["-c", "user.name=modulus"]
-    if _run(["git", "config", "user.email"], 10)[0] != 0:
-        identity += ["-c", "user.email=modulus@localhost"]
     stop, deadline = _stop_flag(), time.monotonic() + COMMIT_TIMEOUT
     try:
         # --only: what the person has staged stays staged, and out of this commit
         done = _git_until_stopped(
-            str(workspace()), *identity, "commit", "-q", *_coauthor_trailer_args(message), "-m", message, "--only",
+            str(workspace()), *_author_args(), "commit", "-q", *_coauthor_trailer_args(message), "-m", message, "--only",
             "--", _pathspec(file), stopped=lambda: time.monotonic() > deadline or stop is not None and stop())
     except Stopped:
         if stop is not None and stop():

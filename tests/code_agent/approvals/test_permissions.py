@@ -9,6 +9,7 @@ chat's approval modes, for sites, and for a command that starts a session with a
 import json
 import re
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -386,48 +387,26 @@ def test_a_profiles_approvals_reach_the_code_agent(tmp_path, monkeypatch):
     assert permissions.approval_mode() == "auto"
 
 
-@pytest.fixture
-def approvals_chat(tmp_path, monkeypatch):
-    """The code agent's chat, in a project that sets no mode: say(text) runs a command and returns what it printed."""
-    import tomllib
-
-    from tests.support.tui import _chat
-
-    monkeypatch.chdir(tmp_path)
-    chat, buf = _chat()
-    with open(f"{HOME_TEMPLATE}/flows/code.toml", "rb") as f:
-        params = tomllib.load(f)["node"]["chat"]
-    params["settings"]["approvals"]["note"] = f"{HOME_TEMPLATE}/{params['settings']['approvals']['note']}"
-    chat.deployment.config.nodes = {chat.node: SimpleNamespace(params=params)}
-
-    def say(text):
-        buf.truncate(0)
-        buf.seek(0)
-        chat.handle(text, task=chat.tasks.current)
-        return " ".join(buf.getvalue().split())
-    return SimpleNamespace(chat=chat, say=say)
-
-
 @pytest.mark.parametrize("command", ["/permissions mode", "/approvals"])
 def test_the_mode_commands_set_the_mode_the_ladder_reads(command, approvals_chat):
     for value in ("ask", "allow", "auto"):
-        approvals_chat.say(f"{command} {value}")
+        approvals_chat(f"{command} {value}")
         assert settings.var("CODE_APPROVALS") == value and permissions.approval_mode() == value
-    approvals_chat.say(f"{command} default")
+    approvals_chat(f"{command} default")
     assert settings.var("CODE_APPROVALS") is None
 
 
 def test_a_mode_set_while_a_request_runs_decides_its_next_action(approvals_chat, repo, classifier):
 
     model, person = classifier(says("allow")), Person("no")
-    approvals_chat.say("/permissions mode ask")
+    approvals_chat("/permissions mode ask")
 
     def act(n: int) -> str:
         return shell._approve(f"touch {n}.txt") or "went ahead"    # through permit
 
     def person_sets(value: str) -> str:
         # From the chat's thread, as typing it there does
-        typed = threading.Thread(target=approvals_chat.say, args=(f"/permissions mode {value}",))
+        typed = threading.Thread(target=approvals_chat, args=(f"/permissions mode {value}",))
         typed.start()
         typed.join(10)
         return "set"
@@ -448,7 +427,7 @@ def test_a_mode_set_while_a_request_runs_decides_its_next_action(approvals_chat,
 @pytest.mark.parametrize("command", ["/permissions", "/permissions mode", "/approvals"])
 def test_a_mode_command_alone_shows_the_mode_and_what_each_does(command, approvals_chat):
     settings.set_var("CODE_APPROVALS", "allow")
-    said = approvals_chat.say(command)
+    said = approvals_chat(command)
     assert "how commands are approved: allow" in said
     assert "ask you're asked about each action" in said and "auto a cheap model" in said
     assert "allow ordinary actions" in said
@@ -456,21 +435,21 @@ def test_a_mode_command_alone_shows_the_mode_and_what_each_does(command, approva
 
 
 def test_an_unknown_mode_or_subcommand_names_the_valid_ones_and_changes_nothing(approvals_chat):
-    approvals_chat.say("/permissions mode ask")
-    assert "/permissions mode takes ask, auto, allow or default" in approvals_chat.say("/permissions mode yolo")
-    assert "/permissions mode ask | auto | allow" in approvals_chat.say("/permissions allow")
+    approvals_chat("/permissions mode ask")
+    assert "/permissions mode takes ask, auto, allow or default" in approvals_chat("/permissions mode yolo")
+    assert "/permissions mode ask | auto | allow" in approvals_chat("/permissions allow")
     assert settings.all_vars() == {"CODE_APPROVALS": "ask"}
 
 
 def test_a_mode_set_in_the_chat_wins_over_the_environment(approvals_chat, monkeypatch):
     mode(monkeypatch, "allow")
-    approvals_chat.say("/permissions mode ask")
+    approvals_chat("/permissions mode ask")
     assert permissions.approval_mode() == "ask"
 
 
 @pytest.mark.parametrize("where", ["session", "environment", "file"])
 @pytest.mark.parametrize("value", ["", "ask", "auto", "allow", "ALLOW", " ask ", "classifier", "alow"])
-def test_the_status_line_shows_the_mode_the_ladder_uses(where, value, approvals_chat, tmp_path, monkeypatch):
+def test_the_status_line_shows_the_mode_the_ladder_uses(where, value, approvals_chat, monkeypatch):
     from modulus.terminal.commands import settings_commands
 
     if where == "session":
@@ -478,7 +457,7 @@ def test_the_status_line_shows_the_mode_the_ladder_uses(where, value, approvals_
     elif where == "environment":
         mode(monkeypatch, value)
     else:
-        (tmp_path / "modulus.toml").write_text(f'[vars]\nCODE_APPROVALS = "{value}"\n')
+        Path("modulus.toml").write_text(f'[vars]\nCODE_APPROVALS = "{value}"\n')    # the chat runs in its project
         approvals_chat.chat.deployment.vars = {"CODE_APPROVALS": value}
     assert settings_commands.mode_text(approvals_chat.chat) == f"{permissions.approval_mode()} mode"
 

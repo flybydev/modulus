@@ -71,42 +71,34 @@ def is_test_file(name: str) -> bool:
 
 def code_lines_since_baseline() -> int:
     """Lines changed since the baseline outside test files and documentation: what the review threshold counts."""
-    before = _baseline.get(workspace(), {})
-    snapshot = before.get("snapshot")
-    if not snapshot:
-        return 0
-    lines = 0
-    for row in _numstat(snapshot):
-        added, removed, name = (row.split("\t") + ["0", "0", ""])[:3]
-        if not is_test_file(name) and not is_doc_file(name):
-            lines += (int(added) if added.isdigit() else 0) + (int(removed) if removed.isdigit() else 0)
-    for name in sorted(set(_untracked()) - set(before.get("untracked", []))):
-        if not is_test_file(name) and not is_doc_file(name):
-            try:
-                lines += len((workspace() / name).read_text(encoding="utf-8").splitlines())
-            except (OSError, UnicodeDecodeError):
-                pass
-    return lines
+    snapshot, _, lines = _lines_since_baseline()
+    return sum(n for name, n in lines if not is_test_file(name) and not is_doc_file(name)) if snapshot else 0
 
 
 def changes_since_baseline() -> tuple[str | None, list[str], int]:
     """How to see what changed since the baseline: the git diff command, new files, and how many lines changed."""
+    snapshot, new_files, lines = _lines_since_baseline()
+    return (f"git diff {snapshot}", new_files, sum(n for _, n in lines)) if snapshot else (None, [], 0)
+
+
+def _lines_since_baseline() -> tuple[str | None, list[str], list[tuple[str, int]]]:
+    """The baseline's snapshot (None without one), the files that are new since, and each changed file's changed lines."""
     before = _baseline.get(workspace(), {})
     snapshot = before.get("snapshot")
     if not snapshot:
-        return None, [], 0
-    new_files = sorted(set(_untracked()) - set(before.get("untracked", [])))
-    lines = 0
+        return None, [], []
+    lines = []
     for row in _numstat(snapshot):
-        added, removed = (row.split("\t") + ["0", "0"])[:2]
-        lines += int(added) if added.isdigit() else 0
-        lines += int(removed) if removed.isdigit() else 0
+        added, removed, name = (row.split("\t") + ["0", "0", ""])[:3]
+        # A binary file has "-" for its counts
+        lines.append((name, sum(int(count) for count in (added, removed) if count.isdigit())))
+    new_files = sorted(set(_untracked()) - set(before.get("untracked", [])))
     for name in new_files:
         try:
-            lines += len((workspace() / name).read_text(encoding="utf-8").splitlines())
+            lines.append((name, len((workspace() / name).read_text(encoding="utf-8").splitlines())))
         except (OSError, UnicodeDecodeError):
             pass
-    return f"git diff {snapshot}", new_files, lines
+    return snapshot, new_files, lines
 
 
 def changes(since: float, session_id: str | None = None) -> str:

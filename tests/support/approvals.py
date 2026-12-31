@@ -107,7 +107,7 @@ def never_asked(question, choices=None):
 
 @pytest.fixture
 def approvals_chat(tmp_path, monkeypatch):
-    """The code agent's chat commands: say(text) returns what it printed."""
+    """The code agent's chat commands, with no mode set: say(text) returns what it printed. say.chat is the chat."""
     from tests.support.tui import _chat
     home = tmp_path / "home"
     home.mkdir()
@@ -126,6 +126,7 @@ def approvals_chat(tmp_path, monkeypatch):
         buf.seek(0)
         made.handle(text, task=made.tasks.current)
         return " ".join(buf.getvalue().split())
+    say.chat = made
     return say
 
 

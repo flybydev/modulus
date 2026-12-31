@@ -31,7 +31,7 @@ from code_tools.git.change_report import (
     _tell_merge,
 )
 from code_tools.git.change_since import changed_files_since_baseline
-from code_tools.git.coauthor import _coauthor_trailer_args
+from code_tools.git.coauthor import _author_args, _coauthor_trailer_args
 from code_tools.git.commit_intent import _full_run_at_merge, _hold_branch, _stays_uncommitted
 from code_tools.git.commit_step import _choose_message, _unfold_leftovers
 from code_tools.git.held_back import _gate_new_files
@@ -232,13 +232,8 @@ def _stage(left_out: list[str]) -> bool:
 
 def _commit(text: str, ctx, quick: bool, request: str, rejected: dict) -> tuple[int, str]:
     """Commit what's staged: git's exit code, and what it said when it failed, else what to say of the message."""
-    identity: list[str] = []
-    if _run(["git", "config", "user.name"], 10)[0] != 0:
-        identity += ["-c", "user.name=modulus"]
-    if _run(["git", "config", "user.email"], 10)[0] != 0:
-        identity += ["-c", "user.email=modulus@localhost"]
     message, wrong = _choose_message(text, ctx, quick, request, rejected)
-    code, out = _run(["git", *identity, "commit", *_coauthor_trailer_args(message), "-m", message], 60)
+    code, out = _run(["git", *_author_args(), "commit", *_coauthor_trailer_args(message), "-m", message], 60)
     return code, wrong if code == 0 else out.strip()
 
 
