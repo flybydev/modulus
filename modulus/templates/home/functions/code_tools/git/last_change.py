@@ -81,7 +81,7 @@ def _write(file: Path, change: dict[str, Any]) -> None:
 
 
 def keep(ctx, rounds: list[dict[str, str]], work: dict[str, Any]) -> None:
-    """Keep the change a request made so far: its `rounds` (git_flow.rounds), and what became of the `work`."""
+    """Keep the change a request made so far: its `rounds` (change_report.rounds), and what became of the `work`."""
     file = file_of(ctx)
     if file is None or not rounds:
         return

@@ -40,9 +40,10 @@ translate the neutral types in `core/resources/llm/messages.py` to and from thei
 these steps, read it in [`docs/contributing/how-a-request-runs.md`](docs/contributing/how-a-request-runs.md).
 
 Import boundaries (`tests/repository/test_conventions.py::test_import_boundaries`): `core/models/` does not import
-`core/resources/`, `core/build.py`, `cli/`, `editor/` or `terminal/`; `core/` does not import `cli/`, `editor/` or `terminal/`; nothing outside
-`templates/` imports from `modulus.templates`; LLM adapters in `core/resources/llm/` import only `messages`, `prices`, `llm`, their own provider, the
-standard library and their SDK (reviewed exceptions: `IMPORT_BOUNDARY_ALLOWLIST`).
+`core/resources/`, `core/build.py`, `cli/`, `editor/` or `terminal/`; `core/` does not import `cli/`, `editor/` or
+`terminal/`; nothing outside `templates/` imports from `modulus.templates`; LLM adapters in `core/resources/llm/` import only
+`messages`, `prices`, `llm`, their own provider, the standard library and their SDK (reviewed exceptions:
+`IMPORT_BOUNDARY_ALLOWLIST`).
 
 ## Where things live
 
@@ -92,8 +93,8 @@ tagging a release, how full runs take turns, the fakes, and the test files that 
 ## How Modulus checks itself
 
 - **Static:** `ruff`, `pyright`, and `tests/repository/test_conventions.py` (import boundaries, license headers, no secrets
-  logged, TOML writes through `editor/document.py`, no emojis, and the replay-leak guard). For top-level `nodes/`, only its license header and emoji
-  checks apply; its import, secrets and TOML checks cover `modulus/` alone.
+  logged, TOML writes through `editor/document.py`, no emojis, and the replay-leak guard). For top-level
+  `nodes/`, only its license header and emoji checks apply; its import, secrets and TOML checks cover `modulus/` alone.
 - **Tests:** examples, Hypothesis properties, fault injection, crash consistency, recorded replays and golden files.
 - **Runtime:** the stall watchdog, and invariants (`modulus/core/invariants.py`, `MODULUS_STRICT=1` in tests).
 - **Evals:** `evals/code.toml` (`modulus eval evals/code.toml --runs 3`), `evals/efficiency/` (what the same tasks cost with
