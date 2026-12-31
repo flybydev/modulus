@@ -147,6 +147,7 @@ def test_the_checkout_a_worktree_came_from_counts_as_the_workspace(repo, tmp_pat
         assert shell.command_is_safe(f"{repo}/.venv/bin/python -m pytest -q")
         assert shell.command_is_safe(f"{repo}/.venv/bin/python -m pyright --pythonpath {repo}/.venv/bin/python")
         assert not shell.command_is_safe(f"cd {tmp_path} && git status")
+        assert "deletes the current workspace" in (shell.dangerous_reason(f"rm -rf {repo}") or "")
     finally:
         WORKSPACE_OVERRIDE.reset(inside)
         ORIGIN_WORKSPACE.reset(origin)

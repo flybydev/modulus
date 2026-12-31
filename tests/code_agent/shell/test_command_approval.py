@@ -39,6 +39,7 @@ def test_which_commands_run_without_asking(command, safe):
     ("rg --pre ./x add", False), ("rg --pre=./x add", False),
     # Programs that only look like ones that read
     ("./ls", False), ("X=./ls; $X", False), ("git grep -Orm add", False), ("git remote -v update", False),
+    ("git remote show origin", False),
     ("git reflog expire --all", False), ("git commit -m x", False), ("", False),
 ])
 def test_which_commands_only_read(repo, command, reads):
