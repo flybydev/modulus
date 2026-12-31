@@ -17,12 +17,12 @@ from typing import Any
 from modulus.core.approvals.scope import persons_words
 from modulus.core.budget import has_active_budget
 from modulus.core.hooks import MAX_STOP_CONTINUES
-from modulus.core.resources.agent import model_errors, structured
+from modulus.core.resources.agent import structured
 from modulus.core.resources.agent.budget import Budget, used_up
 from modulus.core.resources.agent.checkpoint import restore, save_checkpoint
 from modulus.core.resources.agent.conversation import Conversation, _check_tool_call_results, _rebuild, _replay
 from modulus.core.resources.agent.deferred import CALL_SPEC, unwrapped
-from modulus.core.resources.agent.model_errors import SignInExpired, sign_in_refused, worth_retrying
+from modulus.core.resources.agent.model_errors import Attempts
 from modulus.core.resources.agent.records import (
     DIFF_CHARS,
     EVENT_CHARS,
@@ -42,11 +42,8 @@ from modulus.core.resources.attachments import take_images
 from modulus.core.resources.human import (
     PausableClock,
     Waiting,
-    ask_user,
     asking_together,
-    can_ask,
     drain_interjections,
-    is_unattended,
     pause_on_ask,
     steer_requested,
 )
@@ -72,7 +69,6 @@ from modulus.core.resources.tool import (
     split_purpose,
     with_purpose,
 )
-from modulus.core.text import clip
 
 DEFAULT_MAX_ITER = 5
 REMEMBER_MODES = ("exchanges", "none")
@@ -943,10 +939,9 @@ class Agent:
                         self.on_event({"event": "delta", "kind": kind, "text": text})
                 extra["on_delta"] = on_delta
             _check_tool_call_results(messages)
-            llm = self.llm
-            retries = 0
-            sign_in_waited = 0.0
+            attempts = Attempts(run, deadline)
             while True:
+                llm = attempts.llm
                 written.clear()
                 call = dict(extra)
                 if guard.cancel is not None and _accepts(llm.chat, "cancel"):
@@ -967,72 +962,8 @@ class Agent:
                         raise Stopped() from e
                     if (stall := guard.stall) is not None:
                         raise stall from e
-                    # Each provider's own timeout error, as one kind of error
-                    if deadline is not None and time.monotonic() >= deadline and not isinstance(e, TimeoutError):
-                        raise guard.out_of_time() from e
-                    fallback = getattr(llm, "fallback", None)
-                    if fallback is not None and worth_retrying(e):
-                        warn(f"{llm.get_model()} failed ({type(e).__name__}: {str(e)[:120]}): this turn uses its "
-                             f"fallback, {fallback.get_model()}")
-                        if type(fallback) is not type(llm):
-                            # Turns as another provider returned them (thinking blocks, signatures) can't be sent on
-                            _rebuild(messages)
-                        llm = fallback
-                        continue
-                    if worth_retrying(e) and retries < len(model_errors.MODEL_RETRY_DELAYS):
-                        delay = model_errors._retry_delay(e, retries)
-                        if deadline is None or time.monotonic() + delay < deadline:
-                            retries += 1
-                            warn(f"{llm.get_model() if hasattr(llm, 'get_model') else self.name} failed "
-                                 f"({type(e).__name__}: {str(e)[:120]}): retrying in {delay:g}s "
-                                 f"({retries} of {len(model_errors.MODEL_RETRY_DELAYS)})")
-                            with guard.paused():
-                                stopped = model_errors._wait_to_retry(delay, guard.cancel)
-                            if stopped:
-                                raise Stopped() from e
-                            continue
-                    if sign_in_refused(e):
-                        model_name = llm.get_model() if hasattr(llm, "get_model") else self.name
-                        hint = model_errors._sign_in_hint(llm)
-                        if can_ask():
-                            with guard.paused():
-                                choice = ask_user(f"The sign-in for {model_name} expired or was refused "
-                                                  f"({type(e).__name__}). To sign in again, {hint}, then choose "
-                                                  f"Retry: the request carries on where it stopped.", ["Retry", "Stop"])
-                            if guard.stopped or choice.strip().lower() != "retry":
-                                raise Stopped() from e
-                            model_errors._reset_client(llm)
-                            continue
-                        if is_unattended() and sign_in_waited < model_errors.SIGN_IN_WAIT and (
-                                deadline is None or time.monotonic() + model_errors.SIGN_IN_POLL < deadline):
-                            # A helper in a chat: the person sees the warning, and the work waits for them
-                            if sign_in_waited == 0:
-                                warn(f"the sign-in for {model_name} expired or was refused: {hint}. Waiting up to "
-                                     f"{model_errors.SIGN_IN_WAIT / 60:g} minutes, trying again every "
-                                     f"{model_errors.SIGN_IN_POLL:g}s")
-                            with guard.paused():
-                                stopped = model_errors._wait_to_retry(model_errors.SIGN_IN_POLL, guard.cancel)
-                            if stopped:
-                                raise Stopped() from e
-                            sign_in_waited += model_errors.SIGN_IN_POLL
-                            model_errors._reset_client(llm)
-                            continue
-                        raise SignInExpired(f"the sign-in for {model_name} expired or was refused "
-                                            f"({type(e).__name__}: {str(e)[:160]}): {hint}") from e
-                    if can_ask():
-                        detail = clip(str(e).strip(), 200)
-                        model_name = llm.get_model() if hasattr(llm, "get_model") else self.name
-                        question = (f"Model call failed ({model_name}: {type(e).__name__}: {detail}). "
-                                    f"How would you like to proceed?")
-                        with guard.paused():
-                            choice = ask_user(question, ["Retry", "Stop"])
-                        if guard.stopped:
-                            raise Stopped() from e
-                        if choice.strip().lower() == "retry":
-                            continue
-                        if choice.strip().lower() == "stop":
-                            raise Stopped() from e
-                    raise
+                    if not attempts.again_after(e):
+                        raise
             guard.touch("processing")
             run.manages_context = getattr(llm, "manages_context", False)
             if llm is not self.llm:
