@@ -161,3 +161,51 @@ def three_rounds(script, last=None):
                         write({"tests/test_more.py": TEST_OF_MORE.format(0)}, "Fixed the test"),
                         last or write({"pkg/more.py": fixed, "tests/test_more.py": TEST_OF_MORE.format(100)}, "Fixed f0")],
                   code_review=[REVISE, APPROVED], code_commit=["Add twenty functions"] * 2)
+
+
+def proof_of(flow, request="@task add modules"):
+    """A request's result, and the tests and files its `merge` event has, None for one it doesn't have."""
+    events = []
+    result = flow.run(request, session_id="s", on_event=events.append)
+    [event] = [e for e in events if e["event"] == "merge"]
+    return result, event.get("tests"), event.get("files")
+
+
+# What the `merge` event says of a whole run on `healthy` with LARGE, and of its files
+FIVE_PASSED = {"scope": "full", "status": "passed", "passed": 5, "failed": 0, "skipped": 0}
+LARGE_FILES = {"count": 8, "paths": sorted(LARGE)}
+
+
+def the_check_ran_it_all(result) -> None:
+    """Fails unless the answer says that the whole suite passed at the check, with nothing left to the merge."""
+    checked = result.output.split("Checked: ", 1)[1].splitlines()[0]
+    assert "passed" in checked and "left to the merge" not in checked and "wasn't run" not in checked
+    assert "hasn't passed" not in result.output
+
+
+# One file a commit can take, and five it leaves out
+RISKY_FILES = {"pkg/more.py": "def g():\n    return 2\n",
+               "chart.png": b"\x89PNG\r\n\x1a\n" + bytes(200),
+               ".env": "TOKEN=abc\n",
+               "big.csv": "x\n" * 600_000,
+               "keys.txt": "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n",
+               "pkg/__pycache__/more.cpython-312.pyc": b"\x00\x01"}
+
+
+def facts_in(events):
+    """What the one `merge` event says of where the change went."""
+    facts = [{k: v for k, v in e.items() if k in ("merged", "commit", "branch", "worktree", "why_not_merged")}
+             for e in events if e["event"] == "merge"]
+    assert len(facts) == 1, facts
+    return facts[0]
+
+
+# A small change that the sample repository's own test covers
+SWAPPED = {"pkg/calc.py": "def add(a, b):\n    return b + a\n"}
+
+
+def answer_of(result) -> str:
+    """The answer of a request that worked in the folder itself, which must say after it which tests ran."""
+    answer, _, checked = result.output.partition("\n\nChecked: ")
+    assert "pytest" in checked and ("passed" in checked or "failed" in checked), result.output
+    return answer

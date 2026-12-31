@@ -4,8 +4,8 @@
 
 """
 What the code flow's commit messages are made from and checked against: the commit agent's share of each changed file,
-the repairs of a message that's nearly right, and the message written from the diff when there's no usable one. All on
-text; tests/code_agent/git/test_merge_gate.py runs the flow.
+the repairs of a message that's nearly right, and the message written from the diff when there's no usable one. Also the
+co-author line of the commits the agent makes itself. tests/code_agent/git/test_commit_step.py runs the flow.
 """
 import contextvars
 import json
@@ -19,6 +19,8 @@ from hypothesis import strategies as st
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
 from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE
+from modulus.core.resources.human import asking
+from tests.support.tool_parts import code
 
 _FLOW = load_function(f"{HOME_TEMPLATE}/functions/code.prepare_commit").__globals__
 cm, usable = _FLOW["commit_message"], _FLOW["_usable_commit_message"]
@@ -459,3 +461,33 @@ def test_the_first_round_since_the_last_commit_says_what_the_change_is_for():
         ("lead", "Added a"), ("merge", '{"verdict": "fix"}'), ("lead", "Added b"), ("merge", '{"verdict": "recheck"}'),
         ("check", "x"), ("lead", "Fixed a finding")]]
     assert _FLOW["_lead_rounds"](SimpleNamespace(trace=trace)) == ["Added b", "Fixed a finding"]
+
+
+# ----------------------------
+# Commits the agent makes itself
+# ----------------------------
+
+def test_commits_name_modulus_as_co_author_not_author(repo):
+    with_coauthor = code("with_coauthor")
+    trailer = "--trailer 'Co-authored-by: Modulus <modulus@flybyrobotics.com>'"
+    assert with_coauthor('git commit -m "Fix add"') == f'git commit {trailer} -m "Fix add"'
+    assert with_coauthor("git add -A && git -c core.editor=true commit -qm x") == \
+        f"git add -A && git -c core.editor=true commit {trailer} -qm x"
+    assert with_coauthor("git status") == "git status" and with_coauthor("git commit-tree x") == "git commit-tree x"
+    # A real commit: the person stays the author and committer, Modulus is the co-author
+    (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
+    with asking(lambda question, choices: "yes"):
+        code("run_command")('git -c user.name=Person -c user.email=p@x.org commit -qam "Fix add"')
+    log = subprocess.run(["git", "log", "-1", "--format=%an|%cn|%B"], cwd=repo, capture_output=True, text=True).stdout
+    assert log.startswith("Person|Person|Fix add") and "Co-authored-by: Modulus <modulus@flybyrobotics.com>" in log
+
+
+def test_a_commit_message_from_a_file_keeps_dollar_signs_and_gets_the_trailer(repo):
+    message = "Show -$0.42, not $-0.42\n\nThe shell would turn $0 and $- into its own name and flags."
+    code("write_file")(".git/MODULUS_COMMIT_MSG", message)
+    (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
+    with asking(lambda question, choices: "yes"):
+        code("run_command")("git add pkg/calc.py && git -c user.name=P -c user.email=p@x.org commit -q -F .git/MODULUS_COMMIT_MSG")
+    log = subprocess.run(["git", "log", "-1", "--format=%B"], cwd=repo, capture_output=True, text=True).stdout
+    assert log.startswith("Show -$0.42, not $-0.42\n\nThe shell would turn $0 and $- into its own name and flags.")
+    assert "Co-authored-by: Modulus <modulus@flybyrobotics.com>" in log

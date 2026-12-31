@@ -8,6 +8,7 @@ branches go once their work is proved to be on the origin branch, and anything e
 """
 import json
 import os
+import shutil
 import subprocess
 import threading
 import time
@@ -652,3 +653,60 @@ def test_out_of_time_the_rest_waits_for_the_next_flow_and_none_is_passed_over_fo
         asked_before = len(asked)
         assert _tidy(origin) == [] and len(asked) == asked_before + 1
     assert set(asked) == tips
+
+
+# ---------- with the code flow ----------
+
+def test_merged_flow_branches_and_dead_worktrees_are_tidied_but_unmerged_work_is_kept(repo, tmp_path):
+    from modulus.core.git.worktree import tidy_flow_branches
+
+    git(repo, "branch", "modulus/code-0000000a")
+    git(repo, "checkout", "-q", "-b", "modulus/code-unmerged")
+    (repo / "extra.py").write_text("x = 1\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "Unmerged work")
+    git(repo, "checkout", "-q", "-")
+    busy = tmp_path / "busy"
+    git(repo, "worktree", "add", "-q", "-b", "modulus/code-running", str(busy))
+    dead = tmp_path / "dead"
+    git(repo, "worktree", "add", "-q", "--detach", str(dead))
+    shutil.rmtree(dead)                                   # the temp folder was cleaned away
+    git(repo, "branch", "feature/mine")                  # not a flow branch: never touched
+    origin = git(repo, "branch", "--show-current")
+
+    removed = tidy_flow_branches(str(repo), origin)
+    branches = git(repo, "branch", "--format=%(refname:short)").splitlines()
+    assert removed == ["modulus/code-0000000a"]
+    assert "modulus/code-unmerged" in branches and "modulus/code-running" in branches and "feature/mine" in branches
+    assert str(dead) not in git(repo, "worktree", "list")
+
+
+def test_a_flow_worktree_idle_for_a_day_is_removed_but_its_branch_kept(repo, tmp_path):
+    from modulus.core.git.worktree import IDLE_WORKTREE_SECONDS, tidy_flow_branches
+
+    def flow_worktree(name, idle):
+        path = tmp_path / f"modulus-flow-coding-{name}"
+        git(repo, "worktree", "add", "-q", "-b", f"modulus/coding-{name}", str(path))
+        (path / "work.py").write_text("x = 1\n")
+        git(path, "add", "-A")
+        git(path, "commit", "-qm", "Work of a paused run")
+        if idle:
+            old = time.time() - IDLE_WORKTREE_SECONDS - 60
+            git_dir = Path(git(path, "rev-parse", "--absolute-git-dir"))
+            for place in [*path.rglob("*"), path, *(git_dir / n for n in ("HEAD", "index", "logs/HEAD"))]:
+                if place.exists():
+                    os.utime(place, (old, old))
+        return path
+
+    stale = flow_worktree("stale", idle=True)
+    recent = flow_worktree("recent", idle=False)
+    dirty = flow_worktree("dirty", idle=True)
+    (dirty / "work.py").write_text("x = 2\n")
+    old = time.time() - IDLE_WORKTREE_SECONDS - 60
+    os.utime(dirty / "work.py", (old, old))
+    tidy_flow_branches(str(repo), git(repo, "branch", "--show-current"))
+    listed = git(repo, "worktree", "list")
+    assert str(stale) not in listed and not stale.exists()
+    assert str(recent) in listed and str(dirty) in listed
+    # The paused run's work stays on its branch, for a resume to make the worktree again
+    assert "modulus/coding-stale" in git(repo, "branch", "--format=%(refname:short)").split()

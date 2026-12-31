@@ -35,7 +35,7 @@ They live in `modulus/templates/home/`, and `modulus update` (`cli/commands/upda
 (adding new `[vars]` to its modulus.toml without touching the user's values). The code agent's tools,
 permissions and test comparison are in `functions/code_tools/` (re-exported by `functions/code.py`); its routing is
 `flows/coding.toml` plus `route_rules` / `route` in `code.py`; its behavior is mostly in `prompts/code*.prompt`. Test changes
-with `tests/code_agent/test_code.py` (scripted models against a temporary git repository). Prompt changes also
+with the tests in `tests/code_agent/` (scripted models against a temporary git repository, from `tests/support/coding_flow.py`). Prompt changes also
 need a live run on a copy of a repository. It costs money, so say it's needed and run it only when the
 owner asks: `modulus eval evals/code.toml` runs the benchmark
 tasks in fresh clones and compares with the last run, and `modulus --print "..." --output-format json` against a

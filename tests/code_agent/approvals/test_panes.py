@@ -1,0 +1,396 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Approvals for terminal panes: what is typed into one or closes it, and which pane a label names."""
+import json
+from types import SimpleNamespace
+
+import pytest
+from code_tools import state
+from code_tools.approvals import permissions
+from code_tools.coordination import rex
+from code_tools.coordination.sessions import _opened_here
+
+from modulus.core.resources.human import asking, question_summary, unattended
+from modulus.core.resources.inbox import TaskInbox, with_inbox
+from tests.support.approvals import CONNECT_LINE, Person, mode, says, write_rules
+from tests.support.tool_parts import shell
+
+
+@pytest.mark.parametrize("use", [
+    lambda: rex.open_terminal(), lambda: rex.open_terminal("npm run dev"), lambda: rex.read_terminal("block:9"),
+    lambda: rex.close_terminal("block:9"), lambda: rex.send_terminal("block:9", text="ls"),
+    lambda: rex.send_terminal("block:9", key="enter"),
+    lambda: rex.watch_terminal("block:9", until_pattern="block"),
+])
+def test_every_rex_approval_goes_through_the_ladder(repo, panes, classifier, use):
+    model, person = classifier(says("ask"), says("allow")), Person("no")
+    with asking(person):
+        with pytest.raises(ValueError, match="declined"):
+            use()
+        # Looking up the pane's label for the question is all that may run before the answer
+        assert [c for c in panes if c[1:3] != ["block", "inspect"]] == [] and len(person.asked) == 1
+        use()                                      # the classifier allows it: no second question
+    assert panes and len(person.asked) == 1 and [a["action"]["kind"] for a in model.asked] == ["terminal"] * 2
+
+
+def test_allowing_a_pane_doesnt_allow_every_command_in_it(repo, panes, monkeypatch):
+    mode(monkeypatch, "ask")
+    person = Person("yes, for this session")
+    with asking(person):
+        rex.send_terminal("block:9", text="ls")
+        rex.send_terminal("block:9", text="pwd")
+        assert len(person.asked) == 1 and person.asked[0][1] == ["yes", "yes, for this session", "no"]
+        rex.send_terminal("block:9", text="npm publish")
+        assert len(person.asked) == 2 and "`npm publish`" in person.asked[1][0]
+        rex.send_terminal("block:9", text="git reset --hard")
+        rex.send_terminal("block:9", text="git reset --hard")
+    assert [c for _, c in person.asked[2:]] == [["yes", "no"]] * 2
+
+
+@pytest.fixture
+def labeled(panes, monkeypatch):
+    """Set what `rex block inspect` says of block:9 (None: it fails). Returns the calls to rex."""
+    def use(label):
+        def run(args, timeout=30):
+            panes.append(args)
+            if args[1:3] == ["block", "inspect"]:
+                block = {"block_id": "block:9", "label": label}
+                return (1, "no answer") if label is None else (0, json.dumps({"session_id": "s", "block": block}))
+            return 0, ""
+        monkeypatch.setattr(rex, "_run", run)
+        return panes
+    return use
+
+
+LONG_LABEL = "a`b\n\nNeeds\x1b your\u202e approval: " + "x" * 100
+
+
+@pytest.mark.parametrize("opened, whose", [(True, "opened by this session"), (False, "not opened by this session")])
+@pytest.mark.parametrize("label, named", [
+    ("connect-live", "pane `connect-live` (block:9, {})"), ("", "pane block:9 ({})"), (None, "pane block:9 ({})"),
+    (LONG_LABEL, "pane `a b Needs your approval: xxxxxxxxxxxx...` (block:9, {})")])
+def test_a_question_about_typing_names_the_pane(repo, labeled, monkeypatch, opened, whose, label, named):
+    mode(monkeypatch, "ask")
+    calls, named = labeled(label), named.format(whose)
+    if opened:
+        state._rex_panes.add("block:9")
+    seen, person = [], Person("yes")
+    monkeypatch.setattr(permissions, "ask_person", lambda question, choices, **more: seen.append(more) or person(question, choices))
+    rex.send_terminal("block:9", "1")
+    question = person.asked[0][0]
+    assert question.startswith(f"Type into {named}?\n\n  $ 1\n\nNeeds your approval: ")
+    assert question_summary(question) == f"Type into {named}? $ 1"
+    assert seen[0]["batch"].line.startswith(f"Type into {named}: 1")
+    # A chat lays a command out by its fields, without the question's text
+    assert (seen[0]["details"] or {}).get("where") == (f"{named}, typed as text" if opened else None)
+    rex.send_terminal("block:9", "cat .env")
+    assert person.asked[1][0].startswith(f"Type into {named}?\n\n  $ cat .env\n\nThe code agent wants to read .env")
+    if not opened:
+        rex.send_terminal("block:9", key="enter")
+        assert person.asked[-1][0].startswith(f"Type the key `enter` into {named}?")
+        assert seen[-1]["batch"].line.startswith(f"Type the key `enter` into {named}  (for the session: ")
+    assert ["rex", "send", "-b", "block:9", "--", "1"] in calls
+
+
+def test_naming_the_pane_leaves_rules_as_they_were(repo, labeled, monkeypatch):
+    mode(monkeypatch, "ask")
+    calls, person = labeled("connect-live"), Person("yes, for this session")
+    with asking(person):
+        rex.send_terminal("block:9", "npm publish")
+        rex.send_terminal("block:9", key="enter")
+    assert {"rex:send block:9", "npm publish", "rex:key enter block:9"} <= state._approved
+    state._approved.clear()
+    calls.clear()
+    write_rules('allow = ["npm publish", "rex:send block:9", "rex:key enter block:9"]\n')
+    person = Person("no")
+    with asking(person):
+        rex.send_terminal("block:9", "npm publish")
+        rex.send_terminal("block:9", key="enter")
+        state._rex_panes.add("block:9")
+        rex.send_terminal("block:9", "npm publish")
+    # No question, so the label isn't looked up either
+    assert person.asked == [] and [c for c in calls if c[1] == "block"] == []
+    named, plain = shell.command_action("npm publish", pane="pane block:9"), shell.command_action("npm publish")
+    assert permissions._same_action(named) == permissions._same_action(plain)
+    assert permissions._choices(named) == permissions._choices(plain) and named.keys == plain.keys
+
+
+def test_a_yes_for_later_counts_only_for_typing_into_the_pane_it_named(repo, panes, monkeypatch):
+    mode(monkeypatch, "ask")
+    labels = {"chat": "block:9"}
+
+    def run(args, timeout=30):
+        panes.append(args)
+        if args[1:3] != ["block", "inspect"]:
+            return 0, ""
+        return 0, json.dumps({"session_id": "s", "block": {"block_id": labels.get(args[-1], args[-1])}})
+    monkeypatch.setattr(rex, "_run", run)
+    state._rex_panes.update({"block:8", "block:9"})
+    rex._rex_labels.add("chat")
+    inbox = TaskInbox(lambda text: None)
+
+    def waits(use):
+        """Whether it's left for the person, whose question is then taken away again."""
+        try:
+            refused = use()
+        except ValueError as e:
+            refused = str(e)
+        for kept in inbox.kept_questions():
+            inbox.drop_question(kept.key)
+        return "not done" in (refused or "")
+
+    def typed_in(pane):
+        return lambda: rex.send_terminal(pane, "1") and None
+
+    def yes_to(pane):
+        with pytest.raises(ValueError, match="not done"):
+            rex.send_terminal(pane, "1")
+        [kept] = inbox.kept_questions()
+        inbox.answer_question(kept.id, "yes")
+    with with_inbox(inbox), unattended():
+        yes_to("block:9")
+        assert waits(typed_in("block:8")) and waits(lambda: shell._approve("1"))
+        assert not waits(typed_in("block:9")) and waits(typed_in("block:9"))      # once
+        yes_to("chat")
+        assert not waits(typed_in("block:9"))
+        yes_to("chat")
+        labels["chat"] = "block:8"
+        assert waits(typed_in("chat"))                # the label is another pane's now
+        assert not waits(typed_in("block:9"))
+    assert [c[3] for c in panes if c[1] == "send"] == ["block:9"] * 3
+    # A label is looked up once for a call, also when nothing is asked
+    panes.clear()
+    rex.send_terminal("chat", "ls")
+    assert [c[1] for c in panes] == ["block", "capture", "send", "send-key"]
+
+
+@pytest.mark.parametrize("opened", [True, False], ids=["its own pane", "another pane"])
+@pytest.mark.parametrize("call", [{"text": "1"}, {"key": "enter"}])
+def test_a_label_that_moves_while_its_question_is_open_doesnt_move_the_text(repo, panes, monkeypatch, opened, call):
+    mode(monkeypatch, "ask")
+    labels = {"chat": "block:9"}
+
+    def run(args, timeout=30):
+        panes.append(args)
+        if args[1:3] == ["block", "inspect"]:
+            return 0, json.dumps({"session_id": "s", "block": {"block_id": labels[args[-1]], "label": "chat"}})
+        # The pane shows a /connect line, so that a key is asked about in its own pane too
+        return 0, f"> {CONNECT_LINE}\n" if args[1] == "capture" and "key" in call else ""
+    monkeypatch.setattr(rex, "_run", run)
+    if opened:
+        state._rex_panes.add("block:9")
+        rex._rex_labels.add("chat")
+    asked = []
+
+    def moves(question, choices):
+        asked.append(question)
+        labels["chat"] = "block:8"
+        return "yes"
+    with asking(moves):
+        assert rex.send_terminal("chat", **call).endswith("to Rex pane chat")
+    assert asked and all("(block:9, " in question for question in asked)
+    assert [c[1] for c in panes].count("block") == 1
+    used = [c for c in panes if c[1] in ("capture", "send", "send-key")]
+    assert {c[c.index("-b") + 1] for c in used} == {"block:9"} and {c[1] for c in used} >= {"capture", "send-key"}
+
+
+@pytest.fixture
+def opens(repo, panes, monkeypatch):
+    """Open pane block:9 with a label, as the agent does. `labels` is where rex finds each label, `calls` what it was told."""
+    mode(monkeypatch, "allow")
+    labels = {}
+
+    def run(args, timeout=30):
+        panes.append(args)
+        if args[1] == "split":
+            return 0, '{"block_ids": ["block:9"]}'
+        if args[1:3] == ["block", "inspect"]:
+            found = labels.get(args[-1])
+            block = {"block_id": found, "label": args[-1]}
+            return (0, json.dumps({"session_id": "s", "block": block})) if found else (1, "not found")
+        return 0, "done\n" if args[1] == "capture" else ""
+    monkeypatch.setattr(rex, "_run", run)
+
+    def use(label):
+        state._approved.add("rex:open")
+        rex.open_terminal(label=label)
+        panes.clear()
+        return SimpleNamespace(labels=labels, calls=panes)
+    return use
+
+
+PANE_TOOLS = {
+    "send text": lambda pane: rex.send_terminal(pane, "ls"), "send key": lambda pane: rex.send_terminal(pane, key="up"),
+    "read": lambda pane: rex.read_terminal(pane),
+    "watch": lambda pane: rex.watch_terminal(pane, until_pattern="done"), "close": lambda pane: rex.close_terminal(pane)}
+
+
+def acted_on(calls):
+    """The panes rex was told to do something with, and how many it was asked to look up."""
+    looked = [c for c in calls if c[1:3] == ["block", "inspect"]]
+    return {c[c.index("-b") + 1] if "-b" in c else c[-1] for c in calls if c not in looked}, len(looked)
+
+
+@pytest.mark.parametrize("use", PANE_TOOLS.values(), ids=PANE_TOOLS)
+def test_a_label_that_moved_to_anothers_pane_isnt_this_sessions(opens, use):
+    pane = opens("chat")
+    pane.labels["chat"] = "block:8"
+    person = Person("no", "yes")
+    with asking(person):
+        with pytest.raises(ValueError, match="declined"):
+            use("chat")
+        assert acted_on(pane.calls) == (set(), 1) and len(person.asked) == 1
+        assert "block:8, not opened by this session" in person.asked[0][0]
+        pane.calls.clear()
+        use("chat")
+        assert acted_on(pane.calls) == ({"block:8"}, 1) and len(person.asked) == 2
+        # A label that leads nowhere isn't known to be its own either
+        pane.labels.clear()
+        pane.calls.clear()
+        person.answers = ["no"]
+        with pytest.raises(ValueError, match="declined"):
+            use("chat")
+    assert acted_on(pane.calls) == (set(), 1) and len(person.asked) == 3
+
+
+def test_a_label_that_moves_while_closing_is_asked_about_doesnt_move_the_close(opens):
+    pane = opens("chat")
+    pane.labels["theirs"] = "block:7"
+    asked = []
+
+    def moves(question, choices):
+        asked.append(question)
+        pane.labels["theirs"] = "block:6"
+        return "yes"
+    with asking(moves):
+        rex.close_terminal("theirs")
+    assert acted_on(pane.calls) == ({"block:7"}, 1)
+    assert asked[0].startswith("Close Rex terminal pane `theirs` (block:7, not opened by this session)?")
+    # Nor does a yes to a question that waited: the pane it was about isn't the one the label leads to by then
+    pane.calls.clear()
+    inbox = TaskInbox(lambda text: None)
+    with with_inbox(inbox), unattended():
+        for moved_to in ("block:5", "block:5"):
+            with pytest.raises(ValueError, match="not done"):
+                rex.close_terminal("theirs")
+            [kept] = inbox.kept_questions()
+            inbox.answer_question(kept.id, "yes")
+            pane.labels["theirs"] = moved_to
+        rex.close_terminal("theirs")
+    assert acted_on(pane.calls)[0] == {"block:5"}
+
+
+@pytest.mark.parametrize("use", PANE_TOOLS.values(), ids=PANE_TOOLS)
+def test_a_pane_this_session_opened_is_used_by_its_label_and_its_id(opens, use):
+    pane = opens("chat")
+    pane.labels.update({"chat": "block:9", "9": "block:9"})
+    person = Person("no")
+    with asking(person):
+        # Another name for it is asked about, as before
+        with pytest.raises(ValueError, match="declined"):
+            use("9")
+        assert len(person.asked) == 1
+        for name, looked_up in (("block:9", 0), ("chat", 1)):
+            state._rex_panes.add("block:9")       # closing it forgets it
+            pane.calls.clear()
+            use(name)
+            assert acted_on(pane.calls) == ({"block:9"}, looked_up), name
+    assert len(person.asked) == 1
+
+
+def test_a_label_that_reads_like_a_panes_id_doesnt_make_that_pane_this_sessions(opens):
+    opens("block:8")
+    with asking(Person("no")), pytest.raises(ValueError, match="declined"):
+        rex.read_terminal("block:8")
+    assert not _opened_here({"rex_block": "block:8"}) and _opened_here({"rex_block": "block:9"})
+
+
+@pytest.fixture
+def named_panes(repo, panes, monkeypatch):
+    """Two panes this session didn't open, `chat` (block:9) and `logs` (block:8), found as rex does: a label in any case."""
+    mode(monkeypatch, "ask")
+    labels = {"block:9": "chat", "block:8": "logs"}
+
+    def run(args, timeout=30):
+        panes.append(args)
+        if args[1:3] != ["block", "inspect"]:
+            return 0, "done\n" if args[1] == "capture" else ""
+        found = [pane for pane, label in labels.items() if args[-1].casefold() in (pane, pane[6:], label.casefold())]
+        if len(found) != 1:
+            return 3, f'Error: block target "{args[-1]}" {"is ambiguous" if found else "not found"}'
+        return 0, json.dumps({"session_id": "s", "block": {"block_id": found[0], "label": labels[found[0]]}})
+    monkeypatch.setattr(rex, "_run", run)
+    return labels
+
+
+def questions_for(use, pane, answer="no"):
+    """The questions about using a pane, and whether a rule forbade it."""
+    person = Person(answer)
+    with asking(person):
+        try:
+            use(pane)
+        except ValueError as e:
+            return len(person.asked), "forbids" in str(e)
+    return len(person.asked), False
+
+
+VERBS = {"send text": "send", "send key": "key enter", "read": "read", "watch": "watch", "close": "close"}
+USES = {**PANE_TOOLS, "send key": lambda pane: rex.send_terminal(pane, key="enter")}
+ASKED, ALLOWED, FORBIDDEN = (1, False), (0, False), (0, True)
+
+
+@pytest.mark.parametrize("tool", VERBS)
+def test_a_yes_for_the_session_stays_with_the_pane_when_its_label_moves(named_panes, tool):
+    use = USES[tool]
+    assert questions_for(use, "chat", "yes, for this session") == ASKED
+    assert state._approved >= {f"rex:{VERBS[tool]} block:9"}
+    assert [questions_for(use, pane) for pane in ("chat", "block:9", "logs")] == [ALLOWED, ALLOWED, ASKED]
+    named_panes.update({"block:9": "old", "block:8": "chat"})
+    assert [questions_for(use, pane) for pane in ("chat", "old", "block:9")] == [ASKED, ALLOWED, ALLOWED]
+
+
+@pytest.mark.parametrize("tool", VERBS)
+def test_a_rule_for_a_pane_counts_by_its_id_and_its_label(named_panes, tool):
+    use, verb = USES[tool], VERBS[tool]
+    wrong = []
+    for rule, by_label, by_id, other in [
+            # An allow for a label covers the label only, and one for an ID each name that leads to that pane
+            ('allow = ["rex:{} chat"]', ALLOWED, ASKED, ASKED), ('allow = ["rex:{} block:9"]', ALLOWED, ALLOWED, ASKED),
+            ('allow = ["rex:{} c*"]', ALLOWED, ASKED, ASKED), ('allow = ["rex:{} b*"]', ASKED, ALLOWED, ASKED),
+            ('allow = ["rex:{}"]', ALLOWED, ALLOWED, ALLOWED),
+            ('deny = ["rex:{} chat"]', FORBIDDEN, FORBIDDEN, ASKED), ('deny = ["rex:{} block:9"]', FORBIDDEN, FORBIDDEN, ASKED),
+            ('deny = ["rex:{} CH*"]', FORBIDDEN, FORBIDDEN, ASKED), ('deny = ["rex:{} 9"]', FORBIDDEN, FORBIDDEN, ASKED),
+            ('deny = ["rex:* chat"]', FORBIDDEN, FORBIDDEN, ASKED), ('deny = ["rex:other chat"]', ASKED, ASKED, ASKED)]:
+        write_rules(rule.format(verb) + "\n")
+        got = [questions_for(use, pane) for pane in ("chat", "block:9", "logs")]
+        wrong += [(rule, got)] * (got != [by_label, by_id, other])
+    assert wrong == []
+
+
+@pytest.mark.parametrize("tool", VERBS)
+def test_a_deny_rule_for_a_label_wins_over_an_allow_for_the_id(named_panes, tool):
+    state._approved.add(f"rex:{VERBS[tool]} block:9")
+    write_rules(f'allow = ["rex:*"]\ndeny = ["rex:{VERBS[tool]} chat"]\n')
+    assert [questions_for(USES[tool], pane) for pane in ("block:9", "9", "BLOCK:9", "Chat")] == [FORBIDDEN] * 4
+
+
+@pytest.mark.parametrize("tool", VERBS)
+def test_a_pane_that_cant_be_told_is_asked_about_whatever_is_allowed(named_panes, monkeypatch, classifier, tool):
+    classifier(says("allow"))
+    verb = VERBS[tool]
+    state._approved.update({f"rex:{verb} chat", f"rex:{verb} block:9", f"rex:{verb} block:7"})
+    write_rules(f'allow = ["rex:*", "rex:{verb} chat"]\n')
+    named_panes["block:8"] = "chat"
+    person = Person("no")
+    for approvals in ("allow", "auto"):
+        mode(monkeypatch, approvals)
+        for pane in ("chat", "gone"):        # the label of two panes, and of none
+            with asking(person), pytest.raises(ValueError, match="declined"):
+                USES[tool](pane)
+    assert [choices for _, choices in person.asked] == [["yes", "no"]] * 4
+    # Nor does an ID count when there's a deny rule for a label, and the pane's label can't be found
+    assert questions_for(USES[tool], "block:7") == ALLOWED
+    write_rules(f'deny = ["rex:{verb} chat"]\n')
+    assert questions_for(USES[tool], "block:7") == ASKED

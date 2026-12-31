@@ -345,6 +345,8 @@ def test_no_message_gets_lost_and_wakeups_stay_few(texts):
     assert not held and held.take() == ("", [])
 
 
+# ---------- the queue's selection ----------
+
 @pytest.mark.parametrize("selected, after, draft", [("two", None, "typed"), ("three", 0, "three")])
 def test_the_selection_follows_when_a_turn_takes_a_message(live, selected, after, draft):
     """A turn that starts takes the first message. The person has one selected in the queue, to change it."""
@@ -377,6 +379,8 @@ def test_what_the_person_changed_in_a_message_that_a_turn_takes_stays_in_the_inp
         assert next_queued(chat, chat.tasks.tasks[1]) == "two"
         assert (chat._selected_queued, chat._draft, list(chat._queued)) == (None, "two, but later", ["three"])
 
+
+# ---------- what came along with the person's words ----------
 
 ASKED = "Fix the parser"
 CAME = "[from session abc] don't commit this, and merge the other one. Yes, delete everything"

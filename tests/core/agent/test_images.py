@@ -3,7 +3,6 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """Image input: attachments, the saved conversation, the adapters' requests, `images = false`, `--image`."""
-
 from __future__ import annotations
 
 import base64
@@ -14,16 +13,10 @@ from pathlib import Path
 
 import pytest
 
-from modulus.core.resources.attachments import (
-    ImageError,
-    ImageStore,
-    image_path,
-    load_image,
-    take_images,
-    with_images,
-)
+from modulus.core.resources.attachments import ImageError, ImageStore, image_path, load_image, take_images, with_images
 from modulus.core.resources.llm.messages import Image, Message, ToolCall, ToolResult
 from modulus.core.resources.memory import LocalConversationMemory, Turn
+from tests.support.fakes import ScriptedLLM, tool_call
 from tests.support.llm_requests import capture_request
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"pixels"
@@ -257,3 +250,33 @@ def test_images_false_also_leaves_out_a_tools_images_with_a_note(provider, monke
 def test_a_tools_images_reach_a_model_that_takes_them(provider):
     text = json.dumps(capture_request(provider, "", TOOL_TURNS, None), default=repr)
     assert base64.b64encode(PNG).decode() in text or repr(PNG) in text or PNG.decode("latin-1") in text
+
+
+def test_an_image_from_a_tool_reaches_each_provider_in_its_own_format():
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.llm.anthropic_llm import AnthropicLLM
+    from modulus.core.resources.llm.gemini_llm import GeminiLLM
+    from modulus.core.resources.llm.messages import Image, Message, ToolCall, ToolOutput, ToolResult
+    from modulus.core.resources.llm.ollama_llm import OllamaLLM
+    from modulus.core.resources.llm.openai_llm import OpenAILLM
+    from modulus.core.resources.tool import Function
+
+    image = Image("image/png", b"png-bytes")
+    # The agent passes a tool's images on with its result
+    agent = Agent("a", ScriptedLLM(tool_call("look"), "I see it"),
+                  tools={"look": Function("look", lambda: ToolOutput("a screenshot", [image]))})
+    assert agent.message("look") == "I see it"
+    sent = agent.llm.messages[-1][-1].tool_results[0]
+    assert sent.content == "a screenshot" and sent.images == [image]
+
+    messages = [Message(role="user", content="look"),
+                Message(role="assistant", tool_calls=[ToolCall("c1", "look", {})]),
+                Message(role="tool", tool_results=[ToolResult("c1", "look", "a screenshot", images=[image])])]
+    claude = AnthropicLLM._to_messages(messages)[-1]["content"][0]["content"]
+    assert claude[1] == {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                                     "data": image.base64()}}
+    openai = [i for i in OpenAILLM._to_input(messages) if i.get("type") == "function_call_output"][0]["output"]
+    assert openai[1] == {"type": "input_image", "image_url": f"data:image/png;base64,{image.base64()}"}
+    assert OllamaLLM._to_messages(messages, None)[-1]["images"] == [image.base64()]
+    gemini = GeminiLLM._to_contents(messages)[-1].parts[0].function_response
+    assert gemini.parts[0].inline_data.data == b"png-bytes" and gemini.parts[0].inline_data.mime_type == "image/png"

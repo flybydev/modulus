@@ -3,10 +3,11 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """Settings changed for a chat session (/set, /effort, /compact 2m, ...): the store, and the commands."""
-
+import os
 from types import SimpleNamespace
 
 import pytest
+from code_tools.state import _var
 
 from modulus.core import settings
 from tests.support.tui import _chat
@@ -226,3 +227,31 @@ def test_a_flow_without_setting_commands_has_only_the_built_in_ones():
     assert settings.var("TEST_SCOPE") is None
     chat.handle("/help", task=chat.tasks.current)
     assert "/settings" in buf.getvalue() and "TEST_SCOPE" not in buf.getvalue()
+
+
+def test_a_changed_setting_counts_at_the_next_lookup_and_a_broken_file_is_told(tmp_path, monkeypatch):
+    from tomlkit.exceptions import KeyAlreadyPresent
+
+    from modulus.core import settings
+
+    monkeypatch.chdir(tmp_path)
+    file = tmp_path / "modulus.toml"
+    file.write_text('[vars]\nMARK = "a"\n[profile.fast]\nMARK = "p"\n')
+    os.utime(file, (1, 1))
+    try:
+        assert _var("MARK") == "a"
+        file.write_text('[vars]\nMARK = "b"\n[profile.fast]\nMARK = "p"\n')
+        os.utime(file, (1, 1))        # the same size and time: only its content tells
+        assert _var("MARK") == "b"
+        settings.use_profile("fast")
+        assert _var("MARK") == "p"
+        settings.set_var("MARK", "s")
+        assert _var("MARK") == "s"
+        settings.clear()
+        file.write_text('[vars]\nMARK = "b"\nMARK = "c"\n')
+        with pytest.raises(KeyAlreadyPresent, match="MARK"):
+            _var("MARK")
+        file.write_text('[vars\nMARK = "b"\n')
+        assert _var("MARK") is None
+    finally:
+        settings.clear()

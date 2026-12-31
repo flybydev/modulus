@@ -65,6 +65,7 @@ The less obvious files:
 - `core/test_replays.py`: recorded replays, with `tests/support/replay.py` and `tests/replays/`
 - `core/llm/test_llm_golden.py`: golden files, with `tests/golden/`
 - `cli/test_home.py`: the home project and Flow
-- `code_agent/test_code.py`: the code agent
+- `code_agent/test_routing.py`: the code flow, from a request to the agent that does it. The tests that run the flow around a
+  temporary git repository, here and in `code_agent/checks/` and `code_agent/git/`, share `tests/support/coding_flow.py`
 - `core/agent/test_watchdog.py`: the stall watchdog
 - `core/test_invariants.py`: runtime invariants (`modulus/core/invariants.py`, on in tests with `MODULUS_STRICT=1`)

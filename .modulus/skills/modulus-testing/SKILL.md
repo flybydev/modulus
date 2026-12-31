@@ -19,7 +19,7 @@ All unit and integration tests in Modulus run offline. Never call a real LLM API
 - **Scripted LLM, tool calls and bag-of-words embedder**: `tests/support/fakes.py`
 - **Injected failures and bounded execution**: `tests/support/faults.py`
 - **Provider clients**: `tests/core/llm/test_gemini.py` and `tests/core/llm/test_anthropic.py` (includes a local stand-in for the Anthropic API)
-- **Code agent in a temporary git repository**: `tests/code_agent/test_code.py`
+- **Code agent in a temporary git repository**: `code_flow` in `tests/support/coding_flow.py`
 - **Terminal UI**: `tests/support/tui.py`
 
 ## Where Tests Go

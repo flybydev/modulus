@@ -1,8 +1,8 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""/rewind and the code snapshots behind it."""
 
+"""/rewind and the code snapshots behind it."""
 import contextlib
 import io
 import os
@@ -426,3 +426,50 @@ def test_the_last_requests_changes_can_be_shown_as_a_diff(repo):
     # Showing changes nothing: /undo still puts it all back
     assert "Put back 1 file" in code("undo")(started)
     assert "No files changed" in code("changes")(_request(repo))
+
+
+def test_undo_puts_back_the_files_the_last_task_changed(repo):
+    import time
+    from types import SimpleNamespace
+
+    (repo / "notes.txt").write_text("mine, not committed\n")
+    started = time.time()
+    code("baseline")("fix it", SimpleNamespace(outputs={"route": '{"route": "task"}'}))
+    # Only files changed through the tools are recorded, so the changes go through them
+    code("read_file")("pkg/calc.py")
+    code("edit_file")("pkg/calc.py", "a - b", "a + b")
+    code("write_file")("pkg/new.py", "x = 1\n")
+    with asking(lambda question, choices: choices[0]):
+        code("run_command")("rm tests/test_calc.py")
+    said = code("undo")(started)
+    assert "Put back 2 file(s)" in said and "pkg/new.py" in said
+    assert "a - b" in (repo / "pkg/calc.py").read_text() and (repo / "tests/test_calc.py").is_file()
+    assert not (repo / "pkg/new.py").exists()
+    # What the person had before the request is left alone
+    assert (repo / "notes.txt").read_text() == "mine, not committed\n"
+    # A question since then: nothing to put back
+    assert "didn't change files" in code("undo")(time.time())
+
+
+def test_revert_takes_back_chosen_hunks_in_the_checkout(repo):
+    """/review's revert: chosen hunks of what a request changed go back, and a created file left empty is deleted."""
+    import difflib
+
+    from modulus.core.git import hunks
+
+    before = "".join(f"x{i} = {i}\n" for i in range(30))
+    (repo / "pkg/many.py").write_text(before)
+    after = before.replace("x1 = 1\n", "x1 = 100\n").replace("x28 = 28\n", "x28 = 2800\n")
+    (repo / "pkg/many.py").write_text(after)
+    (repo / "pkg/new.py").write_text("made = True\n")
+    patch = "".join(difflib.unified_diff(before.splitlines(True), after.splitlines(True), "a/pkg/many.py",
+                                         "b/pkg/many.py"))
+    patch += "".join(difflib.unified_diff([], ["made = True\n"], "/dev/null", "b/pkg/new.py"))
+    files = hunks.parse(patch)
+    files[0].hunks = files[0].hunks[1:]          # keep the first change, take back the second
+    said = code("revert")(hunks.patch(files))
+    assert "Took back hunks in 2 file(s)" in said
+    assert (repo / "pkg/many.py").read_text() == before.replace("x1 = 1\n", "x1 = 100\n")
+    assert not (repo / "pkg/new.py").exists()
+    # Nothing left to match: it says so instead of writing
+    assert "changed since" in code("revert")(hunks.patch(files[:1]))

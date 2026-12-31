@@ -3,17 +3,20 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """The code agent's logs of approvals (code_tools/approvals/decision_log.py): what's scrubbed, how fast, and the size limit."""
-
 import json
 import os
 import re
 import time
 
-from code_tools.approvals import decision_log
+import pytest
+from code_tools.approvals import decision_log, permissions
 from hypothesis import example, given
 from hypothesis import strategies as st
 
+from modulus.core.resources.human import asking
+from tests.support.approvals import ORDINARY, Person, decisions, says
 from tests.support.python_process import start_python
+from tests.support.tool_parts import shell
 
 # --- Scrubbing ---
 
@@ -94,3 +97,42 @@ def test_sessions_side_by_side_leave_only_whole_lines(tmp_path):
             assert all(json.loads(line)["x"] for line in log.read_text().splitlines())
     assert older.stat().st_size > limit    # never a file that was just begun
     assert sorted(path.name for path in tmp_path.iterdir()) in (["allowed.1.jsonl"], ["allowed.1.jsonl", "allowed.jsonl"])
+
+
+# --- What is logged ---
+
+def test_each_decision_is_logged_with_the_classifiers_answer_and_the_persons(repo, classifier):
+    classifier(says("allow", "asked for"), says("ask", "unsure"), says("ask"), RuntimeError("boom"))
+    with asking(Person("yes, for this session", "no", "use the other one")):
+        shell._approve("touch a")
+        shell._approve("mkdir b.d")
+        shell._approve("make c")
+        shell._approve("npm install")
+    entries = decisions()
+    assert [(e["classifier"]["answer"], e["person"], e["outcome"]) for e in entries] == [
+        ("allow", None, "allowed"), ("ask", "yes, for this session", "allowed"), ("ask", "no", "declined"),
+        ("none", "other", "declined")]
+    assert entries[1]["action"] == "mkdir b.d" and entries[1]["keys"] == ["mkdir"] and entries[1]["mode"] == "auto"
+    assert entries[1]["classifier"]["reason"] == "unsure"
+    assert permissions.decisions_file().stat().st_mode & 0o077 == 0
+
+
+@pytest.mark.parametrize("command", [
+    "curl -u me:hunter2 https://example.com", "curl https://me:hunter2@example.com/x", "deploy --password hunter2",
+    "API_TOKEN=hunter2 deploy", "curl -H 'Authorization: Bearer hunter2' https://example.com",
+    "deploy --api-key='hunter2'", "mysql -u root -phunter2 shop", "sshpass -p hunter2 ssh host",
+    "curl -H 'X-Api-Key: hunter2' https://example.com", "curl -H 'Authorization: hunter2' https://example.com",
+    "curl -ume:hunter2 https://example.com", "curl -H 'Cookie: a=b; session=hunter2' https://example.com",
+])
+def test_the_log_holds_no_secrets(repo, classifier, command):
+    classifier(says("ask", f"it runs {command}"))
+    with asking(Person("no")):
+        shell._approve(command)
+    assert decisions() and "hunter2" not in permissions.decisions_file().read_text()
+
+
+def test_a_log_that_cant_be_written_doesnt_stop_the_action(repo, classifier):
+    classifier(says("allow"))
+    permissions.decisions_file().parent.parent.mkdir(parents=True, exist_ok=True)
+    permissions.decisions_file().parent.write_text("a file, not a folder")
+    assert shell._approve(ORDINARY) is None

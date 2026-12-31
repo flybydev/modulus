@@ -21,6 +21,13 @@ from modulus.core.resources.tool import Function
 from tests.support.fakes import ScriptedLLM
 from tests.support.tool_parts import code
 
+# A command no rule covers and nothing forbids: who decides on it depends on the approval mode
+ORDINARY = "touch made.txt"
+# The answers an action can get
+SHORT_CHOICES = ["yes", "yes, for this session", "yes, always in this workspace", "no", "yes, always in every project"]
+# What a person types to connect an MCP server
+CONNECT_LINE = "/connect add desk npx server"
+
 
 class Person:
     def __init__(self, *answers):

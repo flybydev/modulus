@@ -50,3 +50,13 @@ def places(repo, tmp_path, monkeypatch):
         for folder in (tmp_path / "tmp", tmp_path / "me", repo / "sub"):
             folder.mkdir()
         yield SimpleNamespace(own=own, tmp=tmp_path / "tmp", me=(tmp_path / "me").resolve(), repo=repo)
+
+
+@pytest.fixture
+def outside(tmp_path, monkeypatch):
+    """A config file outside the workspace, in a home folder that isn't the real one."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    file = (tmp_path / "home" / "conf" / "modulus.toml").resolve()
+    file.parent.mkdir(parents=True)
+    file.write_text("[vars]\n")
+    return file

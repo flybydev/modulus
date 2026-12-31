@@ -574,3 +574,45 @@ def test_lines_added_anywhere_make_no_old_error_new(lines, added):
     assert _new_problems(bad(lines), bad(after), "\n".join(lines), "\n".join(after)) == []
     more = [*after, "BAD"]
     assert _new_problems(bad(lines), bad(more), "\n".join(lines), "\n".join(more)) != []
+
+
+def test_an_edit_that_breaks_the_file_says_so_in_its_result(repo):
+    """Syntax errors (and ruff's findings, where the repository uses ruff) come back with the edit itself."""
+    out = str(tool("edit_file")("pkg/calc.py", "return a - b", "return (a - b"))
+    assert "This edit introduced problems in pkg/calc.py" in out and "syntax error" in out
+    tool("edit_file")("pkg/calc.py", "return (a - b", "return a - b")
+    (repo / "config.json").write_text('{"a": 1}\n')
+    assert "invalid JSON" in str(tool("edit_file")("config.json", '"a": 1', '"a": 1,'))
+
+
+def test_only_problems_an_edit_introduces_are_reported(repo, monkeypatch):
+    findings = {"before": [(3, "F401", "`os` imported but unused")],
+                "after": [(3, "F401", "`os` imported but unused"), (9, "F821", "Undefined name `nope`")]}
+    monkeypatch.setattr(module, "_ruff_command", lambda: "ruff")
+    monkeypatch.setattr(module, "_ruff", lambda ruff, path, text: findings["after" if "nope" in text else "before"])
+    out = module.after_edit("pkg/a.py", "import os\n", "import os\nnope\n")
+    assert "line 9: F821 Undefined name `nope`" in out and "F401" not in out
+    assert module.after_edit("pkg/a.py", "import os\n", "import os\n") == ""
+    monkeypatch.setattr(module, "_var", lambda name: "off")
+    assert module.after_edit("pkg/a.py", "import os\n", "import os\nnope\n") == ""
+
+
+def test_a_type_checker_runs_after_an_edit_and_its_errors_on_changed_lines_come_with_the_next_result(repo, monkeypatch,
+                                                                                                       tmp_path):
+    """pyright without its language server, in the background: only errors on the lines the edit changed."""
+    checker = tmp_path / "pyright"
+    checker.write_text("import os, sys\nf = os.path.abspath(sys.argv[1])\n"
+                       "print(f'  {f}:1:1 - error: an old problem on a line the edit left alone')\n"
+                       "print(f'  {f}:2:12 - error: Operator \"-\" not supported for types')\n")
+    monkeypatch.setattr(module, "_type_checker", lambda: [sys.executable, str(checker)])
+    monkeypatch.setattr(module, "WAIT", 0)
+    out = str(tool("edit_file")("pkg/calc.py", "return a - b", "return a - b  # changed"))
+    assert "Type errors" not in out    # still running
+    deadline = time.monotonic() + 20
+    while not module._found and time.monotonic() < deadline:
+        time.sleep(0.05)
+    told = str(tool("read_file")("pkg/calc.py"))
+    assert "Type errors on lines you changed" in told and "line 2: Operator" in told
+    assert "an old problem" not in told
+    # Told once
+    assert "Type errors" not in str(tool("read_file")("pkg/calc.py"))
