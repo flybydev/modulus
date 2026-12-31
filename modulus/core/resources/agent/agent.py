@@ -33,9 +33,11 @@ from modulus.core.resources.agent.records import (
     _tool_event,
 )
 from modulus.core.resources.agent.request import Request, _request, _running, _said
+from modulus.core.resources.agent.rounds import Rounds
+from modulus.core.resources.agent.run import AgentRun
 from modulus.core.resources.agent.stopping import Guard, Stopped, ToolLimit, ToolTimedOut
 from modulus.core.resources.agent.watchdog import StallError, StallWatchdog
-from modulus.core.resources.agent.with_results import Questions, give_again
+from modulus.core.resources.agent.with_results import give_again
 from modulus.core.resources.attachments import take_images
 from modulus.core.resources.human import (
     PausableClock,
@@ -98,20 +100,6 @@ _STREAK = "\0failed in a row"
 REPEAT_NOTE = ("\n\n[modulus: this is the {n}th time you've made exactly this call and got exactly this result. "
                "Doing it again won't change anything: read the result above, and fix what it says needs fixing "
                "somewhere else, or try another approach.]")
-# How many rounds of tool calls before its limit an agent is told of it (fewer when the limit is under
-# LONG_ITER), and again at the last one
-ROUNDS_AHEAD = 5
-ROUNDS_AHEAD_SHORT = 2
-LONG_ITER = 25
-ROUNDS_NOTE = ("\n\n[modulus: {left} left for this request, then your tools are switched off and you have to answer. Finish "
-               "what matters most, and say in your answer what is still open or wasn't checked.]")
-# The most rounds an agent gets each time it goes on at its limit (`continue_at_limit`): with a high limit of its own,
-# nothing else might stop it, because a subscription's calls cost nothing
-CONTINUE_ROUNDS = 80
-CONTINUE_NOTE = ("\n\n[modulus: you reached your limit of {used} rounds of tool calls, and go on with {more} more ({which}). "
-                 "If the work is done, answer now; otherwise carry on with what's left.]")
-LIMIT_NOTE = ("\n\n[modulus: {spent} of the {limit} ({what}) of {owner} is used. At the limit it's asked whether you may go on, "
-              "and your tools can be switched off. Finish what matters most, and say in your answer what is still open.]")
 # Why an agent had to answer before it was finished with its tools (Agent.last_cut_short), in words
 CUT_SHORT = {"rounds": "it reached its limit of rounds of tool calls", "budget": "its budget was used up",
              "repeats": "it kept making the same tool call with the same result"}
@@ -943,35 +931,26 @@ class Agent:
                 names = call.arguments.get("names") if isinstance(call.arguments, dict) else None
                 if call.name == "load_tools" and isinstance(names, list):
                     self.load_tools([n for n in names if isinstance(n, str)])
-        emit = self.on_event or (lambda event: None)
-        context = self.llm.context_window() if hasattr(self.llm, "context_window") else None
         self.last_cut_short = None
-        max_turns = self._round_limit() + 1
-        repeats: dict[str, int] = {}
-
-        def warn(text: str) -> None:
-            if text not in self.last_warnings:
-                self.last_warnings.append(text)
-                emit({"event": "warning", "text": text})
-
+        run = AgentRun(self, messages, system, start, tool_specs, Rounds(self._round_limit()))
         # Images the person attached that this model can't take are left out of what it's sent (see
         # LLM.without_unsupported_images): say so where the person sees it, instead of only on stderr
         accepts = getattr(self.llm, "accepts_images", None)
         if self.last_images and callable(accepts) and not accepts():
-            warn(f"{self.llm.get_model()} can't take images, so the {len(self.last_images)} attached image(s) were "
-                 "left out: use a profile whose model reads images")
+            run.warn(f"{self.llm.get_model()} can't take images, so the {len(self.last_images)} attached image(s) were "
+                     "left out: use a profile whose model reads images")
 
-        guard = Guard(self, warn)
-        with guard.watching():
-            answered = self._loop_body(messages, system, start, tool_specs, emit, context, max_turns, repeats, warn, guard)
+        with run.guard.watching():
+            answered = self._loop_body(run)
         if self.depth == 0 and self.last_cut_short is None:
             self.budget.finished(self.name)
         return answered
 
-    def _loop_body(self, messages: list[Message], system: str | None, start: int,
-                   tool_specs: list[ToolSpec], emit: Callable[[dict[str, Any]], None],
-                   context: int | None, max_turns: int, repeats: dict[str, int],
-                   warn: Callable[[str], None], guard: Guard) -> tuple[str, bool]:
+    def _loop_body(self, run: AgentRun) -> tuple[str, bool]:
+        messages, system, start, tool_specs = run.messages, run.system, run.start, run.tool_specs
+        emit, warn, guard, questions = run.emit, run.warn, run.guard, run.questions
+        repeats: dict[str, int] = {}
+
         class _SteerNow(Exception):
             pass
 
@@ -982,24 +961,7 @@ class Agent:
             return ToolResult(call.id, call.name, f"Error: tool '{call.name}' timed out after {self.tool_timeout:g}s",
                               is_error=True)
 
-        def interject(taken: Sequence[str] = ()) -> bool:
-            queued = [*taken, *drain_interjections()]
-            if not queued:
-                return False
-            text = "\n\n".join(queued)
-            messages.append(Message(role="user", content=text))
-            # What the person adds while it works counts as their latest message (a helper's come from its caller)
-            for said in queued if self.depth == 0 else []:
-                before = _request.get()
-                _request.set(Request(said, (*before.earlier, ("user", before.text)), before.session_id)
-                             if before is not None else Request(said))
-            emit({"event": "interject", "text": text})
-            return True
-
-        questions = Questions()
-
         def chat(interruptible: bool = True) -> LLMResponse:
-            nonlocal manages_context
             guard.check()
             # `at` (when the call started) and `prompt` (a key of the tools and system prompt it was sent with) let
             # `modulus insights` tell why a call missed the provider's prompt cache: a long gap, or a changed prefix
@@ -1007,7 +969,7 @@ class Agent:
                     "prompt": _prompt_key(system, tool_specs)}
             self.last_turns.append(turn)
             guard.touch(f"llm turn {turn['turn']}")
-            emit({"event": "turn", "turn": turn["turn"], "max": max_turns})
+            emit({"event": "turn", "turn": turn["turn"], "max": run.max_turns})
             started = time.monotonic()
             extra = {}
             written: list[str] = []
@@ -1121,7 +1083,7 @@ class Agent:
                             raise Stopped() from e
                     raise
             guard.touch("processing")
-            manages_context = getattr(llm, "manages_context", False)
+            run.manages_context = getattr(llm, "manages_context", False)
             if llm is not self.llm:
                 turn["model"] = llm.get_model()
             asked_for = llm.get_model() if hasattr(llm, "get_model") else None
@@ -1143,16 +1105,16 @@ class Agent:
             # models that don't think out loud. A final answer is the step's output instead.
             if response.tool_calls and response.text.strip():
                 turn["text"] = response.text.strip()
-            emit({"event": "turn_done", "turn": turn["turn"], "max": max_turns, "elapsed": turn["elapsed"],
+            emit({"event": "turn_done", "turn": turn["turn"], "max": run.max_turns, "elapsed": turn["elapsed"],
                   "model": llm.get_model() if hasattr(llm, "get_model") else None,
-                  "input_tokens": response.input_tokens, "output_tokens": response.output_tokens, "context": context,
+                  "input_tokens": response.input_tokens, "output_tokens": response.output_tokens, "context": run.context,
                   "cached_input_tokens": response.cached_input_tokens,
                   "cache_write_tokens": response.cache_write_tokens, "cost": dollars,
                   "text": turn["text"] or None, "tools": [c.name for c in response.tool_calls]})
             full = not any("of the model's context" in w for w in self.last_warnings)
-            if full and context and response.input_tokens and response.input_tokens >= CONTEXT_WARNING * context:
-                warn(f"the conversation fills {response.input_tokens * 100 // context}% of the model's context "
-                     f"({response.input_tokens} of num_ctx = {context} tokens): it may lose track of the start")
+            if full and run.context and response.input_tokens and response.input_tokens >= CONTEXT_WARNING * run.context:
+                warn(f"the conversation fills {response.input_tokens * 100 // run.context}% of the model's context "
+                     f"({response.input_tokens} of num_ctx = {run.context} tokens): it may lose track of the start")
             return response
 
         def reply_to(results: list[ToolResult]) -> LLMResponse | None:
@@ -1168,7 +1130,7 @@ class Agent:
                 try:
                     return chat(interruptible)
                 except _SteerNow:
-                    if interject():
+                    if run.interject():
                         return None
                     # Taking in clears the request to interrupt. One that's still there mustn't cut off every reply
                     interruptible = not steer_requested()
@@ -1185,8 +1147,8 @@ class Agent:
             response = guard.run(lambda: self.llm.chat(history, system=self._system_for(self.llm, system), tools=tool_specs or None, **call))
             guard.touch("processing")
             dollars = self._record_call_cost(self.llm, response)
-            emit({"event": "turn_done", "turn": len(self.last_turns), "max": max_turns, "elapsed": 0,
-                  "input_tokens": None, "output_tokens": response.output_tokens, "context": context,
+            emit({"event": "turn_done", "turn": len(self.last_turns), "max": run.max_turns, "elapsed": 0,
+                  "input_tokens": None, "output_tokens": response.output_tokens, "context": run.context,
                   "cost": dollars, "text": None, "tools": []})
             return response
 
@@ -1199,53 +1161,19 @@ class Agent:
             return (f"[{self.name} didn't start: the {spent.what} of {spent.amount(spent.limit)} is used up "
                     f"({spent.amount(spent.spent)} spent)]"), False
 
-        # Up to `limit` rounds of tool use, then one final turn without tools to force an answer
-        own_limit = limit = max_turns - 1
-        used = continued = 0
-        unsent: list[ToolResult] = []      # the newest round's results, until the model is sent them
-
-        def tell(note: str) -> None:
-            # With the newest thing the model hasn't seen, not in the system prompt: the provider's prompt cache stays
-            # valid. After a pass without tool calls that's a user message: the person's, a hook's or a correction
-            newest = unsent[-1] if unsent else messages[-1]
-            newest.content += note
-
-        near: set[tuple[str, float | None]] = set()     # the limits it was told are near
         stuck = None
         broke = None
         cleared = False
-        manages_context = False     # whether the model that answered last keeps its own context (a fallback may not)
         compacted = ""              # what the last compaction did (see _compact)
         exhausted = False           # it went as far as it can: the next call shows if that was enough
         compact_again_at = 0        # after one that wasn't enough, the size at which it's worth trying again
         stop_continues = 0
         corrections = 0
-        while True:
-            if used >= limit:
-                if not used or continued >= self.continue_at_limit:
-                    break
-                continued += 1
-                more = min(own_limit, CONTINUE_ROUNDS)
-                limit += more
-                max_turns += more
-                which = f"{continued} of {self.continue_at_limit}"
-                warn(f"{self.name} reached its limit of {used} rounds of tool calls with work open: it goes on with "
-                     f"{more} more ({which})")
-                tell(CONTINUE_NOTE.format(used=used, more=more, which=which))
-            elif used and continued >= self.continue_at_limit:
-                left = limit - used
-                if left in (1, ROUNDS_AHEAD if own_limit >= LONG_ITER else ROUNDS_AHEAD_SHORT):
-                    tell(ROUNDS_NOTE.format(
-                        left="1 round of tool calls is" if left == 1 else f"{left} rounds of tool calls are"))
-            for budget in self.budget.nearly_used() if used else ():
-                if (budget.id, budget.limit) not in near:
-                    near.add((budget.id, budget.limit))
-                    tell(LIMIT_NOTE.format(spent=budget.amount(budget.spent), limit=budget.amount(budget.limit),
-                                           what=budget.what, owner=budget.owner))
+        # Rounds of tool use while there are any left, then one final turn without tools to force an answer
+        while run.rounds.take(run):
             # Other sessions' questions go last (reply_to), because the end of a long result is never cut. The person's own
             # message goes first, and so does the request when it's given again
-            newest, unsent = unsent if messages[-1].role == "tool" else [], []
-            used += 1
+            newest, run.unsent = run.unsent if messages[-1].role == "tool" else [], []
             response = reply_to(newest)
             if response is None:
                 # Told with results that the interrupted call got (after a person's message, it goes on whole)
@@ -1263,7 +1191,7 @@ class Agent:
                 self._restate = ""
 
             if not response.tool_calls:
-                if interject():
+                if run.interject():
                     continue
                 if self.hooks is not None and stop_continues < MAX_STOP_CONTINUES:
                     ended = self._run_hooks("stop", {"reply": response.text})
@@ -1430,8 +1358,8 @@ class Agent:
                                                            *self._timings.pop(call.id, (None, None)),
                                                            purpose=purpose))
             messages.append(Message(role="tool", tool_results=results))
-            unsent = results
-            interject(taken)
+            run.unsent = results
+            run.interject(taken)
             if self._restate:
                 give_again(messages, start)
                 self._restate = "told"
@@ -1447,7 +1375,7 @@ class Agent:
                 break
             # Between rounds (never inside one: a tool call and its result stay together)
             size = response.input_tokens or 0
-            if self.compact_at and size and not manages_context:
+            if self.compact_at and size and not run.manages_context:
                 if size < self.compact_at:
                     compact_again_at = 0
                 elif exhausted:
@@ -1470,7 +1398,7 @@ class Agent:
         # Out of tool budget (or going round in circles): tools stay defined (providers require it
         # when history contains tool calls), but we tell the model to stop calling them and ignore
         # any further calls.
-        self.last_cut_short = "repeats" if stuck else "budget" if broke is not None else "rounds" if used else None
+        self.last_cut_short = "repeats" if stuck else "budget" if broke is not None else "rounds" if run.rounds.used else None
         messages.append(Message(role="user", content=(
             f"You have made the same {stuck} call {REPEAT_STOP} times with the same result, so tools are "
             "switched off. Answer now with what you have, and say plainly what didn't work and why."
@@ -1487,7 +1415,7 @@ class Agent:
         text = response.text or (f"[{self.name} stopped: it kept making the same {stuck} call]" if stuck else
                                  f"[{self.name} stopped: its {broke.what} of {broke.amount(broke.limit)} is used up "
                                  f"({broke.amount(broke.spent)} spent)]" if broke is not None else
-                                 f"[{self.name} stopped after {limit} rounds of tool calls without answering]")
+                                 f"[{self.name} stopped after {run.rounds.limit} rounds of tool calls without answering]")
         if self.output_schema and response.text:
             # No rounds left to correct it: a matching answer is used, anything else fails the step
             value, problem = structured.parse_answer(response.text, self.output_schema)

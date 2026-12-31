@@ -685,7 +685,7 @@ def test_a_long_request_given_again_after_a_long_result_keeps_its_start_and_end(
 
 
 def test_what_the_person_added_comes_back_too_after_a_shortening(fake_claude, monkeypatch):
-    from modulus.core.resources.agent import agent as agent_module
+    from modulus.core.resources.agent import run as agent_run
 
     queued = []
 
@@ -693,7 +693,7 @@ def test_what_the_person_added_comes_back_too_after_a_shortening(fake_claude, mo
         said = queued[:]
         queued.clear()
         return said
-    monkeypatch.setattr(agent_module, "drain_interjections", drain)
+    monkeypatch.setattr(agent_run, "drain_interjections", drain)
     llm, runs = fake_claude([_boundary(pre_tokens=200_000), {"call": [{"name": "look", "arguments": {}}]}, {"answer": "never"}])
     looks = []
 

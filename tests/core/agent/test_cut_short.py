@@ -16,8 +16,8 @@ from types import SimpleNamespace
 import pytest
 
 from modulus.core.models.agent import AgentConfig
-from modulus.core.resources.agent import Agent, AgentTool
-from modulus.core.resources.agent import agent as agent_loop
+from modulus.core.resources.agent import REPEAT_STOP, Agent, AgentTool
+from modulus.core.resources.agent import rounds as agent_rounds
 from modulus.core.resources.agent.budget import Budget
 from modulus.core.resources.flow import FlowError
 from modulus.core.resources.human import steering
@@ -119,7 +119,7 @@ def test_an_agent_that_finishes_after_going_on_isnt_cut_short():
 
 
 def test_going_on_adds_no_more_than_a_fixed_number_of_rounds(monkeypatch):
-    monkeypatch.setattr(agent_loop, "CONTINUE_ROUNDS", 3)
+    monkeypatch.setattr(agent_rounds, "CONTINUE_ROUNDS", 3)
     agent = looker(100, max_iter=10, continue_at_limit=2)
     agent.message("go")
     assert len(agent.last_tool_calls) == 16
@@ -135,7 +135,7 @@ def test_the_same_call_over_and_over_doesnt_go_on():
     agent = Agent("a", ScriptedLLM(*[look(1)] * 9), max_iter=6, continue_at_limit=2,
                   tools={"look": Function("look", lambda n: "same", "look")})
     agent.message("go")
-    assert agent.last_cut_short == "repeats" and len(agent.last_tool_calls) == agent_loop.REPEAT_STOP
+    assert agent.last_cut_short == "repeats" and len(agent.last_tool_calls) == REPEAT_STOP
 
 
 # ---------- the limit by the size of the work ----------
