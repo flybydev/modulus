@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
 
-load_function(f"{HOME_TEMPLATE}/functions/code.permit")    # makes code_tools importable
+load_function(f"{HOME_TEMPLATE}/functions/code.check")    # makes code_tools importable
 from code_tools import change_since, routing, weakened  # noqa: E402
 
 BEFORE = '''import pytest

@@ -179,7 +179,7 @@ def test_shift_tab_reaches_the_request_that_is_running():
     from modulus.cli.commands.init import HOME_TEMPLATE
     from modulus.core.build import load_function
 
-    load_function(f"{HOME_TEMPLATE}/functions/code.permit")    # puts code_tools on sys.path
+    load_function(f"{HOME_TEMPLATE}/functions/code.check")    # puts code_tools on sys.path
     from code_tools import permissions
 
     async def _run():

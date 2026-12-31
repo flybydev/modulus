@@ -457,7 +457,7 @@ def test_ui_contract_watchers_output(size):
                 first_line = started.splitlines()[0]
                 if " (" in first_line:
                     started_pids.append(first_line.split()[1])
-                shell_mod.start_task("watch deploy", title="monitor deploy")
+                chat.start_agent_task("watch deploy", "monitor deploy", parent_task_id=1)
 
             t2 = chat.tasks.tasks[2]
             t2.started = FIXED_NOW - 20.0

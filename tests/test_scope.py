@@ -472,7 +472,7 @@ def test_new_ends_a_scope_and_a_restart_keeps_it(job):
 
 def test_a_task_the_agent_starts_doesnt_have_the_jobs_scope(job):
     assert job.ask(f"{job.scope} Do it") == "read"
-    with scope.with_scope(job.chat.tasks.current.scope):      # where start_task runs
+    with scope.with_scope(job.chat.tasks.current.scope):
         tid = job.chat.start_agent_task(f"{job.scope} Watch the build", parent_task_id=1)
     task = job.chat.tasks.tasks[tid]
     task.thread.join(20)

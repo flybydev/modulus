@@ -1,6 +1,6 @@
 [project]
 name = "flyby-modulus"
-version = "0.72.0"
+version = "0.73.0"
 description = "A declarative framework for building applications out of AI agents"
 authors = [
     {name = "Micky Abir", email = "micky.abir@gmail.com"}
@@ -72,6 +72,10 @@ extend-exclude = [".modulus"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
 ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# Its imports are what agents and flows name
+"modulus/templates/home/functions/code.py" = ["F401"]
 
 [tool.pyright]
 typeCheckingMode = "basic"

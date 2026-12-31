@@ -423,7 +423,7 @@ def test_python_files_stay_within_their_size():
 
 # The most lines all the Python files of a folder may have together. A change that needs more removes something first: the
 # limit is raised only when the request asks for that
-TOTAL_LINES: dict[str, int] = {"modulus/": 79_100, "tests/": 75_400}
+TOTAL_LINES: dict[str, int] = {"modulus/": 78_400, "tests/": 75_400}
 # How far under its limit a folder may get before the limit has to come down too, so what a trim removed stays removed
 TOTAL_LINES_SPARE = 1500
 
@@ -525,6 +525,17 @@ def test_no_new_import_loops():
     assert [problem.split(". ")[0] for problem in problems] == [
         "app.one: is in a new import loop (app.one -> app.two -> app.one)", "app.gone: is in no import loop now",
         "app.old: is in no import loop now"]
+
+
+def test_the_code_agents_functions_file_has_only_what_is_named():
+    """An agent, a flow, an eval or the manual names each function in it, and each one they name is there."""
+    file = "modulus/templates/home/functions/code.py"
+    has = {alias.name for node in ast.parse(_package_sources()[file]).body if isinstance(node, ast.ImportFrom)
+           for alias in node.names}
+    named = {name for rel in _tracked_files() if rel.endswith((".toml", ".md")) and not rel.startswith("tests/")
+             for name in re.findall(r"functions/code\.(\w+)", (ROOT / rel).read_text(encoding="utf-8"))} - {"py"}
+    assert has == named, (f"{file}: nothing names {sorted(has - named)}: import them from code_tools where they're used. "
+                          f"It's missing {sorted(named - has)}")
 
 
 def test_the_guide_reaches_agents_whole():

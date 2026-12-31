@@ -16,11 +16,10 @@ from pathlib import Path
 import pytest
 from hypothesis import settings
 
-from modulus.cli.commands.init import HOME_TEMPLATE
-from modulus.core.build import load_function
 from tests.fake_language_server import server, servers  # noqa: F401  (fixtures)
 from tests.suite_lock import pytest_sessionfinish, pytest_sessionstart  # noqa: F401  (hooks)
 from tests.time_limit import pytest_configure, pytest_runtest_protocol, pytest_unconfigure  # noqa: F401  (hooks)
+from tests.tool_parts import code
 
 # Without a time limit per example in every profile: a loaded machine goes past one, whatever the code does
 settings.register_profile("default", deadline=None)
@@ -311,17 +310,13 @@ def no_session_watch_left_running(monkeypatch, isolated_modulus_home):
     assert not [t.name for t in left if t.is_alive()], "the test left a watch on a session running"
 
 
-def _code(name):
-    return load_function(f"{HOME_TEMPLATE}/functions/code.{name}")
-
-
 @pytest.fixture(autouse=True)
 def no_cheap_model(monkeypatch):
     """
     The code agent's own questions to the cheap model (whether to merge, whether to allow an action) find none unless a
     test scripts one. no_network doesn't stop a model that's reached through a program, such as Claude Code.
     """
-    _code("check")      # puts code_tools within reach
+    code("check")      # puts code_tools within reach
     monkeypatch.setattr(sys.modules["code_tools.permissions"], "_get_classifier_llm", lambda: None)
 
 
@@ -363,12 +358,12 @@ def repo(tmp_path, monkeypatch, _template_repo):
     shutil.copytree(_template_repo, root)
     monkeypatch.setenv("CODE_WORKSPACE", str(root))
     # What the coder remembers for a session (approvals, reads, baselines) starts empty for each test
-    _code("stop_all")()
+    code("stop_all")()
     # stop_all leaves the last process ID as it was, because a session never gives an ID twice
     monkeypatch.setattr("code_tools.shell._process_seq", 0)
     for state in ("_approved", "_read", "_baseline", "_results", "_static_results", "_targeted_results",
                   "_passed_related", "_todos", "_edits_allowed", "_plans", "_step_stopped"):
-        _code(state).clear()
+        code(state).clear()
     monkeypatch.setenv("CODE_TEST_COMMAND", f"{sys.executable} -m pytest -q -p no:cacheprovider")
     yield root
-    _code("stop_all")()
+    code("stop_all")()

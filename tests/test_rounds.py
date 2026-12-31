@@ -18,9 +18,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core import merge_queue, protocol, reports
-from modulus.core.build import load_function
 from modulus.core.resources.flow import FlowError
 from modulus.core.resources.runtime.terminal import outcomes, rounds
 from modulus.core.runs import RunStore
@@ -35,16 +33,13 @@ from tests.test_protocol import old_report, put, transcript
 from tests.test_reports_to import BOSS, WORKER, running
 from tests.test_reports_to import live as live
 from tests.test_session_bus import short_home as short_home
+from tests.tool_parts import code as coding
 
 THREE = [{"answer": "Built the parser. Left out comments.", "why": "the checks failed: 1 failed"},
          {"answer": "Fixed the test, and added a cache.", "why": "the review asked for changes (2 problems)"},
          {"answer": "Fixed the two points.", "why": ""}]
 RUN = [{"node": "code", "flow": "code", "steps": []}]
 EARLIER = "Earlier answers in this request, oldest first."
-
-
-def coding(name):
-    return load_function(f"{HOME_TEMPLATE}/functions/code.{name}")
 
 
 def chat_with(hook, ends=lambda event: "Fixed the two points.", facts=None):

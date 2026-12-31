@@ -7,7 +7,6 @@ import os
 import re
 import shlex
 import shutil
-import subprocess
 import threading
 import time
 from collections.abc import Callable
@@ -590,7 +589,7 @@ def _remember_pane(block_id: str, worker: bool) -> None:
           "pane somewhere in particular: a worker then goes to the right of this session's pane, and each next one "
           "below the last that is still open, in one column of even heights; any other pane goes to the right of "
           "this session's. Returns the new pane's block ID, which you can pass "
-          "to send_terminal, wait_terminal, read_terminal, and close_terminal. Only works when running inside Rex terminal.")
+          "to send_terminal, watch_terminal, read_terminal, and close_terminal. Only works when running inside Rex terminal.")
 def open_terminal(command: Annotated[str, "Shell command to run in the new pane (empty for an interactive shell)"] = "",
                   direction: Annotated[str, "Side of the anchor to place the pane on: right, left, above, or below "
                                             "(empty: right, or automatic for a worker)"] = "",
@@ -724,53 +723,6 @@ def close_terminal(block: Annotated[str, "The block ID or label of the Rex pane 
         f"it landed, and where the work is" if merges else "")
 
 
-def _run_cancellable(args: list[str], timeout: float = 60,
-                     stopped: Callable[[], bool] | None = None) -> tuple[int, str, bool]:
-    """Run a subprocess while polling `_stop_flag()`, returning (returncode, output, timed_out). Raises Stopped on cancel."""
-    import signal
-    import threading
-
-    from modulus.core.resources.agent import Stopped
-
-    stopped = stopped if stopped is not None else _stop_flag()
-    try:
-        proc = subprocess.Popen(args, cwd=workspace(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, text=True, errors="replace", start_new_session=True,
-                                env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat"})
-    except OSError as e:
-        return 1, str(e), False
-
-    output: list[str] = []
-
-    def read() -> None:
-        if proc.stdout is not None:
-            for line in proc.stdout:
-                output.append(line)
-
-    reader = threading.Thread(target=read, daemon=True)
-    reader.start()
-
-    def kill() -> None:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-        proc.wait()
-        reader.join(1)
-
-    deadline = time.monotonic() + timeout
-    while proc.poll() is None:
-        if stopped is not None and stopped():
-            kill()
-            raise Stopped()
-        if time.monotonic() >= deadline:
-            kill()
-            return -1, "".join(output) or f"timed out after {int(timeout)}s", True
-        time.sleep(0.1)
-    reader.join(5)
-    return proc.returncode or 0, "".join(output), False
-
-
 @function("Send text or a special key to a Rex terminal pane (wraps `rex send` and `rex send-key`). "
           "Pass `text` to type into the pane (with `enter=True` by default), or `key` for a special key "
           "like `ctrl-c`, `enter`, `esc`, or `tab`. Commands and panes not opened in this session ask first.")
@@ -848,30 +800,6 @@ def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
     if _is_enter(key):
         _typed.pop(pane, None)
     return f"sent key {key} to Rex pane {target}"
-
-
-@function("Wait for a command in a Rex terminal pane to finish (wraps `rex wait`), polling for cancellation, "
-          "and return its exit status along with the pane's screen output. Panes opened in this session wait "
-          "straight away; waiting on any other pane asks first.")
-def wait_terminal(block: Annotated[str, "The block ID or label of the Rex pane"],
-                  timeout: Annotated[int, "Maximum seconds to wait (default 60, max 600)"] = 60) -> str:
-    rex = _rex_available()
-    if not rex:
-        raise ValueError("Rex terminal is not available in this session")
-    target = block.strip()
-    if not target:
-        raise ValueError("block is required")
-    timeout = max(1, min(int(timeout), 600))
-    pane = _usable_pane(rex, target, "wait", "Wait for", "wait on this Rex terminal pane",
-                        "waiting on another Rex terminal pane")
-    code, output, timed_out = _run_cancellable([rex, "wait", "-b", pane, "--for", f"{timeout + 5}s"],
-                                               timeout=timeout)
-    cap_code, cap_out = _run([rex, "capture", "-b", pane, "--trim"], timeout=15)
-    screen = _clip_middle(cap_out.rstrip()) if (cap_code == 0 and cap_out.rstrip()) else "(no output)"
-    if timed_out:
-        return f"timed out after {timeout}s waiting for Rex pane {target}\n\n{screen}"
-    detail = f": {output.strip()}" if output.strip() else ""
-    return f"Rex pane {target} finished (exit {code}){detail}\n\n{screen}"
 
 
 @function("Watch a Rex terminal pane until its screen matches a regex (`until_pattern`) or stops changing for "

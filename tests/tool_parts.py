@@ -11,6 +11,7 @@ imported it, without a word. Here a name is read from whichever part has it and 
 """
 
 import importlib
+import pkgutil
 from collections import ChainMap
 from types import ModuleType
 from typing import Any
@@ -63,3 +64,21 @@ def deleted_outside(command: str) -> list[Any]:
 
     parts = targets._parts(command)
     return targets._deletes(parts, command, targets._places(parts, command, ()), targets._makes_links(parts))
+
+
+def code(name: str) -> Any:
+    """What agents and flows name as `functions/code.<name>`, or else what a module of `code_tools` calls that."""
+    try:
+        return load_function(f"{HOME_TEMPLATE}/functions/code.{name}")
+    except AttributeError:
+        package = importlib.import_module("code_tools")
+        modules = [importlib.import_module(m.name) for m in pkgutil.iter_modules(package.__path__, "code_tools.")]
+        having = [module for module in modules if hasattr(module, name)]
+        if not having:
+            raise
+        # What the modules share is in state. Else two things with one name are an error: import the one that's meant
+        if hasattr(shared := importlib.import_module("code_tools.state"), name):
+            return getattr(shared, name)
+        if any(getattr(module, name) is not getattr(having[0], name) for module in having):
+            raise AttributeError(f"{name!r} isn't the same thing in each of {', '.join(m.__name__ for m in having)}") from None
+        return getattr(having[0], name)

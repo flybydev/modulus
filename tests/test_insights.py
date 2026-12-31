@@ -507,7 +507,7 @@ def test_insights_reads_the_log_the_code_agent_writes(project):
     from modulus.core.build import load_function
     from modulus.core.resources.human import asking
 
-    load_function(f"{HOME_TEMPLATE}/functions/code.permit")
+    load_function(f"{HOME_TEMPLATE}/functions/code.check")
     from code_tools import permissions
     with asking(lambda question, choices: "no"):
         assert permissions.permit(permissions.Action("command", "Run it?", command="git reset --hard", danger="x"))

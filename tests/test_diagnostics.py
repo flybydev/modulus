@@ -18,6 +18,7 @@ from hypothesis import strategies as st
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
 from tests.fake_language_server import CHECKER, sent, write
+from tests.tool_parts import code as tool
 
 PYRIGHT = {"pyproject.toml": "[tool.pyright]\n"}
 SHOP = {"shop/price.py": "def total(amount):\n    return amount\n", "shop/order.py": "old = 'BAD'\ntotal(1)\n"}
@@ -46,10 +47,6 @@ for name in names:
         print({line})
 sys.exit(1)
 '''
-
-
-def tool(name):
-    return load_function(f"{HOME_TEMPLATE}/functions/code.{name}")
 
 
 def edit(path, old, new):

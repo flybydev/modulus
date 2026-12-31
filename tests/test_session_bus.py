@@ -1002,9 +1002,8 @@ def _wait_for(pred, tries=100):
 def test_an_answer_for_the_session_given_from_outside_is_remembered(repo, short_home, monkeypatch, command):
     """`modulus answer <session> <id> "yes, for this session"`: the same command isn't asked about again."""
     from modulus.cli.commands.attach import answer_question
-    from modulus.cli.commands.init import HOME_TEMPLATE
-    from modulus.core.build import load_function
-    approve = load_function(f"{HOME_TEMPLATE}/functions/code._approve")
+    from tests.tool_parts import code
+    approve = code("_approve")
     monkeypatch.setenv("CODE_APPROVALS", "ask")
     monkeypatch.setenv("MODULUS_CWD", str(repo))
     got: list[str | None] = []
@@ -1038,9 +1037,8 @@ def test_an_answer_for_the_session_given_from_outside_is_remembered(repo, short_
 @pytest.mark.parametrize("said", ["2", "yes, for this session: messages to session 0123abcd"])
 def test_a_choice_with_what_it_covers_given_from_outside_is_that_choice(repo, short_home, monkeypatch, said):
     from modulus.cli.commands.attach import answer_question
-    from modulus.cli.commands.init import HOME_TEMPLATE
-    from modulus.core.build import load_function
-    permit = load_function(f"{HOME_TEMPLATE}/functions/code.permit")
+    from tests.tool_parts import code
+    permit = code("permit")
     from code_tools.sessions import message_action
     monkeypatch.setenv("CODE_APPROVALS", "ask")
     monkeypatch.setenv("MODULUS_CWD", str(repo))

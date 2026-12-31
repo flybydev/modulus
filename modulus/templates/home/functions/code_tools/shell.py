@@ -847,21 +847,6 @@ def schedule_wakeup(
     return f"Scheduled wake-up in {delay:g}s: {cleaned}"
 
 
-@function("Open a new background task in this terminal chat running a prompt, without stealing focus, and "
-          "return its task number. Use this for monitoring so the main task stays free for the person. "
-          "Only available in an interactive terminal session; the new task's first message is visibly marked "
-          "as agent-started and never counts as user approval.")
-def start_task(
-    prompt: Annotated[str, "The prompt for the new background task to run"],
-    title: Annotated[str, "Optional short title for the task list"] = "",
-) -> str:
-    from modulus.core.resources.inbox import require_spawner
-
-    spawner = require_spawner()
-    tid = spawner(prompt, title)
-    return f"Started task #{tid}"
-
-
 def _new_output(entry: dict) -> str:
     lines = entry["output"][entry["read"]:]
     entry["read"] += len(lines)

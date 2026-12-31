@@ -1116,7 +1116,7 @@ def test_the_chat_has_the_coding_chats_commands_and_settings(_home):
     assert coding["resume_command"] == "modulus run code --resume {session}"
 
 
-def test_the_coordinator_has_the_session_tools_on_the_strong_tier_and_only_the_coder_starts_tasks_and_helpers(_home):
+def test_the_coordinator_has_the_session_tools_on_the_strong_tier_and_only_the_coder_starts_helpers(_home):
     coordinator = tomllib.loads((_home / "agents/coordinator.toml").read_text())
     assert coordinator["llm"][coordinator["agent"]["llm"]]["model"] == "@var:MODEL_STRONG"
     assert {"open_terminal", "send_to_session", "answer_session", "watch_session"} <= set(coordinator["agent"]["tools"])
@@ -1127,5 +1127,4 @@ def test_the_coordinator_has_the_session_tools_on_the_strong_tier_and_only_the_c
     assert "escalate" in first["agent"]["tools"]
     # waiting_for sends what those deliver to the coder, so another agent that had them would never hear back
     for agent in (first, coordinator):
-        assert "start_task" not in agent["agent"]["tools"]
         assert not [tool for tool, block in agent["tool"].items() if block["type"] == "agent" and block.get("background")]

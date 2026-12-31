@@ -17,7 +17,7 @@ from hypothesis import strategies as st
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
 
-load_function(f"{HOME_TEMPLATE}/functions/code.permit")    # puts the code agent's functions folder on sys.path
+load_function(f"{HOME_TEMPLATE}/functions/code.check")    # puts the code agent's functions folder on sys.path
 
 from code_tools import decision_log  # noqa: E402
 

@@ -21,7 +21,6 @@ import pytest
 
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core import settings
-from modulus.core.build import load_function
 from modulus.core.resources.agent import Agent, AgentTool, current_request
 from modulus.core.resources.human import Waiting, asking, question_summary, steering, unattended, waiting
 from modulus.core.resources.inbox import TaskInbox, with_inbox
@@ -29,12 +28,7 @@ from modulus.core.resources.llm.messages import LLMResponse
 from modulus.core.resources.tool import Function
 from modulus.core.session_bus import with_session_context
 from tests.fakes import ScriptedLLM, tool_call
-from tests.tool_parts import git_flow, shell
-
-
-def code(name):
-    return load_function(f"{HOME_TEMPLATE}/functions/code.{name}")
-
+from tests.tool_parts import code, git_flow, shell
 
 code("permit")    # puts the code agent's functions folder on sys.path
 
@@ -880,7 +874,6 @@ def panes(monkeypatch):
     calls = []
     monkeypatch.setattr(rex, "_rex_available", lambda: "rex")
     monkeypatch.setattr(rex, "_run", lambda args, timeout=30: calls.append(args) or (0, '{"block_ids": ["block:1"]}'))
-    monkeypatch.setattr(rex, "_run_cancellable", lambda args, timeout=60: calls.append(args) or (0, "", False))
     monkeypatch.setattr(rex, "_typed", {})
     monkeypatch.setattr(rex, "_allowed_in", set())
     state._rex_panes.clear()
@@ -891,7 +884,7 @@ def panes(monkeypatch):
 @pytest.mark.parametrize("use", [
     lambda: rex.open_terminal(), lambda: rex.open_terminal("npm run dev"), lambda: rex.read_terminal("block:9"),
     lambda: rex.close_terminal("block:9"), lambda: rex.send_terminal("block:9", text="ls"),
-    lambda: rex.send_terminal("block:9", key="enter"), lambda: rex.wait_terminal("block:9"),
+    lambda: rex.send_terminal("block:9", key="enter"),
     lambda: rex.watch_terminal("block:9", until_pattern="block"),
 ])
 def test_every_rex_approval_goes_through_the_ladder(repo, panes, classifier, use):
@@ -1238,7 +1231,7 @@ def opens(repo, panes, monkeypatch):
 
 PANE_TOOLS = {
     "send text": lambda pane: rex.send_terminal(pane, "ls"), "send key": lambda pane: rex.send_terminal(pane, key="up"),
-    "read": lambda pane: rex.read_terminal(pane), "wait": lambda pane: rex.wait_terminal(pane),
+    "read": lambda pane: rex.read_terminal(pane),
     "watch": lambda pane: rex.watch_terminal(pane, until_pattern="done"), "close": lambda pane: rex.close_terminal(pane)}
 
 
@@ -1353,7 +1346,7 @@ def questions_for(use, pane, answer="no"):
     return len(person.asked), False
 
 
-VERBS = {"send text": "send", "send key": "key enter", "read": "read", "wait": "wait", "watch": "watch", "close": "close"}
+VERBS = {"send text": "send", "send key": "key enter", "read": "read", "watch": "watch", "close": "close"}
 USES = {**PANE_TOOLS, "send key": lambda pane: rex.send_terminal(pane, key="enter")}
 ASKED, ALLOWED, FORBIDDEN = (1, False), (0, False), (0, True)
 

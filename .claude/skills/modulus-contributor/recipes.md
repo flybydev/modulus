@@ -55,7 +55,7 @@ running top-level flows in a temporary git worktree/branch and setting `WORKSPAC
 `merge_to_origin` serializes merges from flow worktrees back into the origin branch and safely
 stashes/restores dirty origin checkouts, `read_crash_log` inspects crash logs from `core/crash.py`,
 `dangerous_reason` forces one-time approval for destructive commands even when allowed by
-`permissions.toml`, and `open_terminal`/`send_terminal`/`wait_terminal`/`read_terminal`/`close_terminal`
+`permissions.toml`, and `open_terminal`/`send_terminal`/`watch_terminal`/`read_terminal`/`close_terminal`
 manage Rex terminal panes. The code agent's `deferred_tools` setting (`agents/code.toml`) keeps rarely
 used tools out of every call; the agent loads them with `load_tools`, so a prompt that names one must say to load it first.
 `tests/conftest.py` clears `MODULUS_CWD` in an autouse fixture so tests started from inside

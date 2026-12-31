@@ -38,7 +38,7 @@ from tests.fakes import ScriptedLLM, tool_call
 from tests.test_session_bus import make_chat
 from tests.tool_parts import shell
 
-load_function(f"{HOME_TEMPLATE}/functions/code.permit")    # puts the code agent's functions folder on sys.path
+load_function(f"{HOME_TEMPLATE}/functions/code.check")    # puts the code agent's functions folder on sys.path
 
 from code_tools import permissions, rex, state  # noqa: E402
 

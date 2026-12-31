@@ -18,14 +18,11 @@ from pathlib import Path
 import pytest
 
 from modulus.cli.commands.init import HOME_TEMPLATE, init_home
-from modulus.core.build import build_flows, load_function
+from modulus.core.build import build_flows
 from modulus.core.project import load_project
 from modulus.core.resources.human import asking
 from tests.fakes import ScriptedLLM, tool_call
-
-
-def code(name):
-    return load_function(f"{HOME_TEMPLATE}/functions/code.{name}")
+from tests.tool_parts import code as code
 
 
 @pytest.fixture(scope="session")
@@ -1725,25 +1722,6 @@ def test_rex_terminal_panes_require_permission_and_run_rex_cli(repo, monkeypatch
         with pytest.raises(ValueError, match="declined"):
             code("send_terminal")("block:other", key="ctrl-c")
 
-    # wait_terminal: known pane waits without asking and returns exit status + screen
-    wait_calls = []
-    def fake_cancellable(args, timeout=60):
-        wait_calls.append(args)
-        return 0, "", False
-    monkeypatch.setitem(g, "_run_cancellable", fake_cancellable)
-    wait_out = code("wait_terminal")("block:new-1", timeout=30)
-    assert "finished (exit 0)" in wait_out and "hello from rex" in wait_out
-    assert wait_calls[-1] == ["/usr/local/bin/rex", "wait", "-b", "block:new-1", "--for", "35s"]
-
-    # wait_terminal: unknown pane asks for approval
-    with asking(lambda q, c: "no"):
-        with pytest.raises(ValueError, match="declined"):
-            code("wait_terminal")("block:other")
-
-    # wait_terminal: timeout returns screen output
-    monkeypatch.setitem(g, "_run_cancellable", lambda args, timeout=60: (-1, "timed out", True))
-    assert "timed out after 5s" in code("wait_terminal")("block:new-1", timeout=5)
-
     assert code("close_terminal")("block:new-1") == "closed Rex pane block:new-1"
 
     # Reading or closing an unknown pane asks permission
@@ -1764,23 +1742,6 @@ def test_rex_terminal_panes_require_permission_and_run_rex_cli(repo, monkeypatch
     # Second call with same unsafe command runs without asking again
     with asking(lambda q, c: (_ for _ in ()).throw(AssertionError("should not ask again"))):
         code("open_terminal")("npm install x")
-
-
-def test_run_cancellable_completes_times_out_and_stops(repo):
-    import sys
-
-    from modulus.core.resources.agent import Stopped
-
-    run_cancellable = code("wait_terminal").__globals__["_run_cancellable"]
-
-    rc, out, timed_out = run_cancellable([sys.executable, "-c", "print('ok')"], timeout=5)
-    assert rc == 0 and out.strip() == "ok" and timed_out is False
-
-    rc, _, timed_out = run_cancellable([sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.2)
-    assert rc == -1 and timed_out is True
-
-    with pytest.raises(Stopped):
-        run_cancellable([sys.executable, "-c", "import time; time.sleep(5)"], timeout=5, stopped=lambda: True)
 
 
 def test_triage_prompt_routes_rex_terminal_requests_to_task():

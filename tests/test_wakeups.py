@@ -233,30 +233,6 @@ def test_inbox_deliver_waits_when_question_open():
     assert list(task.queued) == []
 
 
-def test_start_task_requires_spawner_and_routes_to_lead():
-    from code_tools.routing import route_rules
-    from code_tools.shell import start_task
-
-    from modulus.core.resources.inbox import NoTaskSpawner, with_spawner
-
-    with pytest.raises(NoTaskSpawner, match="no task spawner"):
-        start_task("watch the build", title="CI")
-
-    calls: list[tuple[str, str]] = []
-
-    def _spawn(prompt: str, title: str) -> int:
-        calls.append((prompt, title))
-        return 7
-
-    with with_spawner(_spawn):
-        res = start_task("watch the build", title="CI")
-    assert res == "Started task #7"
-    assert calls == [("watch the build", "CI")]
-
-    routed = json.loads(route_rules("[agent-started from task #1] watch the build"))
-    assert routed["route"] == "task"
-
-
 def test_inbox_auto_turn_and_cost_limits():
     inbox = TaskInbox(lambda _m: None, max_turns_per_hour=2, max_auto_cost=1.5)
     assert inbox.check_auto_limit() is None

@@ -16,25 +16,20 @@ from pathlib import Path
 
 import pytest
 
-from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core import settings
-from modulus.core.build import load_function
 from modulus.core.merge_queue import QueuedMerge
 from modulus.core.worktree import _git_merge_lock, merge_flow_branch
 from tests.fakes import tool_call
 from tests.test_escalation import _escalated
 from tests.test_escalation import _home as _home
 from tests.test_escalation import working_flow as working_flow
+from tests.tool_parts import code
 
 PYPROJECT = """[project]
 name = "calc"  # the package
 version = "0.1.0"
 dependencies = ["httpx>=0.1.0"]
 """
-
-
-def code(name):
-    return load_function(f"{HOME_TEMPLATE}/functions/code.{name}")
 
 
 def git(repo, *args):

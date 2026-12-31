@@ -14,13 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from modulus.cli.commands.init import HOME_TEMPLATE
-from modulus.core.build import load_function
 from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
-
-
-def code(name):
-    return load_function(f"{HOME_TEMPLATE}/functions/code.{name}")
+from tests.tool_parts import code
 
 
 @pytest.fixture
