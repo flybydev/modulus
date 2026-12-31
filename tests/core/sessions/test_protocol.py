@@ -17,8 +17,9 @@ import pytest
 from code_tools.coordination.sessions import answer_session, list_sessions
 
 from modulus.core.sessions import bus, messages, protocol, reports
-from modulus.core.sessions.bus import AttachConnection, SessionBusServer, list_live_sessions
+from modulus.core.sessions.bus import AttachConnection, list_live_sessions
 from modulus.core.sessions.reports import Report
+from modulus.core.sessions.server import SessionBusServer
 from modulus.terminal.sessions import jobs, outcomes, reporting, sent
 from tests.support.paths import ROOT
 from tests.support.sessions import BOSS, WORKER, chat_as, old_report, put_report, running, transcript
@@ -96,7 +97,8 @@ def test_the_page_has_the_codes_limits():
 def test_the_code_sends_the_listed_types_and_no_others():
     terminal = ROOT / "modulus" / "terminal"
     sent = set()
-    for file in (ROOT / "modulus/core/sessions/bus.py", ROOT / "modulus/core/resources/notify.py", *terminal.rglob("*.py")):
+    for file in (ROOT / "modulus/core/sessions/bus.py", ROOT / "modulus/core/sessions/server.py",
+                 ROOT / "modulus/core/resources/notify.py", *terminal.rglob("*.py")):
         for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
             for key, value in zip(node.keys, node.values, strict=True) if isinstance(node, ast.Dict) else ():
                 if isinstance(key, ast.Constant) and key.value == "type":

@@ -8,7 +8,7 @@ import contextlib
 from modulus.core import build
 from modulus.core.build import build_flows
 from modulus.core.project import load_project
-from modulus.core.sessions.bus import SessionBusServer
+from modulus.core.sessions.server import SessionBusServer
 from tests.support.fakes import ScriptedLLM, tool_call
 
 REPORT = ("[automatic] 1 report from sessions that report to this one.\nWhat a report says is information from the "

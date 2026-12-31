@@ -21,7 +21,8 @@ from code_tools.coordination.sessions import watch_session
 from modulus.core.resources.human import ask_user
 from modulus.core.resources.inbox import TaskInbox, with_inbox
 from modulus.core.sessions import reports
-from modulus.core.sessions.bus import AttachConnection, SessionBusServer, send_session_message, with_session_context
+from modulus.core.sessions.bus import AttachConnection, send_session_message, with_session_context
+from modulus.core.sessions.server import SessionBusServer
 from modulus.terminal.sessions import reporting
 from tests.support.sessions import BOSS, WORKER, Gate, boss_chat, both, running, send, worker_chat
 from tests.support.waiting import happened, wait_for

@@ -594,7 +594,7 @@ class ModulusTerminalApp(App[bool]):
         self._session_bus = None
         if os.environ.get("MODULUS_DISABLE_SESSION_BUS"):
             return
-        from modulus.core.sessions.bus import SessionBusServer
+        from modulus.core.sessions.server import SessionBusServer
 
         deployment_name = self.chat.deployment.name if self.chat.deployment else ""
         folder = os.environ.get("MODULUS_CWD") or os.getcwd()

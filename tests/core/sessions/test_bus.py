@@ -30,12 +30,12 @@ from modulus.core.sessions import bus, reports
 from modulus.core.sessions.bus import (
     MAX_MESSAGE_BYTES,
     AttachConnection,
-    SessionBusServer,
     format_session_message,
     list_live_sessions,
     live_dir,
     send_session_message,
 )
+from modulus.core.sessions.server import SessionBusServer
 from modulus.terminal.chat import TerminalChat
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from tests.support.sessions import attach_live, make_chat
@@ -162,7 +162,7 @@ def test_session_bus_cleans_stale_entries_on_list(tmp_path: Path):
 @pytest.fixture
 def too_busy(short_home, monkeypatch):
     """A session whose queue of connections is full, as on a machine too loaded for it to take them."""
-    monkeypatch.setattr(bus, "_BACKLOG", 1)
+    monkeypatch.setattr("modulus.core.sessions.server._BACKLOG", 1)
     monkeypatch.setattr(SessionBusServer, "_serve", lambda self: None)
     server = SessionBusServer(session_id="busy-sess", deployment="code", folder="/", on_message=lambda *_: 1,
                               home=short_home, reports_to="boss-sess")
@@ -842,7 +842,7 @@ def _serving() -> list[threading.Thread]:
 
 
 def test_what_a_viewer_sent_before_it_left_is_handled_when_a_send_to_it_fails(short_home: Path, monkeypatch):
-    monkeypatch.setattr("modulus.core.sessions.bus._DRAIN_SECONDS", 60, raising=False)
+    monkeypatch.setattr("modulus.core.sessions.server._DRAIN_SECONDS", 60, raising=False)
     got: list[str] = []
     reading, go_on, failed = threading.Event(), threading.Event(), threading.Event()
 
@@ -877,8 +877,8 @@ def test_what_a_viewer_sent_before_it_left_is_handled_when_a_send_to_it_fails(sh
 
 
 def test_a_viewer_that_stays_but_stops_reading_is_let_go_while_its_message_is_still_handled(short_home: Path, monkeypatch):
-    monkeypatch.setattr("modulus.core.sessions.bus._DRAIN_SECONDS", 0.1, raising=False)
-    monkeypatch.setattr("modulus.core.sessions.bus._CLIENT_TIMEOUT_SECONDS", 0.5)     # how long a send may block
+    monkeypatch.setattr("modulus.core.sessions.server._DRAIN_SECONDS", 0.1, raising=False)
+    monkeypatch.setattr("modulus.core.sessions.server._CLIENT_TIMEOUT_SECONDS", 0.5)     # how long a send may block
     reading, go_on = threading.Event(), threading.Event()
 
     def on_input(_task: int, _text: str, **_from) -> None:

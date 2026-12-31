@@ -21,7 +21,7 @@ from typer.testing import CliRunner
 import modulus.cli.commands  # noqa: F401
 from modulus.cli import main as cli_main
 from modulus.core.resources.human import question_kind, question_summary
-from modulus.core.sessions.bus import SessionBusServer
+from modulus.core.sessions.server import SessionBusServer
 
 APPROVAL = {"id": "q1", "task_id": 1, "question": "Run this command?\n$ rm -rf build",
             "choices": ["Yes", "Yes, and always allow", "No"], "kind": "approval"}

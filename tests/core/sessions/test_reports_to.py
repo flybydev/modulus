@@ -20,7 +20,8 @@ from typer.testing import CliRunner
 
 from modulus.cli.main import app
 from modulus.core.sessions import reports
-from modulus.core.sessions.bus import AttachConnection, SessionBusServer, with_session_context
+from modulus.core.sessions.bus import AttachConnection, with_session_context
+from modulus.core.sessions.server import SessionBusServer
 from tests.support.sessions import BOSS, MANAGER, WORKER, chat_as, entry_of, running
 from tests.support.waiting import wait_for
 

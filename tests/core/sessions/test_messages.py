@@ -29,8 +29,9 @@ from modulus.core.resources.llm.messages import LLMResponse
 from modulus.core.resources.tool import Function, Tool
 from modulus.core.runs import RunStore
 from modulus.core.sessions import bus, messages, protocol
-from modulus.core.sessions.bus import AttachConnection, SessionBusServer, send_session_message, with_session_context
+from modulus.core.sessions.bus import AttachConnection, send_session_message, with_session_context
 from modulus.core.sessions.messages import Message
+from modulus.core.sessions.server import SessionBusServer
 from modulus.terminal.sessions import reporting
 from modulus.terminal.sessions.sent import MAX_TRIES, STARTED_BEFORE
 from tests.support.fakes import RepliesToNewest, tool_call
