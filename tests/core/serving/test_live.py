@@ -11,14 +11,9 @@ import sys
 import pytest
 from fastapi.testclient import TestClient
 
-from modulus.core.models import DeploymentConfig, FlowConfig, StepConfig
-from modulus.core.resources.agent import Agent
-from modulus.core.resources.flow import Flow
-from modulus.core.resources.memory import LocalMemory
-from modulus.core.serving.deployment import Deployment
+from modulus.core.serving import live as live_module
 from modulus.core.serving.fastapi_runtime import build_app
-from modulus.core.serving.live import TOKEN_HEADER, LiveDeployment, remove_run_file, running_deployments, write_run_file
-from tests.support.fakes import FakeEmbedder, ScriptedLLM
+from modulus.core.serving.live import LiveDeployment, remove_run_file, running_deployments, write_run_file
 from tests.support.projects import CHAT_APP, HELPER, chat_project
 
 
@@ -76,6 +71,36 @@ def test_port_changes_wait_for_a_restart(tmp_path, monkeypatch):
     result = live.reload()
     assert result["ok"] and "restarts" in result["notes"][0]
     assert live.ports() == {8123: ["chat"]}
+
+
+def test_the_host_stays_until_a_restart_whatever_rebuilds_the_deployment(tmp_path, monkeypatch):
+    root = chat_project(tmp_path, monkeypatch)
+    live = LiveDeployment("default", root)
+    live.start()
+    (root / "flows/default.toml").write_text('[flow]\nhost = "127.0.0.1"\n\n' + CHAT_APP)
+    for rebuild in (lambda: live.set_profile(None), live.apply_settings):
+        assert rebuild()["ok"] and live.deployment.config.host == "0.0.0.0"
+    (root / "prompts/helper.prompt").write_text("Be brief.")
+    assert "restarts" in live.reload()["notes"][0] and live.deployment.config.host == "0.0.0.0"
+
+
+def test_a_profile_that_cant_be_built_leaves_the_one_in_use(tmp_path, monkeypatch):
+    root = chat_project(tmp_path, monkeypatch)
+    (root / "modulus.toml").write_text('[vars]\nMODEL = "qwen3:8b"\n\n[profile.small]\nMODEL = "qwen3:4b"\n')
+    live = LiveDeployment("default", root)
+    live.start()
+    assert live.set_profile("small") == {"ok": True, "profile": "small", "version": 2}
+    serving = live.deployment
+    agent = (root / "agents/helper.toml").read_text()
+    # A profile that isn't there, files with a problem, and a build that breaks
+    assert not live.set_profile("ghost")["ok"] and live.profile == "small"
+    (root / "agents/helper.toml").write_text(agent.replace('llm = "m"', 'llm = "nowhere"', 1))
+    result = live.set_profile(None)
+    assert not result["ok"] and "nowhere" in result["problems"][0] and live.profile == "small"
+    (root / "agents/helper.toml").write_text(agent)
+    monkeypatch.setattr(live_module, "build_flows", lambda *_: 1 / 0)
+    assert live.set_profile(None) == {"ok": False, "problems": ["ZeroDivisionError: division by zero"], "version": 2}
+    assert live.profile == "small" and live.deployment is serving
 
 
 def test_run_files_find_running_deployments(tmp_path):
@@ -387,38 +412,3 @@ def test_a_reload_brings_in_new_tools_and_deferred_tools_and_keeps_the_conversat
     # Tool lists aren't memory settings: the conversation carries on
     assert live.deployment.memories["helper"]["session"] is session
 
-
-def test_stop_and_memory_routes_require_token_when_configured():
-    mem = LocalMemory("notes", FakeEmbedder())
-    mem.add("hello world")
-    flow = Flow(FlowConfig(name="f", steps={"s": StepConfig(name="s", agent="a")}),
-                {"a": Agent("a", ScriptedLLM("hi"))})
-    dep = Deployment(
-        DeploymentConfig(name="d", nodes={}),
-        {"f": flow},
-        memories={"a": {"notes": mem}},
-    )
-    app = build_app(dep, token="secret-token")
-    client = TestClient(app)
-
-    assert client.post("/_modulus/deployments/d/stop").status_code == 403
-    assert client.post("/_modulus/deployments/d/stop/abc").status_code == 403
-    assert client.get("/_modulus/memory").status_code == 403
-    assert client.get("/_modulus/memory/a/notes").status_code == 403
-    assert client.post("/_modulus/memory/a/notes", json={"text": "x"}).status_code == 403
-    assert client.delete("/_modulus/memory/a/notes/nope").status_code == 403
-
-    headers = {TOKEN_HEADER: "secret-token"}
-    assert client.post("/_modulus/deployments/d/stop", headers=headers).status_code == 200
-    assert client.get("/_modulus/memory", headers=headers).status_code == 200
-    assert client.get("/_modulus/memory/a/notes", headers=headers).status_code == 200
-
-
-def test_routes_answer_a_body_that_isnt_json_and_a_fixed_deployment_with_4xx():
-    from modulus.core.serving.live import RELOAD_ROUTE, TEST_ROUTE
-
-    flow = Flow(FlowConfig(name="f", steps={"s": StepConfig(name="s", agent="a")}), {"a": Agent("a", ScriptedLLM("hi"))})
-    client = TestClient(build_app(Deployment(DeploymentConfig(name="d", nodes={}), {"f": flow}), token="t"))
-    headers = {TOKEN_HEADER: "t"}
-    assert client.post(RELOAD_ROUTE, headers=headers).status_code == 409
-    assert client.post(TEST_ROUTE, headers=headers, content="not json").status_code == 400

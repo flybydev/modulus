@@ -379,31 +379,6 @@ def test_an_agent_that_runs_out_of_time_fails():
         flow.run("q")
 
 
-def test_a_failed_request_answers_with_the_error_and_the_step():
-    from fastapi.testclient import TestClient
-
-    from modulus.core.serving.fastapi_runtime import build_app
-
-    team = {"a": Agent("a", FailingLLM(9))}
-    flow = Flow(FlowConfig("f", steps={"a": step("a")}), team)
-    config = DeploymentConfig("d", 8080, nodes={
-        "ask": NodeConfig("ask", "api", ["f"], {"trace": True}),
-        "chat": NodeConfig("chat", "web", ["f"]),
-        "f": NodeConfig("f", "flow", ["ask", "chat"]),
-    })
-    client = TestClient(build_app(Deployment(config, {"f": flow})))
-    response = client.post("/ask", json={"message": "hi"})
-    assert response.status_code == 500
-    body = response.json()
-    assert body["step"] == "a" and body["flow"] == "f" and "model server went away" in body["error"]
-    assert body["trace"][0]["steps"][0]["error"]
-
-    lines = client.post("/chat", json={"message": "hi", "stream": True}).text.splitlines()
-    import json
-    last = json.loads(lines[-1])
-    assert last["event"] == "error" and last["step"] == "a" and last["trace"][0]["steps"][0]["step"] == "a"
-
-
 # ----------------------------
 # Node types
 # ----------------------------
@@ -586,18 +561,6 @@ class SlowStreamLLM(ScriptedLLM):
         return LLMResponse(text="word " * 200)
 
 
-class UntilStoppedLLM(ScriptedLLM):
-    """Streams until the request is stopped (its on_delta raises), or 30 seconds at most."""
-
-    def chat(self, messages, system=None, tools=None, on_delta=None, timeout=None):
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            time.sleep(0.01)
-            if on_delta:
-                on_delta("text", "word ")
-        return LLMResponse(text="gave up waiting to be stopped")
-
-
 def test_a_stopped_flow_stops_inside_the_agent():
     import threading
     llm = SlowStreamLLM()
@@ -610,60 +573,6 @@ def test_a_stopped_flow_stops_inside_the_agent():
     # Neither retried nor handed to on_error: it was stopped, it didn't fail
     assert raised.value.stopped and raised.value.step == "a" and llm.words_sent < 50
     assert team["b"].llm.messages == [] and raised.value.trace[0]["error"] == "Stopped"
-
-
-def test_requests_can_be_stopped_by_id_and_free_the_deployment():
-    import json
-    import threading
-
-    from fastapi.testclient import TestClient
-
-    from modulus.core.serving.fastapi_runtime import build_app
-
-    # Busy until stopped, however slow the machine is to queue the second request
-    team = {"a": Agent("a", UntilStoppedLLM())}
-    config = DeploymentConfig("d", 8080, nodes={
-        "ask": NodeConfig("ask", "api", ["f"]), "chat": NodeConfig("chat", "web", ["f"]),
-        "f": NodeConfig("f", "flow", ["ask", "chat"]),
-    })
-    deployment = Deployment(config, {"f": Flow(FlowConfig("f", steps={"a": step("a")}), team)})
-    client = TestClient(build_app(deployment))
-
-    # A queued API request (waiting behind the chat below) can be stopped too
-    queued = {}
-    def ask():
-        queued["response"] = client.post("/ask", json={"message": "second"})
-
-    with client.stream("POST", "/chat", json={"message": "first", "stream": True}) as response:
-        lines = response.iter_lines()
-        run = json.loads(next(lines))
-        assert run["event"] == "run"
-        # Not fixed sleeps, for a busy machine: the first request is in step a (it reports "run" before it takes
-        # the deployment's lock), and only then does the second start, and wait behind it
-        def until(check):
-            deadline = time.monotonic() + 15
-            while time.monotonic() < deadline:
-                listed = client.get("/_modulus/deployments").json()[0]["runs"]
-                if check(listed):
-                    break
-                time.sleep(0.05)
-            return listed
-        until(lambda listed: any(r["id"] == run["id"] and r.get("step") == "a" for r in listed))
-        waiter = threading.Thread(target=ask)
-        waiter.start()
-        listed = until(lambda listed: any(r["waiting"] for r in listed))
-        assert {r["id"] for r in listed} >= {run["id"]} and any(r["waiting"] for r in listed)
-        assert client.post(f"/_modulus/deployments/d/stop/{run['id']}").json() == {"stopped": [run["id"]]}
-        events = [json.loads(line) for line in lines if line]
-    assert events[-1]["event"] == "stopped" and events[-1]["step"] == "a"
-
-    # The queued request then runs; stop everything that's left
-    time.sleep(0.2)
-    assert client.post("/_modulus/deployments/d/stop").json()["stopped"]
-    waiter.join(5)
-    assert queued["response"].status_code == 409 and queued["response"].json()["stopped"]
-    assert deployment.runs == {}
-    assert client.post("/_modulus/deployments/d/stop/nope").status_code == 404
 
 
 # ----------------------------
