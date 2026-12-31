@@ -9,7 +9,7 @@ What happens between a project's files and an answer, for people and coding agen
 2. **Check.** `core/verify/` holds every config check (with a thin CLI wrapper in
    `cli/commands/verify.py`). `modulus verify`, `modulus run`, the editor's issues badge and Modulus
    Flow all use it. `modulus run` checks once as it starts: the first build takes the project it checked,
-   unless a file changed since (`LoadedProject` in `core/live.py`). Every reload loads and checks again.
+   unless a file changed since (`LoadedProject` in `core/serving/live.py`). Every reload loads and checks again.
 3. **Build.** `core/build.py` turns configs into runtime objects. `registry.py` maps a provider
    `type` to its Provider, LLM and EmbeddingModel classes, by name: importing them imports the
    provider's SDK, so that waits until one is built, and in `modulus run` with a terminal chat until its
@@ -17,10 +17,10 @@ What happens between a project's files and an answer, for people and coding agen
    `tests/test_startup.py` checks this, and that starting Modulus loads no SDK, web stack or numpy).
 4. **Serve.** A flow with triggers is served: `Project.flow_service` (`core/project.py`) turns its
    triggers into an internal service config (one copy of the flow per trigger, without the
-   triggers), `core/live.py` keeps it running and reloads it in place (`modulus apply`, the editor's
-   Apply), and `core/resources/deployment.py` (the internal runtime, kept from before 0.23) starts
+   triggers), `core/serving/live.py` keeps it running and reloads it in place (`modulus apply`, the editor's
+   Apply), and `core/serving/deployment.py` (the internal runtime, kept from before 0.23) starts
    runs, records them, resumes them, and calls the trigger's conversation hooks.
-   `runtime/fastapi_runtime.py` serves HTTP triggers on their ports, and `runtime/terminal/` the
+   `core/serving/fastapi_runtime.py` serves HTTP triggers on their ports, and `terminal/` is the
    terminal chat. Reply nodes run inside the flow like any node (`core/reply.py`).
 5. **Run a flow.** `core/resources/flow/` schedules nodes: joins, conditions, routes, loops capped
    by `max_rounds`, retries, `on_error`, and subflows. `core/runs.py` checkpoints after every node so

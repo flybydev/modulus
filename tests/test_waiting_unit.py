@@ -17,12 +17,12 @@ from modulus.core.models.deployment import DeploymentConfig, NodeConfig
 from modulus.core.models.flow import EdgeConfig, FlowConfig, StepConfig
 from modulus.core.nodes import NodeType
 from modulus.core.resources.agent import Agent
-from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow
 from modulus.core.resources.human import ask_user, asking, waiting
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 from modulus.core.resources.tool import Function
 from modulus.core.runs import RunStore
+from modulus.core.serving.deployment import Deployment
 from tests.fakes import ScriptedLLM
 
 

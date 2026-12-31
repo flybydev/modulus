@@ -204,7 +204,7 @@ def test_in_allow_only_what_is_left_to_the_model_can_be_avoided(places, monkeypa
 
 def test_an_avoid_is_no_decision_of_the_persons(repo, classifier):
     """It neither adds to what the person allowed nor counts as a no, for a suggested rule or the hint in a question."""
-    from modulus.core.session_bus import with_session_context
+    from modulus.core.sessions.bus import with_session_context
 
     def allow_makes(session, n):
         classifier(says("ask"))

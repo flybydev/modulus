@@ -427,7 +427,7 @@ def _reporting_to(command: str, session_id: str) -> str:
 
 def _as_worker(command: str) -> str:
     """`command`, with the Modulus chats it starts reporting to this session, when others can reach this one."""
-    from modulus.core.session_bus import current_session_context, list_live_sessions
+    from modulus.core.sessions.bus import current_session_context, list_live_sessions
 
     mine = str((current_session_context() or {}).get("session_id") or "")
     linked = _reporting_to(command, mine) if mine else command
@@ -440,7 +440,7 @@ def _as_worker(command: str) -> str:
 
 def _refuse_circle(command: str, mine: str) -> None:
     """Refuse a command that resumes a session this one reports to, itself or through others, as its worker."""
-    from modulus.core.reports import chain_above, circle
+    from modulus.core.sessions.reports import chain_above, circle
 
     above = [mine, *chain_above(mine)]
     for resumed in re.findall(r"\s(?:--resume|-r)(?:=|\s+)([\w-]+)", command):
@@ -451,7 +451,7 @@ def _refuse_circle(command: str, mine: str) -> None:
 
 def _starts_worker(command: str) -> bool:
     """Whether `command` starts a Modulus chat that reports to this session, by the option it has for that."""
-    from modulus.core.session_bus import current_session_context
+    from modulus.core.sessions.bus import current_session_context
 
     mine = str((current_session_context() or {}).get("session_id") or "")
     if not mine:
@@ -472,8 +472,8 @@ def _opened(block_id: str) -> bool:
 
 def _workers() -> list[str]:
     """The panes this session opened its workers in, oldest first. Some may be closed by now."""
-    from modulus.core.reports import Report, opened_by
-    from modulus.core.session_bus import current_session_context, list_live_sessions
+    from modulus.core.sessions.bus import current_session_context, list_live_sessions
+    from modulus.core.sessions.reports import Report, opened_by
 
     known = [pane for pane in _worker_panes if _opened(pane)]
     seen = {_tail(pane) for pane in known}
@@ -572,8 +572,8 @@ def _even_out(rex: str, pane: str, workers: list[str]) -> None:
 def _remember_pane(block_id: str, worker: bool) -> None:
     """Note that this task opened the pane, so the questions of a worker in it come here rather than to the first task.
     Any pane: a worker can also be started by a script, or typed into the pane later. `worker`: this command starts one."""
-    from modulus.core.reports import remember_pane
-    from modulus.core.session_bus import current_session_context
+    from modulus.core.sessions.bus import current_session_context
+    from modulus.core.sessions.reports import remember_pane
 
     context = current_session_context() or {}
     try:
@@ -712,7 +712,7 @@ def close_terminal(block: Annotated[str, "The block ID or label of the Rex pane 
     if not target:
         raise ValueError("block is required")
     pane = _usable_pane(rex, target, "close", "Close", "close this Rex terminal pane", "closing another Rex terminal pane")
-    from modulus.core import merge_queue
+    from modulus.core.git import merge_queue
     merges = [str(e["branch"]) for e in merge_queue.queued() if e.get("pane") and _tail(e["pane"]) == _tail(pane)]
     code, output = _run([rex, "block", "close", pane], timeout=15)
     if code != 0:

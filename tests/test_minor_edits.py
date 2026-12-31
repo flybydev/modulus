@@ -17,8 +17,8 @@ from pathlib import Path
 import pytest
 
 from modulus.core import settings
-from modulus.core.merge_queue import QueuedMerge
-from modulus.core.worktree import _git_merge_lock, merge_flow_branch
+from modulus.core.git.merge_queue import QueuedMerge
+from modulus.core.git.worktree import _git_merge_lock, merge_flow_branch
 from tests.fakes import tool_call
 from tests.test_escalation import _escalated
 from tests.test_escalation import _home as _home

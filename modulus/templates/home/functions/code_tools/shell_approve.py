@@ -242,7 +242,7 @@ _SCRIPT_BYTES = 1_000_000
 
 def _reports_to_another() -> bool:
     """Whether a session that can't see this one's files may answer its approvals."""
-    from modulus.core.session_bus import coordinator_of
+    from modulus.core.sessions.bus import coordinator_of
     return coordinator_of() is not None
 
 

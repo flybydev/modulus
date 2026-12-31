@@ -152,8 +152,8 @@ def test_verify_flow_step_problems(tmp_path, flows, message):
 
 def test_a_served_flow_builds_the_flows_its_nodes_run(tmp_path, monkeypatch):
     from modulus.core.build import build_flows
-    from modulus.core.live import used_files
     from modulus.core.project import load_project
+    from modulus.core.serving.live import used_files
 
     monkeypatch.chdir(tmp_path)
     files = {

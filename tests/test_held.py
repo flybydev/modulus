@@ -14,11 +14,11 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from modulus.core import messages, reports, session_bus
+from modulus.core.approvals.scope import persons_words
 from modulus.core.resources.inbox import TaskInbox
-from modulus.core.resources.runtime.terminal.held import MAX_HELD, Held
-from modulus.core.scope import persons_words
-from modulus.core.session_bus import send_session_message
+from modulus.core.sessions import bus, messages, reports
+from modulus.core.sessions.bus import send_session_message
+from modulus.terminal.tasks.held import MAX_HELD, Held
 from tests.test_messages import chat_of
 from tests.test_messages import quick as quick
 from tests.test_outcomes import Gate, soon
@@ -141,7 +141,7 @@ def test_a_session_message_the_limit_holds_up_is_handled_once_and_can_be_withdra
             assert await soon(lambda: chat.tasks.tasks[1].held)
             assert state() == "queued"
             if how == "withdrawn":
-                await asyncio.to_thread(session_bus.withdraw_message, WORKER, "m1", BOSS)
+                await asyncio.to_thread(bus.withdraw_message, WORKER, "m1", BOSS)
                 assert state() == "withdrawn" and not chat.tasks.tasks[1].held
                 an_hour_later(inbox)
                 await asyncio.sleep(0.3)
@@ -240,7 +240,7 @@ def test_of_two_held_messages_that_say_the_same_each_has_its_own_end(live, end):
             gate.go.set()
             assert await soon(lambda: len(task.held.messages()) == 2)
             if end == "withdraw":
-                await asyncio.to_thread(session_bus.withdraw_message, WORKER, "m2", BOSS)
+                await asyncio.to_thread(bus.withdraw_message, WORKER, "m2", BOSS)
                 assert states() == ["queued", "withdrawn"]
                 an_hour_later(inbox)
                 assert await soon(lambda: states() == ["done", "withdrawn"])
@@ -281,7 +281,7 @@ def test_a_stopped_task_keeps_what_it_held(live):
 
 
 def test_a_report_that_waits_at_the_limit_doesnt_save_the_session_each_time(live, monkeypatch):
-    from modulus.core.resources.runtime.terminal.reporting import NOTICE, ReportNotice
+    from modulus.terminal.sessions.reporting import NOTICE, ReportNotice
 
     chat, saved = chat_of([]), []
     task, inbox = chat.tasks.tasks[1], paused(chat)
@@ -347,7 +347,7 @@ def test_no_message_gets_lost_and_wakeups_stay_few(texts):
 @pytest.mark.parametrize("selected, after, draft", [("two", None, "typed"), ("three", 0, "three")])
 def test_the_selection_follows_when_a_turn_takes_a_message(live, selected, after, draft):
     """A turn that starts takes the first message. The person has one selected in the queue, to change it."""
-    from modulus.core.resources.runtime.terminal.reporting import next_queued
+    from modulus.terminal.sessions.reporting import next_queued
 
     chat = chat_of([])
     task = chat.tasks.tasks[1]
@@ -365,7 +365,7 @@ def test_the_selection_follows_when_a_turn_takes_a_message(live, selected, after
 
 
 def test_what_the_person_changed_in_a_message_that_a_turn_takes_stays_in_the_input_box(live):
-    from modulus.core.resources.runtime.terminal.reporting import next_queued
+    from modulus.terminal.sessions.reporting import next_queued
 
     chat = chat_of([])
     with chat._input_lock:

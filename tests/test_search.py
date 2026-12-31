@@ -22,7 +22,7 @@ from modulus.core.build import load_function
 from modulus.core.resources.agent.with_results import RESTATED_NOTE, _asked
 from modulus.core.resources.llm.claude_code_llm import _fit
 from modulus.core.resources.llm.messages import Message
-from modulus.core.resources.runtime.terminal.reporting import ON_THE_WAY_CHARS
+from modulus.terminal.sessions.reporting import ON_THE_WAY_CHARS
 
 FILES = {
     "app.py": "import os\n\ndef  after_edit(path):\n    return path  # foo.bar\n\nclass Edit:\n    after = 'the end'\n",

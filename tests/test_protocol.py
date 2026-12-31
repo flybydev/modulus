@@ -2,7 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Tests that docs/protocol.md, modulus/core/protocol.py and the code agree, and that other versions are understood."""
+"""Tests that docs/protocol.md, modulus/core/sessions/protocol.py and the code agree, and that other versions are understood."""
 
 from __future__ import annotations
 
@@ -17,10 +17,10 @@ from pathlib import Path
 
 import pytest
 
-from modulus.core import messages, protocol, reports, session_bus
-from modulus.core.reports import Report
-from modulus.core.resources.runtime.terminal import jobs, outcomes, reporting, sent
-from modulus.core.session_bus import AttachConnection, SessionBusServer, list_live_sessions
+from modulus.core.sessions import bus, messages, protocol, reports
+from modulus.core.sessions.bus import AttachConnection, SessionBusServer, list_live_sessions
+from modulus.core.sessions.reports import Report
+from modulus.terminal.sessions import jobs, outcomes, reporting, sent
 from tests.test_reports_to import BOSS, WORKER, chat_as, running
 from tests.test_reports_to import live as live
 from tests.test_reports_to import short_home as short_home
@@ -90,16 +90,16 @@ def test_the_page_lists_the_fields_of_a_job_and_of_what_became_of_the_work():
 
 def test_the_page_has_the_codes_limits():
     limits = section("Limits")
-    for limit in (f"{session_bus.MAX_MESSAGE_BYTES // 1024} KB", f"{session_bus.MAX_MESSAGE_BYTES * 2 // 1024} KB",
-                  f"{session_bus.MAX_STREAM_BYTES // 1024} KB", f"| {session_bus.ATTACH_QUEUE_SIZE};",
-                  f"| {session_bus.MAX_OUTPUT_LINES} |", f"{outcomes.MAX_OUTCOME_BYTES // 1024} KB"):
+    for limit in (f"{bus.MAX_MESSAGE_BYTES // 1024} KB", f"{bus.MAX_MESSAGE_BYTES * 2 // 1024} KB",
+                  f"{bus.MAX_STREAM_BYTES // 1024} KB", f"| {bus.ATTACH_QUEUE_SIZE};",
+                  f"| {bus.MAX_OUTPUT_LINES} |", f"{outcomes.MAX_OUTCOME_BYTES // 1024} KB"):
         assert limit in limits, limit
 
 
 def test_the_code_sends_the_listed_types_and_no_others():
-    terminal = ROOT / "modulus" / "core" / "resources" / "runtime" / "terminal"
+    terminal = ROOT / "modulus" / "terminal"
     sent = set()
-    for file in (ROOT / "modulus/core/session_bus.py", ROOT / "modulus/core/resources/notify.py", *terminal.glob("*.py")):
+    for file in (ROOT / "modulus/core/sessions/bus.py", ROOT / "modulus/core/resources/notify.py", *terminal.rglob("*.py")):
         for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
             for key, value in zip(node.keys, node.values, strict=True) if isinstance(node, ast.Dict) else ():
                 if isinstance(key, ast.Constant) and key.value == "type":
@@ -271,7 +271,7 @@ def test_a_report_of_an_unknown_kind_reaches_the_coordinator_with_the_reason(qui
     async def _run():
         async with running(coordinator(turns)):
             assert await _wait_for(lambda: turns)
-            with session_bus.with_session_context(BOSS, 1, str(quick)):
+            with bus.with_session_context(BOSS, 1, str(quick)):
                 refused = await asyncio.to_thread(answer_session, WORKER, unknown, "yes")
                 assert "can't be answered" in refused and "unknown report type: 'handover'" in refused
                 assert unknown not in await asyncio.to_thread(list_sessions)

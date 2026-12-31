@@ -6,7 +6,7 @@
 import base64
 import io
 
-from modulus.core.resources.runtime.terminal_protocols import (
+from modulus.terminal.screen.terminal_status import (
     WINDOW_TITLE_CHARS,
     TerminalReports,
     restart_command,
@@ -103,7 +103,7 @@ def test_reports_emit_osc0_window_titles_and_clear_on_exit():
 
 
 def test_multi_task_status_formatting_and_throttling():
-    from modulus.core.resources.runtime.terminal_protocols import format_multi_task_status
+    from modulus.terminal.screen.terminal_status import format_multi_task_status
 
     # Focused task running, 2 others active (1 running, 1 waiting) -> blocked is authoritative
     tasks = [

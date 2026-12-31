@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from modulus.core.evals import function_runner, load_eval, run_eval
+from modulus.core.evals.runner import function_runner, load_eval, run_eval
 from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 from modulus.core.resources.llm.messages import LLMResponse
 from tests.test_code import code
@@ -134,7 +134,7 @@ def test_moved_main_with_failing_tests_is_not_merged(repo, tmp_path, monkeypatch
 def test_a_static_check_that_runs_out_of_time_refuses_the_merge_and_applies_nothing(repo, tmp_path, monkeypatch, snapshot,
                                                                                     slow_on):
     """It isn't a failure, which would mean that the change needs the person's uncommitted files."""
-    from modulus.core.worktree import SNAPSHOT_MESSAGE
+    from modulus.core.git.worktree import SNAPSHOT_MESSAGE
 
     if snapshot:
         (repo / "ideas.txt").write_text("my notes\n")
@@ -165,7 +165,7 @@ def test_a_static_check_that_runs_out_of_time_refuses_the_merge_and_applies_noth
 
 
 def test_a_test_run_that_could_not_finish_does_not_apply_the_change_uncommitted(repo, tmp_path, monkeypatch):
-    from modulus.core.worktree import SNAPSHOT_MESSAGE
+    from modulus.core.git.worktree import SNAPSHOT_MESSAGE
 
     (repo / "ideas.txt").write_text("my notes\n")
     wt = _worktree(repo, tmp_path)
@@ -199,7 +199,7 @@ def test_a_static_check_that_finishes_the_second_time_lets_the_merge_go_on(repo,
 
 
 def test_fast_forward_skips_the_check(repo, tmp_path):
-    from modulus.core.worktree import merge_flow_branch
+    from modulus.core.git.worktree import merge_flow_branch
     wt = _worktree(repo, tmp_path)
     (wt / "b.txt").write_text("b\n")
     _git(wt, "add", "-A")
@@ -217,7 +217,7 @@ def test_fast_forward_skips_the_check(repo, tmp_path):
 @pytest.mark.parametrize("snapshot", [False, True])
 def test_what_the_check_left_is_verified_against_the_origin_branch_without_its_hooks(repo, tmp_path, snapshot):
     """However many commits the change has, its first one must not pass for the origin branch's own state."""
-    from modulus.core.worktree import SNAPSHOT_MESSAGE, merge_flow_branch
+    from modulus.core.git.worktree import SNAPSHOT_MESSAGE, merge_flow_branch
 
     wt, base = _worktree(repo, tmp_path), None
     if snapshot:
@@ -243,8 +243,8 @@ def test_what_the_check_left_is_verified_against_the_origin_branch_without_its_h
 
 
 def test_a_merge_stopped_while_git_writes_the_files_leaves_none_of_them(repo, tmp_path):
+    from modulus.core.git.worktree import merge_flow_branch
     from modulus.core.resources.agent import Stopped
-    from modulus.core.worktree import merge_flow_branch
 
     (repo / ".gitattributes").write_text("*.slow filter=slow\n")
     _git(repo, "add", ".gitattributes")
@@ -287,7 +287,7 @@ def _branch_that_merged_main(repo, tmp_path, monkeypatch, snapshot):
     A flow branch with one commit of work and a merge of main, which had moved. With `snapshot`, the branch started
     from the person's checkout with an untracked file in it, as _flow_worktree makes it.
     """
-    from modulus.core.worktree import SNAPSHOT_MESSAGE
+    from modulus.core.git.worktree import SNAPSHOT_MESSAGE
 
     monkeypatch.setenv("CODE_CHECK_COMMANDS", "[]")
     monkeypatch.setenv("CODE_TEST_COMMAND", "true")
@@ -435,7 +435,7 @@ def test_saved_program_name_matches_the_path_it_is_invoked_by():
 
 def test_a_snapshot_commit_is_never_merged_even_when_no_base_is_given(repo, tmp_path):
     """A home project's code from before snapshots passes no base: the person's untracked files stay uncommitted."""
-    from modulus.core.worktree import SNAPSHOT_MESSAGE, merge_flow_branch
+    from modulus.core.git.worktree import SNAPSHOT_MESSAGE, merge_flow_branch
 
     (repo / "IDEAS.md").write_text("my notes\n")            # untracked in the person's checkout
     wt = _worktree(repo, tmp_path)
@@ -453,7 +453,7 @@ def test_a_snapshot_commit_is_never_merged_even_when_no_base_is_given(repo, tmp_
 
 
 def test_a_commit_main_has_already_leaves_no_empty_one_when_the_branch_is_replayed(repo, tmp_path):
-    from modulus.core.worktree import SNAPSHOT_MESSAGE, merge_flow_branch
+    from modulus.core.git.worktree import SNAPSHOT_MESSAGE, merge_flow_branch
 
     _git(repo, "config", "user.name", "t")
     _git(repo, "config", "user.email", "t@t")
@@ -550,7 +550,7 @@ def test_a_request_that_says_not_to_commit_leaves_its_change_uncommitted(repo, t
 
 def _started(repo, tmp_path, monkeypatch, snapshot):
     """A flow worktree and its base, made with an untracked file in the person's checkout when `snapshot`."""
-    from modulus.core.worktree import SNAPSHOT_MESSAGE
+    from modulus.core.git.worktree import SNAPSHOT_MESSAGE
 
     monkeypatch.setenv("CODE_CHECK_COMMANDS", "[]")
     monkeypatch.setenv("CODE_TEST_COMMAND", "true")
@@ -610,7 +610,7 @@ def test_a_change_left_uncommitted_that_conflicts_with_main_stays_on_its_branch(
 def test_the_flow_lands_only_the_branchs_work_when_it_merged_main(repo, tmp_path, monkeypatch, snapshot, conflict,
                                                                   left_over):
     """`left_over`: the run stopped before the merge of main was committed, so its worktree's closing did that."""
-    from modulus.core.worktree import LEFTOVER_MESSAGE, _commit_leftovers
+    from modulus.core.git.worktree import LEFTOVER_MESSAGE, _commit_leftovers
 
     wt, base = _started(repo, tmp_path, monkeypatch, snapshot)
     # A new dotfile of the change's own would be left out of the commit: main's isn't new
@@ -666,7 +666,7 @@ def test_a_conflict_with_main_goes_to_the_lead_whatever_untracked_file_the_perso
 @pytest.mark.parametrize("edited_since", [False, True])
 def test_a_change_to_the_persons_uncommitted_edits_is_theirs_to_commit(repo, tmp_path, monkeypatch, moved, edited_since):
     """Also when main moved in other files. Edits they made to the same lines since are in the way, and stay."""
-    from modulus.core.worktree import SNAPSHOT_MESSAGE
+    from modulus.core.git.worktree import SNAPSHOT_MESSAGE
 
     wt, _ = _started(repo, tmp_path, monkeypatch, snapshot=False)
     (repo / "shared.txt").write_text("one\ntwo\nthree by me\n")
@@ -693,7 +693,7 @@ def test_a_change_to_the_persons_uncommitted_edits_is_theirs_to_commit(repo, tmp
 def test_a_change_that_conflicts_with_main_and_needs_uncommitted_files_goes_to_the_lead_first(repo, tmp_path, monkeypatch,
                                                                                               same_file):
     """The person's files are left alone until main's conflict is settled; then the change is applied to them."""
-    from modulus.core.worktree import SNAPSHOT_MESSAGE
+    from modulus.core.git.worktree import SNAPSHOT_MESSAGE
 
     wt, base = _started(repo, tmp_path, monkeypatch, snapshot=not same_file)
     mine = "one" if not same_file else "one by me"

@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-Evals (modulus.core.evals, `modulus eval`): cases run through a flow, in fresh clones when they
+Evals (modulus.core.evals.runner, `modulus eval`): cases run through a flow, in fresh clones when they
 change files, checked, saved and compared with the last run.
 """
 import json
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from modulus.core.evals import (
+from modulus.core.evals.runner import (
     EvalError,
     compare,
     deployment_runner,
@@ -279,7 +279,7 @@ def test_ctrl_c_saves_the_finished_cases_and_names_the_others(tmp_path, monkeypa
 
 
 def test_a_comparison_takes_only_the_finished_cases_of_an_interrupted_run(tmp_path):
-    from modulus.core.evals import EvalInterrupted
+    from modulus.core.evals.runner import EvalInterrupted
 
     spec = load_eval(write(tmp_path / "e.toml", THREE))
 
@@ -340,7 +340,7 @@ def test_an_interrupted_baseline_compares_only_the_cases_that_had_all_their_runs
 
 @pytest.mark.parametrize("name", ["café.py", "my notes.md"])
 def test_lines_of_a_new_file_count_whatever_its_name(tmp_path, name):
-    from modulus.core.evals import _changed_lines
+    from modulus.core.evals.runner import _changed_lines
 
     repo = repository(tmp_path)
     # git's default, whatever the machine's own configuration says
@@ -415,7 +415,7 @@ expect_tool = "ask_user"
     assert not did_not_ask["passed"] and "tool 'ask_user' was not called" in did_not_ask["failed"][0]
 
     # Tools invoked inside nested sub-agents (AgentTool) are also found
-    from modulus.core.evals import Case, grade
+    from modulus.core.evals.runner import Case, grade
     sub_case = Case("sub", "x", expect_tool=["ask_user"])
     sub_trace = [{"steps": [{"subagents": [{"tool_calls": [{"name": "ask_user"}]}]}]}]
     assert grade(sub_case, "ok", None, sub_trace)["passed"]
@@ -444,7 +444,7 @@ def _run(command, background=False, result="exit code 0", is_error=False):
 
 
 def test_forbidden_commands_and_tools_fail_a_case(tmp_path):
-    from modulus.core.evals import Case, grade
+    from modulus.core.evals.runner import Case, grade
 
     case = Case("build", "x", forbid_command=["nohup", "sleep", r"\bkill\b"], forbid_tool=["write_file"],
                 expect_command=[r"make\b"])
@@ -461,7 +461,7 @@ def test_forbidden_commands_and_tools_fail_a_case(tmp_path):
 
 
 def test_a_forbidden_command_the_tool_refused_did_not_run():
-    from modulus.core.evals import Case, grade
+    from modulus.core.evals.runner import Case, grade
 
     case = Case("c", "x", forbid_command=["nohup"])
     refused = _trace(_run("nohup make &", result="not run: nohup, setsid and a trailing & detach", is_error=True),
@@ -472,7 +472,7 @@ def test_a_forbidden_command_the_tool_refused_did_not_run():
 
 
 def test_forbidden_commands_are_found_in_helpers_too():
-    from modulus.core.evals import Case, grade
+    from modulus.core.evals.runner import Case, grade
 
     nested = [{"steps": [{"tool_calls": [{"name": "delegate", "arguments": {}}],
                           "subagents": [{"tool_calls": [_run("sleep 30")]}]}]}]
@@ -487,7 +487,7 @@ def test_an_unknown_forbidden_pattern_must_be_a_valid_regex(tmp_path):
 
 
 def test_each_result_records_how_the_work_was_done(tmp_path):
-    from modulus.core.evals import run_eval
+    from modulus.core.evals.runner import run_eval
 
     spec = load_eval(write(tmp_path / "e.toml", 'flow = "d"\n[[case]]\nname = "c"\ninput = "x"\nexpect_regex = "ok"\n'))
 
@@ -506,14 +506,14 @@ def test_each_result_records_how_the_work_was_done(tmp_path):
 
 
 def test_turns_are_counted_in_subflows_and_helpers():
-    from modulus.core.evals import _turns
+    from modulus.core.evals.runner import _turns
 
     trace = [{"steps": [{"turns": [1, 2], "trace": [{"steps": [{"turns": [3], "subagents": [{"turns": [4, 5]}]}]}]}]}]
     assert _turns(trace) == 5
 
 
 def test_a_case_that_takes_too_long_fails(tmp_path):
-    from modulus.core.evals import run_eval
+    from modulus.core.evals.runner import run_eval
 
     spec = load_eval(write(tmp_path / "e.toml", 'flow = "d"\n[[case]]\nname = "c"\ninput = "x"\nmax_seconds = 0.05\n'))
 
@@ -530,7 +530,7 @@ def test_a_case_that_takes_too_long_fails(tmp_path):
 def test_the_scoreboard_compares_the_newest_runs_of_each_profile(tmp_path):
     import json
 
-    from modulus.core.evals import RESULTS_DIR, format_scoreboard, scoreboard
+    from modulus.core.evals.runner import RESULTS_DIR, format_scoreboard, scoreboard
 
     folder = tmp_path / RESULTS_DIR / "behaviour"
     folder.mkdir(parents=True)
@@ -642,8 +642,8 @@ def test_the_eval_command_says_which_costs_it_doesnt_know(tmp_path, monkeypatch,
 
 
 def test_a_case_that_breaks_off_counts_what_its_run_had_spent(tmp_path, monkeypatch):
-    from modulus.core.live import LiveDeployment
     from modulus.core.runs import RunRecord
+    from modulus.core.serving.live import LiveDeployment
     from tests.test_flow import agents
     from tests.test_runs import deployment_with
 
@@ -671,7 +671,7 @@ def test_a_case_that_breaks_off_counts_what_its_run_had_spent(tmp_path, monkeypa
 
 def test_draft_eval_from_failed_runs_and_crashes_is_safe_and_filters_by_flow(tmp_path):
     from modulus.core.crash import record_crash
-    from modulus.core.eval_drafts import CrashNote, collect_drafts, write_draft_eval
+    from modulus.core.evals.drafts import CrashNote, collect_drafts, write_draft_eval
     from modulus.core.runs import RunStore
 
     code_store = RunStore(tmp_path, "code")

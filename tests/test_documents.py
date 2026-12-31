@@ -13,8 +13,8 @@ import pytest
 from modulus.core.documents import DocumentError, read_document
 from modulus.core.nodes import NodeContext, NodeError, load_node_types
 from modulus.core.parser import TomlParser
-from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow
+from modulus.core.serving.deployment import Deployment
 from tests.deployments import parse_deployment
 from tests.pdf import write_pdf
 from tests.test_flow import agents, last_input

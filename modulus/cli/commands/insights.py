@@ -8,7 +8,7 @@ from pathlib import Path
 
 import typer
 
-from modulus.core.allow_rules import covered_by, suggestions
+from modulus.core.approvals.allow_rules import covered_by, suggestions
 from modulus.core.insights import decision_logs, load_decisions, load_runs, load_sessions, report_for
 from modulus.core.project import home
 

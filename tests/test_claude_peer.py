@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-Talking to Claude Code sessions over their peer sockets (modulus/core/claude_peer.py) and the
+Talking to Claude Code sessions over their peer sockets (modulus/core/sessions/claude_peer.py) and the
 code agent's tools for it. Every test uses fake Claude sessions on sockets in a temporary
 folder: none looks at /tmp/cc-socks or ~/.claude.
 """
@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from modulus.core import claude_peer as cp
+from modulus.core.sessions import claude_peer as cp
 
 # The frame Claude Code 2.1.345 wrote when one of its sessions messaged another (captured live).
 CAPTURED = (
@@ -377,7 +377,7 @@ def code_tools():
 def test_tools_listen_wake_the_task_send_with_reply_address_and_stop(code_tools, fake_claude_dirs):
     from modulus.core.resources.human import asking
     from modulus.core.resources.inbox import TaskInbox, with_inbox
-    from modulus.core.session_bus import with_session_context
+    from modulus.core.sessions.bus import with_session_context
 
     socks, registry = fake_claude_dirs
     woken: list[str] = []
@@ -497,7 +497,7 @@ def test_send_without_listening_says_replies_cannot_arrive_and_asks_once(code_to
 
 def test_a_message_to_claude_offers_to_remember_that_session_and_no_other(code_tools, fake_claude_dirs):
     from modulus.core.resources.human import asking
-    from modulus.core.session_bus import with_session_context
+    from modulus.core.sessions.bus import with_session_context
 
     socks, registry = fake_claude_dirs
     asked: list[tuple[str, list[str]]] = []

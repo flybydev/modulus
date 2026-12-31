@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from modulus.core.session_bus import with_session_context
+from modulus.core.sessions.bus import with_session_context
 from tests.test_reports_to import BOSS, WORKER
 from tests.test_reports_to import live as live
 from tests.test_session_bus import short_home as short_home
@@ -117,7 +117,7 @@ def fake(live, monkeypatch):
     fake.sessions = [{"session_id": BOSS}]
     fake.asked = []
     monkeypatch.setenv("REX_BLOCK", OWN)
-    monkeypatch.setattr("modulus.core.session_bus.list_live_sessions", lambda home=None: fake.sessions)
+    monkeypatch.setattr("modulus.core.sessions.bus.list_live_sessions", lambda home=None: fake.sessions)
     monkeypatch.setattr(rex, "_rex_available", lambda: "rex")
     monkeypatch.setattr(rex, "_run", fake.run)
     monkeypatch.setattr(rex, "_rex_panes", set())

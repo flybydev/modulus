@@ -23,7 +23,7 @@ from typer.testing import CliRunner
 import modulus.cli.commands  # noqa: F401
 from modulus.cli import main as cli_main
 from modulus.core.resources.human import question_kind, question_summary
-from modulus.core.session_bus import SessionBusServer
+from modulus.core.sessions.bus import SessionBusServer
 
 APPROVAL = {"id": "q1", "task_id": 1, "question": "Run this command?\n$ rm -rf build",
             "choices": ["Yes", "Yes, and always allow", "No"], "kind": "approval"}
@@ -202,8 +202,8 @@ def test_a_live_chat_streams_the_question_kind_and_task_done(tmp_path: Path, mon
     import asyncio
 
     from modulus.core.resources.human import ask_user
-    from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
-    from modulus.core.session_bus import AttachConnection
+    from modulus.core.sessions.bus import AttachConnection
+    from modulus.terminal.screen.textual_app import ModulusTerminalApp
 
     from .test_session_bus import _attach_live, _wait_for, make_chat
 
@@ -277,7 +277,7 @@ def _asking_chat(ask, answers: list[str], sent: list[str]):
 
 def test_send_waits_its_turn_and_never_answers_an_open_question(short_home: Path, monkeypatch: pytest.MonkeyPatch):
     from modulus.core.resources.human import ask_user, asking_as
-    from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
+    from modulus.terminal.screen.textual_app import ModulusTerminalApp
     from tests.test_session_bus import _attach_live, _wait_for
 
     answers: list[str] = []
@@ -323,7 +323,7 @@ def test_send_waits_its_turn_and_never_answers_an_open_question(short_home: Path
 
 
 def test_send_reports_what_the_session_refuses(short_home: Path, monkeypatch: pytest.MonkeyPatch):
-    from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
+    from modulus.terminal.screen.textual_app import ModulusTerminalApp
     from tests.test_session_bus import _attach_live, make_chat
 
     chat = make_chat()
@@ -365,7 +365,7 @@ def test_tool_events_say_which_agent_and_task(short_home: Path, monkeypatch: pyt
 @pytest.mark.parametrize("wait", ["send", "answer"])
 def test_a_busy_session_that_never_confirms_doesnt_hold_the_sender(wait: str):
     """A chat of an older version ignores the request to confirm, while its events keep coming."""
-    from modulus.core.session_bus import AttachConnection
+    from modulus.core.sessions.bus import AttachConnection
 
     ours, theirs = socket.socketpair()
     conn = object.__new__(AttachConnection)

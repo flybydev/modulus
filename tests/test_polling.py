@@ -15,8 +15,8 @@ import pytest
 
 from modulus.core.build import build_flows
 from modulus.core.project import load_project
-from modulus.core.resources.deployment import Deployment
-from modulus.core.state import LocalStateStore
+from modulus.core.serving.deployment import Deployment
+from modulus.core.state.store import LocalStateStore
 from modulus.core.verify import verify_project
 from tests.fakes import ScriptedLLM, tool_call
 

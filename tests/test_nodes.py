@@ -17,10 +17,10 @@ from modulus.core.nodes import NodeContext, load_node_types
 from modulus.core.nodes.text import check_template, loads_loose
 from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import Agent
-from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow, FlowError, condition_holds
 from modulus.core.resources.llm.messages import LLMResponse
 from modulus.core.resources.tool import Function
+from modulus.core.serving.deployment import Deployment
 from tests.fakes import ScriptedLLM, tool_call
 from tests.test_flow import AGENT, agents, last_input, project_problems
 
@@ -231,8 +231,8 @@ def test_verify_new_flow_problems(tmp_path, monkeypatch, flow, message):
 ])
 def test_a_node_type_that_cant_be_loaded_is_a_problem_of_one_line(tmp_path, monkeypatch, capsys, kind, code, cause):
     from modulus.cli.commands.run import headless_flow
-    from modulus.core.live import LiveFlow, ReloadError
     from modulus.core.project import load_project
+    from modulus.core.serving.live import LiveFlow, ReloadError
     from modulus.core.verify import verify_project
 
     monkeypatch.chdir(tmp_path)
@@ -370,7 +370,7 @@ def test_an_agent_that_runs_out_of_time_fails():
 def test_a_failed_request_answers_with_the_error_and_the_step():
     from fastapi.testclient import TestClient
 
-    from modulus.core.resources.runtime import build_app
+    from modulus.core.serving.fastapi_runtime import build_app
 
     team = {"a": Agent("a", FailingLLM(9))}
     flow = Flow(FlowConfig("f", steps={"a": step("a")}), team)
@@ -610,7 +610,7 @@ def test_requests_can_be_stopped_by_id_and_free_the_deployment():
 
     from fastapi.testclient import TestClient
 
-    from modulus.core.resources.runtime import build_app
+    from modulus.core.serving.fastapi_runtime import build_app
 
     # Busy until stopped, however slow the machine is to queue the second request
     team = {"a": Agent("a", UntilStoppedLLM())}

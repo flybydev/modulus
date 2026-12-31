@@ -14,12 +14,12 @@ import time
 from typing import Any
 
 from modulus.core.crash import scrub_secrets, scrub_value
+from modulus.core.git.worktree import _WORKTREE_APPLY_LOCK, _snapshot_working_tree
 from modulus.core.resources.agent.helpers import HelperHandle, next_helper_id, register_helper
 from modulus.core.resources.agent.loop import CUT_SHORT, MAX_AGENT_DEPTH, WORKSPACE_OVERRIDE, Agent
 from modulus.core.resources.human import asking_as, steering
 from modulus.core.resources.inbox import current_inbox
 from modulus.core.resources.tool import Tool, ToolSpec
-from modulus.core.worktree import _WORKTREE_APPLY_LOCK, _snapshot_working_tree
 
 # Folders tools fill on their own (caches, environments): not the helper's work, so not worth reporting
 _NOISE = ("__pycache__/", ".pytest_cache/", ".ruff_cache/", ".mypy_cache/", "node_modules/", ".venv/", "venv/")

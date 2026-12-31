@@ -2,7 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Tests for the GitHub pull request loop (modulus pr / modulus.core.github_pr)."""
+"""Tests for the GitHub pull request loop (modulus pr / modulus.core.git.github_pr)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from typer.testing import CliRunner
 
 from modulus.cli.commands.pr import pr_command
 from modulus.cli.main import app
-from modulus.core.github_pr import (
+from modulus.core.git.github_pr import (
     CheckFailure,
     PRError,
     PRInfo,

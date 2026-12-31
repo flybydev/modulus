@@ -22,8 +22,8 @@ from typer.testing import CliRunner
 from modulus.cli.main import app
 from modulus.core.build import build_flows
 from modulus.core.project import load_project
-from modulus.core.resources.deployment import Deployment
 from modulus.core.runs import RunStore
+from modulus.core.serving.deployment import Deployment
 from tests.fakes import ScriptedLLM, tool_call
 
 REPO_NODES = Path(__file__).resolve().parent.parent / "nodes"
@@ -199,7 +199,7 @@ def project(tmp_path, monkeypatch, discord):
 def _serve(root: Path, *responses):
     from fastapi.testclient import TestClient
 
-    from modulus.core.resources.runtime import build_app
+    from modulus.core.serving.fastapi_runtime import build_app
     loaded = load_project(root)
     config = loaded.flow_service("main")
     flows, agents, memories = build_flows(loaded, loaded.deployment_flows(config))

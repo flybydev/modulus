@@ -18,9 +18,9 @@ import pytest
 from typer.testing import CliRunner
 
 from modulus.cli.main import app
-from modulus.core import reports
-from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
-from modulus.core.session_bus import AttachConnection, SessionBusServer, list_live_sessions, with_session_context
+from modulus.core.sessions import reports
+from modulus.core.sessions.bus import AttachConnection, SessionBusServer, list_live_sessions, with_session_context
+from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from tests.test_session_bus import _wait_for, make_chat
 from tests.test_session_bus import short_home as short_home
 
@@ -88,7 +88,7 @@ def test_a_worker_shows_who_it_reports_to(live):
 
 
 def test_the_coordinator_and_its_workers_find_each_other(live):
-    from modulus.core.session_bus import Coordinator, coordinator_of, workers_of
+    from modulus.core.sessions.bus import Coordinator, coordinator_of, workers_of
 
     async def _run():
         async with running(chat_as(WORKER, BOSS)):
@@ -134,7 +134,7 @@ def test_the_link_survives_a_restart_of_the_worker(live):
 
 
 def test_a_session_switched_to_has_its_own_link(live):
-    from modulus.core.sessions import record_session
+    from modulus.core.sessions.store import record_session
 
     record_session("code", str(live), "other5556666")
 
@@ -150,7 +150,7 @@ def test_a_session_switched_to_has_its_own_link(live):
 
 
 def test_restarting_a_worker_resumes_its_session_without_the_option(live):
-    from modulus.core.resources.runtime.terminal.commands import restart_argv
+    from modulus.terminal.commands.builtin import restart_argv
 
     # The option would be refused while the coordinator is closed
     assert restart_argv(WORKER, ["x", "run", "code", "--reports-to", BOSS])[-4:] == ["run", "code", "--resume", WORKER]
@@ -249,7 +249,7 @@ def test_open_terminal_links_the_modulus_chats_it_starts(live, monkeypatch, comm
 
 
 def test_the_option_names_a_live_session(live, monkeypatch):
-    terminal = importlib.import_module("modulus.core.resources.runtime.terminal")
+    terminal = importlib.import_module("modulus.terminal")
     project = live / "project"
     (project / "flows").mkdir(parents=True)
     (project / "modulus.toml").write_text("")

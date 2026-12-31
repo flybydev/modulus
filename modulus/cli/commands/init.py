@@ -553,7 +553,7 @@ def _merge_edits(rel: str, was: bytes, mine: bytes, new: bytes) -> bytes | None:
     import ast
     import tomllib
 
-    from modulus.core.merge import merge3
+    from modulus.core.git.text_merge import merge3
 
     merged = merge3(was, mine, new, adjacent=not rel.endswith(".py"))
     if merged is None:
@@ -588,7 +588,7 @@ def home_notes(root: Path) -> list[str]:
 def _live_sessions_on(root: Path) -> int:
     """How many live chat sessions use this home project: their processes would reload changed files."""
     try:
-        from modulus.core.session_bus import list_live_sessions
+        from modulus.core.sessions.bus import list_live_sessions
         return len(list_live_sessions(root))
     except Exception:
         return 0

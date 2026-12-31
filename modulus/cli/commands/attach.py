@@ -12,11 +12,9 @@ from typing import TextIO
 
 import typer
 
-from modulus.core import messages
-from modulus.core.messages import PRIORITIES, UNKNOWN, WITHDRAWN, valid_id
-from modulus.core.reports import chain_above
 from modulus.core.resources.human import pick
-from modulus.core.session_bus import (
+from modulus.core.sessions import messages
+from modulus.core.sessions.bus import (
     SESSION_ENV,
     TRANSCRIPT_KEYS,
     AttachConnection,
@@ -26,6 +24,8 @@ from modulus.core.session_bus import (
     message_state,
     withdraw_message,
 )
+from modulus.core.sessions.messages import PRIORITIES, UNKNOWN, WITHDRAWN, valid_id
+from modulus.core.sessions.reports import chain_above
 
 
 def _describe(entry: dict) -> str:
@@ -69,7 +69,7 @@ def attach(session: str | None = None, ask: Callable[[str], str] = input, intera
     except OSError as exc:
         typer.echo(f"Could not attach: {exc}")
         return False
-    from modulus.core.resources.runtime.terminal.attach_app import AttachApp
+    from modulus.terminal.screen.attach_app import AttachApp
 
     AttachApp(conn, read_only=read_only).run()
     conn.close()

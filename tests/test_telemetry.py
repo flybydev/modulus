@@ -153,7 +153,7 @@ def test_an_unreachable_collector_warns_once_and_never_fails_the_run(capsys):
 
 
 def test_a_served_flow_sends_each_run_as_a_trace(tmp_path, monkeypatch, collector):
-    from modulus.core.live import LiveDeployment
+    from modulus.core.serving.live import LiveDeployment
 
     files = {"modulus.toml": f'[telemetry]\nendpoint = "{collector.endpoint}"\nservice_name = "shop"\n',
              "agents/helper.toml": '[agent]\nllm = "m"\nprompt = "Help."\n\n[provider.p]\ntype = "ollama"\n\n'

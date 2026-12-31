@@ -8,7 +8,7 @@ from pathlib import Path
 
 import typer
 
-from modulus.core.packs import PACKS_DIR, PackError, install_from_lock, install_pack, remove_pack
+from modulus.core.packs.installer import PACKS_DIR, PackError, install_from_lock, install_pack, remove_pack
 from modulus.core.project import PROJECT_FILE, load_project
 from modulus.editor.document import update_table
 

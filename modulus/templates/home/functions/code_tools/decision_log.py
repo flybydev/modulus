@@ -107,7 +107,7 @@ def _log(action: "Action", verdict: "Verdict | None", person: str | None, outcom
     """
     from code_tools.permissions import ONLY_THIS, _lasts, _permission_workspace, approval_mode
     from modulus.core.resources.human import is_unattended
-    from modulus.core.session_bus import current_conversation
+    from modulus.core.sessions.bus import current_conversation
 
     whole = _scrubbed(action.brief, limit=len(action.brief) + 1000)
     line = json.dumps({

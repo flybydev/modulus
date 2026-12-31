@@ -17,11 +17,11 @@ import time
 
 import pytest
 
-from modulus.core import reports
 from modulus.core.resources.human import ask_user
 from modulus.core.resources.inbox import TaskInbox, with_inbox
-from modulus.core.resources.runtime.terminal import reporting
-from modulus.core.session_bus import AttachConnection, SessionBusServer, send_session_message, with_session_context
+from modulus.core.sessions import reports
+from modulus.core.sessions.bus import AttachConnection, SessionBusServer, send_session_message, with_session_context
+from modulus.terminal.sessions import reporting
 from tests.test_reports_to import BOSS, WORKER, chat_as, running
 from tests.test_reports_to import live as live
 from tests.test_session_bus import _wait_for
@@ -310,7 +310,7 @@ def test_a_request_refused_by_the_session_budget_is_told(live):
 
 
 def test_a_session_without_a_coordinator_sends_nothing(live, monkeypatch):
-    from modulus.core.resources.runtime.terminal import outcomes
+    from modulus.terminal.sessions import outcomes
     pushed = []
     monkeypatch.setattr(outcomes, "push_outcome", lambda *args, **kwargs: pushed.append(args))
     worker, (boss, got) = worker_chat(reports_to=None), boss_chat()
@@ -459,7 +459,7 @@ def test_outcomes_a_full_disk_held_up_reach_the_coordinator_once_and_in_order(li
 
 
 def test_an_outcome_lost_as_the_chat_closes_is_said_once_the_screen_is_back(live, monkeypatch, capsys):
-    from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
+    from modulus.terminal.screen.textual_app import ModulusTerminalApp
 
     def full(*_args, **_kwargs):
         raise OSError("no space left on device")
@@ -479,7 +479,7 @@ def test_an_outcome_lost_as_the_chat_closes_is_said_once_the_screen_is_back(live
 
 @pytest.mark.parametrize("letter", ["a", "\u00e9", "\u4e16", '"'])
 def test_a_long_result_is_cut_and_says_so(letter):
-    from modulus.core.resources.runtime.terminal import outcomes
+    from modulus.terminal.sessions import outcomes
     text = outcomes.capped(letter * 100_000)
     assert len(json.dumps(text)) < outcomes.MAX_RESULT_BYTES + 200
     assert text.startswith(letter * 1000) and text.endswith("of 100000 characters]")

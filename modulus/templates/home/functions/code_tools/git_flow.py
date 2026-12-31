@@ -39,7 +39,7 @@ from code_tools.stopped_work import held_back, no_work_left, on_hold
 from code_tools.stopping import _merge_in_time, _stopping, _watch_step
 from code_tools.told import EARLIER_REQUEST, NOTHING_CHANGED, _keep_change, _not_merged, _proof, _tell_merge
 from code_tools.verify_merged import _flaky_note, _verify_merged, _verify_rest
-from modulus.core.branches import already_on, git, is_ancestor, landed_by_hand, merge_trees, work_start
+from modulus.core.git.branches import already_on, git, is_ancestor, landed_by_hand, merge_trees, work_start
 from modulus.core.resources.human import ask_user
 
 
@@ -351,7 +351,7 @@ def _conflicting_files(change: _Change) -> list[str]:
     The files in which a committed change conflicts with the origin branch as it is now, for the lead to settle. None
     when that can't be told, or when it isn't the lead's to settle: then the merge finds out, and says so.
     """
-    from modulus.core.worktree import _flatten_merges, _replay_after
+    from modulus.core.git.worktree import _flatten_merges, _replay_after
 
     folder, branch, base = change.orig_ws, change.branch, change.base
     try:
@@ -392,15 +392,15 @@ def _conflicts_ahead(queued, change: _Change) -> str:
 
 def _queue_merge(change: _Change, ctx) -> str | None:
     """
-    For a session that reports to a coordinator: queue the merge of a committed change (modulus/core/merge_queue.py),
+    For a session that reports to a coordinator: queue the merge of a committed change (modulus/core/git/merge_queue.py),
     which goes on after the request and takes over its worktree. How it ends is told to the coordinator, not to the
     lead: a failure's fix is a request of its own. A change that conflicts with the origin branch already isn't queued:
     it goes back to the lead. The merge step's JSON, or None when the merge belongs in the request: no coordinator, no
     worktree of its own to leave it, MERGE_APPROVAL = "ask", or a queue that can't be written.
     """
-    from modulus.core import merge_queue
-    from modulus.core.session_bus import coordinator_of, current_session_context, with_session_context
-    from modulus.core.worktree import current_flow_worktree
+    from modulus.core.git import merge_queue
+    from modulus.core.git.worktree import current_flow_worktree
+    from modulus.core.sessions.bus import coordinator_of, current_session_context, with_session_context
 
     session, tree = current_session_context(), current_flow_worktree()
     coordinator = coordinator_of() if ctx is not None and session and tree is not None else None
@@ -456,7 +456,7 @@ def _queue_merge(change: _Change, ctx) -> str | None:
 
 def _land_queued(change: _Change, stopped: Callable[[], bool], on_landed: Callable[[str], None]) -> tuple[dict, str]:
     """Land a queued change when its turn comes: what became of it (see _not_merged), and the rest of what to say."""
-    from modulus.core.worktree import remove_worktree, uncommitted_files
+    from modulus.core.git.worktree import remove_worktree, uncommitted_files
 
     where = (change.branch, str(change.root))
     if _asks_before_merging():
@@ -494,7 +494,7 @@ class _Teller:
         self._proved: dict[str, Any] = {}
 
     def _push(self, facts: dict, said: str, if_gone: Path | None = None) -> str | None:
-        from modulus.core.resources.runtime.terminal.outcomes import push_merge
+        from modulus.terminal.sessions.outcomes import push_merge
 
         said = "\n\n".join(part for part in (said.strip(), *self._notes(facts)) if part)
         return push_merge(self._coordinator, self._change.branch, facts, said, if_gone=if_gone, **self._who)
@@ -566,7 +566,7 @@ def _leave_uncommitted(answer: str, branch: str, orig_ws: str, orig_br: str, bas
     Apply the branch's change to the person's working tree, uncommitted, as the request asked (or may have: `why`): the
     answer, and what became of the work (see _not_merged).
     """
-    from modulus.core.worktree import apply_flow_branch
+    from modulus.core.git.worktree import apply_flow_branch
 
     files, error = apply_flow_branch(orig_ws, orig_br, branch, base)
     if error:

@@ -101,7 +101,7 @@ class Watcher:
     def __init__(self, session_id: str):
         self.setup()
         self.session_id = session_id
-        from modulus.core.session_bus import AttachConnection
+        from modulus.core.sessions.bus import AttachConnection
         self.conn = AttachConnection(session_id, interactive=False)
         self.add(dict(self.conn.snapshot, type="snapshot"))
         threading.Thread(target=self._read, daemon=True).start()
@@ -121,7 +121,7 @@ class Watcher:
     def add(self, msg: dict) -> None:
         if msg.get("type") == "event" and (msg.get("event") or {}).get("event") == "delta":
             return
-        from modulus.core.session_bus import TRANSCRIPT_KEYS
+        from modulus.core.sessions.bus import TRANSCRIPT_KEYS
         msg = {k: v for k, v in msg.items() if k not in TRANSCRIPT_KEYS}
         with self.arrived:
             self.events.append(msg)

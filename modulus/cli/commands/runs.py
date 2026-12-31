@@ -283,7 +283,7 @@ def _steps(steps: list[dict[str, Any]], depth: int = 0):
 
 def show_run(deployment: str, record: RunRecord, output_format: str = "text") -> bool:
     """One run: its request, each step with its time, cost, tool calls and output, and the answer."""
-    from modulus.core.resources.runtime.terminal import duration
+    from modulus.terminal import duration
 
     data = record.data
     if output_format == "json":
@@ -334,8 +334,8 @@ def show_run(deployment: str, record: RunRecord, output_format: str = "text") ->
 
 def replay(run_id: str, deployment: str | None = None) -> bool:
     """Run a kept run's request again against the files as they are now, and show both answers."""
-    from modulus.core.live import LiveDeployment, ReloadError
-    from modulus.core.resources.runtime.terminal import duration
+    from modulus.core.serving.live import LiveDeployment, ReloadError
+    from modulus.terminal import duration
 
     project = load_project(".")
     found = _find(project, run_id, deployment)
@@ -379,8 +379,8 @@ def resume(deployment: str | None = None, run_id: str | None = None, max_cost: f
     Carry on with a run from the step it was on, showing its progress like the terminal chat. `max_cost` replaces
     the run's limit, and what it spent before counts.
     """
-    from modulus.core.live import LiveDeployment, ReloadError
-    from modulus.core.resources.runtime.terminal import TerminalChat
+    from modulus.core.serving.live import LiveDeployment, ReloadError
+    from modulus.terminal import TerminalChat
 
     project = load_project(".")
     name = choose_flow(project, deployment, "resume")

@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from modulus.core.live import LiveFlow
 from modulus.core.runs import RunStore
+from modulus.core.serving.live import LiveFlow
 
 TRIGGER_TOML = """
 [node]
@@ -191,7 +191,7 @@ def project(tmp_path, monkeypatch):
 def _client(live, port=8801):
     from fastapi.testclient import TestClient
 
-    from modulus.core.resources.runtime import build_app
+    from modulus.core.serving.fastapi_runtime import build_app
     return TestClient(build_app(live, port=port))
 
 

@@ -20,7 +20,10 @@ from colorama import init as colorama_init
 
 from modulus.cli.pick import choose_flow, runnable_flows
 from modulus.core import settings
-from modulus.core.live import (
+from modulus.core.project import CHAT_TRIGGERS, PROJECT_FILE, home, load_project, relative_path
+from modulus.core.resources.attachments import ImageError, load_image, with_images
+from modulus.core.serving.deployment import Deployment
+from modulus.core.serving.live import (
     LiveDeployment,
     LoadedProject,
     ReloadError,
@@ -29,22 +32,19 @@ from modulus.core.live import (
     used_files,
     write_run_file,
 )
-from modulus.core.project import CHAT_TRIGGERS, PROJECT_FILE, home, load_project, relative_path
-from modulus.core.resources.attachments import ImageError, load_image, with_images
-from modulus.core.resources.deployment import Deployment
-from modulus.core.sessions import (
+from modulus.core.sessions.store import (
     SESSIONS as SESSIONS,
 )
-from modulus.core.sessions import (
+from modulus.core.sessions.store import (
     _load_sessions as _load_sessions,
 )
-from modulus.core.sessions import (
+from modulus.core.sessions.store import (
     _normalize_entries as _normalize_entries,
 )
-from modulus.core.sessions import (
+from modulus.core.sessions.store import (
     _save_sessions as _save_sessions,
 )
-from modulus.core.sessions import (
+from modulus.core.sessions.store import (
     address_of,
     find_session,
     list_sessions,
@@ -53,15 +53,15 @@ from modulus.core.sessions import (
     session_for,
     session_label,
 )
-from modulus.core.sessions import (
+from modulus.core.sessions.store import (
     delete_session as delete_session,
 )
-from modulus.core.sessions import (
+from modulus.core.sessions.store import (
     rename_session as rename_session,
 )
 
 if TYPE_CHECKING:
-    from modulus.core.resources.runtime.fastapi_runtime import FastAPIServer
+    from modulus.core.serving.fastapi_runtime import FastAPIServer
 
 colorama_init()
 
@@ -168,7 +168,7 @@ class Runner:
 
         if wanted:
             # Imported here: a terminal chat serves nothing over HTTP, and starts faster without the web stack
-            from modulus.core.resources.runtime.fastapi_runtime import FastAPIServer
+            from modulus.core.serving.fastapi_runtime import FastAPIServer
             run_file = write_run_file(Path("."), name, wanted[0])
             for port in wanted:
                 # Every server shares the hub, so the chat page on any port reaches every deployment
@@ -292,9 +292,9 @@ def headless_flow(name: str, prompt: str, session: str, output_format: str, max_
     recorded like any other, so `modulus resume` can carry it on. A flow without triggers answers
     the request directly. True when it worked.
     """
+    from modulus.core.approvals.scope import with_scope
     from modulus.core.reply import without_replies
-    from modulus.core.scope import with_scope
-    from modulus.core.session_bus import agent_session
+    from modulus.core.sessions.bus import agent_session
 
     asked = prompt
     prompt, scope = _headless_scope(asked)
@@ -343,9 +343,9 @@ def headless_flow(name: str, prompt: str, session: str, output_format: str, max_
 
 
 def _headless_scope(prompt: str) -> tuple[str, Any]:
-    """A -p request without its @scope, and the scope: none when an agent's command sends it (see core/scope.py)."""
-    from modulus.core.scope import split, take
-    from modulus.core.session_bus import agent_session
+    """A -p request without its @scope, and the scope: none when an agent's command sends it (see core/approvals/scope.py)."""
+    from modulus.core.approvals.scope import split, take
+    from modulus.core.sessions.bus import agent_session
 
     named, rest = split(prompt)
     if named and agent_session():
@@ -363,7 +363,7 @@ def _agents_from_here(session: str):
     Mark what this process sends or starts as an agent's (agent_session): a -p request has no chat that would, and
     its agent's `modulus send` isn't the person's. One an agent started itself keeps that agent's session.
     """
-    from modulus.core.session_bus import SESSION_ENV
+    from modulus.core.sessions.bus import SESSION_ENV
 
     if os.environ.get(SESSION_ENV):
         yield
@@ -379,8 +379,8 @@ def _headless_without_triggers(project, name: str, prompt: str, session: str, ou
                                max_cost: float | None, images: list[str] | None) -> bool:
     """One request straight into a flow that has no triggers (headless_flow)."""
     from modulus.core.build import build_flows
-    from modulus.core.live import flow_files
     from modulus.core.resources.flow import FlowError
+    from modulus.core.serving.live import flow_files
     from modulus.core.verify import verify_project
 
     with contextlib.redirect_stdout(sys.stderr):
@@ -474,7 +474,7 @@ def _chat_params(project: Any, name: str) -> dict[str, Any]:
 
 def _set_approvals(project: Any, name: str, value: str) -> bool:
     """Take --approvals for this session, as /approvals in flow `name`'s chat would. False (and says why) when it can't."""
-    from modulus.core.resources.runtime.terminal.settings_commands import set_at_start
+    from modulus.terminal.commands.settings_commands import set_at_start
     try:
         set_at_start(_chat_params(project, name), "approvals", value)
     except ValueError as e:
@@ -539,7 +539,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
 
     They run in one process, and every port serves the same chat page (at /), which can talk to any
     of them. While they run, `modulus apply` and the editor's Apply button reload them from the files
-    on disk (see modulus.core.live), and start flows that aren't running yet.
+    on disk (see modulus.core.serving.live), and start flows that aren't running yet.
 
     With `prompt` (-p), it sends one request through the flow instead (without its triggers and
     replies), prints the answer (or JSON with `output_format`) and exits; text piped in is added to
@@ -557,7 +557,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
         print(f"{Fore.RED}--approvals is for one flow's session: name the flow instead of --all{Style.RESET_ALL}")
         return False
     if reports_to is not None:
-        from modulus.core.session_bus import find_live_session
+        from modulus.core.sessions.bus import find_live_session
         coordinator, problem = (find_live_session(reports_to) if reports_to.strip()
                                 else (None, "Give the session's id."))
         if coordinator is None:
@@ -566,7 +566,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
             return False
         reports_to = str(coordinator["session_id"])
     if chat_name is not None:
-        from modulus.core.addresses import name_problem
+        from modulus.core.sessions.addresses import name_problem
         if problem := name_problem(chat_name):
             print(f"{Fore.RED}--name: {problem}{Style.RESET_ALL}", file=sys.stderr if prompt is not None else sys.stdout)
             return False
@@ -627,7 +627,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
         # Remembered as this folder's last conversation, for --continue
         session_id = session_id or session_for(chosen, ws, carry_on)
         if reports_to is not None:
-            from modulus.core.reports import circle
+            from modulus.core.sessions.reports import circle
             if why := circle(address_of(saved_session(chosen, ws, session_id)) or session_id, reports_to):
                 print(f"{Fore.RED}--reports-to: {why}. It's the conversation being carried on.{Style.RESET_ALL}")
                 return False
@@ -644,7 +644,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
     settings.restore(kept.get("settings") or {})
     approvals_var = None
     if len(names) == 1 and settings.all_vars():
-        from modulus.core.resources.runtime.terminal.settings_commands import declared_setting
+        from modulus.terminal.commands.settings_commands import declared_setting
         approvals_var = (declared_setting(_chat_params(project, names[0]), "approvals") or {}).get("var")
     runner.defer_sdks = True
     started = start_flows(runner, names, keep=approvals_var)
@@ -685,7 +685,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
     keep: dict[str, Any] = {}
     try:
         if terminals:
-            from modulus.core.resources.runtime.terminal import TerminalChat
+            from modulus.terminal import TerminalChat
             name, node = terminals[0]
             root = Path.cwd()
             if notes is None and not headless and root.resolve() == home().resolve():
@@ -739,7 +739,7 @@ def _problems(project, config, flow_names) -> list[str]:
     """`modulus verify`, limited to the files this flow uses."""
     # Imported here: verify imports the CLI's other commands' modules
     from modulus.cli.commands.verify import verify_project
-    from modulus.core.live import used_files
+    from modulus.core.serving.live import used_files
     from modulus.core.verify import is_advisory
 
     used = set(used_files(project, config))

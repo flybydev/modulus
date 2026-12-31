@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 from rich.console import Console
 
-from modulus.core.resources.runtime.terminal import Activity
+from modulus.terminal import Activity
 from tests.tui_helpers import _chat
 
 run_cmd = importlib.import_module("modulus.cli.commands.run")
@@ -18,13 +18,13 @@ run_cmd = importlib.import_module("modulus.cli.commands.run")
 
 def test_dashboard_renders_machine_models_and_navigates_tasks():
 
-    from modulus.core.resources.runtime.dashboard import (
+    from modulus.terminal import HELP, Running
+    from modulus.terminal.dashboard import (
         DashboardState,
         apply_dashboard_action,
         collect_machine_info,
         collect_provider_model_info,
     )
-    from modulus.core.resources.runtime.terminal import HELP, Running
 
     # Machine info returns standard fields without crashing
     m = collect_machine_info()
@@ -128,7 +128,7 @@ def test_dashboard_renders_machine_models_and_navigates_tasks():
 
 
 def test_opening_an_agent_in_the_dashboard_selects_its_entry_in_the_bar():
-    from modulus.core.resources.runtime.dashboard import DashboardState, apply_dashboard_action
+    from modulus.terminal.dashboard import DashboardState, apply_dashboard_action
 
     chat, _ = _chat()
     chat.deployment.flows = {}
@@ -152,7 +152,7 @@ def test_opening_an_agent_in_the_dashboard_selects_its_entry_in_the_bar():
 def test_dashboard_subagents_subflows_and_idle_parallel_view(monkeypatch):
     import sys
 
-    from modulus.core.resources.runtime import dashboard as dash_mod
+    from modulus.terminal import dashboard as dash_mod
 
     chat, out = _chat()
 
@@ -211,7 +211,7 @@ def test_dashboard_subagents_subflows_and_idle_parallel_view(monkeypatch):
 
 
 def test_dashboard_machine_alignment_and_live_network_rates(monkeypatch):
-    from modulus.core.resources.runtime import dashboard as dash_mod
+    from modulus.terminal import dashboard as dash_mod
 
     samples = iter([
         {
@@ -281,7 +281,7 @@ def test_dashboard_machine_alignment_and_live_network_rates(monkeypatch):
 
 
 def test_dashboard_graphs_cpu_gpu_battery_and_network(monkeypatch):
-    from modulus.core.resources.runtime import dashboard as dash_mod
+    from modulus.terminal import dashboard as dash_mod
 
     # Sparkline helper: empty, partial, and full-range
     assert dash_mod._sparkline([], width=6) == "······"
@@ -430,7 +430,7 @@ def test_dashboard_screen_hides_horizontal_scrollbar():
     pytest.importorskip("textual")
     from textual.app import App
 
-    from modulus.core.resources.runtime.dashboard.textual_screen import DashboardScreen
+    from modulus.terminal.dashboard.textual_screen import DashboardScreen
 
     class _HostApp(App):
         def on_mount(self) -> None:
@@ -451,12 +451,12 @@ def test_dashboard_screen_hides_horizontal_scrollbar():
 def test_dashboard_uses_tasks_snapshot_and_focuses_selected_task():
     import threading
 
-    from modulus.core.resources.runtime.dashboard import (
+    from modulus.terminal.dashboard import (
         DashboardChatProtocol,
         apply_dashboard_action,
         collect_dashboard_items,
     )
-    from modulus.core.resources.runtime.terminal.task import TaskManager
+    from modulus.terminal.tasks.task import TaskManager
 
     # DashboardChatProtocol no longer declares _parallel_runs or _parallel_snapshot
     proto_attrs = set(DashboardChatProtocol.__annotations__) | set(DashboardChatProtocol.__dict__)
@@ -509,8 +509,8 @@ def test_dashboard_total_cost_excludes_finished_tasks():
 
     import pytest
 
-    from modulus.core.resources.runtime.dashboard.inspector import collect_provider_model_info
-    from modulus.core.resources.runtime.terminal.task import TaskManager
+    from modulus.terminal.dashboard.inspector import collect_provider_model_info
+    from modulus.terminal.tasks.task import TaskManager
 
     tasks = TaskManager("sess-1")
     focused_task = tasks.new("focused running")

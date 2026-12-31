@@ -16,12 +16,12 @@ import pytest
 from modulus.core.models import DeploymentConfig, FlowConfig, NodeConfig, StepConfig
 from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import Agent
-from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow
 from modulus.core.resources.memory import LocalConversationMemory, LocalMemory, Turn
 from modulus.core.resources.memory.local import chunk_text
 from modulus.core.resources.memory.tools import MemoryWriteTool, VectorLookupTool
 from modulus.core.resources.tool import Function
+from modulus.core.serving.deployment import Deployment
 from tests.fakes import BrokenEmbedder, FakeEmbedder, ScriptedLLM, tool_call
 
 # ----------------------------
@@ -378,7 +378,7 @@ def test_memory_routes():
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from modulus.core.resources.runtime.fastapi_runtime import add_memory_routes
+    from modulus.core.serving.fastapi_runtime import add_memory_routes
 
     notes = LocalMemory("notes", FakeEmbedder())
     session = LocalConversationMemory("session")
@@ -560,7 +560,7 @@ def test_notes_memory_http_endpoints(tmp_path):
     from fastapi.testclient import TestClient
 
     from modulus.core.resources.memory.notes import NotesMemory
-    from modulus.core.resources.runtime.fastapi_runtime import build_app
+    from modulus.core.serving.fastapi_runtime import build_app
 
     mem = NotesMemory("notes", path=str(tmp_path / "notes"), scope="global")
     mem.save("deploy_rule", "Freeze on Fridays", "project", "No production deploys on Friday.")

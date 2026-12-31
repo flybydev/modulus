@@ -21,10 +21,9 @@ from hypothesis import strategies as st
 from typer.testing import CliRunner
 
 from modulus.cli.main import app as cli
-from modulus.core import addresses, messages, reports, sessions
-from modulus.core.resources.runtime.terminal import addressing, jobs
-from modulus.core.resources.runtime.terminal.sent import SentText, with_id
-from modulus.core.session_bus import (
+from modulus.core.sessions import addresses, messages, reports
+from modulus.core.sessions import store as session_store
+from modulus.core.sessions.bus import (
     AttachConnection,
     find_live_session,
     list_live_sessions,
@@ -32,6 +31,8 @@ from modulus.core.session_bus import (
     session_env,
     with_session_context,
 )
+from modulus.terminal.sessions import addressing, jobs
+from modulus.terminal.sessions.sent import SentText, with_id
 from tests.test_messages import chat_of, state
 from tests.test_messages import quick as quick
 from tests.test_outcomes import Gate, soon
@@ -45,8 +46,8 @@ CONVERSATION = "0123456789ab"
 
 def saved(live, conversation=CONVERSATION, **more):
     """A conversation as an earlier run of the chat left it."""
-    sessions.record_session("code", str(live), conversation, **more)
-    return sessions.saved_session("code", str(live), conversation)
+    session_store.record_session("code", str(live), conversation, **more)
+    return session_store.saved_session("code", str(live), conversation)
 
 
 def shown(chat):
@@ -55,7 +56,7 @@ def shown(chat):
 
 def chosen(live, wanted):
     """The conversation that `--resume <wanted>` opens."""
-    found = sessions.find_session(sessions.list_sessions("code", str(live)), wanted)
+    found = session_store.find_session(session_store.list_sessions("code", str(live)), wanted)
     return found["id"] if found else None
 
 
@@ -87,7 +88,7 @@ def test_an_address_is_one_process_s_until_it_lets_go(live):
 
 def test_an_address_is_free_again_after_a_crash(live):
     held = subprocess.Popen(
-        [sys.executable, "-c", "import sys, time\nfrom modulus.core import addresses\n"
+        [sys.executable, "-c", "import sys, time\nfrom modulus.core.sessions import addresses\n"
          "kept = addresses.claim('s-aaaaaa')\nprint(kept is not None, flush=True)\ntime.sleep(60)"],
         stdout=subprocess.PIPE, text=True, env={**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)})
     try:
@@ -121,7 +122,7 @@ def test_a_second_chat_of_a_conversation_gets_its_own_address_and_leaves_the_fir
             assert saved_address() == "s-aaaaaa"
 
     def saved_address(conversation=CONVERSATION):
-        return sessions.address_of(sessions.saved_session("code", str(live), conversation))
+        return session_store.address_of(session_store.saved_session("code", str(live), conversation))
     asyncio.run(_run())
 
 
@@ -170,51 +171,51 @@ def test_an_address_goes_on_to_the_new_conversation_and_resuming_it_opens_the_la
 @given(st.lists(st.tuples(st.sampled_from("abcde"), st.sampled_from(["s-1", "s-2", None])), max_size=12))
 def test_an_address_is_one_conversations_whatever_is_saved(tmp_path_factory, steps):
     folder = tmp_path_factory.mktemp("sessions")
-    kept, sessions.SESSIONS = sessions.SESSIONS, folder
+    kept, session_store.SESSIONS = session_store.SESSIONS, folder
     try:
         last = {}
         for conversation, address in steps:
-            sessions.record_session("code", "/work", conversation, address=address)
+            session_store.record_session("code", "/work", conversation, address=address)
             if address:
                 last[address] = conversation
-        entries = sessions.list_sessions("code", "/work")
+        entries = session_store.list_sessions("code", "/work")
         for address, conversation in last.items():
-            holders = [e["id"] for e in entries if sessions.address_of(e) == address]
+            holders = [e["id"] for e in entries if session_store.address_of(e) == address]
             assert holders in ([conversation], [])
             assert all(e["id"] not in (e.get("was") or []) for e in entries)
     finally:
-        sessions.SESSIONS = kept
+        session_store.SESSIONS = kept
 
 
 def test_chats_that_save_at_once_dont_undo_each_others_change(live):
     def record(worker):
         for n in range(8):
-            sessions.record_session("code", f"/work{worker}", f"c{worker}-{n}", address=f"s-{worker}")
+            session_store.record_session("code", f"/work{worker}", f"c{worker}-{n}", address=f"s-{worker}")
     threads = [threading.Thread(target=record, args=(worker,)) for worker in range(6)]
     for one in threads:
         one.start()
     for one in threads:
         one.join()
     for worker in range(6):
-        entries = sessions.list_sessions("code", f"/work{worker}")
+        entries = session_store.list_sessions("code", f"/work{worker}")
         assert [e["id"] for e in entries] == [f"c{worker}-{n}" for n in reversed(range(8))]
-        assert [e["id"] for e in entries if sessions.address_of(e) == f"s-{worker}"] == [f"c{worker}-7"]
+        assert [e["id"] for e in entries if session_store.address_of(e) == f"s-{worker}"] == [f"c{worker}-7"]
 
 
 def test_an_address_outlasts_the_list_of_recent_conversations(live):
     saved(live, "first", address="s-aaaaaa", snippet="long ago", reports_to=BOSS)
     saved(live, "older", address="s-bbbbbb")
     saved(live, "newer", address="s-bbbbbb")
-    for n in range(sessions.MAX_SESSIONS):
+    for n in range(session_store.MAX_SESSIONS):
         saved(live, f"plain{n}")
     assert chosen(live, "s-aaaaaa") == "first" and chosen(live, "s-bbbbbb") == "newer"
-    first, older = (sessions.saved_session("code", str(live), one) for one in ("first", "older"))
+    first, older = (session_store.saved_session("code", str(live), one) for one in ("first", "older"))
     assert first["reports_to"] == BOSS and "snippet" not in first
     # It mustn't take the address of the conversation it went on to
-    assert sessions.address_of(older) == ""
+    assert session_store.address_of(older) == ""
     # One whose id is its address needs no entry
     saved(live, "one-more")
-    assert sessions.saved_session("code", str(live), "plain0") == {}
+    assert session_store.saved_session("code", str(live), "plain0") == {}
 
 
 def test_a_save_that_comes_late_doesnt_take_the_address_back(live, monkeypatch):
@@ -223,17 +224,17 @@ def test_a_save_that_comes_late_doesnt_take_the_address_back(live, monkeypatch):
 
     async def _run():
         async with running(chat):
-            record = sessions.record_session
+            record = session_store.record_session
 
             def while_new_runs(*args, **more):
                 if not late:
                     late.append(True)
                     chat.handle("/new")
                 record(*args, **more)
-            monkeypatch.setattr(sessions, "record_session", while_new_runs)
+            monkeypatch.setattr(session_store, "record_session", while_new_runs)
             chat._save_session_tasks()
             assert late and chosen(live, "s-aaaaaa") == chat.conversation != CONVERSATION
-            assert sessions.list_sessions("code", str(live))[0]["id"] == chat.conversation
+            assert session_store.list_sessions("code", str(live))[0]["id"] == chat.conversation
     asyncio.run(_run())
 
 
@@ -275,26 +276,26 @@ def test_tasks_read_before_a_new_conversation_arent_saved_as_its_own(live, monke
                 remember(*args, **more)
             monkeypatch.setattr(addressing, "remember", after_new)
             chat._save_session_tasks()
-            [task] = sessions.session_tasks("code", str(live), chat.conversation)
+            [task] = session_store.session_tasks("code", str(live), chat.conversation)
             assert late and task["title"] == "of the new one"
     asyncio.run(_run())
 
 
 def test_addresses_that_went_on_leave_room_for_the_others(live, monkeypatch):
-    monkeypatch.setattr(sessions, "MAX_ADDRESSES", sessions.MAX_SESSIONS + 5)
+    monkeypatch.setattr(session_store, "MAX_ADDRESSES", session_store.MAX_SESSIONS + 5)
     saved(live, "first", address="s-aaaaaa")
     saved(live, WORKER)
-    for n in range(sessions.MAX_SESSIONS + 10):
+    for n in range(session_store.MAX_SESSIONS + 10):
         saved(live, f"new{n}", address="s-bbbbbb")
     assert chosen(live, "s-aaaaaa") == "first"
     # One whose id became another's address still says that it isn't its own
     saved(live, "next", address=WORKER)
-    for n in range(sessions.MAX_SESSIONS + 1):
+    for n in range(session_store.MAX_SESSIONS + 1):
         saved(live, f"more{n}", address="s-bbbbbb")
     saved(live, WORKER, address="")
-    for n in range(sessions.MAX_SESSIONS + 1):
+    for n in range(session_store.MAX_SESSIONS + 1):
         saved(live, f"last{n}", address="s-bbbbbb")
-    assert sessions.saved_session("code", str(live), WORKER).get("address") == ""
+    assert session_store.saved_session("code", str(live), WORKER).get("address") == ""
     assert chosen(live, "s-aaaaaa") == "first"
 
 
@@ -305,7 +306,7 @@ def test_renaming_a_conversation_keeps_its_address(live):
     async def _run():
         async with running(chat):
             # Deleted from another chat meanwhile
-            sessions.delete_session("code", str(live), CONVERSATION)
+            session_store.delete_session("code", str(live), CONVERSATION)
             chat.rename_command("the parser")
             assert chosen(live, "s-aaaaaa") == CONVERSATION
     asyncio.run(_run())
@@ -315,16 +316,16 @@ def test_deleting_a_conversation_keeps_the_messages_of_a_chat_that_starts_with_i
     saved(live, address="s-aaaaaa")
     messages.keep("s-aaaaaa", messages.Message("m1", "input", 1, "waits"))
     starts = addresses.claim("s-aaaaaa")
-    assert starts is not None and sessions.delete_session("code", str(live), CONVERSATION)
+    assert starts is not None and session_store.delete_session("code", str(live), CONVERSATION)
     assert state("m1", "s-aaaaaa") == "queued"
     starts.release()
     saved(live, address="s-aaaaaa")
-    assert sessions.delete_session("code", str(live), CONVERSATION) and state("m1", "s-aaaaaa") == "unknown"
+    assert session_store.delete_session("code", str(live), CONVERSATION) and state("m1", "s-aaaaaa") == "unknown"
 
 
 def test_a_conversation_of_an_older_version_keeps_its_id_as_its_address(live):
     """The first start after the update: what's saved, its messages and who wrote to it go by the old id."""
-    (sessions.SESSIONS / "code.json").write_text(json.dumps({str(live): [
+    (session_store.SESSIONS / "code.json").write_text(json.dumps({str(live): [
         {"id": WORKER, "updated": "2026-12-20 10:00", "reports_to": BOSS,
          "tasks": [{"id": 1, "title": "old", "session_id": WORKER}]}]}))
     messages.keep(WORKER, messages.Message("m1", "input", 1, "sent before", {"session": BOSS}))
@@ -375,7 +376,7 @@ def test_sessions_moves_the_messages_of_the_chosen_conversation_here_and_holds_t
             assert free == [None]
             assert (chat.session_id, chat.conversation) == (WORKER, "bbbbbbbbbbbb")
             # Then the conversation is this chat's, and the address nobody's
-            assert sessions.address_of(sessions.saved_session("code", str(live), "bbbbbbbbbbbb")) == WORKER
+            assert session_store.address_of(session_store.saved_session("code", str(live), "bbbbbbbbbbbb")) == WORKER
             later = addresses.claim("s-bbbbbb")
             assert later is not None
             later.release()
@@ -392,7 +393,7 @@ def test_a_save_in_the_middle_of_sessions_doesnt_put_this_chats_tasks_in_the_cho
     chat = chat_as(WORKER)
 
     def in_the_list():
-        [task] = sessions.session_tasks("code", str(live), "bbbbbbbbbbbb")
+        [task] = session_store.session_tasks("code", str(live), "bbbbbbbbbbbb")
         return task["title"], [one["text"] for one in task["requests"]]
 
     async def _run():
@@ -449,7 +450,7 @@ def test_messages_a_full_disk_left_at_the_old_address_run_once_when_it_has_room(
             full.clear()
             async with running(again):
                 assert await soon(lambda: state("m2") == "done")
-        assert await soon(lambda: "left_at" not in sessions.saved_session("code", str(live), "bbbbbbbbbbbb"))
+        assert await soon(lambda: "left_at" not in session_store.saved_session("code", str(live), "bbbbbbbbbbbb"))
         later = addresses.claim("s-bbbbbb")
         assert later is not None
         later.release()
@@ -557,7 +558,7 @@ def test_a_job_with_parts_left_is_told_as_left_and_never_as_done(live, monkeypat
     asked = []
 
     def job_left(session):
-        from modulus.core.session_bus import current_conversation
+        from modulus.core.sessions.bus import current_conversation
 
         asked.append((session, current_conversation()))
         return left.get(session, "")

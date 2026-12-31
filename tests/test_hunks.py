@@ -2,11 +2,11 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Hunks of a unified diff, taken back one by one (modulus.core.hunks, behind /review)."""
+"""Hunks of a unified diff, taken back one by one (modulus.core.git.hunks, behind /review)."""
 
 import difflib
 
-from modulus.core import hunks
+from modulus.core.git import hunks
 
 BEFORE = "".join(f"line {i}\n" for i in range(1, 31))
 

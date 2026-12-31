@@ -15,7 +15,7 @@ from code_tools.permissions import ONLY_THIS, PERMISSIONS, Action, _all_rules, _
 from code_tools.shell_read import Known, _folders, _split
 from code_tools.shell_rules import _segment_safe
 from code_tools.state import _approved
-from modulus.core.allow_rules import broad
+from modulus.core.approvals.allow_rules import broad
 
 # The conversations that were told of a rule set aside
 _told: set[str] = set()
@@ -77,7 +77,7 @@ def set_aside() -> dict[str, str]:
 def say_set_aside(action: Action) -> None:
     """Say in one line, once in a session, that a rule that would have let an action through is set aside."""
     from modulus.core.resources.agent import report_progress
-    from modulus.core.session_bus import current_conversation
+    from modulus.core.sessions.bus import current_conversation
 
     session = current_conversation()
     if session in _told or not action.command or action.person_decides or not (aside := set_aside()):

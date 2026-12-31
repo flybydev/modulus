@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-Tests for what the start of a flow clears of earlier ones (tidy_flow_branches in modulus/core/worktree.py): worktrees and
+Tests for what the start of a flow clears of earlier ones (tidy_flow_branches in modulus/core/git/worktree.py): worktrees and
 branches go once their work is proved to be on the origin branch, and anything else stays.
 """
 
@@ -16,13 +16,10 @@ from pathlib import Path
 
 import pytest
 
-from modulus.core import worktree
-from modulus.core.branches import already_on
-from modulus.core.machine_lock import machine_store
-from modulus.core.merge_queue import QueuedMerge
-from modulus.core.resources.agent import WORKSPACE_OVERRIDE
-from modulus.core.runs import RunStore
-from modulus.core.worktree import (
+from modulus.core.git import worktree
+from modulus.core.git.branches import already_on
+from modulus.core.git.merge_queue import QueuedMerge
+from modulus.core.git.worktree import (
     IDLE_WORKTREE_SECONDS,
     _flow_worktree,
     _snapshot_working_tree,
@@ -30,6 +27,9 @@ from modulus.core.worktree import (
     tidy_flow_branches,
     wait_for_tidying,
 )
+from modulus.core.resources.agent import WORKSPACE_OVERRIDE
+from modulus.core.runs import RunStore
+from modulus.core.state.machine_lock import machine_store
 
 LINES = [f"line {n}\n" for n in range(1, 21)]
 

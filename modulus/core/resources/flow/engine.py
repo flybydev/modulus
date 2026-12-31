@@ -39,10 +39,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from modulus.core.approvals.scope import persons_words
 from modulus.core.budget import budget_scope, charge_step_budget, check_step_budget
 from modulus.core.crash import scrub_secrets, scrub_value
+from modulus.core.git.worktree import _flow_worktree, _read_only_checkout, in_flow_worktree
 from modulus.core.invariants import invariant
-from modulus.core.locks import step_lock
 from modulus.core.models.flow import EXIT, FlowConfig, StepConfig
 from modulus.core.nodes import NodeContext, NodeError, NodeTypes, TemplateError
 from modulus.core.reply import current_reply_to
@@ -60,8 +61,7 @@ from modulus.core.resources.flow.routing import pick_route, route_prompt
 from modulus.core.resources.human import PausableClock, Waiting, asking_as, pause_on_ask, replaying
 from modulus.core.resources.llm.messages import Message
 from modulus.core.resources.memory.conversation import clip
-from modulus.core.scope import persons_words
-from modulus.core.worktree import _flow_worktree, _read_only_checkout, in_flow_worktree
+from modulus.core.state.locks import step_lock
 
 MAX_STEP_RUNS = 200
 # How much of an error a failed agent's turn keeps in the conversation

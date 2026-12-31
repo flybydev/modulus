@@ -2,7 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""The web chat page's script (runtime/static/chat.js), its functions run in Node on progress events."""
+"""The web chat page's script (serving/static/chat.js), its functions run in Node on progress events."""
 import json
 import re
 import shutil
@@ -13,7 +13,7 @@ import pytest
 
 import modulus
 
-CHAT_JS = Path(modulus.__file__).parent / "core/resources/runtime/static/chat.js"
+CHAT_JS = Path(modulus.__file__).parent / "core/serving/static/chat.js"
 NODE = shutil.which("node")
 pytestmark = pytest.mark.skipif(NODE is None, reason="needs Node")
 

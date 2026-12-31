@@ -26,7 +26,7 @@ from code_tools.running_tests import (
 from code_tools.state import _baseline, _clip_middle, _var, workspace
 from code_tools.static_checks import _parse_check_findings, _run_check, check_commands
 from code_tools.stopping import _stopping
-from modulus.core.branches import CheckUnfinished
+from modulus.core.git.branches import CheckUnfinished
 
 
 @contextmanager

@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-A brief between two sessions (modulus/core/brief.py): sent with a request, kept over a restart, and what becomes of work
+A brief between two sessions (modulus/core/sessions/brief.py): sent with a request, kept over a restart, and what becomes of work
 that stopped at one of its limits. The worker is a real chat on its socket; where merging matters, it runs the code flow
 against a real repository with scripted models.
 """
@@ -22,12 +22,14 @@ from typing import Any
 import pytest
 from rich.console import Console
 
-from modulus.core import messages, protocol, reports, scope, session_bus
-from modulus.core.brief import FILES_HEAD, UNREADABLE, Brief, Work, current_brief, with_brief
-from modulus.core.resources.deployment import Deployment
-from modulus.core.resources.runtime.terminal import TerminalChat, addressing, reporting
-from modulus.core.session_bus import AttachConnection, with_session_context
-from modulus.core.sessions import record_session, session_tasks
+from modulus.core.approvals import scope
+from modulus.core.serving.deployment import Deployment
+from modulus.core.sessions import bus, messages, protocol, reports
+from modulus.core.sessions.brief import FILES_HEAD, UNREADABLE, Brief, Work, current_brief, with_brief
+from modulus.core.sessions.bus import AttachConnection, with_session_context
+from modulus.core.sessions.store import record_session, session_tasks
+from modulus.terminal import TerminalChat
+from modulus.terminal.sessions import addressing, reporting
 from tests.deployments import parse_deployment
 from tests.fakes import tool_call
 from tests.test_merge_gate import (  # noqa: F401
@@ -54,7 +56,7 @@ APPROVED = '{"verdict": "approved", "problems": [], "checked": "the diff and its
 def quick(monkeypatch):
     monkeypatch.setattr(reporting, "POLL_SECONDS", 0.05)
     monkeypatch.setattr(reporting, "SETTLE_SECONDS", 0.0)
-    monkeypatch.delenv(session_bus.SESSION_ENV, raising=False)      # set when an agent runs the tests
+    monkeypatch.delenv(bus.SESSION_ENV, raising=False)      # set when an agent runs the tests
     if FUNCTIONS not in sys.path:
         monkeypatch.syspath_prepend(FUNCTIONS)
 

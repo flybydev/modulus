@@ -27,10 +27,10 @@ from modulus.core.build import build_providers, load_function
 from modulus.core.parser import TomlParser
 from modulus.core.project import HOME_ENV, find_root, load_project
 from modulus.core.resources.agent import Agent, _event_arguments
-from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow
-from modulus.core.resources.runtime.terminal import TerminalChat, short_args
 from modulus.core.resources.tool import Function, function
+from modulus.core.serving.deployment import Deployment
+from modulus.terminal import TerminalChat, short_args
 from tests.deployments import parse_deployment
 from tests.fakes import ScriptedLLM, tool_call
 from tests.test_flow import AGENT, project_problems
@@ -495,7 +495,7 @@ def test_nothing_outside_the_home_template_is_written_for_the_code():
 
 
 def test_a_change_shows_as_a_diff_with_line_numbers():
-    from modulus.core.resources.runtime.terminal import Activity, diff_lines
+    from modulus.terminal import Activity, diff_lines
 
     diff = ("--- a/calc.py\n+++ b/calc.py\n@@ -1,3 +1,3 @@\n def add(a, b):\n-    return a - b\n+    return a + b\n"
             " \n@@ -20,2 +20,3 @@\n x = 1\n+y = 2\n")
@@ -522,7 +522,7 @@ def test_a_change_shows_as_a_diff_with_line_numbers():
 def test_the_status_line_says_what_is_happening_and_the_steps_so_far(monkeypatch):
     # Every step, plumbing too, as /trace and MODULUS_SHOW_STEPS=1 show them
     monkeypatch.setenv("MODULUS_SHOW_STEPS", "1")
-    from modulus.core.resources.runtime.terminal import Activity
+    from modulus.terminal import Activity
 
     out = io.StringIO()
     console = Console(file=out, width=100, color_system=None)
@@ -564,7 +564,7 @@ def test_events_from_many_threads_never_deadlock_the_status_line():
 
     from rich.live import Live
 
-    from modulus.core.resources.runtime.terminal import Activity
+    from modulus.terminal import Activity
 
     console = Console(file=io.StringIO(), force_terminal=True, width=100)
     activity = Activity(console)
@@ -1288,7 +1288,7 @@ def test_every_chat_in_the_home_shows_an_unresolved_collision(tmp_path, monkeypa
     def chat(*args, notes=None, **kwargs):
         given.extend(notes() if notes else [])
         return SimpleNamespace(run=lambda: None, restart_argv=None, session_settings=dict, update_first=False)
-    monkeypatch.setattr("modulus.core.resources.runtime.terminal.TerminalChat", chat)
+    monkeypatch.setattr("modulus.terminal.TerminalChat", chat)
     monkeypatch.setattr(run_module, "setup_if_needed", lambda *args, **kwargs: True)
     monkeypatch.setattr(run_module.signal, "signal", lambda *args: None)
     monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "test")

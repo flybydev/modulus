@@ -143,9 +143,10 @@ def no_network(monkeypatch):
 @pytest.fixture(autouse=True)
 def runs_in_a_temporary_folder(tmp_path_factory, monkeypatch):
     """Run and session files go to a temporary folder, not the folder the tests run in."""
-    from modulus.core import runs, sessions
+    from modulus.core import runs
+    from modulus.core.sessions import store as session_store
     monkeypatch.setattr(runs, "RUNS_DIR", tmp_path_factory.mktemp("runs"))
-    monkeypatch.setattr(sessions, "SESSIONS", tmp_path_factory.mktemp("sessions"))
+    monkeypatch.setattr(session_store, "SESSIONS", tmp_path_factory.mktemp("sessions"))
 
 
 @pytest.fixture(autouse=True)
@@ -164,7 +165,8 @@ def no_setup_probe(monkeypatch):
 @pytest.fixture(autouse=True)
 def no_session_settings(monkeypatch):
     """What a test changes or allows for the chat (/set, approvals) is forgotten after it, and updates aren't checked."""
-    from modulus.core import session_grants, settings
+    from modulus.core import settings
+    from modulus.core.approvals import session_grants
 
     monkeypatch.setenv("MODULUS_UPDATE_CHECK", "off")
     settings.clear()
@@ -290,7 +292,7 @@ def no_sweeper_left_running():
 def no_tidying_left_running(monkeypatch, isolated_modulus_home):
     """A flow tidies up after earlier ones in the background: it ends with the test, while the test's settings hold."""
     yield
-    from modulus.core.worktree import wait_for_tidying
+    from modulus.core.git.worktree import wait_for_tidying
 
     wait_for_tidying(timeout=30)
 

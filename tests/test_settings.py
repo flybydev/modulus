@@ -83,7 +83,7 @@ def test_settings_the_home_leaves_out_show_the_default_it_names(flow):
     import tomllib
 
     from modulus.cli.commands.init import HOME_TEMPLATE
-    from modulus.core.resources.runtime.terminal import settings_commands
+    from modulus.terminal.commands import settings_commands
     chat, _, _ = _settings_chat()
     text = (HOME_TEMPLATE / "modulus.toml").read_text()
     chat.deployment.vars = tomllib.loads(text)["vars"]
@@ -154,7 +154,7 @@ def test_add_dir_adds_a_folder_lists_them_and_refuses_broad_or_missing_ones(tmp_
     import tomllib
 
     from modulus.cli.commands.init import HOME_TEMPLATE
-    from modulus.core.resources.runtime.terminal import settings_commands
+    from modulus.terminal.commands import settings_commands
     home = tmp_path / "home"
     (home / "My Notes").mkdir(parents=True)
     (home / "b").mkdir()

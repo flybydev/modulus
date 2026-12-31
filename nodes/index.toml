@@ -11,5 +11,5 @@ source = "github"
 [[pack]]
 name = "code"
 version = "0.2.0"
-# Built from the installed Modulus's home template (modulus/core/code_pack.py), so it can't drift from it
+# Built from the installed Modulus's home template (modulus/core/packs/code_pack.py), so it can't drift from it
 source = "modulus:code"

@@ -27,6 +27,7 @@ import pytest
 
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import build_flows, load_function
+from modulus.core.git.worktree import _snapshot_working_tree
 from modulus.core.insights import Report, load_runs
 from modulus.core.process import is_pid_alive
 from modulus.core.project import load_project
@@ -34,7 +35,6 @@ from modulus.core.resources.agent import WORKSPACE_OVERRIDE
 from modulus.core.resources.flow import FlowError
 from modulus.core.resources.human import asking, waiting
 from modulus.core.runs import RunStore
-from modulus.core.worktree import _snapshot_working_tree
 from tests.fakes import LLMResponse, ScriptedLLM, tool_call
 
 BIG = "".join(f"def f{n}():\n    return {n}\n\n\n" for n in range(20))
@@ -2081,7 +2081,7 @@ RISKY = {"pkg/more.py": "def g():\n    return 2\n",
 
 
 def test_work_a_stopped_run_committed_as_leftovers_is_merged_with_the_commit_steps_message(gated, repo):
-    from modulus.core.worktree import LEFTOVER_MESSAGE
+    from modulus.core.git.worktree import LEFTOVER_MESSAGE
 
     def stopped_then_resumed():
         # The run stopped after its change, and its worktree committed the leftover work as it closed
@@ -2169,7 +2169,7 @@ def test_only_the_offered_choice_commits_risky_new_files(gated, repo, said):
 
 
 def test_merged_flow_branches_and_dead_worktrees_are_tidied_but_unmerged_work_is_kept(repo, tmp_path):
-    from modulus.core.worktree import tidy_flow_branches
+    from modulus.core.git.worktree import tidy_flow_branches
 
     _git(repo, "branch", "modulus/code-0000000a")
     _git(repo, "checkout", "-q", "-b", "modulus/code-unmerged")
@@ -2193,7 +2193,7 @@ def test_merged_flow_branches_and_dead_worktrees_are_tidied_but_unmerged_work_is
 
 
 def test_a_flow_worktree_idle_for_a_day_is_removed_but_its_branch_kept(repo, tmp_path):
-    from modulus.core.worktree import IDLE_WORKTREE_SECONDS, tidy_flow_branches
+    from modulus.core.git.worktree import IDLE_WORKTREE_SECONDS, tidy_flow_branches
 
     def flow_worktree(name, idle):
         path = tmp_path / f"modulus-flow-coding-{name}"

@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from modulus.core import merge_queue
+from modulus.core.git import merge_queue
 from modulus.core.resources.flow import FlowError
 from tests.test_merge_gate import APPROVED, BIG, FAILING_ROUNDS, _flow_branches, _git, _on_origin, _write_in_worktree
 from tests.test_merge_gate import _template_home as _template_home

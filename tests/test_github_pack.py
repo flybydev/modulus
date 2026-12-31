@@ -24,8 +24,8 @@ from modulus.core.build import build_flows
 from modulus.core.nodes import SinkContext, SourceContext, load_node_types
 from modulus.core.project import load_project
 from modulus.core.reply import with_reply_to
-from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.registry import BACKENDS
+from modulus.core.serving.deployment import Deployment
 from modulus.core.verify import verify_project
 from tests.fakes import ScriptedLLM, tool_call
 
@@ -216,7 +216,7 @@ def root(tmp_path, monkeypatch, github):
     monkeypatch.setenv("MODULUS_REGISTRY", str(REPO_NODES))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "no-key")
     # The version the pack needs, which this repository is or is about to be
-    monkeypatch.setattr("modulus.core.packs.modulus_version", lambda: "0.66.0")
+    monkeypatch.setattr("modulus.core.packs.installer.modulus_version", lambda: "0.66.0")
     result = CliRunner().invoke(app, ["install", "github"])
     assert result.exit_code == 0, result.output
     readme = (REPO_NODES / "github/README.md").read_text()
@@ -376,7 +376,7 @@ def test_a_repository_that_fails_halfway_takes_no_place_from_the_others(root, gi
 
 
 def test_the_pack_is_refused_by_a_modulus_without_what_it_needs(root, monkeypatch):
-    monkeypatch.setattr("modulus.core.packs.modulus_version", lambda: "0.65.0")
+    monkeypatch.setattr("modulus.core.packs.installer.modulus_version", lambda: "0.65.0")
     result = CliRunner().invoke(app, ["install", "github"])
     assert result.exit_code != 0 and "requires Modulus" in result.output
 

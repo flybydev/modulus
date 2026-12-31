@@ -18,7 +18,7 @@ from typer.testing import CliRunner
 
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.cli.main import app as cli
-from modulus.core.allow_rules import suggestions
+from modulus.core.approvals.allow_rules import suggestions
 from modulus.core.build import load_function
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.human import (
@@ -31,9 +31,9 @@ from modulus.core.resources.human import (
     question_summary,
 )
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
-from modulus.core.resources.runtime.terminal import textual_app
-from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
 from modulus.core.resources.tool import Function, calling_for, function
+from modulus.terminal.screen import textual_app
+from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from tests.fakes import ScriptedLLM, tool_call
 from tests.test_session_bus import make_chat
 from tests.tool_parts import shell

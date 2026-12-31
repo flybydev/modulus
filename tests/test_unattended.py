@@ -15,15 +15,15 @@ from types import SimpleNamespace
 
 import pytest
 
+from modulus.core.approvals.scope import with_scope
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.agent.loop import Request, answering
 from modulus.core.resources.human import ask_user, asking, can_ask, is_unattended, unattended
 from modulus.core.resources.inbox import TaskInbox, with_inbox
 from modulus.core.resources.llm.messages import LLMResponse
-from modulus.core.resources.runtime.terminal import textual_app
-from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
 from modulus.core.resources.tool import Function
-from modulus.core.scope import with_scope
+from modulus.terminal.screen import textual_app
+from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from tests.fakes import ScriptedLLM, tool_call
 from tests.test_session_bus import make_chat
 from tests.tool_parts import shell as code_shell
@@ -940,7 +940,7 @@ def test_a_task_an_agent_wrote_isnt_the_persons_word_in_an_automatic_turn(inbox,
 def test_the_chat_keeps_the_persons_own_words_for_the_automatic_turns_after_them(repo, monkeypatch):
     monkeypatch.setenv("MODULUS_DISABLE_SESSION_BUS", "1")
     monkeypatch.setenv("MODULUS_CWD", str(repo))
-    from modulus.core.scope import person_said
+    from modulus.core.approvals.scope import person_said
     heard = []
 
     def reply(text):
@@ -983,7 +983,7 @@ def test_the_chat_keeps_the_persons_own_words_for_the_automatic_turns_after_them
 @pytest.mark.parametrize("busy", [False, True])
 def test_what_another_sessions_agent_types_into_a_chat_isnt_the_persons_word(
         repo, monkeypatch, sender, reports_to, theirs, command, busy):
-    from modulus.core.scope import person_said
+    from modulus.core.approvals.scope import person_said
     monkeypatch.setenv("MODULUS_DISABLE_SESSION_BUS", "1")
     monkeypatch.setenv("MODULUS_CWD", str(repo))
     heard = []
@@ -1014,7 +1014,7 @@ def test_what_another_sessions_agent_types_into_a_chat_isnt_the_persons_word(
 
 
 def test_the_first_message_of_a_chat_an_agent_started_isnt_the_persons_word(repo, monkeypatch):
-    from modulus.core.session_bus import SESSION_ENV
+    from modulus.core.sessions.bus import SESSION_ENV
     monkeypatch.setenv("MODULUS_CWD", str(repo))
     monkeypatch.setenv(SESSION_ENV, "abc")
     chat = make_chat(lambda text: "ok")
@@ -1092,7 +1092,7 @@ def test_insights_count_a_question_that_waited(inbox):
 
 
 def test_a_restarted_chat_lists_what_was_still_open(repo, monkeypatch):
-    from modulus.core.sessions import session_tasks
+    from modulus.core.sessions.store import session_tasks
 
     monkeypatch.setenv("MODULUS_CWD", str(repo))
     monkeypatch.delenv("UNATTENDED_APPROVAL_POLICY", raising=False)

@@ -6,17 +6,18 @@
 
 import contextlib
 import json
+import os
 import subprocess
 import sys
 
 import pytest
 
-from modulus.core import session_grants
+from modulus.core.approvals import session_grants
+from modulus.core.git.worktree import _flow_worktree
 from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 from modulus.core.resources.human import asking, unattended
 from modulus.core.resources.inbox import TaskInbox, with_inbox
-from modulus.core.session_bus import with_session_context
-from modulus.core.worktree import _flow_worktree
+from modulus.core.sessions.bus import with_session_context
 from tests.test_approvals import (  # noqa: F401  (chat is a fixture)
     answers,
     chat,
@@ -116,8 +117,9 @@ def test_restart_hands_the_grants_over_and_a_new_process_starts_without_them(rep
     with asking(never):
         assert shell._approve("make x") is None
 
-    fresh = subprocess.run([sys.executable, "-c", "from modulus.core import session_grants as s; print(s.snapshot())"],
-                           capture_output=True, text=True, check=True)
+    code = "from modulus.core.approvals import session_grants as s; print(s.snapshot())"
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
+    fresh = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
     assert fresh.stdout.strip() == "[]"
 
 

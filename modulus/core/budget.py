@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from modulus.core.resources.human import Waiting
-from modulus.core.state import Conflict, StateStore
+from modulus.core.state.store import Conflict, StateStore
 
 LEDGER_PREFIX = "budget/"
 DEFAULT_WARN_AT = 0.8

@@ -68,7 +68,7 @@ def _safe(session: str | None) -> str:
 def _store(session: str | None = None) -> Path:
     """The folder for one session and task. The chat's session and task win, since several tasks of one
     session run at once; `session` (or the one a request began with) is for callers outside a chat."""
-    from modulus.core.session_bus import current_conversation, current_session_context
+    from modulus.core.sessions.bus import current_conversation, current_session_context
     ctx = current_session_context()
     if ctx:
         key = f"{_safe(current_conversation())}/{ctx.get('task_id') or 0}"
@@ -305,7 +305,7 @@ OUTSIDE = "outside.json"
 
 
 def _outside_file() -> Path:
-    from modulus.core.session_bus import current_session_context
+    from modulus.core.sessions.bus import current_session_context
     if current_session_context() or workspace() in _sessions:
         return _store() / OUTSIDE
     return _store(_origin_sessions.get(_origin())) / OUTSIDE
@@ -752,7 +752,7 @@ def revert(patch: str) -> str:
     the files still hold what those hunks wrote. A created file left empty is deleted, and a deleted one comes
     back. Files are written in place, uncommitted: a merged change keeps its commit, and git shows the rest.
     """
-    from modulus.core import hunks
+    from modulus.core.git import hunks
 
     root = _origin()
     taken, missed = [], []

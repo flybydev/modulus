@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-A request can bring along what waited (terminal/held.py): wake-ups and other sessions' messages. The agent reads them, and
+A request can bring along what waited (terminal/tasks/held.py): wake-ups and other sessions' messages. The agent reads them, and
 nothing that goes by the person's own words takes them for theirs.
 """
 
@@ -18,10 +18,10 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from modulus.core.approvals.scope import persons_words, with_also
 from modulus.core.resources.agent import Agent, current_request
 from modulus.core.resources.memory.conversation import LocalConversationMemory
 from modulus.core.runs import RunStore
-from modulus.core.scope import persons_words, with_also
 from tests.fakes import ScriptedLLM, tool_call
 from tests.test_held import one_an_hour as one_an_hour
 from tests.test_held import paused

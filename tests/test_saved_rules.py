@@ -14,11 +14,11 @@ from pathlib import Path
 
 import pytest
 
-from modulus.core import allow_rules
+from modulus.core.approvals import allow_rules
 from modulus.core.insights import Report, decision_logs, load_decisions
 from modulus.core.project import home
 from modulus.core.resources.human import asking, unattended
-from modulus.core.session_bus import with_session_context
+from modulus.core.sessions.bus import with_session_context
 from tests.test_approvals import chat  # noqa: F401  (a fixture)
 from tests.test_permissions import Person, classifier, code, mode, rules, says  # noqa: F401
 from tests.tool_parts import deleted_outside, shell

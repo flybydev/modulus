@@ -16,13 +16,13 @@ from types import SimpleNamespace
 import pytest
 
 from modulus.cli.commands.runs import resume as cli_resume
-from modulus.core.live import LiveDeployment
+from modulus.core.git.worktree import _flow_worktree, merge_flow_branch
 from modulus.core.nodes import NodeType, NodeTypes
 from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE
 from modulus.core.resources.flow import Flow, FlowError
 from modulus.core.runs import Checkpoint, RunStore
-from modulus.core.worktree import _flow_worktree, merge_flow_branch
+from modulus.core.serving.live import LiveDeployment
 
 
 def _init_git_repo(repo: Path) -> None:

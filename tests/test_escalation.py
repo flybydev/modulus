@@ -24,7 +24,7 @@ import pytest
 from rich.console import Console
 
 from modulus.cli.commands.init import HOME_TEMPLATE, init_home
-from modulus.core import build, reports
+from modulus.core import build
 from modulus.core.build import build_flows, load_function
 from modulus.core.project import load_project
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE
@@ -32,10 +32,12 @@ from modulus.core.resources.flow import FlowError
 from modulus.core.resources.human import asking
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 from modulus.core.resources.memory import Turn
-from modulus.core.resources.runtime.terminal import Activity, listening
-from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
 from modulus.core.runs import RunStore
-from modulus.core.session_bus import SessionBusServer, with_session_context
+from modulus.core.sessions import reports
+from modulus.core.sessions.bus import SessionBusServer, with_session_context
+from modulus.terminal import Activity
+from modulus.terminal.screen import listening
+from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from tests.fakes import ScriptedLLM, tool_call
 from tests.test_merge_gate import FAILING_ROUNDS, Scripted
 from tests.test_session_bus import _wait_for, make_chat
@@ -884,7 +886,7 @@ def test_two_parts_in_the_same_file_go_to_one_helper_that_leaves_the_checkout_al
 
 
 def test_the_coordinator_writes_in_its_session_folder_and_never_code(working_flow, repo, tmp_path, monkeypatch):
-    from modulus.core.session_bus import with_session_context
+    from modulus.core.sessions.bus import with_session_context
 
     script, agents = working_flow
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
@@ -1087,7 +1089,7 @@ def test_the_status_line_asks_the_function_that_routes(working_flow, monkeypatch
 
 
 def test_the_chat_verifies_and_can_be_served(_home, monkeypatch):
-    from modulus.core.resources.deployment import Deployment
+    from modulus.core.serving.deployment import Deployment
     from modulus.core.verify import verify_project
 
     # As the CLI does before anything else: paths in the files are relative to the project

@@ -4,7 +4,7 @@
 
 """
 Whose a file is while several workers of a coordinator change one repository: the `files` of a worker's brief
-(modulus/core/brief.py) are its own for as long as its session's registry entry names them, which is while it's at work.
+(modulus/core/sessions/brief.py) are its own for as long as its session's registry entry names them, which is while it's at work.
 
 Another worker is asked about before it edits one with the file tools (`permit_edit`). What gets past them, such as a shell
 command, is told in the request's outcome (`note_outside`). Being a worker's own allows nothing: every other check stays.
@@ -21,7 +21,7 @@ from typing import Any
 
 from code_tools.permissions import Action, _checkout, _first_lines, permit
 from code_tools.state import git_ignores, workspace
-from modulus.core.brief import current_brief
+from modulus.core.sessions.brief import current_brief
 
 # How many files a note names
 NAMED = 3
@@ -58,7 +58,7 @@ def _files_of(entry: dict[str, Any]) -> list[str]:
 
 def _owners(repository: Path, coordinator: str) -> dict[str, dict[str, Any]]:
     """The live workers of a coordinator that have files of their own in a repository, by address."""
-    from modulus.core.session_bus import workers_of
+    from modulus.core.sessions.bus import workers_of
 
     found = {}
     for entry in workers_of(coordinator):
@@ -74,7 +74,7 @@ def _named(entry: dict[str, Any]) -> str:
 
 
 def _coordinator_and_me() -> tuple[str, str]:
-    from modulus.core.session_bus import coordinator_of, current_session_context
+    from modulus.core.sessions.bus import coordinator_of, current_session_context
 
     coordinator = coordinator_of()
     return coordinator.session_id if coordinator is not None else "", str(

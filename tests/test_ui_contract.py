@@ -31,19 +31,19 @@ from modulus.core.resources import inbox as inbox_mod
 from modulus.core.resources.human import asking
 from modulus.core.resources.inbox import TaskInbox
 from modulus.core.resources.memory.notes import NotesMemory
-from modulus.core.resources.runtime import dashboard as dashboard_mod
-from modulus.core.resources.runtime.dashboard.textual_screen import DashboardApp
-from modulus.core.resources.runtime.terminal import TerminalChat
-from modulus.core.resources.runtime.terminal import activity as activity_mod
-from modulus.core.resources.runtime.terminal import task as task_mod
-from modulus.core.resources.runtime.terminal.activity import Activity, Running
-from modulus.core.resources.runtime.terminal.formatting import HELP
-from modulus.core.resources.runtime.terminal.textual_app import (
+from modulus.core.resources.tool import with_purpose
+from modulus.terminal import TerminalChat
+from modulus.terminal import dashboard as dashboard_mod
+from modulus.terminal.dashboard.textual_screen import DashboardApp
+from modulus.terminal.screen import activity as activity_mod
+from modulus.terminal.screen.activity import Activity, Running
+from modulus.terminal.screen.formatting import HELP
+from modulus.terminal.screen.textual_app import (
     _KEY_TO_SEQ,
     ModulusTerminalApp,
     _SelectableRichLog,
 )
-from modulus.core.resources.tool import with_purpose
+from modulus.terminal.tasks import task as task_mod
 
 from .tui_helpers import until
 

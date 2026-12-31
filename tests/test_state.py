@@ -3,8 +3,8 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-Durable state behind one interface (modulus.core.state), the run store on top of it, and leases
-(modulus.core.leases). The contract tests run against every backend, so a new backend (GCS, later)
+Durable state behind one interface (modulus.core.state.store), the run store on top of it, and leases
+(modulus.core.state.leases). The contract tests run against every backend, so a new backend (GCS, later)
 proves itself by passing them.
 """
 import json
@@ -16,9 +16,9 @@ from pathlib import Path
 
 import pytest
 
-from modulus.core import leases
 from modulus.core.runs import RunStore
-from modulus.core.state import Conflict, LocalStateStore, MemoryStateStore, SQLiteStateStore, open_state
+from modulus.core.state import leases
+from modulus.core.state.store import Conflict, LocalStateStore, MemoryStateStore, SQLiteStateStore, open_state
 
 
 @pytest.fixture(params=["local", "memory", "sqlite"])
@@ -140,7 +140,7 @@ def test_compare_and_swap_holds_across_processes(tmp_path, kind):
     folder = tmp_path / ".modulus" / ("state.db" if kind == "SQLiteStateStore" else "")
     code = (
         "import sys\n"
-        f"from modulus.core.state import {kind} as Store, Conflict\n"
+        f"from modulus.core.state.store import {kind} as Store, Conflict\n"
         "store = Store(sys.argv[1])\n"
         "for _ in range(40):\n"
         "    while True:\n"

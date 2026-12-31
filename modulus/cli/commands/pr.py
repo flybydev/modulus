@@ -15,7 +15,7 @@ from pathlib import Path
 
 from colorama import Fore, Style
 
-from modulus.core.github_pr import (
+from modulus.core.git.github_pr import (
     PRError,
     build_fix_prompt,
     commits_ahead_of_upstream,

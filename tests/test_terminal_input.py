@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from rich.console import Console
 
-from modulus.core.resources.runtime.terminal import Activity
+from modulus.terminal import Activity
 from tests.tui_helpers import _chat, _render_activity_to_text
 
 run_cmd = importlib.import_module("modulus.cli.commands.run")
@@ -19,7 +19,7 @@ run_cmd = importlib.import_module("modulus.cli.commands.run")
 def test_workspace_files_respects_gitignore_and_keeps_names_with_accents_and_spaces(tmp_path):
     import subprocess
 
-    from modulus.core.resources.runtime.terminal import _workspace_files
+    from modulus.terminal import _workspace_files
 
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     # git's default, whatever the machine's own configuration says
@@ -253,7 +253,7 @@ def test_an_interruption_with_nothing_to_take_in_asks_the_model_again(why):
 
 
 def test_paste_store_collapses_and_expands():
-    from modulus.core.resources.runtime.terminal import PASTE_MIN_CHARS, _PasteStore
+    from modulus.terminal import PASTE_MIN_CHARS, _PasteStore
 
     store = _PasteStore()
     assert store.store("short text") == "short text"
@@ -324,7 +324,7 @@ def test_feed_key_runs_non_interfering_commands_immediately_and_queues_rest():
 
 
 def test_format_live_line_bold_and_inline_code():
-    from modulus.core.resources.runtime.terminal import _format_live_line
+    from modulus.terminal import _format_live_line
 
     t1 = _format_live_line("**Adding input history**", "dim italic")
     assert t1.plain == "Adding input history"
@@ -337,7 +337,7 @@ def test_format_live_line_bold_and_inline_code():
 
 
 def test_slash_autocomplete_matching_popup_and_tab_completion():
-    from modulus.core.resources.runtime.terminal import _match_slash_commands
+    from modulus.terminal import _match_slash_commands
 
     matches = _match_slash_commands("/he")
     assert matches
@@ -542,7 +542,7 @@ def test_double_esc_clear_and_reset():
 
 
 def test_double_ctrl_c_detaches_from_stuck_worker(monkeypatch):
-    from modulus.core.resources.deployment import Event
+    from modulus.core.serving.deployment import Event
 
     chat, _ = _chat()
     event = Event(origin="chat")
@@ -607,7 +607,7 @@ def test_non_interactive_loop_does_not_persist_history():
 
 def test_switching_tasks_during_a_request_keeps_each_tasks_status_line():
     """The request's own task loses its status line when it ends, not whichever task is focused by then."""
-    from modulus.core.resources.deployment import Event
+    from modulus.core.serving.deployment import Event
 
     chat, _ = _chat()
     first = chat.tasks.current

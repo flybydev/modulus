@@ -10,8 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from modulus.core.git.worktree import LEFTOVER_MESSAGE, SNAPSHOT_MESSAGE, _commit_leftovers
 from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
-from modulus.core.worktree import LEFTOVER_MESSAGE, SNAPSHOT_MESSAGE, _commit_leftovers
 from tests.test_code import code
 
 START = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n"

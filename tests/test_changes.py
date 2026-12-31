@@ -20,12 +20,13 @@ from hypothesis import given
 from hypothesis import strategies as st
 from rich.console import Console
 
-from modulus.core import session_bus, sessions
 from modulus.core.build import load_function
+from modulus.core.git.worktree import _snapshot_working_tree, merge_flow_branch
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE, Agent
-from modulus.core.resources.runtime.terminal.chat import TerminalChat
 from modulus.core.runs import RunStore
-from modulus.core.worktree import _snapshot_working_tree, merge_flow_branch
+from modulus.core.sessions import bus
+from modulus.core.sessions import store as session_store
+from modulus.terminal.chat import TerminalChat
 from tests.fakes import ScriptedLLM
 from tests.test_code import _template_home as _template_home
 from tests.test_escalation import _home as _home
@@ -189,7 +190,7 @@ def _changes(repo, *names):
 
 
 def _held(conversation, address, name=""):
-    sessions.record_session("code", "/work", conversation, address=address, chat_name=name or None)
+    session_store.record_session("code", "/work", conversation, address=address, chat_name=name or None)
 
 
 def test_a_closed_session_is_found_by_its_address_and_its_name(repo):
@@ -245,7 +246,7 @@ def test_what_could_be_several_sessions_is_never_guessed(repo, monkeypatch):
         with pytest.raises(ValueError, match=f"several sessions: {several}"):
             show(wanted)
     # The one that's open has the name now
-    monkeypatch.setattr(session_bus, "list_live_sessions", lambda: [
+    monkeypatch.setattr(bus, "list_live_sessions", lambda: [
         {"session_id": "s-aabbbb", "conversation": "aaaa99998888", "name": "worker-b"}])
     assert f"{two} (session s-aabbbb): " in show("worker-b")
 
@@ -263,7 +264,7 @@ def test_a_chats_runs_say_its_address_also_after_new(live):
     llm: Any = ScriptedLLM("did one", "did two")
     dep = _make_dep(Agent("coder", llm=llm))
     chat, runs = TerminalChat(dep, "term", session_id=FIRST, console=Console(file=io.StringIO(), width=100)), []
-    sessions.record_session(dep.deployment.name, str(live), FIRST, address="s-aaaaaa")
+    session_store.record_session(dep.deployment.name, str(live), FIRST, address="s-aaaaaa")
 
     async def _run():
         async with running(chat):

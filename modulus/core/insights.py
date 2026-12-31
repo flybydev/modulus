@@ -26,7 +26,7 @@ from pathlib import Path
 from statistics import median
 from typing import Any
 
-from modulus.core.allow_rules import Suggestion
+from modulus.core.approvals.allow_rules import Suggestion
 
 # Where a command word can start: the beginning, after a separator, or inside a quoted remote command
 _START = r"(?:^|[;&|(\n'\"]|\b(?:then|do|else)\b)\s*"

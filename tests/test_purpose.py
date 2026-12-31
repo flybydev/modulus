@@ -30,7 +30,6 @@ from modulus.core.resources.llm.openai_llm import OpenAILLM
 from modulus.core.resources.llm.vllm_llm import VLLMLLM
 from modulus.core.resources.mcp import MCPTool
 from modulus.core.resources.memory.conversation import LocalConversationMemory
-from modulus.core.resources.runtime.terminal import Activity, activity
 from modulus.core.resources.tool import (
     PURPOSE_CHARS,
     Function,
@@ -40,6 +39,8 @@ from modulus.core.resources.tool import (
     validate_arguments,
     with_purpose,
 )
+from modulus.terminal import Activity
+from modulus.terminal.screen import activity
 from tests.fakes import ScriptedLLM, tool_call
 
 WHY = "See what the last commit changed"
@@ -513,7 +514,7 @@ def test_the_step_in_progress_shows_until_the_plan_moves_on(monkeypatch):
 def test_a_request_shows_nothing_of_the_one_before_it():
     import asyncio
 
-    from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
+    from modulus.terminal.screen.textual_app import ModulusTerminalApp
     from tests.test_session_bus import _wait_for, make_chat
     from tests.tui_helpers import _render_activity_to_text
 
@@ -614,7 +615,7 @@ def test_the_terminals_own_status_says_the_purpose(monkeypatch):
 
 
 def test_trace_shows_the_raw_call_with_its_purpose():
-    from modulus.core.resources.runtime.terminal import TerminalChat
+    from modulus.terminal import TerminalChat
 
     chat = TerminalChat(None, "chat", Console(file=io.StringIO()))  # type: ignore[arg-type]
     out = io.StringIO()

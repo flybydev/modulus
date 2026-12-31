@@ -8,7 +8,7 @@ was merged in. The files first, then a file or a part of one at a time, so that 
 
 A branch is gone once its change has landed. The run's record (modulus/core/runs.py) has the commit it landed as, and
 the origin branch's reflog where that change begins. It also has the session that made the change, by its address and
-its conversation (modulus/core/addresses.py), so one that has closed is found too.
+its conversation (modulus/core/sessions/addresses.py), so one that has closed is found too.
 
 Nothing in a checkout changes: at most git gets a few objects that nothing points to.
 """
@@ -21,10 +21,10 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from code_tools.state import SENSITIVE, workspace
-from modulus.core.branches import git, is_ancestor, merge_trees, work_start
+from modulus.core.git.branches import git, is_ancestor, merge_trees, work_start
+from modulus.core.git.worktree import _snapshot_at_start, _snapshot_working_tree, _worktrees, uncommitted_files
 from modulus.core.resources.tool import function
 from modulus.core.runs import RUNS_DIR
-from modulus.core.worktree import _snapshot_at_start, _snapshot_working_tree, _worktrees, uncommitted_files
 
 # A part of a diff, in characters. A single line that's longer is a part of its own, whole
 PART_CHARS = 12_000
@@ -164,8 +164,8 @@ def _of_record(root: Path, record: dict[str, Any], title: str = "") -> _Change |
 
 def _known_sessions() -> list[dict[str, Any]]:
     """The sessions that are open or saved: their address, name, and the conversations held there, the present one first."""
-    from modulus.core.session_bus import list_live_sessions
-    from modulus.core.sessions import address_of, every_session
+    from modulus.core.sessions.bus import list_live_sessions
+    from modulus.core.sessions.store import address_of, every_session
 
     known = [{"session_id": str(entry.get("session_id") or ""), "name": str(entry.get("name") or ""), "live": True,
               "held": [str(entry.get("conversation") or entry.get("session_id") or ""), *(entry.get("was") or [])]}
@@ -195,7 +195,7 @@ def _of_session(root: Path, wanted: str) -> tuple[_Change | None, str]:
     and which session that is ("" for none). A conversation stands for the changes made in it, an address or a name for all
     that this session made. ValueError when it can be several.
     """
-    from modulus.core.addresses import match
+    from modulus.core.sessions.addresses import match
 
     known = _known_sessions()
     named = match(({key: one[key] for key in ("session_id", "name")} for one in known), wanted)

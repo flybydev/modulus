@@ -141,8 +141,8 @@ def test_live_deployment_and_terminal_profile_switching(tmp_path):
 
     from rich.console import Console
 
-    from modulus.core.live import LiveDeployment
-    from modulus.core.resources.runtime.terminal import TerminalChat
+    from modulus.core.serving.live import LiveDeployment
+    from modulus.terminal import TerminalChat
 
     (tmp_path / "modulus.toml").write_text(
         '[vars]\n'
@@ -243,8 +243,8 @@ def test_terminal_profile_masks_raw_secrets(tmp_path):
 
     from rich.console import Console
 
-    from modulus.core.live import LiveDeployment
-    from modulus.core.resources.runtime.terminal import TerminalChat
+    from modulus.core.serving.live import LiveDeployment
+    from modulus.terminal import TerminalChat
 
     (tmp_path / "modulus.toml").write_text(
         '[vars]\nX = "1"\n'

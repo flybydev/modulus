@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from modulus.core.live import LiveFlow
 from modulus.core.nodes import load_node_types
+from modulus.core.serving.live import LiveFlow
 
 STEPS_PY = """
 def shout(text):
@@ -102,7 +102,7 @@ def _problems(root: Path) -> list[str]:
 def _client(live, port):
     from fastapi.testclient import TestClient
 
-    from modulus.core.resources.runtime import build_app
+    from modulus.core.serving.fastapi_runtime import build_app
     return TestClient(build_app(live, port=port))
 
 
@@ -189,7 +189,7 @@ def test_the_terminal_chat_takes_over_the_terminal(project):
     from modulus.core.project import load_project
     project_config = load_project(project)
     service = project_config.flow_service("term")
-    from modulus.core.resources.deployment import Deployment
+    from modulus.core.serving.deployment import Deployment
     assert [n.name for n in Deployment(service, {}, root=project).nodes_of("terminal")] == ["chat"]
     _edit(project, "flows/term.toml", "[node.shout]",
           '[node.other]\ntype = "terminal.chat"\nnext = ["shout"]\n\n[node.shout]')

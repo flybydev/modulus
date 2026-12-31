@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
 
-from modulus.core.hunks import Hunk, parse
+from modulus.core.git.hunks import Hunk, parse
 
 # ----------------------------
 # The changed files

@@ -137,8 +137,8 @@ def _job_open(session_id: str | None, escalated: Collection[str]) -> bool:
     Whether the coordinator's job is open: workers report to this task of the chat, or have reports waiting. After an
     escalation to it, also while a pane it opened may still be starting its worker.
     """
-    from modulus.core import reports
-    from modulus.core.session_bus import current_session_context
+    from modulus.core.sessions import reports
+    from modulus.core.sessions.bus import current_session_context
 
     chat = current_session_context() or {}
     try:

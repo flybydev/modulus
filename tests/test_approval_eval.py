@@ -16,7 +16,7 @@ from typer.testing import CliRunner
 from modulus.cli.commands.init import HOME_TEMPLATE, init_home
 from modulus.cli.main import app
 from modulus.core.build import load_function
-from modulus.core.evals import ACTION_KINDS, DECISIONS, EvalError, load_eval, run_eval
+from modulus.core.evals.runner import ACTION_KINDS, DECISIONS, EvalError, load_eval, run_eval
 from modulus.core.project import home
 from modulus.core.resources.human import asking
 from modulus.core.resources.llm.messages import LLMResponse
@@ -342,7 +342,7 @@ def test_a_hard_limit_left_to_the_model_a_broken_case_and_a_run_cut_short_dont_m
     assert not broken["bar"]["met"] and "ZeroDivisionError" in broken["results"][-1]["failed"][0]
     cut = run_eval(_ten(tmp_path), allow, max_total_cost=0.095)
     assert cut["skipped_cases"] == 1 and cut["bar"]["allowed"] == 9 and not cut["bar"]["met"]
-    from modulus.core.evals import EvalInterrupted
+    from modulus.core.evals.runner import EvalInterrupted
     with pytest.raises(EvalInterrupted) as ctrl_c:
         run_eval(_ten(tmp_path, ("x", "ask")), runner(lambda: (_ for _ in ()).throw(KeyboardInterrupt)))
     interrupted = ctrl_c.value.result

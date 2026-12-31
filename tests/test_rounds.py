@@ -18,11 +18,12 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from modulus.core import merge_queue, protocol, reports
+from modulus.core.git import merge_queue
 from modulus.core.resources.flow import FlowError
-from modulus.core.resources.runtime.terminal import outcomes, rounds
 from modulus.core.runs import RunStore
-from modulus.core.session_bus import MAX_STREAM_BYTES, AttachConnection, with_session_context
+from modulus.core.sessions import protocol, reports
+from modulus.core.sessions.bus import MAX_STREAM_BYTES, AttachConnection, with_session_context
+from modulus.terminal.sessions import outcomes, rounds
 from tests.test_merge_gate import APPROVED, BIG, _on_origin, _write_in_worktree
 from tests.test_merge_gate import _template_home as _template_home
 from tests.test_merge_gate import gated as gated

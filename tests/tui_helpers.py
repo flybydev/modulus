@@ -12,7 +12,7 @@ from rich.console import Console
 from textual import events
 from textual.keys import _character_to_key
 
-from modulus.core.resources.runtime.terminal import TerminalChat
+from modulus.terminal import TerminalChat
 
 
 async def until(condition: Callable[[], object], what: str, timeout: float = 10.0) -> None:

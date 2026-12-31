@@ -26,8 +26,8 @@ is named by its kind ("agent", "flow", or "project" for modulus.toml) and name:
                                    `modulus run` that's serving this project, streaming its progress
 
 The editor only edits files. `modulus run` serves flows; Apply asks a running one to reload
-the saved files, and Test asks it to try an agent or flow (see modulus.core.live and
-modulus.core.testing). The editor passes the request on with the run's token, so the page never sees it.
+the saved files, and Test asks it to try an agent or flow (see modulus.core.serving.live and
+modulus.core.serving.trial_run). The editor passes the request on with the run's token, so the page never sees it.
 """
 import ipaddress
 import json
@@ -42,10 +42,10 @@ from urllib.parse import parse_qs
 
 from tomlkit.exceptions import ParseError
 
-from modulus.core.live import TEST_ROUTE, TOKEN_HEADER, apply_running, running_deployments
 from modulus.core.nodes import load_node_types
 from modulus.core.parser import NAME_PATTERN
 from modulus.core.project import KIND_DIRS, LAYOUT_FILE, PROJECT_FILE, list_names, load_project, relative_path
+from modulus.core.serving.live import TEST_ROUTE, TOKEN_HEADER, apply_running, running_deployments
 from modulus.editor.document import read_blocks, write_blocks
 
 STATIC_DIR = Path(__file__).parent / "static"

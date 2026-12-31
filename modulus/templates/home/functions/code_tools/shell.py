@@ -75,9 +75,9 @@ from code_tools.state import (
     with_coauthor,
     workspace,
 )
-from modulus.core.machine_lock import FULL_TEST_RUN, MachineLock
+from modulus.core.git.worktree import in_read_only_checkout
 from modulus.core.resources.tool import function
-from modulus.core.worktree import in_read_only_checkout
+from modulus.core.state.machine_lock import FULL_TEST_RUN, MachineLock
 
 
 def _only_reads(command: str) -> bool:
@@ -662,7 +662,7 @@ def _start_background(
                 exit_watch()
             raise
 
-    from modulus.core.session_bus import session_env
+    from modulus.core.sessions.bus import session_env
 
     try:
         process = subprocess.Popen(sandboxed(command, workspace()), cwd=workspace(), stdout=subprocess.PIPE,
@@ -804,7 +804,7 @@ def _machine_note() -> str:
     on a loaded machine slow each other down or run it out of memory, which the agent can't see from inside.
     """
     try:
-        from modulus.core.resources.runtime.dashboard import telemetry
+        from modulus.terminal.dashboard import telemetry
         cpus = os.cpu_count() or 1
         load = os.getloadavg()[0]
         used, total = telemetry._memory_stats()

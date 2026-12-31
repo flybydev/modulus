@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 from rich.console import Console
 
-from modulus.core.resources.runtime.terminal import Activity
+from modulus.terminal import Activity
 from tests.tui_helpers import _chat
 
 run_cmd = importlib.import_module("modulus.cli.commands.run")
@@ -220,7 +220,7 @@ def test_parallel_subcommands_view_stop_clear_and_idle_toolbar():
 
 
 def test_parallel_keys_with_draft_subagents_and_idle_selection():
-    from modulus.core.resources.runtime.terminal import Running
+    from modulus.terminal import Running
 
     chat, buf = _chat()
     cancel1 = threading.Event()
@@ -421,7 +421,7 @@ def test_parallel_view_clips_to_terminal_height_preserving_tail_and_chrome():
 
 def test_piped_input_does_not_restore_or_spawn_background_tasks(tmp_path, monkeypatch):
     from modulus.core.runs import RunStore
-    from modulus.core.sessions import record_session
+    from modulus.core.sessions.store import record_session
 
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path / "ws"))

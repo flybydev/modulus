@@ -11,11 +11,11 @@ from rich.console import Console
 
 from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import Agent
-from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
-from modulus.core.resources.runtime.terminal import TerminalChat
 from modulus.core.resources.tool import Function, function
+from modulus.core.serving.deployment import Deployment
+from modulus.terminal import TerminalChat
 from tests.deployments import parse_deployment
 from tests.fakes import ScriptedLLM
 from tests.test_cost import PricedLLM

@@ -5,7 +5,7 @@
 """
 The first-party code pack: Modulus's coding agent flow, installable into any project and
 run as a subflow on a repository the step names (`workspace = ...`), with an approvals setting for
-runs nobody watches. The pack is built from the home template when it's installed (core/code_pack.py), so
+runs nobody watches. The pack is built from the home template when it's installed (core/packs/code_pack.py), so
 the two can't drift. Scripted models; a temporary git repository stands in for the product.
 """
 import subprocess
@@ -57,8 +57,8 @@ def _script(agents, **replies):
 
 def test_the_installed_pack_is_the_home_templates_code_agent(app_project):
     # Installing it copies the template's files as they are, and pack.toml carries its [vars] defaults
-    from modulus.core import code_pack
-    from modulus.core.packs import read_pack_manifest
+    from modulus.core.packs import code_pack
+    from modulus.core.packs.installer import read_pack_manifest
 
     pack = app_project / "packs" / "code"
     template = Path(HOME_TEMPLATE)

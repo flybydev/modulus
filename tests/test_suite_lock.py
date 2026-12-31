@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from modulus.core import leases, machine_lock
+from modulus.core.state import leases, machine_lock
 from tests import conftest, suite_lock
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -29,7 +29,7 @@ TESTS = """
 import os, time
 from pathlib import Path
 import pytest
-from modulus.core import leases, machine_lock
+from modulus.core.state import leases, machine_lock
 
 HERE = Path(__file__).parent.parent
 
@@ -42,7 +42,7 @@ def test_one(n):
 """
 HOLDER = """
 import sys
-from modulus.core import machine_lock
+from modulus.core.state import machine_lock
 with machine_lock.hold(machine_lock.FULL_TEST_RUN):
     print("held", flush=True)
     sys.stdin.read()

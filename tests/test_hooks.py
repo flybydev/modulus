@@ -164,7 +164,7 @@ def test_workspace_hooks_ask_once_per_content_and_again_after_a_change(home):
 
 
 def test_session_start_runs_once_per_session_across_forks(home):
-    from modulus.core.session_bus import with_session_context
+    from modulus.core.sessions.bus import with_session_context
     out = home / "starts.txt"
     base, _ = agent_with(hooks_for(home, table("session_start", f"echo s >> {out}")), "a", "b", "c")
     with with_session_context("sess1", 1, str(home)):

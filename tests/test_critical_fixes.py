@@ -10,16 +10,16 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from modulus.core.live import TOKEN_HEADER
 from modulus.core.models import DeploymentConfig, FlowConfig, StepConfig
 from modulus.core.resources.agent import Agent, Budget
-from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow
 from modulus.core.resources.human import steering
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 from modulus.core.resources.memory import LocalMemory
-from modulus.core.resources.runtime.fastapi_runtime import build_app
 from modulus.core.resources.tool import Tool
+from modulus.core.serving.deployment import Deployment
+from modulus.core.serving.fastapi_runtime import build_app
+from modulus.core.serving.live import TOKEN_HEADER
 from modulus.editor.server import serve
 from tests.fakes import FakeEmbedder, ScriptedLLM
 
@@ -204,7 +204,7 @@ def test_a_kept_conversation_with_an_unparsable_load_tools_call_still_runs():
 
 
 def test_routes_answer_a_body_that_isnt_json_and_a_fixed_deployment_with_4xx():
-    from modulus.core.live import RELOAD_ROUTE, TEST_ROUTE
+    from modulus.core.serving.live import RELOAD_ROUTE, TEST_ROUTE
 
     flow = Flow(FlowConfig(name="f", steps={"s": StepConfig(name="s", agent="a")}), {"a": Agent("a", ScriptedLLM("hi"))})
     client = TestClient(build_app(Deployment(DeploymentConfig(name="d", nodes={}), {"f": flow}), token="t"))

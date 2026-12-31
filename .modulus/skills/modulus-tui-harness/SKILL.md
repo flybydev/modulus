@@ -1,11 +1,11 @@
 ---
 name: modulus-tui-harness
-description: Test and verify the Modulus terminal UI (terminal/, dashboard/, terminal_protocols.py) using fast in-process layers and live Rex terminal panes. Use when building, refactoring, or debugging TUI features, keybindings, resize behavior, or visual output.
+description: Test and verify the Modulus terminal UI (modulus/terminal/) using fast in-process layers and live Rex terminal panes. Use when building, refactoring, or debugging TUI features, keybindings, resize behavior, or visual output.
 ---
 
 # Modulus TUI Test Harness
 
-Use a four-layer testing pyramid for Modulus's terminal UI (`terminal/`, `dashboard/` and `terminal_protocols.py` in `modulus/core/resources/runtime/`). Keep most checks in fast, offline pytest layers and reserve live Rex panes for real-terminal verification.
+Use a four-layer testing pyramid for Modulus's terminal UI (`modulus/terminal/`, with the dashboard in `modulus/terminal/dashboard/`). Keep most checks in fast, offline pytest layers and reserve live Rex panes for real-terminal verification.
 
 ## Test Layers
 

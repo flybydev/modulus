@@ -16,11 +16,11 @@ from collections.abc import Callable
 from contextvars import ContextVar
 from pathlib import Path
 
+from modulus.core.approvals.session_grants import granted
 from modulus.core.hooks import MAX_OUTPUT as MAX_OUTPUT
 from modulus.core.hooks import clip_middle as _clip_middle  # noqa: F401  (re-exported to the code_tools modules)
 from modulus.core.resources.human import NoOneToAsk, QuestionWithdrawn
 from modulus.core.resources.human import ask_user as ask_person
-from modulus.core.session_grants import granted
 
 SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".ruff_cache",
              "dist", "build", ".next", "target", ".tox", ".idea", ".DS_Store"}
@@ -141,7 +141,7 @@ def session_folder(create: bool = False) -> Path | None:
     A folder of this chat session's own, outside every worktree, kept across its requests (a worktree is made again
     for each one): for briefs, logs and notes the agent keeps for itself. None outside a terminal chat session.
     """
-    from modulus.core.session_bus import current_conversation
+    from modulus.core.sessions.bus import current_conversation
 
     session = current_conversation()
     if not session or not re.fullmatch(r"[\w.-]+", session):
@@ -469,7 +469,7 @@ def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[]
     import threading
 
     from modulus.core.resources.agent import Stopped, report_progress, running_agent
-    from modulus.core.session_bus import session_env
+    from modulus.core.sessions.bus import session_env
 
     agent = running_agent()
     args = sandboxed(command, folder, sandbox=sandbox)

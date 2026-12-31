@@ -15,8 +15,8 @@ from rich.console import Console
 
 from modulus.core.resources import notify
 from modulus.core.resources.notify import Notifier, with_notifier
-from modulus.core.resources.runtime.terminal.chat import TerminalChat
-from modulus.core.resources.runtime.terminal_protocols import TerminalReports
+from modulus.terminal.chat import TerminalChat
+from modulus.terminal.screen.terminal_status import TerminalReports
 
 
 def _load_code_tools():

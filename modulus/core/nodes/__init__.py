@@ -11,7 +11,7 @@ Node types: the building blocks of flows besides agents and subflows. Each node 
 - `"trigger"`: where work comes into a flow. It serves HTTP routes under `/hooks/<node_name><path>`
   (`routes(config, ctx) -> list[(method, path, handler)]`) and starts runs in the background,
   takes over the terminal (`run(config, ctx)`), or is asked at intervals what is new
-  (`poll(config, ctx) -> list[PollEvent]`, see modulus.core.polling). It owns the conversation with whoever started a
+  (`poll(config, ctx) -> list[PollEvent]`, see modulus.core.serving.polling). It owns the conversation with whoever started a
   run: optional `ask`, `progress`, `failed` and `notify` get that run's questions and news.
 - `"reply"`: where a result goes, reached by a flow's edges and routes like any node. Its entry
   point is `send(reply_to, message, config, ctx)`.
@@ -68,7 +68,7 @@ NODE_KINDS = ("step", "trigger", "reply")
 FIELD_KINDS = ("string", "text", "number", "bool", "enum", "list", "dict")
 # Step settings every type shares, which a node type's fields can't reuse
 STEP_KEYS = {"type", "agent", "next", "routes", "retries", "retry_delay", "timeout", "on_error"}
-# Settings every polled trigger takes, whether or not its type lists them (see modulus.core.polling)
+# Settings every polled trigger takes, whether or not its type lists them (see modulus.core.serving.polling)
 POLL_SETTINGS = {"every", "at_start", "max_minutes"}
 NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 

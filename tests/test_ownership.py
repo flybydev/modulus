@@ -18,8 +18,9 @@ from typing import Any
 
 import pytest
 
-from modulus.core import merge_queue, protocol, reports, session_bus
-from modulus.core.brief import MAX_OUTSIDE, Brief, Work
+from modulus.core.git import merge_queue
+from modulus.core.sessions import bus, protocol, reports
+from modulus.core.sessions.brief import MAX_OUTSIDE, Brief, Work
 from tests.fakes import tool_call
 from tests.test_brief_sessions import (  # noqa: F401
     OTHER,
@@ -99,7 +100,7 @@ class Editor:
                     asked.append(one.text)
                     from code_tools.sessions import answer_session
 
-                    with session_bus.with_session_context(BOSS, 1, "/w"):
+                    with bus.with_session_context(BOSS, 1, "/w"):
                         answer_session(WORKER, one.id, answer)
             return self.said and idle(self.chat)()
         assert await soon(over)
@@ -279,7 +280,7 @@ def test_an_owner_that_closed_or_crashed_owns_nothing(shared, crashed):
             if crashed:
                 gone = subprocess.Popen([sys.executable, "-c", ""])
                 gone.wait()
-                (session_bus.live_dir() / f"{OTHER}.json").write_text(json.dumps({**entry, "pid": gone.pid}))
+                (bus.live_dir() / f"{OTHER}.json").write_text(json.dumps({**entry, "pid": gone.pid}))
             assert await two.edit("core/x.py") == [] and two.text("core/x.py") == "new\n"
     asyncio.run(_run())
 
@@ -315,9 +316,9 @@ def test_a_worker_of_another_coordinator_or_in_another_repository_isnt_the_owner
     async def _run():
         async with running(two.boss), running(two.owner), running(two.chat):
             await two.give("core/x.py")
-            real = session_bus.list_live_sessions
+            real = bus.list_live_sessions
             for changed in ({"reports_to": "someone"}, {"folder": str(clone)}):
-                monkeypatch.setattr(session_bus, "list_live_sessions", lambda home=None, changed=changed: [
+                monkeypatch.setattr(bus, "list_live_sessions", lambda home=None, changed=changed: [
                     {**e, **changed} if e["session_id"] == OTHER else e for e in real(home)])
                 two.reset("core/x.py")
                 assert await two.edit("core/x.py") == [] and two.text("core/x.py") == "new\n"

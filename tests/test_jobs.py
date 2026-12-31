@@ -20,10 +20,11 @@ from collections import Counter
 
 import pytest
 
-from modulus.core import merge_queue, reports
+from modulus.core.git import merge_queue
 from modulus.core.resources.human import ask_user
-from modulus.core.resources.runtime.terminal import jobs, reporting
-from modulus.core.session_bus import AttachConnection, list_live_sessions, live_dir
+from modulus.core.sessions import reports
+from modulus.core.sessions.bus import AttachConnection, list_live_sessions, live_dir
+from modulus.terminal.sessions import jobs, reporting
 from tests.test_outcomes import Gate, boss_chat, send, soon, worker_chat
 from tests.test_reports_to import BOSS, WORKER, entry_of, running
 from tests.test_reports_to import live as live
@@ -436,7 +437,7 @@ def crash(session, reports_to, **task):
 
 @pytest.mark.parametrize("found_by", ["the coordinator", "anyone"])
 def test_a_worker_that_crashes_is_told_to_its_coordinator_once(live, found_by):
-    from modulus.core.session_bus import list_live_sessions
+    from modulus.core.sessions.bus import list_live_sessions
 
     turns, (boss, got) = [], boss_chat()
 
@@ -455,7 +456,7 @@ def test_a_worker_that_crashes_is_told_to_its_coordinator_once(live, found_by):
 
 @pytest.mark.parametrize("found_by", ["the coordinator", "anyone"])
 def test_a_crash_that_cant_be_written_is_told_once_it_can(live, monkeypatch, found_by):
-    from modulus.core.session_bus import list_live_sessions
+    from modulus.core.sessions.bus import list_live_sessions
 
     look = list_live_sessions if found_by == "anyone" else lambda: reports.workers_by_task(MANAGER)
     file, post = crash(WORKER, MANAGER, state="running"), reports.post

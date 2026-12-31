@@ -379,7 +379,7 @@ def _load_packs(root: Path, project: Project, parser: TomlParser, strict: bool) 
     packs_dir = root / "packs"
     if not packs_dir.is_dir():
         return
-    from modulus.core.packs import PackError, read_pack_manifest
+    from modulus.core.packs.installer import PackError, read_pack_manifest
 
     for pack_dir in sorted(packs_dir.iterdir()):
         if not pack_dir.is_dir() or not NAME_PATTERN.match(pack_dir.name):

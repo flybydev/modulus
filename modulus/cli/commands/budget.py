@@ -10,7 +10,7 @@ from pathlib import Path
 from modulus.core.budget import current_month, get_spend, load_budget_config
 from modulus.core.project import load_project
 from modulus.core.runs import RunStore
-from modulus.core.state import open_state
+from modulus.core.state.store import open_state
 
 
 def budget() -> bool:

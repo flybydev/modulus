@@ -622,7 +622,7 @@ def test_signing_in_again_asks_who_pays_again(fake_claude, monkeypatch):
 
 
 def test_cost_and_the_dashboard_say_a_subscription_pays(fake_claude):
-    from modulus.core.resources.runtime.dashboard import DashboardState
+    from modulus.terminal.dashboard import DashboardState
     llm, _ = fake_claude([{"answer": "hi"}])
     llm.price = PRICE
     agent = Agent("a", llm)
@@ -639,7 +639,7 @@ def test_cost_and_the_dashboard_say_a_subscription_pays(fake_claude):
 
 def test_the_dashboard_says_a_subscription_pays_for_agents_that_have_not_run_yet(fake_claude):
     """Each agent has a provider of its own, and gets a new one when /set or a profile changes the project."""
-    from modulus.core.resources.runtime.dashboard.inspector import collect_provider_model_info
+    from modulus.terminal.dashboard.inspector import collect_provider_model_info
     llm, _ = fake_claude([{"answer": "hi"}])
     ran = Agent("ran", llm)
     ran.message("hello")
@@ -670,7 +670,7 @@ def test_cost_names_the_subscription_only_when_no_other_agent_could_be_free(fake
 
 
 def test_the_dashboard_does_not_ask_claude_who_pays(fake_claude, tmp_path):
-    from modulus.core.resources.runtime.dashboard import DashboardState
+    from modulus.terminal.dashboard import DashboardState
     llm, _ = fake_claude()
     chat, _ = _chat()
     chat.deployment.flows = {"main": SimpleNamespace(agents={"a": Agent("a", llm)})}

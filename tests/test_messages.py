@@ -22,17 +22,17 @@ from hypothesis import strategies as st
 from typer.testing import CliRunner
 
 from modulus.cli.main import app as cli
-from modulus.core import messages, protocol, session_bus
-from modulus.core.messages import Message
 from modulus.core.resources.agent import Agent, current_request
 from modulus.core.resources.agent.loop import Stopped
 from modulus.core.resources.llm.claude_code_llm import ClaudeCodeLLM
 from modulus.core.resources.llm.messages import LLMResponse
-from modulus.core.resources.runtime.terminal import reporting
-from modulus.core.resources.runtime.terminal.sent import MAX_TRIES, STARTED_BEFORE
 from modulus.core.resources.tool import Function, Tool
 from modulus.core.runs import RunStore
-from modulus.core.session_bus import AttachConnection, SessionBusServer, send_session_message, with_session_context
+from modulus.core.sessions import bus, messages, protocol
+from modulus.core.sessions.bus import AttachConnection, SessionBusServer, send_session_message, with_session_context
+from modulus.core.sessions.messages import Message
+from modulus.terminal.sessions import reporting
+from modulus.terminal.sessions.sent import MAX_TRIES, STARTED_BEFORE
 from tests.fakes import tool_call
 from tests.test_claude_code import fake_claude as fake_claude
 from tests.test_outcomes import Gate, soon, worker_chat
@@ -48,7 +48,7 @@ OTHER = "oooo55556666"
 def quick(monkeypatch):
     monkeypatch.setattr(reporting, "POLL_SECONDS", 0.05)
     monkeypatch.setattr(reporting, "SETTLE_SECONDS", 0.0)
-    monkeypatch.setattr(session_bus, "_STATUS_SECONDS", 0.3)
+    monkeypatch.setattr(bus, "_STATUS_SECONDS", 0.3)
 
 
 def chat_of(turns, gate=None, reports_to=""):
@@ -215,7 +215,7 @@ def test_the_same_id_again_isnt_run_again_and_the_reply_says_how_it_stands(live,
 
 
 def test_the_same_id_again_says_how_a_message_stands_that_went_along_to_another_session(live, monkeypatch):
-    monkeypatch.delenv(session_bus.SESSION_ENV, raising=False)      # set when an agent runs the tests
+    monkeypatch.delenv(bus.SESSION_ENV, raising=False)      # set when an agent runs the tests
     messages.keep(WORKER, Message("m1", "input", 1, "one"))
     messages.move(WORKER, OTHER)
     turns = []
@@ -279,7 +279,7 @@ def test_messages_that_waited_when_the_session_ended_run_when_its_back_in_their_
         await cut_off(chat_of(turns, gate), gate, lambda: send("slow one", "m1"), lambda: send("two", "m2"),
                       lambda: send_session_message(WORKER, "three", from_info={"session": BOSS}, id="m3"),
                       # As a session with an older Modulus sends it, without an id
-                      lambda: session_bus._ask(session_bus._resolve_socket_path(WORKER),
+                      lambda: bus._ask(bus._resolve_socket_path(WORKER),
                                                b'{"type": "message", "text": "four"}\n', 5))
         assert turns == ["slow one"] and state("m2") == state("m3") == "queued"
         messages.settle(WORKER, "m1")
@@ -302,7 +302,7 @@ def test_a_message_cut_off_without_a_run_to_resume_is_given_again_and_says_so(li
 
 
 def test_a_message_that_was_cut_off_too_often_is_dropped_and_the_coordinator_hears_of_it(live):
-    from modulus.core import reports
+    from modulus.core.sessions import reports
 
     turns = []
     messages.keep(WORKER, Message("m1", "input", 1, "crash it", {"session": BOSS}))
@@ -387,7 +387,7 @@ def test_what_a_restart_does_with_a_started_message_for_each_status_of_its_run(l
 
 
 def test_a_dropped_message_sent_again_says_why_it_was_dropped(live, monkeypatch):
-    monkeypatch.delenv(session_bus.SESSION_ENV, raising=False)      # set when an agent runs the tests
+    monkeypatch.delenv(bus.SESSION_ENV, raising=False)      # set when an agent runs the tests
     messages.keep(WORKER, Message("m1", "input", 1, "one"))
     messages.settle(WORKER, "m1", messages.DROPPED, "its task was dismissed")
 
@@ -589,7 +589,7 @@ def test_a_message_that_arrived_isnt_reported_as_failed_when_the_reply_is_late(s
 @pytest.mark.parametrize("lost", [1, 2])
 def test_a_message_that_got_lost_is_sent_once_more_and_then_reported_with_its_id(short_home, monkeypatch, kind, lost):
     left = [lost]
-    ask, once = session_bus._ask, AttachConnection._send_once
+    ask, once = bus._ask, AttachConnection._send_once
 
     def losing(way, message, *args):
         if message and left[0]:
@@ -602,9 +602,9 @@ def test_a_message_that_got_lost_is_sent_once_more_and_then_reported_with_its_id
 
     def losing_once(self, *args):
         if (reply := losing(once, True, self, *args)) is None:
-            raise session_bus._Unconfirmed("no answer; maybe")
+            raise bus._Unconfirmed("no answer; maybe")
         return reply
-    monkeypatch.setattr(session_bus, "_ask", losing_ask)
+    monkeypatch.setattr(bus, "_ask", losing_ask)
     monkeypatch.setattr(AttachConnection, "_send_once", losing_once)
     with Receiver(short_home) as session:
         if lost == 1:
@@ -623,7 +623,7 @@ def test_a_message_that_got_lost_is_sent_once_more_and_then_reported_with_its_id
 @pytest.mark.parametrize("kind", ["message", "input"])
 def test_a_session_that_doesnt_keep_messages_is_sent_them_as_before(short_home, kind):
     with Receiver(short_home, keeps=False) as session:
-        [entry] = session_bus.list_live_sessions(short_home)
+        [entry] = bus.list_live_sessions(short_home)
         assert protocol.MESSAGE_KEPT not in entry["capabilities"]
         assert "id" not in session.send(kind, id="m1") and session.got == [("go", "")]
 
@@ -700,7 +700,7 @@ def test_modulus_send_prints_how_a_message_stands_also_for_a_closed_session(live
 @pytest.fixture
 def person(monkeypatch):
     """What the test sends is the person's, unless it says otherwise."""
-    monkeypatch.delenv(session_bus.SESSION_ENV, raising=False)      # set when an agent runs the tests
+    monkeypatch.delenv(bus.SESSION_ENV, raising=False)      # set when an agent runs the tests
 
 
 async def sending(sender, text, id="", priority=""):
@@ -997,7 +997,7 @@ def test_a_priority_or_a_withdrawal_that_an_older_session_doesnt_know_is_reporte
         assert done.exit_code == 0 and json.loads(done.output)["priority"] is None
         assert [text for text, _id in session.got] == ["one", "two"]
         with pytest.raises(ValueError, match="older Modulus"):
-            session_bus.withdraw_message(WORKER, "m1")
+            bus.withdraw_message(WORKER, "m1")
 
 
 def test_an_impossible_id_and_a_priority_there_isnt_are_refused(live):
@@ -1022,7 +1022,7 @@ def test_an_impossible_id_and_a_priority_there_isnt_are_refused(live):
 def test_a_coordinator_takes_back_what_waits_and_hears_when_its_too_late(live):
     from code_tools import sessions as tools
 
-    from modulus.core import reports
+    from modulus.core.sessions import reports
 
     turns, gate = [], Gate()
     chat = chat_of(turns, gate, reports_to=BOSS)
@@ -1058,7 +1058,7 @@ def test_a_withdrawn_parallel_request_leaves_nothing_that_makes_the_persons_word
             assert await soon(gate.started.is_set)
             assert {"fix it", "and that"} <= set(chat._from_agents)
             for id in ("m1", "m2"):
-                stands = await tool(session_bus.withdraw_message, WORKER, id, OTHER)
+                stands = await tool(bus.withdraw_message, WORKER, id, OTHER)
                 assert stands["state"] == "withdrawn"
             assert not {"fix it", "and that"} & set(chat._from_agents)
             gate.go.set()
@@ -1108,7 +1108,7 @@ def test_a_message_withdrawn_before_it_arrives_doesnt_run_when_it_does(live, per
 
     async def _run():
         async with running(chat_of(turns)):
-            stands = await asyncio.to_thread(session_bus.withdraw_message, WORKER, "late")
+            stands = await asyncio.to_thread(bus.withdraw_message, WORKER, "late")
             assert stands["state"] == "withdrawn"
             sent = await sending("", "one", "late")
             assert (sent["state"], sent["queued"]) == ("withdrawn", False)
@@ -1130,7 +1130,7 @@ def test_a_message_that_went_along_to_a_new_conversation_can_still_be_withdrawn(
             # The new conversation is at work, so "three" waits in it
             assert await soon(second.started.is_set)
             assert chat.conversation != WORKER and state("m3") == "queued"
-            stands = await asyncio.to_thread(session_bus.withdraw_message, WORKER, "m3")
+            stands = await asyncio.to_thread(bus.withdraw_message, WORKER, "m3")
             assert stands["state"] == state("m3") == "withdrawn"
             second.go.set()
             assert await soon(lambda: state("m2") == "done")
@@ -1152,9 +1152,9 @@ def test_withdrawing_a_message_the_person_has_selected_in_the_queue_lets_go_of_i
             with chat._input_lock:
                 chat._select_queued(-1)
                 assert chat._draft == "three"
-            await asyncio.to_thread(session_bus.withdraw_message, WORKER, "m2")
+            await asyncio.to_thread(bus.withdraw_message, WORKER, "m2")
             assert chat._selected_queued == 0 and chat._draft == "three"
-            await asyncio.to_thread(session_bus.withdraw_message, WORKER, "m3")
+            await asyncio.to_thread(bus.withdraw_message, WORKER, "m3")
             assert chat._selected_queued is None and chat._draft == "" and not chat._queued
             gate.go.set()
     asyncio.run(_run())
@@ -1164,7 +1164,7 @@ def test_withdrawing_a_message_the_person_has_selected_in_the_queue_lets_go_of_i
 
 @pytest.mark.parametrize("kept, conversation", [(True, ""), (True, "cccc77778888"), (False, "")])
 def test_the_report_of_a_crash_says_that_the_messages_are_kept_when_there_are_any(live, kept, conversation):
-    from modulus.core import reports
+    from modulus.core.sessions import reports
 
     messages.keep(WORKER, Message("m1", "input", 1, "one", {"session": BOSS}))
     if not kept:
@@ -1177,7 +1177,7 @@ def test_the_report_of_a_crash_says_that_the_messages_are_kept_when_there_are_an
 
 
 def test_the_messages_of_a_dismissed_task_are_dropped_and_the_coordinator_hears_of_it(live):
-    from modulus.core import reports
+    from modulus.core.sessions import reports
 
     chat = chat_of([], reports_to=BOSS)
 
@@ -1196,7 +1196,7 @@ def test_the_messages_of_a_dismissed_task_are_dropped_and_the_coordinator_hears_
 
 
 def test_a_run_that_ends_the_session_each_time_isnt_resumed_for_ever(live, tmp_path):
-    from modulus.core import reports
+    from modulus.core.sessions import reports
 
     resumed, store = [], RunStore(tmp_path, "code")
 
@@ -1243,7 +1243,7 @@ def test_programs_are_told_how_a_request_ended_without_the_secrets_in_its_answer
 
 
 def test_deleting_a_session_deletes_its_messages(live):
-    from modulus.core.sessions import delete_session, record_session
+    from modulus.core.sessions.store import delete_session, record_session
 
     record_session("code", "/w", WORKER)
     messages.keep(WORKER, Message("m1", "input", 1, "a secret plan"))

@@ -27,12 +27,12 @@ from code_tools.state import (
     workspace,
 )
 from code_tools.stopped_work import on_hold
-from modulus.core.brief import current_brief
+from modulus.core.approvals.scope import current_scope
 from modulus.core.resources.human import NoOneToAsk, QuestionWithdrawn, ask_later, can_ask_now, question_summary
 from modulus.core.resources.human import ask_user as ask_person
 from modulus.core.resources.inbox import KeptQuestion, current_inbox
 from modulus.core.resources.tool import function
-from modulus.core.scope import current_scope
+from modulus.core.sessions.brief import current_brief
 
 TODO_LINE = re.compile(r"^\s*\[( |>|x|X)\]\s*(.+)$")
 
@@ -330,7 +330,7 @@ def now(with_todos: bool = True) -> str:
             parts.append("\n".join(status[:30]) + (f"\n[... {len(status) - 30} more]" if len(status) > 30 else ""))
         # Without the commits Modulus's own worktrees make (a snapshot of the person's uncommitted files, a stopped
         # run's leftovers): they aren't anyone's work, and an agent took one for the latest change
-        from modulus.core.worktree import LEFTOVER_MESSAGE, SNAPSHOT_MESSAGE
+        from modulus.core.git.worktree import LEFTOVER_MESSAGE, SNAPSHOT_MESSAGE
         lines = _run(["git", "log", "--oneline", "-12"], 10)[1].strip().splitlines()
         log = "\n".join([line for line in lines
                           if not line.split(" ", 1)[-1].startswith((SNAPSHOT_MESSAGE, LEFTOVER_MESSAGE))][:8])

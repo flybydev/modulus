@@ -14,9 +14,9 @@ from typing import Any
 import pytest
 
 from modulus.core.models.deployment import DeploymentConfig, NodeConfig
-from modulus.core.resources.deployment import Deployment, Event
-from modulus.core.resources.runtime.terminal_protocols import TerminalReports
 from modulus.core.runs import RunRecord
+from modulus.core.serving.deployment import Deployment, Event
+from modulus.terminal.screen.terminal_status import TerminalReports
 from tests.faults import (
     FaultyLLM,
     FaultyNode,
@@ -164,7 +164,7 @@ def test_parallel_approval_questions_are_queued_not_lost():
     from types import SimpleNamespace
 
     from modulus.core.resources.human import NoOneToAsk, ask_user, asking
-    from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
+    from modulus.terminal.screen.textual_app import ModulusTerminalApp
 
     app = ModulusTerminalApp.__new__(ModulusTerminalApp)
     app._main_thread_id = threading.get_ident()

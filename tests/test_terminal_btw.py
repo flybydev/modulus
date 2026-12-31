@@ -9,7 +9,7 @@ import time
 
 from rich.console import Console
 
-from modulus.core.resources.runtime.terminal import Activity
+from modulus.terminal import Activity
 from tests.tui_helpers import _chat
 
 run_cmd = importlib.import_module("modulus.cli.commands.run")
@@ -66,7 +66,7 @@ def test_btw_bottom_subwindow_and_esc_dismiss():
 
 
 def test_btw_renders_wrapped_and_adaptive_height():
-    from modulus.core.resources.runtime.terminal.view_state import TerminalViewState
+    from modulus.terminal.screen.view_state import TerminalViewState
 
     state = TerminalViewState()
     state.open_btw(1, "long answer")

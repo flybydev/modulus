@@ -14,11 +14,11 @@ import time
 import pytest
 
 from modulus.cli.commands.init import HOME_TEMPLATE
+from modulus.core.approvals.scope import Scope, with_scope
 from modulus.core.build import load_function
+from modulus.core.git.worktree import merge_flow_branch
 from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 from modulus.core.resources.human import NoOneToAsk, _person_only, asking, unattended
-from modulus.core.scope import Scope, with_scope
-from modulus.core.worktree import merge_flow_branch
 from tests.tool_parts import shell
 
 load_function(f"{HOME_TEMPLATE}/functions/code.run_command")    # puts code_tools within reach

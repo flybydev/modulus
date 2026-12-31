@@ -11,8 +11,9 @@ import re
 import sys
 
 sys.path.insert(0, os.getcwd())
-import modulus.cli.commands.pr as pr
 from modulus.core.github_pr import CheckFailure, PRError, PRInfo
+
+import modulus.cli.commands.pr as pr
 
 CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 

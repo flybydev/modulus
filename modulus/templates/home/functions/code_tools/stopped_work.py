@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-Work that stopped at a limit of its brief (modulus/core/brief.py) and stays on its branch, also in later requests: whether
+Work that stopped at a limit of its brief (modulus/core/sessions/brief.py) and stays on its branch, also in later requests: whether
 a request says to merge it all the same. Only one that says "merge it" and nothing else does: anything more could be a
 condition.
 """
@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import re
 
-from modulus.core.brief import FILES_HEAD, current_brief
-from modulus.core.scope import person_said
+from modulus.core.approvals.scope import person_said
+from modulus.core.sessions.brief import FILES_HEAD, current_brief
 
 
 def says_to_merge(text: str, branch: str, origin: str) -> bool:

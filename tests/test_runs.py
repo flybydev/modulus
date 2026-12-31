@@ -17,10 +17,10 @@ import pytest
 from rich.console import Console
 
 from modulus.core.parser import TomlParser
-from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow, FlowError
-from modulus.core.resources.runtime.terminal import TerminalChat
 from modulus.core.runs import RunStore
+from modulus.core.serving.deployment import Deployment
+from modulus.terminal import TerminalChat
 from tests.deployments import parse_deployment
 from tests.test_flow import agents, last_input
 
@@ -174,8 +174,8 @@ def test_a_run_that_ctrl_c_ends_is_paused_and_resumes_from_its_step(tmp_path, en
 
 
 def test_a_runs_tokens_and_cost_are_saved_as_it_goes_and_carried_on_when_it_resumes(tmp_path, monkeypatch):
-    from modulus.core.resources import deployment as deployment_module
     from modulus.core.resources.llm.llm import LLMResponse
+    from modulus.core.serving import deployment as deployment_module
 
     monkeypatch.setattr(deployment_module, "USAGE_SAVE_INTERVAL", 0)
     team = agents(a=[LLMResponse(text="A", input_tokens=1200, output_tokens=30)],
@@ -253,7 +253,7 @@ def test_a_resumed_run_keeps_its_max_cost_and_counts_what_it_spent_before(tmp_pa
 
 @pytest.mark.parametrize("before", ["a finished subflow", "a call after the last checkpoint"])
 def test_a_resumed_run_counts_what_no_checkpoint_says_it_spent(tmp_path, monkeypatch, a_cent_a_call, before):
-    monkeypatch.setattr("modulus.core.resources.deployment.USAGE_SAVE_INTERVAL", 0)
+    monkeypatch.setattr("modulus.core.serving.deployment.USAGE_SAVE_INTERVAL", 0)
     team: dict[str, Any] = agents(a=["A", "A again"], b=["B"], c=["C"])
     parser = TomlParser()
     flows: dict[str, Flow] = {}
@@ -336,7 +336,7 @@ def test_a_run_resumed_at_its_limit_says_so_before_any_model_call(tmp_path, monk
     (tmp_path / "flows/d.toml").write_text('[node.chat]\ntype = "terminal.chat"\nnext = ["r"]\n[node.r]\ntype = "terminal.reply"')
     monkeypatch.chdir(tmp_path)
     live = SimpleNamespace(start=lambda: None, deployment=deployment, name="d", root=tmp_path)
-    monkeypatch.setattr("modulus.core.live.LiveDeployment", lambda name, root: live)
+    monkeypatch.setattr("modulus.core.serving.live.LiveDeployment", lambda name, root: live)
     result = CliRunner().invoke(app, ["resume", "d", event.id, "--max-cost", "0.04"])
     assert result.exit_code == 0, result.output
     [done] = deployment.run_store.list()
@@ -366,14 +366,14 @@ def test_max_cost_has_to_be_an_amount_and_nothing_starts_without_one(tmp_path, m
 
 
 def test_a_run_saved_without_its_totals_resumes_from_its_cost_or_from_zero():
-    from modulus.core.resources.deployment import carried_usage
+    from modulus.core.serving.deployment import carried_usage
 
     assert carried_usage({"cost": 4.22}) == {"cost": 4.22, "input_tokens": 0, "output_tokens": 0}
     assert carried_usage({}) == {"cost": 0.0, "input_tokens": 0, "output_tokens": 0}
 
 
 def test_the_status_line_always_shows_tokens_and_cost_a_phone_too():
-    from modulus.core.resources.runtime.terminal import Activity
+    from modulus.terminal import Activity
 
     for width, expected in ((100, ["↑ 0", "↓ 0", "$0.0000", "ctrl+c to stop"]), (40, ["↑0 ↓0", "$0.0000"])):
         out = io.StringIO()
@@ -461,7 +461,7 @@ def test_modulus_runs_and_resume(tmp_path, monkeypatch):
         (tmp_path / path).write_text(text)
     monkeypatch.chdir(tmp_path)
     runner = CliRunner()
-    from modulus.core.live import LiveFlow
+    from modulus.core.serving.live import LiveFlow
     assert LiveFlow("d", tmp_path).start().push("go", "data").error is not None
     import re
     listing = re.sub(r"\x1b\[[0-9;]*m", "", runner.invoke(app, ["runs"]).output)
@@ -502,7 +502,7 @@ def test_runs_lists_shows_and_replays_kept_runs(tmp_path, monkeypatch, capsys):
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_text(text)
     monkeypatch.chdir(tmp_path)
-    from modulus.core.live import LiveDeployment
+    from modulus.core.serving.live import LiveDeployment
     event = LiveDeployment("echo", tmp_path).start().push("chat", "hello")
     capsys.readouterr()
     def plain():

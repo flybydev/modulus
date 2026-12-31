@@ -18,8 +18,8 @@ from modulus.core.resources.agent.subagent import AgentTool
 from modulus.core.resources.provider import claude_code_provider
 from modulus.core.resources.provider.claude_code_provider import ClaudeCodeProvider
 from modulus.core.resources.provider.provider import PlanLimit, PlanUsage, Provider
-from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
-from modulus.core.resources.runtime.terminal.usage import limit_lines
+from modulus.terminal.commands.usage import limit_lines
+from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from tests.test_claude_code import fake_claude  # noqa: F401  (a fixture)
 from tests.test_session_bus import _wait_for, make_chat
 from tests.tui_helpers import _chat
@@ -163,7 +163,7 @@ def test_limits_that_requests_reported_stand_in_with_their_age(fake_claude, monk
         return {"limit": {"status": "allowed", "rateLimitType": kind, "utilization": used, "resetsAt": resets}}
     clock = [NOW]
     monkeypatch.setattr(claude_code_provider, "time", SimpleNamespace(time=lambda: clock[0], monotonic=time.monotonic))
-    monkeypatch.setattr("modulus.core.resources.runtime.terminal.usage.time",
+    monkeypatch.setattr("modulus.terminal.commands.usage.time",
                         SimpleNamespace(time=lambda: clock[0], localtime=time.localtime, strftime=time.strftime))
     # The newest of each kind counts; ones without a share, of an unknown kind or malformed don't
     llm, _ = fake_claude([event("five_hour", 0.2), event("five_hour", 0.35), event("seven_day", 0.58, NOW + 90 * HOUR),

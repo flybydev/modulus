@@ -18,6 +18,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from modulus.core.approvals.scope import persons_words
 from modulus.core.budget import has_active_budget
 from modulus.core.hooks import MAX_STOP_CONTINUES
 from modulus.core.invariants import invariant
@@ -64,7 +65,6 @@ from modulus.core.resources.tool import (
     split_purpose,
     with_purpose,
 )
-from modulus.core.scope import persons_words
 
 # Per-call workspace override (used by AgentTool/Flow isolation = "worktree") so concurrent workers don't share os.environ
 WORKSPACE_OVERRIDE: contextvars.ContextVar[str | None] = contextvars.ContextVar("modulus_workspace", default=None)
@@ -803,7 +803,7 @@ class Agent:
         if self.hooks is None:
             return None
         from modulus.core.hooks import HookStopped
-        from modulus.core.session_bus import current_conversation, current_session_context
+        from modulus.core.sessions.bus import current_conversation, current_session_context
         context = current_session_context() or {}
         full = {"session_id": current_conversation() or None, "task_id": context.get("task_id"), **payload}
         if tool_name is not None:
@@ -964,7 +964,7 @@ class Agent:
         # Memory searches and saves the request as asked (`query`), without the context added to it
         input_text = self._with_turn_context(input_text)
         if self.hooks is not None:
-            from modulus.core.session_bus import current_conversation
+            from modulus.core.sessions.bus import current_conversation
             sid = current_conversation() or None
             started = self._run_hooks("session_start", {}) if resume is None and self.hooks.first_start(sid) else None
             prompted = self._run_hooks("user_prompt", {"prompt": asked_for})

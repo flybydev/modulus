@@ -29,10 +29,10 @@ import time
 from pathlib import Path
 from typing import Any
 
+from modulus.core.approvals.scope import persons_words
 from modulus.core.invariants import invariant
 from modulus.core.process import is_pid_alive as _alive
-from modulus.core.scope import persons_words
-from modulus.core.state import ANY, Conflict, LocalStateStore, StateStore
+from modulus.core.state.store import ANY, Conflict, LocalStateStore, StateStore
 
 RUNS_DIR = Path(".modulus") / "runs"
 # Statuses: "running" (in this or another process), "waiting" (asked a question via a sink),
@@ -124,7 +124,7 @@ class RunRecord:
 
     def remove(self) -> None:
         if wt := self.data.get("worktree"):
-            from modulus.core.worktree import remove_worktree
+            from modulus.core.git.worktree import remove_worktree
             remove_worktree(wt)
         self.store.delete(self.name)
 
@@ -199,8 +199,8 @@ class Checkpoint:
         flow, all that the record counted, which the steps are part of. Returns why the run can't go on when that
         used up its limit and nobody is there to raise it, else "".
         """
-        from modulus.core.resources.deployment import carried_usage
         from modulus.core.resources.human import can_ask_now
+        from modulus.core.serving.deployment import carried_usage
         if outermost:
             budget.resume(carried_usage(self.record.data)["cost"])
         budget.carry(sum(float(entry.get("cost") or 0.0) for entry in saved.get("trace", [])))
@@ -234,7 +234,7 @@ class RunStore:
         }
         if max_cost is not None and max_cost != float("inf"):   # a lifted limit (budget.NO_LIMIT) isn't kept
             data["max_cost"] = max_cost
-        from modulus.core.session_bus import current_session_context
+        from modulus.core.sessions.bus import current_session_context
         # The chat's address: its conversation can go on in another chat (addresses.py)
         if address := (current_session_context() or {}).get("session_id"):
             data["address"] = address
@@ -247,7 +247,7 @@ class RunStore:
         Give a new run the git worktree or branch its session's last unmerged request left (stopped, failed,
         cut off by a restart, or given up), so it carries on there instead of starting from HEAD.
         """
-        from modulus.core.worktree import has_work
+        from modulus.core.git.worktree import has_work
         session = record.data.get("session_id")
         if not session:
             return
@@ -407,7 +407,7 @@ class RunStore:
 
     def stop_waiting(self, run_id: str | None = None) -> builtins.list[str]:
         """Mark waiting run(s) as stopped ("paused") and clear their wait. Returns stopped run IDs."""
-        from modulus.core import locks
+        from modulus.core.state import locks
 
         stopped: builtins.list[str] = []
         for name in self.store.list(self.prefix):

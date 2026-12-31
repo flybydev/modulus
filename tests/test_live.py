@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-Reloading a running deployment from the files on disk (modulus.core.live).
+Reloading a running deployment from the files on disk (modulus.core.serving.live).
 """
 import importlib
 import sys
@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from modulus.core.live import LiveDeployment, remove_run_file, running_deployments, write_run_file
-from modulus.core.resources.runtime import build_app
+from modulus.core.serving.fastapi_runtime import build_app
+from modulus.core.serving.live import LiveDeployment, remove_run_file, running_deployments, write_run_file
 
 AGENT = """[agent]
 prompt = "@file:prompts/helper.prompt"
@@ -141,7 +141,7 @@ def test_apply_starts_deployments_that_werent_running(tmp_path, monkeypatch):
     import urllib.request
 
     from modulus.cli.commands.run import Runner
-    from modulus.core.live import apply_running
+    from modulus.core.serving.live import apply_running
 
     root = project(tmp_path, monkeypatch)
     first, second = free_port(), free_port()
@@ -312,7 +312,7 @@ def test_the_editor_tests_an_agent_or_flow_in_the_running_deployment(tmp_path, m
     import urllib.request
 
     from modulus.core.resources.agent import Agent
-    from modulus.core.resources.runtime.fastapi_runtime import FastAPIServer
+    from modulus.core.serving.fastapi_runtime import FastAPIServer
     from modulus.editor.server import serve
 
     root = project(tmp_path, monkeypatch)

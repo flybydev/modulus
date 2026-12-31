@@ -15,10 +15,10 @@ import pytest
 from colorama import Fore, Style
 
 from modulus.cli.commands.pr import pr_command
-from modulus.core.github_pr import CheckFailure, PRError, PRInfo, commits_ahead_of_upstream
+from modulus.core.git.github_pr import CheckFailure, PRError, PRInfo, commits_ahead_of_upstream
+from modulus.core.git.worktree import _flow_worktree, merge_flow_branch
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE
 from modulus.core.runs import RunStore
-from modulus.core.worktree import _flow_worktree, merge_flow_branch
 from tests.tui_helpers import _chat
 
 ANSWER = ("Fixed add.\n\nMerged modulus/coding-1 into {into}.\n\nChecked: `pytest -q`: 12 passed\n\n"
@@ -445,7 +445,7 @@ def test_modulus_pr_push_prints_no_control_characters_from_an_error_of_git(fixed
 
 
 def test_pr_finds_the_head_owner_of_a_fork():
-    from modulus.core.github_pr import _OWNER_RE
+    from modulus.core.git.github_pr import _OWNER_RE
 
     for url in ("https://github.com/me/app.git", "git@github.com:me/app.git", "ssh://git@github.com/me/app"):
         match = _OWNER_RE.match(url)

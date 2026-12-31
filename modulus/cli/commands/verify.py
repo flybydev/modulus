@@ -4,8 +4,8 @@
 
 import os
 
-from modulus.core.live import flow_files
 from modulus.core.project import PROJECT_FILE, load_project, relative_path
+from modulus.core.serving.live import flow_files
 from modulus.core.verify import (
     AGENT_CHECKS as AGENT_CHECKS,
 )

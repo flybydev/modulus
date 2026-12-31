@@ -15,11 +15,11 @@ from contextvars import copy_context
 
 import pytest
 
-from modulus.core import reports
 from modulus.core.resources.human import BatchItem, NoOneToAsk, QuestionWithdrawn, ask_user, asking, asking_together
 from modulus.core.resources.inbox import TaskInbox, with_inbox
-from modulus.core.resources.runtime.terminal import textual_app
-from modulus.core.session_bus import AttachConnection, with_session_context
+from modulus.core.sessions import reports
+from modulus.core.sessions.bus import AttachConnection, with_session_context
+from modulus.terminal.screen import textual_app
 from tests.test_reports import ask, coordinator, ids, the_question
 from tests.test_reports import quick as quick
 from tests.test_reports_to import BOSS, WORKER, chat_as, running

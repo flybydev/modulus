@@ -2,6 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+from modulus.core.git.worktree import _flow_worktree, _git_merge_lock, merge_flow_branch
 from modulus.core.resources.flow.engine import (
     INPUT,
     MAX_FLOW_DEPTH,
@@ -25,7 +26,6 @@ from modulus.core.resources.flow.graph import (
     take_edges,
 )
 from modulus.core.resources.flow.routing import ROUTE_LINE, pick_route, route_prompt
-from modulus.core.worktree import _flow_worktree, _git_merge_lock, merge_flow_branch
 
 __all__ = [
     "Flow",

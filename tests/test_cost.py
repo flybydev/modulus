@@ -183,7 +183,7 @@ def test_budget_zero_charge_and_boundary():
 
 def test_monthly_budget_record_charge_idempotent_and_high_water_mark(tmp_path):
     from modulus.core.budget import BudgetConfig, get_spend, record_charge
-    from modulus.core.state import open_state
+    from modulus.core.state.store import open_state
 
     store = open_state(tmp_path, {"backend": "memory"})
     cfg = BudgetConfig(monthly=1.0, warn_at=0.8)
@@ -210,7 +210,7 @@ def test_monthly_budget_record_charge_idempotent_and_high_water_mark(tmp_path):
 
 def test_monthly_budget_subflow_scope_charges_each_invocation(tmp_path):
     from modulus.core.budget import budget_context, budget_scope, charge_step_budget, get_spend
-    from modulus.core.state import open_state
+    from modulus.core.state.store import open_state
 
     (tmp_path / "modulus.toml").write_text("[budget]\nmonthly = 10.0\n", encoding="utf-8")
     store = open_state(tmp_path, {"backend": "memory"})
@@ -231,7 +231,7 @@ def test_monthly_budget_subflow_scope_charges_each_invocation(tmp_path):
 
 def test_monthly_budget_notify_falls_back_to_stderr_without_sink(tmp_path, capsys):
     from modulus.core.models.deployment import DeploymentConfig
-    from modulus.core.resources.deployment import Deployment
+    from modulus.core.serving.deployment import Deployment
 
     dep = Deployment(DeploymentConfig(name="d", nodes={}), flows={}, root=tmp_path)
     dep._notify_sinks([], None, "Monthly budget is spent.")

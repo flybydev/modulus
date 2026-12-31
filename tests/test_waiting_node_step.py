@@ -73,8 +73,8 @@ def _serve(root: Path):
 
     from modulus.core.build import build_flows
     from modulus.core.project import load_project
-    from modulus.core.resources.deployment import Deployment
-    from modulus.core.resources.runtime import build_app
+    from modulus.core.serving.deployment import Deployment
+    from modulus.core.serving.fastapi_runtime import build_app
     project = load_project(root)
     config = project.flow_service("main")
     flows, _agents, memories = build_flows(project, project.deployment_flows(config))

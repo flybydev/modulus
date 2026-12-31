@@ -55,8 +55,10 @@ from code_tools.state import (
     session_folder,
     workspace,
 )
-from modulus.core.allow_rules import Suggestion, broad, matches_pane, suggestions
-from modulus.core.allow_rules import matches as _matches
+from modulus.core.approvals.allow_rules import Suggestion, broad, matches_pane, suggestions
+from modulus.core.approvals.allow_rules import matches as _matches
+from modulus.core.approvals.scope import current_scope, person_said
+from modulus.core.git.worktree import in_read_only_checkout
 from modulus.core.resources.human import (
     BatchedAnswer,
     BatchItem,
@@ -70,8 +72,6 @@ from modulus.core.resources.human import (
 )
 from modulus.core.resources.human import ask_user as ask_person
 from modulus.core.resources.inbox import KeptQuestion, current_inbox
-from modulus.core.scope import current_scope, person_said
-from modulus.core.worktree import in_read_only_checkout
 
 if TYPE_CHECKING:
     from modulus.core.resources.llm.llm import LLM
@@ -364,7 +364,7 @@ _HINT_LOG_BYTES = 1_000_000
 
 
 def _list_key() -> tuple[str, str]:
-    from modulus.core.session_bus import current_conversation
+    from modulus.core.sessions.bus import current_conversation
     return current_conversation(), str(_permission_workspace())
 
 

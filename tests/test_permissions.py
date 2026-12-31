@@ -26,7 +26,7 @@ from modulus.core.resources.human import Waiting, asking, question_summary, stee
 from modulus.core.resources.inbox import TaskInbox, with_inbox
 from modulus.core.resources.llm.messages import LLMResponse
 from modulus.core.resources.tool import Function
-from modulus.core.session_bus import with_session_context
+from modulus.core.sessions.bus import with_session_context
 from tests.fakes import ScriptedLLM, tool_call
 from tests.tool_parts import code, git_flow, shell
 
@@ -371,8 +371,8 @@ def test_the_classifier_uses_the_profile_in_use(tmp_path, monkeypatch):
 
 
 def test_a_served_flow_records_its_profile():
-    from modulus.core.live import LiveDeployment
     from modulus.core.project import home
+    from modulus.core.serving.live import LiveDeployment
     root = home()
     (root / "flows").mkdir(parents=True)
     (root / "modulus.toml").write_text("[vars]\nA = \"1\"\n\n[profile.local]\nA = \"2\"\n")
@@ -597,7 +597,7 @@ def test_with_no_one_to_ask_a_write_outside_is_declined_with_what_would_allow_it
 
 
 def test_a_read_only_checkout_refuses_a_write_outside(repo, outside):
-    from modulus.core.worktree import _READ_ONLY_CHECKOUT
+    from modulus.core.git.worktree import _READ_ONLY_CHECKOUT
     settings.set_var("CODE_ADDED_DIRS", str(outside.parent))
     token = _READ_ONLY_CHECKOUT.set(True)
     try:
@@ -842,7 +842,7 @@ def test_a_mode_set_in_the_chat_wins_over_the_environment(approvals_chat, monkey
 @pytest.mark.parametrize("where", ["session", "environment", "file"])
 @pytest.mark.parametrize("value", ["", "ask", "auto", "allow", "ALLOW", " ask ", "classifier", "alow"])
 def test_the_status_line_shows_the_mode_the_ladder_uses(where, value, approvals_chat, tmp_path, monkeypatch):
-    from modulus.core.resources.runtime.terminal import settings_commands
+    from modulus.terminal.commands import settings_commands
 
     if where == "session":
         settings.set_var("CODE_APPROVALS", value)

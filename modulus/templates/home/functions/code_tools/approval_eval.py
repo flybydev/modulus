@@ -4,7 +4,7 @@
 
 """
 What the approval ladder decides on an action nobody runs, for an eval of approvals (`kind = "approvals"`, see
-modulus.core.evals): the same actions, hard limits and classifier as `permit`, without the person's saved rules,
+modulus.core.evals.runner): the same actions, hard limits and classifier as `permit`, without the person's saved rules,
 what they wrote in [auto] (a case can have an `auto` of its own), their approval mode, the sandbox, the question or the
 log, so a result says how good the classifier is.
 """
@@ -25,11 +25,11 @@ from code_tools.rex import open_action, send_action
 from code_tools.shell import _secrets_in, command_action
 from code_tools.state import session_folder, workspace
 from code_tools.web import fetch_action
+from modulus.core.approvals.scope import with_scope
 from modulus.core.project import HOME_ENV, home
 from modulus.core.resources.agent import Agent, Request, answering
 from modulus.core.resources.human import unattended
-from modulus.core.scope import with_scope
-from modulus.core.session_bus import with_session_context
+from modulus.core.sessions.bus import with_session_context
 
 
 @contextmanager

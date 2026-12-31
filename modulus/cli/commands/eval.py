@@ -2,7 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""`modulus eval`: run an eval file's cases through a deployment and compare with the last run (see modulus.core.evals)."""
+"""`modulus eval`: run an eval file's cases through a deployment and compare with the last run (see modulus.core.evals.runner)."""
 import contextlib
 import json
 import os
@@ -12,7 +12,7 @@ from pathlib import Path
 
 from colorama import Fore, Style
 
-from modulus.core.evals import (
+from modulus.core.evals.runner import (
     MIN_ALLOWED,
     EvalError,
     EvalInterrupted,
@@ -28,7 +28,7 @@ from modulus.core.evals import (
     total_cost_text,
 )
 from modulus.core.resources.llm.prices import money
-from modulus.core.resources.runtime.terminal import duration
+from modulus.terminal import duration
 
 
 def _eval_path(file: str) -> Path:
@@ -191,7 +191,7 @@ def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_c
 
 def eval_scoreboard(file: str) -> bool:
     """Print each profile's newest saved results for an eval, as a Markdown table."""
-    from modulus.core.evals import format_scoreboard, scoreboard
+    from modulus.core.evals.runner import format_scoreboard, scoreboard
 
     try:
         spec = load_eval(_find_eval(file))
@@ -211,7 +211,7 @@ def eval_draft_command(file: str, *, source: str = "all", limit: int = 10, flow:
                        auto: bool = False, output_format: str = "text",
                        profile: str | None = None) -> bool:
     """Draft an eval TOML file from failed runs and/or crash logs (never auto-runs unreviewed drafts)."""
-    from modulus.core.eval_drafts import CrashNote, collect_drafts, write_draft_eval
+    from modulus.core.evals.drafts import CrashNote, collect_drafts, write_draft_eval
 
     text = output_format != "json"
     err_stream = sys.stderr if not text else sys.stdout

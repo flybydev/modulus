@@ -22,12 +22,12 @@ from modulus.core.models.flow import FlowConfig, StepConfig
 from modulus.core.nodes import load_node_types
 from modulus.core.project import load_project
 from modulus.core.resources.agent import Agent
-from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow
-from modulus.core.resources.runtime.dashboard.inspector import collect_dashboard_items
-from modulus.core.resources.runtime.terminal import Activity, TerminalChat
+from modulus.core.serving.deployment import Deployment
 from modulus.core.verify import verify_project
 from modulus.editor.document import read_blocks, write_blocks
+from modulus.terminal import Activity, TerminalChat
+from modulus.terminal.dashboard.inspector import collect_dashboard_items
 from tests.fakes import ScriptedLLM, tool_call
 from tests.test_escalation import _home, _worker  # noqa: F401
 

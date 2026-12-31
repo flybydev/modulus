@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-Tests for merges that go on after the request that made the change (modulus/core/merge_queue.py): a worker takes its
+Tests for merges that go on after the request that made the change (modulus/core/git/merge_queue.py): a worker takes its
 next part meanwhile, they land in the order they were queued, and how each ended reaches the coordinator, also when the
 worker's session closes or crashes. The code flow runs against scratch repositories, with scripted models.
 """
@@ -23,15 +23,17 @@ from pathlib import Path
 
 import pytest
 
-from modulus.core import merge_queue, process, reports, settings
-from modulus.core.merge_queue import QueuedMerge
+from modulus.core import process, settings
+from modulus.core.git import merge_queue
+from modulus.core.git.merge_queue import QueuedMerge
+from modulus.core.git.worktree import IDLE_WORKTREE_SECONDS, tidy_flow_branches
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE
 from modulus.core.resources.flow import FlowError
 from modulus.core.resources.human import asking
-from modulus.core.resources.runtime.terminal.outcomes import push_merge
 from modulus.core.runs import RunStore
-from modulus.core.session_bus import live_dir, with_session_context
-from modulus.core.worktree import IDLE_WORKTREE_SECONDS, tidy_flow_branches
+from modulus.core.sessions import reports
+from modulus.core.sessions.bus import live_dir, with_session_context
+from modulus.terminal.sessions.outcomes import push_merge
 from tests.test_merge_gate import (
     BIG,
     GUARD,
@@ -140,7 +142,7 @@ def test_a_worker_takes_its_next_part_while_its_last_one_waits_to_merge(gated, h
     old = time.time() - 2 * IDLE_WORKTREE_SECONDS
     for path in [places[0], *places[0].rglob("*")]:
         os.utime(path, (old, old))
-    monkeypatch.setattr("modulus.core.worktree._last_touched", lambda _path: old)
+    monkeypatch.setattr("modulus.core.git.worktree._last_touched", lambda _path: old)
     tidy_flow_branches(str(healthy), _git(healthy, "branch", "--show-current"))
     assert places[0].is_dir() and _flow_branches(healthy) == [branch]
 
@@ -232,8 +234,8 @@ def test_the_outcome_of_a_real_merge_has_its_tests_and_files_and_says_them(gated
 
 
 def test_what_breaks_after_a_queued_merge_landed_does_not_take_its_tests_and_files(gated, healthy, worker, monkeypatch):
-    from modulus.core import worktree
-    from modulus.core.resources.runtime.terminal import outcomes
+    from modulus.core.git import worktree
+    from modulus.terminal.sessions import outcomes
 
     script, _ = gated
     pushed, real, remove = [], outcomes.push_merge, worktree.remove_worktree
@@ -531,8 +533,8 @@ def test_a_session_that_crashes_holds_up_no_one_and_the_coordinator_is_told(repo
     script = f"""
 import sys, threading, time
 sys.path.insert(0, {str(ROOT)!r})
-from modulus.core.merge_queue import QueuedMerge
-from modulus.core.resources.runtime.terminal.outcomes import push_merge
+from modulus.core.git.merge_queue import QueuedMerge
+from modulus.terminal.sessions.outcomes import push_merge
 merge = QueuedMerge({str(repo)!r}, "modulus/coding-dead", "/the/folder", lambda stopped: time.sleep(600), lambda o: None)
 push_merge({BOSS!r}, merge.branch, {{"merged": False, "why_not_merged": "its session ended", "branch": merge.branch,
            "worktree": merge.worktree}}, "", session_id={WORKER!r}, task_id=1, if_gone=merge.lock)

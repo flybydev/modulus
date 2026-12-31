@@ -20,15 +20,15 @@ from types import SimpleNamespace
 import pytest
 from rich.console import Console
 
-from modulus.core import reports
-from modulus.core.reports import Report
 from modulus.core.resources.agent import Agent, current_request
 from modulus.core.resources.agent.subagent import AgentTool
 from modulus.core.resources.human import BatchItem, NoOneToAsk, answering, ask_user, asking_as, is_unattended
 from modulus.core.resources.llm.messages import LLMResponse
-from modulus.core.resources.runtime.terminal import outcomes, reporting
 from modulus.core.resources.tool import Function
-from modulus.core.session_bus import with_session_context
+from modulus.core.sessions import reports
+from modulus.core.sessions.bus import with_session_context
+from modulus.core.sessions.reports import Report
+from modulus.terminal.sessions import outcomes, reporting
 from tests.fakes import tool_call
 from tests.test_reports_to import BOSS, WORKER, chat_as, running
 from tests.test_reports_to import live as live
@@ -1114,8 +1114,8 @@ def test_a_turn_carried_on_after_a_restart_can_answer(live):
     """A coordinator that closed in the middle of a wake-up resumes that turn, which still has to know its session."""
     from types import SimpleNamespace
 
-    from modulus.core.resources.deployment import Event
-    from modulus.core.session_bus import current_session_context
+    from modulus.core.serving.deployment import Event
+    from modulus.core.sessions.bus import current_session_context
 
     seen = []
     boss = chat_as(BOSS)

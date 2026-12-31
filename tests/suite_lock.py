@@ -4,14 +4,14 @@
 
 """
 A run of the whole suite takes its turn on this machine, whoever starts it: pytest from a shell and scripts/check.sh
-share the lock the code agent's own full runs take (modulus/core/machine_lock.py). Two at once make both slow, and
+share the lock the code agent's own full runs take (modulus/core/state/machine_lock.py). Two at once make both slow, and
 tests that depend on timing fail. A run of some of the tests doesn't take it or wait for it; the code
 agent's take fewer cores while a whole run goes or waits (machine_lock.share).
 """
 
 import pytest
 
-from modulus.core import machine_lock
+from modulus.core.state import machine_lock
 
 WAITING = "waiting for another session's full test run"
 

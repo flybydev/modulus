@@ -15,11 +15,11 @@ import time
 
 import pytest
 
-from modulus.core import protocol, reports
 from modulus.core.resources import notify
 from modulus.core.resources.human import only_the_person
-from modulus.core.resources.runtime.terminal import outcomes, reporting
-from modulus.core.session_bus import SESSION_ENV, with_session_context
+from modulus.core.sessions import protocol, reports
+from modulus.core.sessions.bus import SESSION_ENV, with_session_context
+from modulus.terminal.sessions import outcomes, reporting
 from tests.test_reports import answer_here, ask, asker, the_question
 from tests.test_reports_to import BOSS, WORKER, chat_as, running
 from tests.test_reports_to import live as live

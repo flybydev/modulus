@@ -11,7 +11,7 @@ import pytest
 
 from modulus.cli.commands.init import init_home
 from modulus.core.build import build_flows, load_function
-from modulus.core.code_pack import HOME_TEMPLATE
+from modulus.core.packs.code_pack import HOME_TEMPLATE
 from modulus.core.project import load_project
 from modulus.core.resources import provider as providers
 from modulus.core.resources.registry import BACKENDS

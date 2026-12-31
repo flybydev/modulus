@@ -23,7 +23,7 @@ class Budget:
     the way up, so a limit anywhere in the chain stops the work under it. A lifted budget (its limit is
     NO_LIMIT, or `lift` was called) has no limit, and neither do the budgets under it.
 
-    One that is `apart` (a brief's, see modulus/core/brief.py) stands by itself: lifting it leaves the others in force,
+    One that is `apart` (a brief's, see modulus/core/sessions/brief.py) stands by itself: lifting it leaves the others in force,
     and lifting another leaves it.
     """
 

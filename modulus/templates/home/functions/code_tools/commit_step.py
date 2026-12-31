@@ -88,7 +88,7 @@ def _commit_rules(root: Path) -> str:
 
 def _recent_subjects(count: int = 20) -> list[str]:
     """The subjects of the repository's latest commits, without merges and the ones Modulus's worktrees make."""
-    from modulus.core.worktree import LEFTOVER_MESSAGE, SNAPSHOT_MESSAGE
+    from modulus.core.git.worktree import LEFTOVER_MESSAGE, SNAPSHOT_MESSAGE
 
     code, out = _run(["git", "log", "--no-merges", f"-{count + 5}", "--format=%s"], 10)
     if code != 0:      # no commits yet
@@ -436,7 +436,7 @@ def _unfold_leftovers(base: str) -> int:
     again, so the next commit is a merge too. Without its second parent, the origin branch's own changes would pass
     for this one's.
     """
-    from modulus.core.worktree import LEFTOVER_MESSAGE
+    from modulus.core.git.worktree import LEFTOVER_MESSAGE
 
     code, log = _run(["git", "log", "--first-parent", "--format=%P%x1f%s", f"{base}..HEAD"], 10)
     undone: list[list[str]] = []        # each commit's parents, the newest commit first

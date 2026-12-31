@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from rich.console import Console
 
-from modulus.core.resources.runtime.terminal.attach_app import AttachApp
+from modulus.terminal.screen.attach_app import AttachApp
 
 from .test_ui_contract import SIZES, _assert_golden
 from .tui_helpers import until
@@ -67,7 +67,7 @@ async def _settle(pilot) -> None:
 
 
 def test_a_kept_question_shows_between_turns_and_ignores_the_first_key(monkeypatch):
-    from modulus.core.resources.runtime.terminal import textual_app
+    from modulus.terminal.screen import textual_app
 
     monkeypatch.setattr(textual_app, "KEPT_QUESTION_PAUSE", 0.0)
     conn = FakeConn(_snap([{"id": "q1", "task_id": 1, "question": "Pick one", "choices": ["a", "b"], "kept": True}]))
@@ -109,7 +109,7 @@ WITHDRAWN = {"withdrawn": True, "reason": "not needed"}
 
 @pytest.fixture
 def long_pause(monkeypatch):
-    from modulus.core.resources.runtime.terminal import textual_app
+    from modulus.terminal.screen import textual_app
 
     monkeypatch.setattr(textual_app, "KEPT_QUESTION_PAUSE", 3600.0)
     # As on a machine that has just started, where the clock is still near 0
@@ -320,7 +320,7 @@ def test_attach_command_passes_read_only(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(attach_cmd, "find_live_session", lambda s: ({"session_id": "sess-1"}, None))
     monkeypatch.setattr(attach_cmd, "AttachConnection", Conn)
-    monkeypatch.setattr("modulus.core.resources.runtime.terminal.attach_app.AttachApp", FakeApp)
+    monkeypatch.setattr("modulus.terminal.screen.attach_app.AttachApp", FakeApp)
     runner = CliRunner()
     assert runner.invoke(cli_main.app, ["attach", "sess-1", "--read-only"]).exit_code == 0
     assert seen == {"interactive": False, "read_only": True}
@@ -357,7 +357,7 @@ def test_live_session_attach_answer_detach_keeps_running(tmp_path):
     import time
     from pathlib import Path
 
-    from modulus.core.session_bus import AttachConnection
+    from modulus.core.sessions.bus import AttachConnection
 
     deadline = time.monotonic() + 90    # for the whole test: well under the limit that ends pytest itself
 

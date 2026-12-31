@@ -207,7 +207,7 @@ def test_license_header():
         )
         is_js = rel.endswith(".js") and (
             rel.startswith("modulus/editor/static/")
-            or rel.startswith("modulus/core/resources/runtime/static/")
+            or rel.startswith("modulus/core/serving/static/")
         )
         is_sh = rel.endswith(".sh")
         if not (is_py or is_js or is_sh):
@@ -385,12 +385,12 @@ LINE_LIMIT = 1000
 LINES_OVER_LIMIT: dict[str, int] = {
     "modulus/core/resources/agent/loop.py": 2057,
     "modulus/core/resources/flow/engine.py": 1017,
-    "modulus/core/resources/runtime/terminal/activity.py": 1111,
-    "modulus/core/resources/runtime/terminal/chat.py": 1849,
-    "modulus/core/resources/runtime/terminal/commands.py": 1152,
-    "modulus/core/resources/runtime/terminal/textual_app.py": 1847,
-    "modulus/core/session_bus.py": 1244,
-    "modulus/core/worktree.py": 1568,
+    "modulus/terminal/screen/activity.py": 1111,
+    "modulus/terminal/chat.py": 1849,
+    "modulus/terminal/commands/builtin.py": 1152,
+    "modulus/terminal/screen/textual_app.py": 1847,
+    "modulus/core/sessions/bus.py": 1244,
+    "modulus/core/git/worktree.py": 1568,
     "modulus/templates/home/functions/code_tools/permissions.py": 1141,
 }
 

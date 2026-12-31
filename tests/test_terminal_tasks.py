@@ -2,12 +2,12 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Unit tests for Task and TaskManager in modulus.core.resources.runtime.terminal.task."""
+"""Unit tests for Task and TaskManager in modulus.terminal.tasks.task."""
 
 import threading
 from types import SimpleNamespace
 
-from modulus.core.resources.runtime.terminal.task import Task, TaskManager
+from modulus.terminal.tasks.task import Task, TaskManager
 from tests.deployments import parse_deployment
 
 
@@ -177,8 +177,8 @@ def _render_transcript(items: list) -> str:
 
 def _make_dep(agent):
     from modulus.core.parser import TomlParser
-    from modulus.core.resources.deployment import Deployment
     from modulus.core.resources.flow import Flow
+    from modulus.core.serving.deployment import Deployment
 
     parser = TomlParser()
     flows = {"code": Flow(parser.parse_flow_text("code", '[node.main]\nagent = "coder"'), {"coder": agent})}
@@ -216,9 +216,9 @@ def test_parallel_task_approval_question_waits_and_is_answerable():
 
     from modulus.core.resources.agent import Agent
     from modulus.core.resources.human import ask_user
-    from modulus.core.resources.runtime.terminal import TerminalChat
-    from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
     from modulus.core.resources.tool import Function
+    from modulus.terminal import TerminalChat
+    from modulus.terminal.screen.textual_app import ModulusTerminalApp
     from tests.fakes import ScriptedLLM, tool_call
     from tests.faults import assert_returns_within
 
@@ -283,7 +283,7 @@ def test_two_tasks_run_concurrently_with_separate_transcripts():
 
     from modulus.core.resources.agent import Agent
     from modulus.core.resources.llm.messages import LLMResponse
-    from modulus.core.resources.runtime.terminal import TerminalChat
+    from modulus.terminal import TerminalChat
     from tests.faults import assert_returns_within
 
     both_started = threading.Barrier(2, timeout=1.5)
@@ -331,7 +331,7 @@ def test_parallel_task_cost_counted_and_session_budget_stops_it():
     from rich.console import Console
 
     from modulus.core.resources.agent import Agent
-    from modulus.core.resources.runtime.terminal import TerminalChat
+    from modulus.terminal import TerminalChat
     from tests.fakes import ScriptedLLM
     from tests.faults import assert_returns_within
 
@@ -377,8 +377,8 @@ def test_a_background_parallel_task_records_no_session_and_reports_no_status(tmp
 
     from modulus.core.resources.agent import Agent
     from modulus.core.resources.llm.messages import LLMResponse
-    from modulus.core.resources.runtime.terminal.chat import TerminalChat
-    from modulus.core.sessions import list_sessions
+    from modulus.core.sessions.store import list_sessions
+    from modulus.terminal.chat import TerminalChat
     from tests.fakes import ScriptedLLM
     from tests.faults import assert_returns_within
 
@@ -415,9 +415,9 @@ def test_stopping_waiting_parallel_task_unblocks_worker_and_clears_question():
     from modulus.core.resources.agent import Agent
     from modulus.core.resources.human import ask_user
     from modulus.core.resources.llm.messages import LLMResponse, ToolCall
-    from modulus.core.resources.runtime.terminal.chat import TerminalChat
-    from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
     from modulus.core.resources.tool import Function
+    from modulus.terminal.chat import TerminalChat
+    from modulus.terminal.screen.textual_app import ModulusTerminalApp
     from tests.fakes import ScriptedLLM
     from tests.faults import assert_returns_within
 
@@ -479,8 +479,8 @@ def test_session_resume_restores_all_tasks_titles_and_transcripts(tmp_path, monk
     from modulus.core.resources.llm.messages import LLMResponse
     from modulus.core.resources.memory.conversation import LocalConversationMemory
     from modulus.core.resources.memory.memory import Turn
-    from modulus.core.resources.runtime.terminal.chat import TerminalChat
-    from modulus.core.sessions import list_sessions, session_for
+    from modulus.core.sessions.store import list_sessions, session_for
+    from modulus.terminal.chat import TerminalChat
     from tests.fakes import ScriptedLLM
 
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
@@ -539,8 +539,8 @@ def test_session_resume_handles_legacy_entries_and_pre_step8_parallel_runs(tmp_p
     from rich.console import Console
 
     from modulus.core.resources.agent import Agent
-    from modulus.core.resources.runtime.terminal.chat import TerminalChat
-    from modulus.core.sessions import record_session
+    from modulus.core.sessions.store import record_session
+    from modulus.terminal.chat import TerminalChat
     from tests.fakes import ScriptedLLM
 
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
@@ -574,7 +574,7 @@ def test_resumed_unfinished_task_2_can_ask_question_and_get_answer(tmp_path, mon
 
     from modulus.core.resources.agent import Agent
     from modulus.core.resources.human import ask_user, drain_interjections
-    from modulus.core.resources.runtime.terminal.chat import TerminalChat
+    from modulus.terminal.chat import TerminalChat
     from tests.fakes import ScriptedLLM
     from tests.faults import assert_returns_within
 
@@ -631,9 +631,9 @@ def test_resumed_unfinished_task_2_can_ask_question_and_get_answer(tmp_path, mon
 def test_queued_message_runs_when_queued_just_as_worker_finishes(tmp_path, monkeypatch):
     from collections import deque
 
-    from modulus.core.resources.runtime.terminal.chat import TerminalChat
-    from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
     from modulus.core.runs import RunStore
+    from modulus.terminal.chat import TerminalChat
+    from modulus.terminal.screen.textual_app import ModulusTerminalApp
 
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
@@ -689,9 +689,9 @@ def test_queued_message_runs_when_queued_just_as_worker_finishes(tmp_path, monke
 
 
 def test_idle_enter_runs_queued_message_for_idle_task(tmp_path, monkeypatch):
-    from modulus.core.resources.runtime.terminal.chat import TerminalChat
-    from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
     from modulus.core.runs import RunStore
+    from modulus.terminal.chat import TerminalChat
+    from modulus.terminal.screen.textual_app import ModulusTerminalApp
 
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
@@ -735,9 +735,9 @@ def test_idle_enter_runs_queued_message_for_idle_task(tmp_path, monkeypatch):
 
 
 def _restorable_chat(tmp_path, monkeypatch, tasks: list[dict]):
-    from modulus.core.resources.runtime.terminal.chat import TerminalChat
     from modulus.core.runs import RunStore
-    from modulus.core.sessions import record_session
+    from modulus.core.sessions.store import record_session
+    from modulus.terminal.chat import TerminalChat
 
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
@@ -778,7 +778,7 @@ def test_the_focused_task_gets_its_history_back_after_the_banner(tmp_path, monke
     """The banner is printed into task 1's transcript first; task 1's earlier requests must still be restored."""
     from rich.text import Text
 
-    from modulus.core.resources.runtime.terminal.task import _TaskConsole
+    from modulus.terminal.tasks.task import _TaskConsole
 
     chat, store = _restorable_chat(tmp_path, monkeypatch, [{"id": 1, "session_id": "sess", "title": "main"},
                                                           {"id": 2, "session_id": "sess-p2", "title": "other"}])
@@ -805,7 +805,7 @@ def test_a_restored_finished_task_shows_how_long_it_took_and_what_it_cost_in_the
 
     from rich.console import Console
 
-    from modulus.core.resources.runtime.terminal.activity import Activity
+    from modulus.terminal.screen.activity import Activity
 
     chat, store = _restorable_chat(tmp_path, monkeypatch, [{"id": 1, "session_id": "sess", "title": "main"},
                                                           {"id": 2, "session_id": "sess-p2", "title": "other"},

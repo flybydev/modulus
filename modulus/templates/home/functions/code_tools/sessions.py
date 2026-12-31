@@ -41,9 +41,9 @@ def list_sessions() -> str:
     and age, marking the current session, then the questions of its workers that wait for an
     answer. No approval is needed.
     """
-    from modulus.core import protocol, reports
-    from modulus.core.resources.runtime.terminal.activity import background_text
-    from modulus.core.session_bus import current_session_context, list_live_sessions
+    from modulus.core.sessions import protocol, reports
+    from modulus.core.sessions.bus import current_session_context, list_live_sessions
+    from modulus.terminal.screen.activity import background_text
 
     sessions = list_live_sessions()
     if not sessions:
@@ -83,7 +83,7 @@ def list_sessions() -> str:
 def _opened_here(entry: dict) -> bool:
     """Whether a live session is this one's worker: it reports to this session (which holds after this one restarts),
     or runs in a Rex pane this session opened (open_terminal)."""
-    from modulus.core.session_bus import current_session_context
+    from modulus.core.sessions.bus import current_session_context
 
     from .rex import _rex_panes
 
@@ -97,8 +97,8 @@ def _opened_here(entry: dict) -> bool:
 
 def _find_session(query: str) -> tuple[dict | None, str]:
     """The live session `query` names (its ID, name or conversation, or a unique prefix), or None and why not."""
-    from modulus.core.addresses import match
-    from modulus.core.session_bus import list_live_sessions
+    from modulus.core.sessions.addresses import match
+    from modulus.core.sessions.bus import list_live_sessions
 
     matches = match(list_live_sessions(), query)
     if not matches:
@@ -156,9 +156,9 @@ def send_to_session(
     files are part of the brief too: while that worker is at work, another worker of yours is asked about before it edits one,
     and the outcome names what was changed outside them. They allow nothing. Give a file to two workers to let them share it.
     """
-    from modulus.core import brief
-    from modulus.core.protocol import MESSAGE_BRIEF
-    from modulus.core.session_bus import current_session_context, send_session_message
+    from modulus.core.sessions import brief
+    from modulus.core.sessions.bus import current_session_context, send_session_message
+    from modulus.core.sessions.protocol import MESSAGE_BRIEF
 
     query = (session or "").strip()
     if not query:
@@ -216,7 +216,7 @@ def send_to_session(
 
     if _opened_here(target) and not note:
         # A worker this session started takes its messages as its person's own requests, as `modulus send` does
-        from modulus.core.session_bus import AttachConnection
+        from modulus.core.sessions.bus import AttachConnection
 
         to_task = 1 if task is None else task
 
@@ -278,9 +278,9 @@ def withdraw_message(
     For one that's outdated or went to the wrong session; also when that session has closed. One that has started goes on:
     the reply says so. Needs no approval.
     """
-    from modulus.core import messages
-    from modulus.core.session_bus import current_session_context
-    from modulus.core.session_bus import withdraw_message as withdraw
+    from modulus.core.sessions import messages
+    from modulus.core.sessions.bus import current_session_context
+    from modulus.core.sessions.bus import withdraw_message as withdraw
 
     query, message_id = (session or "").strip(), (message_id or "").strip()
     target, problem = _find_session(query)
@@ -330,7 +330,7 @@ def _unknown_fields(reply: dict) -> str:
 def _with_files(paths: list[str]) -> str:
     """The text of files for the end of a request, read as read_file does: the person is asked for what may hold secrets."""
     from code_tools.files import may_read
-    from modulus.core.brief import FILES_HEAD
+    from modulus.core.sessions.brief import FILES_HEAD
 
     parts = []
     for path in paths:
@@ -365,10 +365,10 @@ def answer_session(
     pass it up, which takes it straight to them. A question that's passed up stays open in the worker's own pane, and in
     list_sessions.
     """
-    from modulus.core import protocol, reports
     from modulus.core.resources.human import pick
     from modulus.core.resources.notify import current_notifier
-    from modulus.core.session_bus import AttachConnection, current_session_context
+    from modulus.core.sessions import protocol, reports
+    from modulus.core.sessions.bus import AttachConnection, current_session_context
 
     me = str((current_session_context() or {}).get("session_id") or "")
     wanted, asked_id = (session or "").strip(), (question_id or "").strip()
@@ -430,7 +430,7 @@ def answer_session(
 
 def _next_up(report, me: str) -> str:
     """The session a question goes to from this one, or "" for the person."""
-    from modulus.core import reports
+    from modulus.core.sessions import reports
 
     above = [one for one in reports.chain_above(me) if one not in (me, report.worker, *reports.passed(report))]
     return above[0] if above else ""
@@ -438,8 +438,8 @@ def _next_up(report, me: str) -> str:
 
 def _why_withdrawn(session: str, question_id: str, me: str) -> str | None:
     """Why a session below this one took back a question, or None when it isn't known to have."""
-    from modulus.core.reports import chain_above
-    from modulus.core.session_bus import AttachConnection
+    from modulus.core.sessions.bus import AttachConnection
+    from modulus.core.sessions.reports import chain_above
 
     worker = _find_session(session)[0] if session and me else None
     if worker is None or me not in chain_above(str(worker.get("session_id") or "")):
@@ -463,9 +463,9 @@ def watch_session(
     closes, following its pane through /new, and tells you when it ends; /watchers lists it and can cancel it.
     """
     from modulus.core.resources.inbox import require_inbox
-    from modulus.core.resources.runtime.terminal.activity import background_text
-    from modulus.core.resources.runtime.terminal.outcomes import merge_line
-    from modulus.core.session_bus import AttachConnection, current_session_context
+    from modulus.core.sessions.bus import AttachConnection, current_session_context
+    from modulus.terminal.screen.activity import background_text
+    from modulus.terminal.sessions.outcomes import merge_line
 
     target, problem = _find_session((session or "").strip())
     if target is None:
@@ -504,7 +504,7 @@ def watch_session(
         except ValueError:
             connection.close()
             raise
-    # A worker's own chat gives this session its questions and how its requests end (modulus/core/reports.py): neither
+    # A worker's own chat gives this session its questions and how its requests end (modulus/core/sessions/reports.py): neither
     # is told a second time from here
     reports = {"here": bool(me) and connection.snapshot.get("reports_to") == me}
     open_now = _listed(connection.snapshot)

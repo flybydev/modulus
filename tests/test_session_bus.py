@@ -25,11 +25,9 @@ from typing import Any
 import pytest
 from rich.console import Console
 
-from modulus.core import reports, session_bus
 from modulus.core.resources.inbox import is_automatic
-from modulus.core.resources.runtime.terminal.chat import TerminalChat
-from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
-from modulus.core.session_bus import (
+from modulus.core.sessions import bus, reports
+from modulus.core.sessions.bus import (
     MAX_MESSAGE_BYTES,
     AttachConnection,
     SessionBusServer,
@@ -38,6 +36,8 @@ from modulus.core.session_bus import (
     live_dir,
     send_session_message,
 )
+from modulus.terminal.chat import TerminalChat
+from modulus.terminal.screen.textual_app import ModulusTerminalApp
 
 
 def make_chat(responder=None) -> TerminalChat:
@@ -199,7 +199,7 @@ def test_session_bus_cleans_stale_entries_on_list(tmp_path: Path):
 @pytest.fixture
 def too_busy(short_home, monkeypatch):
     """A session whose queue of connections is full, as on a machine too loaded for it to take them."""
-    monkeypatch.setattr(session_bus, "_BACKLOG", 1)
+    monkeypatch.setattr(bus, "_BACKLOG", 1)
     monkeypatch.setattr(SessionBusServer, "_serve", lambda self: None)
     server = SessionBusServer(session_id="busy-sess", deployment="code", folder="/", on_message=lambda *_: 1,
                               home=short_home, reports_to="boss-sess")
@@ -248,7 +248,7 @@ def test_a_session_whose_socket_times_out_isnt_gone(short_home, too_busy, monkey
     def connect(self, address):
         raise error
     monkeypatch.setattr(socket.socket, "connect", connect)
-    monkeypatch.setattr(session_bus, "started_at", lambda pid: pytest.fail("a timeout needs no look at the process"))
+    monkeypatch.setattr(bus, "started_at", lambda pid: pytest.fail("a timeout needs no look at the process"))
     assert [e["session_id"] for e in list_live_sessions(short_home)] == ["busy-sess"]
     assert too_busy.socket_path.exists() and too_busy.registry_path.exists()
 
@@ -256,9 +256,9 @@ def test_a_session_whose_socket_times_out_isnt_gone(short_home, too_busy, monkey
 @pytest.mark.parametrize("after, alive", [(None, True), (-60, True), (1, True), (60, False)])
 def test_a_refusal_is_decided_by_when_the_process_started(short_home, too_busy, monkeypatch, after, alive):
     began = json.loads(too_busy.registry_path.read_text())["started_at"]
-    monkeypatch.setattr(session_bus, "_connects", lambda *_: None)
+    monkeypatch.setattr(bus, "_connects", lambda *_: None)
     # None: `ps` doesn't say. It's right to a second only, so one that seems to have started just after is the same
-    monkeypatch.setattr(session_bus, "started_at", lambda pid: None if after is None else began + after)
+    monkeypatch.setattr(bus, "started_at", lambda pid: None if after is None else began + after)
     assert [e["session_id"] for e in list_live_sessions(short_home)] == (["busy-sess"] if alive else [])
     assert too_busy.registry_path.exists() is alive
 
@@ -580,7 +580,7 @@ def test_start_session_bus_prints_warning_on_oserror(short_home, monkeypatch):
 
 def test_sessions_switch_keeps_the_session_and_dismiss_syncs_tasks(short_home, monkeypatch):
     """/sessions <n> shows the conversation switched to in the registry, under the same session_id, and dismissing a task updates the registry."""
-    from modulus.core.sessions import record_session
+    from modulus.core.sessions.store import record_session
 
     monkeypatch.setenv("MODULUS_HOME", str(short_home))
     ws = str(short_home)
@@ -615,7 +615,7 @@ def test_session_tools_end_to_end_and_approval_once_per_target(short_home, monke
     import sys
 
     from modulus.core.resources.human import asking
-    from modulus.core.session_bus import with_session_context
+    from modulus.core.sessions.bus import with_session_context
 
     monkeypatch.setenv("MODULUS_HOME", str(short_home))
     monkeypatch.setenv("MODULUS_CWD", str(short_home))
@@ -701,7 +701,7 @@ def test_a_coordinator_gives_its_worker_requests_and_is_woken_when_they_finish(s
     import sys
 
     from modulus.core.resources.inbox import TaskInbox, with_inbox
-    from modulus.core.session_bus import with_session_context
+    from modulus.core.sessions.bus import with_session_context
 
     monkeypatch.setenv("MODULUS_HOME", str(short_home))
     monkeypatch.setenv("MODULUS_CWD", str(short_home))
@@ -747,7 +747,7 @@ def test_a_watch_goes_on_after_a_request_that_asked_questions(short_home, monkey
     import sys
 
     from modulus.core.resources.inbox import TaskInbox, with_inbox
-    from modulus.core.session_bus import with_session_context
+    from modulus.core.sessions.bus import with_session_context
 
     monkeypatch.setenv("MODULUS_HOME", str(short_home))
     monkeypatch.setenv("MODULUS_CWD", str(short_home))
@@ -793,7 +793,7 @@ def test_a_watch_goes_on_after_a_request_that_asked_questions(short_home, monkey
 
 def test_sessions_command_marks_live_sessions(short_home, monkeypatch):
     """/sessions marks currently running sessions with [live]."""
-    from modulus.core.sessions import record_session
+    from modulus.core.sessions.store import record_session
 
     monkeypatch.setenv("MODULUS_HOME", str(short_home))
     ws = str(short_home)
@@ -902,7 +902,7 @@ def _serving() -> list[threading.Thread]:
 
 
 def test_what_a_viewer_sent_before_it_left_is_handled_when_a_send_to_it_fails(short_home: Path, monkeypatch):
-    monkeypatch.setattr("modulus.core.session_bus._DRAIN_SECONDS", 60, raising=False)
+    monkeypatch.setattr("modulus.core.sessions.bus._DRAIN_SECONDS", 60, raising=False)
     got: list[str] = []
     reading, go_on, failed = threading.Event(), threading.Event(), threading.Event()
 
@@ -937,8 +937,8 @@ def test_what_a_viewer_sent_before_it_left_is_handled_when_a_send_to_it_fails(sh
 
 
 def test_a_viewer_that_stays_but_stops_reading_is_let_go_while_its_message_is_still_handled(short_home: Path, monkeypatch):
-    monkeypatch.setattr("modulus.core.session_bus._DRAIN_SECONDS", 0.1, raising=False)
-    monkeypatch.setattr("modulus.core.session_bus._CLIENT_TIMEOUT_SECONDS", 0.5)     # how long a send may block
+    monkeypatch.setattr("modulus.core.sessions.bus._DRAIN_SECONDS", 0.1, raising=False)
+    monkeypatch.setattr("modulus.core.sessions.bus._CLIENT_TIMEOUT_SECONDS", 0.5)     # how long a send may block
     reading, go_on = threading.Event(), threading.Event()
 
     def on_input(_task: int, _text: str, **_from) -> None:

@@ -26,7 +26,7 @@ def _named_tests(changed: list[str]) -> list[str]:
         if path.name.startswith("test_") or path.name.endswith("_test.py"):
             candidates = [path]
         else:
-            # Split packages are mirrored by tests/test_<package>_<module>.py (terminal/input.py)
+            # Split packages are mirrored by tests/test_<package>_<module>.py
             # or tests/test_<package>.py (flow/engine.py)
             candidates = [Path("tests") / f"test_{path.stem}.py", path.parent / f"test_{path.stem}.py",
                           path.parent / "tests" / f"test_{path.stem}.py",

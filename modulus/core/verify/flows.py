@@ -13,12 +13,12 @@ from modulus.core.models.flow import EXIT
 from modulus.core.nodes import load_node_types
 from modulus.core.nodes.text import check_template
 from modulus.core.parser import NAME_PATTERN
-from modulus.core.polling import problems as polling_problems
 from modulus.core.project import CHAT_REPLIES, Project, relative_path
 from modulus.core.resources.agent.structured import load_schema
 from modulus.core.resources.flow import edge_targets, starts_of
 from modulus.core.resources.llm.prices import price_for
-from modulus.core.state import BACKENDS
+from modulus.core.serving.polling import problems as polling_problems
+from modulus.core.state.store import BACKENDS
 from modulus.core.verify.agents import verify_agent_file, verify_agent_tools, verify_hooks, verify_skills
 from modulus.core.verify.approvals import verify_permissions
 from modulus.core.verify.resources import function_problem, one_of, positive_number, unresolved
@@ -406,7 +406,7 @@ def verify_project(project: Project) -> list[str]:
     problems += verify_hooks(project)
     problems += verify_skills(project)
     problems += verify_permissions(project)
-    from modulus.core.packs import verify_packs
+    from modulus.core.packs.installer import verify_packs
     problems += project.pack_errors
     problems += verify_packs(project.root)
     node_types = load_node_types(project.root)

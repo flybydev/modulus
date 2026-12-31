@@ -375,8 +375,8 @@ CODE_TEST_COMMAND = "PYTHONPATH=. {python} -m pytest -q"
 [[case]]
 name = "bug_duration"
 input = "An elapsed time of exactly one hour shows as \"60m 0s\" instead of \"1h 0m\". Fix it."
-setup = [{ file = "modulus/core/resources/runtime/terminal/formatting.py", old = "if total < 3600:", new = "if total <= 3600:" }]
-check = "PYTHONPATH=. {python} -c 'from modulus.core.resources.runtime.terminal import duration; assert duration(3600) == \"1h 0m\"'"
+setup = [{ file = "modulus/terminal/screen/formatting.py", old = "if total < 3600:", new = "if total <= 3600:" }]
+check = "PYTHONPATH=. {python} -c 'from modulus.terminal import duration; assert duration(3600) == \"1h 0m\"'"
 
 [[case]]
 name = "question"

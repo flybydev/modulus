@@ -5,7 +5,7 @@
 """
 Tools for talking to Claude Code sessions on this machine (experimental).
 
-They use Claude Code's undocumented local peer sockets (see modulus/core/claude_peer.py), so a
+They use Claude Code's undocumented local peer sockets (see modulus/core/sessions/claude_peer.py), so a
 Claude Code release can break them; they report that plainly rather than guess. Sending asks
 the person, who can allow a target for longer, like send_to_session, or name it in their request's @scope.
 Listening is started by the agent, asks first too, and runs as a watcher on the task: each message wakes
@@ -19,21 +19,21 @@ from typing import Annotated, Any
 
 from code_tools.permissions import Action, permit
 from code_tools.sessions import message_action
-from modulus.core.scope import current_scope
+from modulus.core.approvals.scope import current_scope
 
 # One listener per task inbox, keyed by id(inbox): the inbox is what a message wakes.
 
 
 def _my_session() -> tuple[str, str]:
-    from modulus.core.session_bus import current_session_context
+    from modulus.core.sessions.bus import current_session_context
 
     ctx = current_session_context() or {}
     return str(ctx.get("session_id") or ""), str(ctx.get("folder") or "")
 
 
 def _my_listener() -> dict[str, Any] | None:
-    from modulus.core.claude_peer import inbox_listener
     from modulus.core.resources.inbox import current_inbox
+    from modulus.core.sessions.claude_peer import inbox_listener
 
     inbox = current_inbox()
     return inbox_listener(inbox) if inbox is not None else None
@@ -45,8 +45,8 @@ def list_claude_sessions() -> str:
     Shows each session's address (pass it to send_to_claude), pid, name, folder and status. Reads
     Claude Code's local session list only; no approval is needed and nothing is sent.
     """
-    from modulus.core.claude_peer import describe
-    from modulus.core.claude_peer import list_claude_sessions as live_sessions
+    from modulus.core.sessions.claude_peer import describe
+    from modulus.core.sessions.claude_peer import list_claude_sessions as live_sessions
 
     sessions = live_sessions()
     if not sessions:
@@ -68,7 +68,7 @@ def send_to_claude(
     words. Replies reach this task only while it listens (listen_for_claude). Asks the person until
     they allow messages to that Claude session for longer.
     """
-    from modulus.core.claude_peer import ClaudePeerError, resolve_session, send_message
+    from modulus.core.sessions.claude_peer import ClaudePeerError, resolve_session, send_message
 
     body = (text or "").strip()
     if not body:
@@ -132,8 +132,8 @@ def listen_for_claude(
     task as an automatic message from a Claude session. Stop with stop_listening_for_claude,
     /watchers stop, or /new. Asks the person first; only in an interactive terminal session.
     """
-    from modulus.core.claude_peer import ClaudePeerError, listen_on_inbox
     from modulus.core.resources.inbox import NoInbox, require_inbox
+    from modulus.core.sessions.claude_peer import ClaudePeerError, listen_on_inbox
 
     try:
         inbox = require_inbox()
@@ -166,8 +166,8 @@ def listen_for_claude(
 
 def stop_listening_for_claude() -> str:
     """Stop listening for messages from Claude Code sessions in this task."""
-    from modulus.core.claude_peer import stop_on_inbox
     from modulus.core.resources.inbox import current_inbox
+    from modulus.core.sessions.claude_peer import stop_on_inbox
 
     inbox = current_inbox()
     entry = stop_on_inbox(inbox) if inbox is not None else None

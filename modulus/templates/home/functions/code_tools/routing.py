@@ -20,8 +20,8 @@ from code_tools.state import _baseline, _is_git, _json, _plans, _results, _run, 
 from code_tools.static_checks import _run_static_checks, check_commands
 from code_tools.stopped_work import no_work_left, on_hold
 from code_tools.stopping import _watch_step
-from modulus.core.branches import work_start
-from modulus.core.scope import persons_words
+from modulus.core.approvals.scope import persons_words
+from modulus.core.git.branches import work_start
 
 PREFIXES = {"@ask": "ask", "@quick": "quick", "@task": "task", "@deep": "task", "@plan": "plan"}
 # Answers that approve a @plan request's plan

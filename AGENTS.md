@@ -34,14 +34,14 @@ ordinary Modulus applications, and the best worked example of its features.
 ## How a request runs
 
 Parse (`core/parser.py`, into the dataclasses in `core/models/`), check (`core/verify/`), build (`core/build.py`,
-`registry.py`), serve the flow's triggers (`core/live.py`, `core/resources/deployment.py`, `core/resources/runtime/`), run
-the flow (`core/resources/flow/`, checkpoints in `core/runs.py`), run its agents (`core/resources/agent/`). LLM adapters only
+`registry.py`), serve the flow's triggers (`core/serving/`, and `terminal/` for the terminal chat), run the flow
+(`core/resources/flow/`, checkpoints in `core/runs.py`), run its agents (`core/resources/agent/`). LLM adapters only
 translate the neutral types in `core/resources/llm/messages.py` to and from their provider's format. Before changing one of
 these steps, read it in [`docs/contributing/how-a-request-runs.md`](docs/contributing/how-a-request-runs.md).
 
 Import boundaries (`tests/test_conventions.py::test_import_boundaries`): `core/models/` does not import `core/resources/`,
-`core/build.py`, `cli/` or `editor/`; `core/` does not import `cli/` or `editor/`; nothing outside `templates/` imports from
-`modulus.templates`; LLM adapters in `core/resources/llm/` import only `messages`, `prices`, `llm`, their own provider, the
+`core/build.py`, `cli/`, `editor/` or `terminal/`; `core/` does not import `cli/`, `editor/` or `terminal/`; nothing outside
+`templates/` imports from `modulus.templates`; LLM adapters in `core/resources/llm/` import only `messages`, `prices`, `llm`, their own provider, the
 standard library and their SDK (reviewed exceptions: `IMPORT_BOUNDARY_ALLOWLIST`).
 
 ## Where things live
@@ -149,7 +149,7 @@ Each is a section of `.claude/skills/modulus-contributor/recipes.md` (load the `
 
 - **Add a provider backend**: provider, LLM and embedding classes, registry, editor options, prices, docs, test.
 - **Change the code agent or Flow**: template files, tools, routing, prompts, evals, and what the code agent relies on. The
-  `code` pack is built from `modulus/templates/home/` when it's installed (`modulus/core/code_pack.py`): no copy to update.
+  `code` pack is built from `modulus/templates/home/` when it's installed (`modulus/core/packs/code_pack.py`): no copy to update.
 - **Add a config key or block type**: model, parser, verify, build, editor field, docs.
 - **Add a built-in node type**: `core/nodes/builtin/<type>/` with `node.toml` and `node.py` (a trigger or reply goes in a
   bundled pack instead, `modulus/packs/<pack>/nodes/<type>/`).

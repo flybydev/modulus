@@ -13,8 +13,8 @@ from modulus.core.models import DeploymentConfig, FlowConfig, NodeConfig, RouteC
 from modulus.core.models.flow import EXIT
 from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import Agent
-from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow, pick_route
+from modulus.core.serving.deployment import Deployment
 from tests.deployments import parse_deployment
 from tests.fakes import ScriptedLLM
 
@@ -187,7 +187,7 @@ def approving_team():
 def test_api_and_chat_nodes_serve_the_flow():
     from fastapi.testclient import TestClient
 
-    from modulus.core.resources.runtime import build_app
+    from modulus.core.serving.fastapi_runtime import build_app
 
     client = TestClient(build_app(research_deployment(approving_team())))
     body = client.post("/research", json={"question": "why?"}).json()
@@ -206,7 +206,7 @@ def test_api_and_chat_nodes_serve_the_flow():
 def test_plain_text_requests_and_bare_responses():
     from fastapi.testclient import TestClient
 
-    from modulus.core.resources.runtime import build_app
+    from modulus.core.serving.fastapi_runtime import build_app
 
     team = agents(echo=["pong"])
     flow = Flow(FlowConfig("echo", steps={"echo": StepConfig("echo", "echo")}), team)
@@ -339,7 +339,7 @@ def test_chat_can_stream_which_agent_is_working():
 
     from fastapi.testclient import TestClient
 
-    from modulus.core.resources.runtime import build_app
+    from modulus.core.serving.fastapi_runtime import build_app
 
     team = agents(researcher=[], analyst=[], verifier=["no\nROUTE: revise", "yes\nROUTE: approved"])
     client = TestClient(build_app(research_deployment(team)))
@@ -365,7 +365,7 @@ def test_chat_can_stream_which_agent_is_working():
 def test_a_flow_without_steps_is_an_error_not_an_empty_answer():
     from fastapi.testclient import TestClient
 
-    from modulus.core.resources.runtime import build_app
+    from modulus.core.serving.fastapi_runtime import build_app
 
     config = DeploymentConfig("default", 8080, nodes={
         "chat": NodeConfig("chat", "web", ["empty"]),
@@ -415,7 +415,7 @@ def test_thinking_streams_live_and_is_kept_in_the_trace():
 
     from fastapi.testclient import TestClient
 
-    from modulus.core.resources.runtime import build_app
+    from modulus.core.serving.fastapi_runtime import build_app
 
     verifier = Agent("verifier", ThinkingLLM("check the claim against the evidence", "Looks right.\nROUTE: approved"))
     team = {**agents(researcher=[], analyst=[]), "verifier": verifier}
@@ -446,8 +446,7 @@ def test_a_reply_cut_off_by_max_tokens_is_flagged():
 def test_one_chat_page_reaches_every_running_deployment():
     from fastapi.testclient import TestClient
 
-    from modulus.core.resources.runtime import build_app
-    from modulus.core.resources.runtime.fastapi_runtime import _Fixed
+    from modulus.core.serving.fastapi_runtime import _Fixed, build_app
 
     def deployment(name, port, reply, chats):
         team = agents(echo=[reply] * 5)

@@ -111,7 +111,7 @@ def test_modulus_code_sets_up_the_home_project_and_runs_the_code(tmp_path, monke
     assert (home / "flows/code.toml").is_file()
 
     # A conversation started in the coding chat, such as one from before `modulus` had its own, is carried on there
-    from modulus.core.sessions import record_session
+    from modulus.core.sessions.store import record_session
     monkeypatch.chdir(home)
     record_session("code", str(repo), "c0de12345678")
 

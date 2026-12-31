@@ -13,7 +13,7 @@ import pytest
 from rich.console import Console
 
 from modulus.core.resources.memory.conversation import LocalConversationMemory
-from modulus.core.resources.runtime.terminal import DONE, Activity, TerminalChat, append_log
+from modulus.terminal import DONE, Activity, TerminalChat, append_log
 from tests.deployments import parse_deployment
 from tests.tui_helpers import _chat, _render_activity_to_text
 
@@ -390,7 +390,7 @@ def test_a_background_helper_left_running_is_not_said_to_have_answered():
 
 
 def test_activity_render_narrow_console_does_not_raise():
-    from modulus.core.resources.runtime.terminal import Running
+    from modulus.terminal import Running
 
     narrow_buf = io.StringIO()
     narrow_console = Console(file=narrow_buf, force_terminal=False, color_system=None, width=18)
@@ -420,7 +420,7 @@ def test_terminal_chat_clears_screen_on_start(monkeypatch):
 def test_new_command_is_per_task_and_only_task_1_records_session(tmp_path, monkeypatch):
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
     recorded: list[tuple[str, str, str]] = []
-    import modulus.core.sessions as sessions_mod
+    import modulus.core.sessions.store as sessions_mod
     monkeypatch.setattr(sessions_mod, "record_session", lambda dep, ws, sid, **kw: recorded.append((dep, ws, sid)))
 
     chat, _ = _chat()
@@ -450,7 +450,7 @@ def test_new_command_is_per_task_and_only_task_1_records_session(tmp_path, monke
 def test_rename_command_renames_focused_task_and_only_task_1_renames_session(tmp_path, monkeypatch):
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
     renamed: list[tuple[str, str]] = []
-    import modulus.core.sessions as sessions_mod
+    import modulus.core.sessions.store as sessions_mod
     monkeypatch.setattr(sessions_mod, "record_session", lambda *a, **kw: None)
     monkeypatch.setattr(sessions_mod, "rename_session", lambda dep, ws, sid, name: renamed.append((sid, name)))
 
@@ -699,9 +699,9 @@ def test_a_chat_can_start_with_a_first_message():
 
     from modulus.core.parser import TomlParser
     from modulus.core.resources.agent import Agent
-    from modulus.core.resources.deployment import Deployment
     from modulus.core.resources.flow import Flow
-    from modulus.core.resources.runtime.terminal import TerminalChat
+    from modulus.core.serving.deployment import Deployment
+    from modulus.terminal import TerminalChat
     from tests.fakes import ScriptedLLM
 
     llm = ScriptedLLM("Started on it")
@@ -721,7 +721,7 @@ def test_a_chat_can_start_with_a_first_message():
 
 
 def test_inline_markdown_draws_code_and_bold_without_the_marks():
-    from modulus.core.resources.runtime.terminal.formatting import CODE_STYLE, inline_markdown
+    from modulus.terminal.screen.formatting import CODE_STYLE, inline_markdown
 
     text = inline_markdown("The bug is in `pkg/calc.py:2`: **add** subtracts.")
     assert text.plain == "The bug is in pkg/calc.py:2: add subtracts."
@@ -731,7 +731,7 @@ def test_inline_markdown_draws_code_and_bold_without_the_marks():
 
 
 def test_the_agents_notes_between_tool_calls_are_drawn_as_markdown():
-    from modulus.core.resources.runtime.terminal.activity import Activity
+    from modulus.terminal.screen.activity import Activity
 
     out = io.StringIO()
     console = Console(file=out, width=80, color_system=None)
@@ -748,7 +748,7 @@ def test_the_agents_notes_between_tool_calls_are_drawn_as_markdown():
 
 
 def _transcript_of(events, monkeypatch, show_steps=False):
-    from modulus.core.resources.runtime.terminal.activity import Activity
+    from modulus.terminal.screen.activity import Activity
 
     if show_steps:
         monkeypatch.setenv("MODULUS_SHOW_STEPS", "1")
@@ -828,7 +828,7 @@ def test_the_diff_command_shows_what_the_last_request_changed(monkeypatch):
 
 
 def test_a_diff_of_code_is_highlighted_and_keeps_its_change_colors():
-    from modulus.core.resources.runtime.terminal.formatting import diff_lines
+    from modulus.terminal.screen.formatting import diff_lines
 
     diff = "--- a/pkg/calc.py\n+++ b/pkg/calc.py\n@@ -1,2 +1,2 @@\n def add(a, b):\n-    return a - b\n+    return a + b\n"
     rows, added, removed = diff_lines(diff, 80)
@@ -894,7 +894,7 @@ def test_review_with_a_number_still_sets_the_threshold(monkeypatch):
     called = []
     monkeypatch.setattr(chat, "_hook", lambda name: (lambda *a: "") if name == "revert" else None)
     monkeypatch.setattr(chat, "review_hunks", lambda task=None: called.append("review"))
-    from modulus.core.resources.runtime.terminal import settings_commands
+    from modulus.terminal.commands import settings_commands
     monkeypatch.setattr(settings_commands, "handles", lambda chat, command: command == "/review")
     monkeypatch.setattr(settings_commands, "run", lambda chat, command, args: called.append(("set", args)))
     chat.handle("/review 200")
@@ -903,7 +903,7 @@ def test_review_with_a_number_still_sets_the_threshold(monkeypatch):
 
 
 def test_restart_starts_the_same_chat_again_with_its_conversation():
-    from modulus.core.resources.runtime.terminal.commands import restart_argv
+    from modulus.terminal.commands.builtin import restart_argv
 
     argv = restart_argv("9384db9ebeed", ["/usr/bin/python3", "--resume", "old", "-m", "hi", "-c", "--profile", "local"])
     assert argv[-4:] == ["--profile", "local", "--resume", "9384db9ebeed"] and "hi" not in argv and "old" not in argv

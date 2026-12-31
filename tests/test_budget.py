@@ -17,8 +17,8 @@ import pytest
 
 from modulus.core.build import build_flows
 from modulus.core.project import load_project
-from modulus.core.resources.deployment import Deployment
 from modulus.core.runs import RunStore
+from modulus.core.serving.deployment import Deployment
 from tests.test_cost import PricedLLM
 
 SOURCE_TOML = """
@@ -132,7 +132,7 @@ def project(tmp_path, monkeypatch):
 def _serve(root: Path, replies: int = 10):
     from fastapi.testclient import TestClient
 
-    from modulus.core.resources.runtime import build_app
+    from modulus.core.serving.fastapi_runtime import build_app
     project = load_project(root)
     config = project.flow_service("main")
     flows, agents, memories = build_flows(project, project.deployment_flows(config))
@@ -291,7 +291,7 @@ def test_an_unpriced_model_warns_but_does_not_stop_a_flow(tmp_path, capsys, monk
     (tmp_path / "agents" / "a.toml").write_text(
         '[agent]\nllm = "main"\n[provider.p]\ntype = "anthropic"\napi_key = "test-key"\n[llm.main]\nprovider = "p"\nmodel = "claude-imaginary-9"\n')
     (tmp_path / "flows" / "f.toml").write_text('[node.a]\nagent = "a"\n')
-    monkeypatch.setattr("modulus.core.live.used_files", lambda project, config: ["agents/a.toml", "flows/f.toml"])
+    monkeypatch.setattr("modulus.core.serving.live.used_files", lambda project, config: ["agents/a.toml", "flows/f.toml"])
     project = load_project(tmp_path)
     assert _problems(project, None, ["f"]) == []
     assert "has no price" in capsys.readouterr().out

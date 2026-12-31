@@ -5,6 +5,7 @@
 """What starting Modulus imports: provider SDKs, the web stack and the chat's screen load when they're used."""
 
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -13,23 +14,25 @@ from pathlib import Path
 import pytest
 
 from modulus.core.lazy import BrokenSDK, LazySDK
-from modulus.core.live import LiveDeployment, ReloadError
 from modulus.core.models import ProviderConfig
 from modulus.core.project import load_project
 from modulus.core.resources import provider as providers
 from modulus.core.resources.registry import BACKENDS, get_backend
+from modulus.core.serving.live import LiveDeployment, ReloadError
 from modulus.core.verify.resources import verify_provider
 from tests.test_live import project
 
 ROOT = Path(__file__).resolve().parent.parent
 SDKS = {"anthropic", "openai", "google.genai", "ollama"}
 HEAVY = SDKS | {"fastapi", "uvicorn", "textual", "numpy", "httpx", "pydantic"}
+# A Python that changes folder still imports this checkout's modulus, not one that's installed from another
+ENV = {**os.environ, "PYTHONPATH": str(ROOT)}
 
 
 def _loaded_after(code: str) -> set[str]:
     """Which of the heavy packages a new Python has imported after running `code`."""
     script = f"{code}\nimport json, sys\nprint(json.dumps([m for m in {sorted(HEAVY)!r} if m in sys.modules]))"
-    done = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True, timeout=120)
+    done = subprocess.run([sys.executable, "-c", script], cwd=ROOT, env=ENV, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
     return set(json.loads(done.stdout.splitlines()[-1]))
 
@@ -40,7 +43,7 @@ def test_importing_the_cli_loads_no_sdk_or_web_stack():
 
 
 def test_the_dashboard_can_be_imported_before_the_terminal_chat():
-    _loaded_after("import modulus.core.resources.runtime.dashboard")
+    _loaded_after("import modulus.terminal.dashboard")
 
 
 def test_starting_puts_the_real_git_in_place_of_apples_stub_and_of_nothing_else(tmp_path, monkeypatch):
@@ -163,7 +166,7 @@ def test_modulus_run_opens_the_chat_before_it_imports_the_sdks(tmp_path, sdks):
     root = _chat_project(tmp_path, *(f'type = "{kind}"\napi_key = "fake"' for kind in sdks))
     script = WAIT + f"""
 os.chdir({str(root)!r})
-from modulus.core.resources.runtime.terminal import TerminalChat
+from modulus.terminal import TerminalChat
 def opened(chat):
     before = [m for m in {sorted(SDKS)!r} if m in sys.modules]
     time.sleep(0.1)
@@ -174,7 +177,7 @@ TerminalChat.run = opened
 from modulus.cli.commands.run import run
 assert run("f", pull=False)
 """
-    done = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True, timeout=120)
+    done = subprocess.run([sys.executable, "-c", script], cwd=ROOT, env=ENV, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout.splitlines()[-1]) == [[], [], []]     # before the prompt, still, and never imported
 
@@ -184,7 +187,7 @@ def test_switching_the_profile_imports_the_new_backends_sdk_in_the_background(tm
                          settings='[vars]\nKIND = "claude_code"\n[profile.other]\nKIND = "openai"\n')
     loaded = _loaded_after(WAIT + f"""
 os.chdir({str(root)!r})
-from modulus.core.live import LiveDeployment
+from modulus.core.serving.live import LiveDeployment
 live = LiveDeployment("f", defer_sdks=True)
 live.start()
 assert live.set_profile("other")["ok"]

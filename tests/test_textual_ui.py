@@ -15,10 +15,10 @@ from types import SimpleNamespace
 import pytest
 from rich.console import Console
 
-from modulus.core.resources.runtime.dashboard import DashboardState
-from modulus.core.resources.runtime.dashboard.textual_screen import DashboardApp, DashboardScreen
-from modulus.core.resources.runtime.terminal import Activity, TerminalChat
-from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
+from modulus.terminal import Activity, TerminalChat
+from modulus.terminal.dashboard import DashboardState
+from modulus.terminal.dashboard.textual_screen import DashboardApp, DashboardScreen
+from modulus.terminal.screen.textual_app import ModulusTerminalApp
 
 from .tui_helpers import at_last_line, resized, type_text, until
 
@@ -748,7 +748,7 @@ def test_textual_task_switching_repaints_transcript_and_restores_exact_text():
     """Switching to task 2 shows only task 2's transcript; switching back restores task 1 exactly."""
     from rich.text import Text
 
-    from modulus.core.resources.runtime.terminal.task import _TaskConsole
+    from modulus.terminal.tasks.task import _TaskConsole
 
     async def _run():
         chat = _make_demo_chat(120, 28)
@@ -803,7 +803,7 @@ def test_textual_unfocused_task_output_never_reaches_richlog_until_focused():
     from rich.text import Text
     from textual.widgets import RichLog
 
-    from modulus.core.resources.runtime.terminal.task import _TaskConsole
+    from modulus.terminal.tasks.task import _TaskConsole
 
     async def _run():
         chat = _make_demo_chat(120, 28)
@@ -849,7 +849,7 @@ def test_textual_dock_shows_focused_task_activity_spinner_and_status():
     from rich.console import Console
     from textual.widgets import Static
 
-    from modulus.core.resources.runtime.terminal.task import _TaskConsole
+    from modulus.terminal.tasks.task import _TaskConsole
 
     async def _run():
         chat = _make_demo_chat(120, 28)
@@ -952,7 +952,7 @@ def test_focus_task_while_streaming_shows_every_line_exactly_once():
     """Streaming into a task from a worker thread while switching to it neither drops nor duplicates lines."""
     from rich.text import Text
 
-    from modulus.core.resources.runtime.terminal.task import _TaskConsole
+    from modulus.terminal.tasks.task import _TaskConsole
 
     async def _run():
         chat = _make_demo_chat(120, 28)
@@ -1190,7 +1190,7 @@ def test_textual_questions_of_a_background_task_need_approval_until_all_are_answ
     the first question, and answering it shows the second and keeps status='waiting'."""
     import io
 
-    from modulus.core.resources.runtime.terminal_protocols import TerminalReports
+    from modulus.terminal.screen.terminal_status import TerminalReports
 
     async def _run():
         chat = _make_demo_chat(120, 30)
@@ -1257,7 +1257,7 @@ def test_textual_osc_blocked_survives_focused_activity_and_clears_on_bg_done():
     """OSC 'blocked' is not overwritten by focused task activity, and clears when bg task finishes."""
     import io
 
-    from modulus.core.resources.runtime.terminal_protocols import TerminalReports
+    from modulus.terminal.screen.terminal_status import TerminalReports
 
     chat = _make_demo_chat(120, 30)
     osc_buf = io.StringIO()
@@ -1454,7 +1454,7 @@ def test_textual_queued_message_for_task_1_survives_switching_and_renders_per_ta
 
 def test_textual_task_2_queued_followup_runs_in_same_session_without_recording_last_session(tmp_path, monkeypatch):
     """After task 2 finishes, its queued follow-up runs in task 2's session_id without overwriting last_session."""
-    from modulus.core.sessions import list_sessions, record_session
+    from modulus.core.sessions.store import list_sessions, record_session
 
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path))
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
@@ -1858,7 +1858,7 @@ def test_review_asks_each_hunk_as_a_question_card_in_the_full_screen_chat(monkey
 RESIZE_APP = """
 import sys
 from textual.app import App
-from modulus.core.resources.runtime.terminal.textual_app import CellMouseDriver
+from modulus.terminal.screen.textual_app import CellMouseDriver
 
 
 class SizeApp(App):
@@ -1894,6 +1894,7 @@ def test_the_full_screen_chat_follows_a_resize_in_a_terminal_that_supports_in_ba
     if pid == 0:
         # COLUMNS and LINES (CI sets them) would stand in for the terminal's real size
         env = {k: v for k, v in os.environ.items() if k not in ("COLUMNS", "LINES")}
+        env["PYTHONPATH"] = os.pathsep.join(p for p in sys.path if p)
         os.execve(sys.executable, [sys.executable, str(script), str(sizes)], env)
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
     try:

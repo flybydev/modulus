@@ -836,7 +836,7 @@ def test_outline_and_search_modes_find_things_without_reading_whole_files(repo):
 
 
 def test_times_read_as_minutes_and_seconds():
-    from modulus.core.resources.runtime.terminal import duration
+    from modulus.terminal import duration
     assert [duration(s) for s in (0, 59, 65, 3725)] == ["0s", "59s", "1m 5s", "1h 2m"]
 
 
@@ -933,7 +933,7 @@ def test_every_worktree_of_a_repository_has_the_same_system_prompt(repo, tmp_pat
 def test_recent_commits_leave_out_the_ones_modulus_worktrees_make(repo):
     import subprocess
 
-    from modulus.core.worktree import LEFTOVER_MESSAGE, SNAPSHOT_MESSAGE
+    from modulus.core.git.worktree import LEFTOVER_MESSAGE, SNAPSHOT_MESSAGE
 
     for message in ("Fix add", SNAPSHOT_MESSAGE, f"{LEFTOVER_MESSAGE} abc123"):
         subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", message], cwd=repo, check=True)
@@ -974,7 +974,7 @@ def test_notes_git_ignores_are_named_and_readable_from_a_worktree(repo, tmp_path
 def test_a_session_folder_is_the_agents_own_across_requests(repo, tmp_path, monkeypatch):
     from modulus.core.resources.agent import WORKSPACE_OVERRIDE
     from modulus.core.resources.human import asking
-    from modulus.core.session_bus import with_session_context
+    from modulus.core.sessions.bus import with_session_context
 
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
     asked = []
@@ -2396,7 +2396,7 @@ def test_an_approval_names_the_command_and_a_short_place_for_the_chat_to_show(re
 
 
 def test_starting_a_background_job_on_a_busy_machine_says_so(repo, monkeypatch):
-    from modulus.core.resources.runtime.dashboard import telemetry
+    from modulus.terminal.dashboard import telemetry
 
     printer = f"{sys.executable} -c \"import time; time.sleep(5)\""
     monkeypatch.setattr(os, "cpu_count", lambda: 4)
@@ -3141,7 +3141,7 @@ def test_revert_takes_back_chosen_hunks_in_the_checkout(repo):
     """/review's revert: chosen hunks of what a request changed go back, and a created file left empty is deleted."""
     import difflib
 
-    from modulus.core import hunks
+    from modulus.core.git import hunks
 
     before = "".join(f"x{i} = {i}\n" for i in range(30))
     (repo / "pkg/many.py").write_text(before)

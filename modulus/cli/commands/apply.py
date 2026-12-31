@@ -9,8 +9,8 @@ from colorama import Fore, Style
 from colorama import init as colorama_init
 
 from modulus.core.build import ollama_servers
-from modulus.core.live import apply_running, flow_files, running_deployments
 from modulus.core.project import PROJECT_FILE, load_project, relative_path
+from modulus.core.serving.live import apply_running, flow_files, running_deployments
 
 colorama_init()
 

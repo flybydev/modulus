@@ -14,12 +14,12 @@ import pytest
 from rich.text import Text
 
 from modulus.core.resources.agent import Agent, AgentTool
-from modulus.core.resources.runtime.terminal.activity import Activity
-from modulus.core.resources.runtime.terminal.attach_app import AttachApp
-from modulus.core.resources.runtime.terminal.task import _TaskConsole
-from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
-from modulus.core.resources.runtime.terminal.views import AgentLine, trim, whole
 from modulus.core.resources.tool import Function
+from modulus.terminal.screen.activity import Activity
+from modulus.terminal.screen.attach_app import AttachApp
+from modulus.terminal.screen.textual_app import ModulusTerminalApp
+from modulus.terminal.screen.views import AgentLine, trim, whole
+from modulus.terminal.tasks.task import _TaskConsole
 from tests.fakes import ScriptedLLM, tool_call
 from tests.test_attach_app import FakeConn
 from tests.test_textual_ui import _export_screen_text, _make_demo_chat, _run_with_timeout

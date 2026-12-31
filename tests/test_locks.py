@@ -14,10 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from modulus.core import leases
-from modulus.core.live import LiveDeployment
 from modulus.core.runs import RunStore
-from modulus.core.state import LocalStateStore
+from modulus.core.serving.live import LiveDeployment
+from modulus.core.state import leases
+from modulus.core.state.store import LocalStateStore
 
 SOURCE_TOML = """
 [node]
@@ -156,7 +156,7 @@ def project(tmp_path, monkeypatch):
 def _serve(root: Path):
     from fastapi.testclient import TestClient
 
-    from modulus.core.resources.runtime import build_app
+    from modulus.core.serving.fastapi_runtime import build_app
     live = LiveDeployment("main", root=root)
     deployment = live.start()
     return deployment, TestClient(build_app(live))
@@ -254,7 +254,7 @@ def test_the_deployment_sweeps_by_itself_every_sweep_every_seconds(tmp_path, mon
     assert leases.acquire(store, "lock-release", "ghost", ttl=1) is not None
     from fastapi.testclient import TestClient
 
-    from modulus.core.resources.runtime import build_app
+    from modulus.core.serving.fastapi_runtime import build_app
     live = LiveDeployment("main", root=root)
     live.start()
     # Entering the client runs the app's start-up, which starts the deployment's sweeper

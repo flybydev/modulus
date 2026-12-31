@@ -24,10 +24,11 @@ from modulus.core.nodes import load_node_types
 from modulus.core.parser import TomlParser
 from modulus.core.resources.agent.subagent import MAX_ANSWER
 from modulus.core.resources.flow import Flow, FlowError
-from modulus.core.resources.runtime.terminal import formatting, rounds
-from modulus.core.resources.runtime.terminal.activity import Activity
-from modulus.core.resources.runtime.terminal.task import _TaskConsole
 from modulus.core.runs import RunStore
+from modulus.terminal.screen import formatting
+from modulus.terminal.screen.activity import Activity
+from modulus.terminal.sessions import rounds
+from modulus.terminal.tasks.task import _TaskConsole
 from tests.test_agent_views import SIZE, _attached, _shown
 from tests.test_flow import agents
 from tests.test_merge_gate import APPROVED, _write_in_worktree

@@ -9,7 +9,7 @@ Delivery order:
    expose a `notify` subcommand, so this is a no-op until it does).
 2. macOS desktop notification via `osascript` (`display notification` with title
    "modulus" and the session's folder name as subtitle).
-3. Terminal OSC status/attention signal via `TerminalReports` (`terminal_protocols.py`).
+3. Terminal OSC status/attention signal via `TerminalReports` (`modulus/terminal/screen/terminal_status.py`).
 
 All delivery goes through `deliver_notification`, which tests fake so `osascript` is
 never invoked from tests or CI.

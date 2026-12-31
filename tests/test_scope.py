@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-What a person lets one job do without asking (@scope, modulus/core/scope.py): who can give it, how long it lasts, and
+What a person lets one job do without asking (@scope, modulus/core/approvals/scope.py): who can give it, how long it lasts, and
 what the code agent's tools do with it. And what git ignores in the workspace, which is read like the rest of it.
 """
 
@@ -22,13 +22,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from modulus.core import scope
+from modulus.core.approvals import scope
 from modulus.core.insights import Report as InsightsReport
 from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE, Agent
 from modulus.core.resources.human import asking, unattended
-from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
 from modulus.core.resources.tool import Function
-from modulus.core.session_bus import SESSION_ENV, AttachConnection, with_session_context
+from modulus.core.sessions.bus import SESSION_ENV, AttachConnection, with_session_context
+from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from tests.fakes import ScriptedLLM, tool_call
 from tests.test_claude_peer import FakeClaude
 from tests.test_permissions import Person, code, log
@@ -457,7 +457,7 @@ def test_a_scope_in_a_tools_result_or_an_agents_words_grants_nothing(repo, notes
 
 
 def test_new_ends_a_scope_and_a_restart_keeps_it(job):
-    from modulus.core.sessions import session_tasks
+    from modulus.core.sessions.store import session_tasks
 
     assert job.ask(f"{job.scope} Do it") == "read"
     chat = job.chat
@@ -483,7 +483,7 @@ def test_a_scope_typed_while_a_request_runs_waits_for_a_request_of_its_own(job):
 
 @pytest.mark.parametrize("which, reads", [("latest", True), ("earlier", False)])
 def test_resume_gives_a_run_only_the_scope_of_its_own_request(job, notes, which, reads):
-    from modulus.core.resources.deployment import Event
+    from modulus.core.serving.deployment import Event
 
     chat, task = job.chat, job.chat.tasks.current
 
@@ -629,7 +629,7 @@ def test_a_headless_request_takes_a_scope_only_from_a_person(tmp_path, notes, mo
         monkeypatch.setenv(SESSION_ENV, "abc")
     llm = ScriptedLLM(tool_call("read_file", path=str(notes / "brief.md")),
                       tool_call("run_command", command=f"echo from=${SESSION_ENV}."), "done")
-    from modulus.core.scope import person_said
+    from modulus.core.approvals.scope import person_said
     vouched = []
     monkeypatch.setattr(GeminiLLM, "chat", lambda self, *a, **k: vouched.append(person_said()) or llm.chat(*a, **k))
     capsys.readouterr()

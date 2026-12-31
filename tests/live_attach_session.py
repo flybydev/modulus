@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 
 from modulus.core.resources.human import ask_user
-from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
+from modulus.terminal.screen.textual_app import ModulusTerminalApp
 
 from .test_session_bus import make_chat
 

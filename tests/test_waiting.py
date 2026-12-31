@@ -16,8 +16,8 @@ import pytest
 
 from modulus.core.build import build_flows
 from modulus.core.project import load_project
-from modulus.core.resources.deployment import Deployment
 from modulus.core.runs import RunStore
+from modulus.core.serving.deployment import Deployment
 from tests.fakes import ScriptedLLM, tool_call
 
 SOURCE_TOML = """
@@ -159,7 +159,7 @@ def _serve(root: Path, *responses):
     """A fresh deployment of the project (as after a restart), its agent scripted with `responses`."""
     from fastapi.testclient import TestClient
 
-    from modulus.core.resources.runtime import build_app
+    from modulus.core.serving.fastapi_runtime import build_app
     project = load_project(root)
     config = project.flow_service("main")
     flows, agents, memories = build_flows(project, project.deployment_flows(config))

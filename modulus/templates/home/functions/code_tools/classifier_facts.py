@@ -553,7 +553,7 @@ def _reader() -> str:
     Who the reads count for: the whole conversation, so its helpers and tasks too, and later requests, which still have
     the page in front of them. Outside a chat, the workspace.
     """
-    from modulus.core.session_bus import current_conversation
+    from modulus.core.sessions.bus import current_conversation
     return current_conversation() or str(_permission_workspace())
 
 

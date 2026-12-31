@@ -23,7 +23,7 @@ from typing import Annotated, Any
 
 from code_tools import rewind
 from code_tools.state import _baseline, _plans, _tree_state, workspace
-from modulus.core.branches import (
+from modulus.core.git.branches import (
     commit_tree,
     git,
     is_ancestor,
@@ -244,7 +244,7 @@ def update_branch(action: Annotated[str, "\"update\", or for an update with conf
 
 
 def _update(origin_folder: str, origin_branch: str, base: str | None) -> str:
-    from modulus.core.worktree import _snapshot_working_tree
+    from modulus.core.git.worktree import _snapshot_working_tree
 
     root = workspace()
     for name, what in UNDER_WAY.items():
@@ -356,7 +356,7 @@ def _put_baseline_back(origin_branch: str, base: str | None, state: str) -> None
 
 
 def _put_back(waiting: dict[str, Any], origin_branch: str, base: str | None) -> str:
-    from modulus.core.worktree import _snapshot_working_tree
+    from modulus.core.git.worktree import _snapshot_working_tree
 
     root, state = workspace(), _tree_state()
     now, head = _snapshot_working_tree(str(root)), _out("rev-parse", "HEAD")

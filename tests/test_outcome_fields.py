@@ -15,9 +15,9 @@ from dataclasses import asdict
 
 import pytest
 
-from modulus.core import reports
-from modulus.core.resources.runtime.terminal import jobs, outcomes
-from modulus.core.resources.runtime.terminal.outcomes import push_merge
+from modulus.core.sessions import reports
+from modulus.terminal.sessions import jobs, outcomes
+from modulus.terminal.sessions.outcomes import push_merge
 from tests.test_jobs import MANAGER, crash, manager_chat, settled, worker
 from tests.test_jobs import quick as quick
 from tests.test_outcomes import Gate, boss_chat, send, soon, worker_chat

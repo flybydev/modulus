@@ -22,14 +22,14 @@ from textual import events
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core import build, connections, crash
 from modulus.core.connections import Connection, ConnectionTool, address_problem
-from modulus.core.live import LiveDeployment
 from modulus.core.resources.human import asking, unattended
 from modulus.core.resources.inbox import TaskInbox, with_inbox
 from modulus.core.resources.mcp import MCPError
-from modulus.core.resources.runtime.terminal import TerminalChat
-from modulus.core.resources.runtime.terminal.hidden_field import HiddenField
-from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
+from modulus.core.serving.live import LiveDeployment
 from modulus.core.setup_detect import save_secret
+from modulus.terminal import TerminalChat
+from modulus.terminal.input.hidden_field import HiddenField
+from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from tests.fakes import ScriptedLLM, tool_call
 from tests.tool_parts import shell as code_shell
 from tests.tui_helpers import until

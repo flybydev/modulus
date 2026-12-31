@@ -4,10 +4,10 @@
 
 """
 A schedule. Modulus's sweeper asks due() about once a minute while the flow is served, and starts a run with
-`message` when it says yes (see modulus.core.schedule and Deployment.fire_schedules).
+`message` when it says yes (see modulus.core.serving.schedule and Deployment.fire_schedules).
 """
 
-from modulus.core import schedule
+from modulus.core.serving import schedule
 
 
 def due(config, last, now):

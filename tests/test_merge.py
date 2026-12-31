@@ -10,7 +10,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from modulus.core.merge import merge3
+from modulus.core.git.text_merge import merge3
 
 BASE = b"a\nb\nc\nd\ne\n"
 

@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-One full test suite at a time across this machine's sessions (modulus/core/machine_lock.py, and who takes it in the
+One full test suite at a time across this machine's sessions (modulus/core/state/machine_lock.py, and who takes it in the
 code agent's run_tests, run_command, check and merge). Sessions are threads here: each takes the lock as its own owner.
 """
 import os
@@ -17,10 +17,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from modulus.core import leases, machine_lock, settings
+from modulus.core import settings
 from modulus.core.models import FlowConfig
 from modulus.core.resources.agent import Stopped
 from modulus.core.resources.flow import Flow, FlowError
+from modulus.core.state import leases, machine_lock
 from tests.test_code import code
 from tests.test_nodes import node, project
 
@@ -325,7 +326,7 @@ def test_a_steps_time_limit_counts_the_run_and_not_the_wait_for_it(tmp_path, mon
     types = project(tmp_path, monkeypatch)
     (tmp_path / "functions").mkdir()
     (tmp_path / "functions/suite.py").write_text(
-        "import time\nfrom modulus.core import machine_lock\n\n"
+        "import time\nfrom modulus.core.state import machine_lock\n\n"
         f"def run(text):\n    with machine_lock.hold({NAME!r}):\n        time.sleep({work})\n    return 'ran'\n")
     flow = Flow(FlowConfig("f", steps={"run": node("run", "function", function="functions/suite.run", timeout=1)}),
                 {}, types, tmp_path)
@@ -350,8 +351,8 @@ def test_a_commands_timeout_does_not_count_the_wait(repo, said, monkeypatch):
 
 
 def test_waiting_for_another_merge_does_not_count_against_a_time_limit(repo):
+    from modulus.core.git.worktree import _git_merge_lock
     from modulus.core.resources.human import PausableClock, pause_on_ask
-    from modulus.core.worktree import _git_merge_lock
 
     clock, merged = PausableClock(), []
 
@@ -516,7 +517,7 @@ def test_a_test_run_inside_another_uses_its_cores_and_never_waits(ten_cores):
     with everything:
         assert shares(4, 1) == [4, 1] and len(taken()) == 10
         # A process below it, as a test that runs the flow
-        ran = subprocess.run([sys.executable, "-c", "from modulus.core import machine_lock\n"
+        ran = subprocess.run([sys.executable, "-c", "from modulus.core.state import machine_lock\n"
                               "machine_lock.cores, machine_lock.SHARE_WAIT = lambda: 10, 600\n"
                               "print(machine_lock.share(4, least=4).cores)"], capture_output=True, text=True, timeout=60)
         assert ran.stdout.strip() == "1", ran.stderr

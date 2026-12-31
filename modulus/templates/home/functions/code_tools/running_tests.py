@@ -39,9 +39,9 @@ from code_tools.state import (
 )
 from code_tools.stopping import _stopping
 from code_tools.suite_watch import NO_PROGRESS
-from modulus.core import machine_lock
 from modulus.core.resources.human import clocks_paused
 from modulus.core.resources.tool import function
+from modulus.core.state import machine_lock
 
 
 def test_command() -> str | None:

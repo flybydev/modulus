@@ -2,19 +2,19 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""A brief: the files and limits a worker gets with a request (modulus/core/brief.py), and what holds at a limit."""
+"""A brief: the files and limits a worker gets with a request (modulus/core/sessions/brief.py), and what holds at a limit."""
 import json
 from itertools import count
 from typing import Any
 
 import pytest
 
-from modulus.core import messages
-from modulus.core.brief import Work, current_brief, from_dict, read, with_brief
 from modulus.core.resources.agent import Agent, Budget
 from modulus.core.resources.agent.budget import TimeBudget
 from modulus.core.resources.human import NoOneToAsk, PausableClock, asking, clocks_paused
 from modulus.core.resources.tool import Function
+from modulus.core.sessions import messages
+from modulus.core.sessions.brief import Work, current_brief, from_dict, read, with_brief
 from tests.fakes import tool_call
 from tests.test_cost import PricedLLM, call
 from tests.test_merge_gate import (  # noqa: F401
@@ -61,7 +61,7 @@ def _run(agent: Agent, work: Work, above: Budget, answer=None) -> tuple[str, lis
 # ----------------------------
 
 def test_a_brief_is_read_and_sent_again_the_same():
-    given: dict[str, Any] = {"files": ["modulus/core/brief.py", "docs/*.md"], "max_cost": 3, "max_minutes": 60}
+    given: dict[str, Any] = {"files": ["modulus/core/sessions/brief.py", "docs/*.md"], "max_cost": 3, "max_minutes": 60}
     found, unknown = read(given, "Build it")
     assert (found.text, found.fields(), unknown) == ("Build it", given, [])
     assert read({})[0].fields() == {}

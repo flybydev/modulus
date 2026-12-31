@@ -13,7 +13,7 @@ from pathlib import Path
 
 from modulus.cli.commands.init import HOME_TEMPLATE, home_notes, init_home, merge_settings, refresh_home
 from modulus.cli.commands.run import run
-from modulus.core.sessions import find_session, list_sessions
+from modulus.core.sessions.store import find_session, list_sessions
 
 # The home project's flow it runs (flows/modulus.toml: a terminal chat around flows/working.toml)
 FLOW = "modulus"

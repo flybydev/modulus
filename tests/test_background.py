@@ -22,14 +22,14 @@ import pytest
 from modulus.core.crash import list_crashes
 from modulus.core.resources.background import Background, Shell, background_of, stop_one
 from modulus.core.resources.inbox import TaskInbox, with_inbox
-from modulus.core.resources.runtime.dashboard import apply_dashboard_action
-from modulus.core.resources.runtime.terminal.activity import Activity
-from modulus.core.resources.runtime.terminal.attach_app import AttachApp
-from modulus.core.resources.runtime.terminal.background_pane import BackgroundPane, Entry, PolledOutput
-from modulus.core.resources.runtime.terminal.state import Running
-from modulus.core.resources.runtime.terminal.task import _TaskConsole
-from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
-from modulus.core.session_bus import AttachConnection, shell_output
+from modulus.core.sessions.bus import AttachConnection, shell_output
+from modulus.terminal.dashboard import apply_dashboard_action
+from modulus.terminal.screen.activity import Activity
+from modulus.terminal.screen.attach_app import AttachApp
+from modulus.terminal.screen.background_pane import BackgroundPane, Entry, PolledOutput
+from modulus.terminal.screen.running import Running
+from modulus.terminal.screen.textual_app import ModulusTerminalApp
+from modulus.terminal.tasks.task import _TaskConsole
 from tests.test_attach_app import FakeConn, _screen, _snap
 from tests.test_session_bus import make_chat
 

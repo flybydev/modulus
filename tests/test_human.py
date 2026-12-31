@@ -11,11 +11,11 @@ from rich.console import Console
 from modulus.core.models import FlowConfig, StepConfig
 from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import Agent, Stopped
-from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow
 from modulus.core.resources.human import NoOneToAsk, ask_user, asking, can_ask, pick
-from modulus.core.resources.runtime.terminal import TerminalChat
 from modulus.core.resources.tool import Function, function
+from modulus.core.serving.deployment import Deployment
+from modulus.terminal import TerminalChat
 from tests.deployments import parse_deployment
 from tests.fakes import ScriptedLLM, tool_call
 
@@ -119,7 +119,7 @@ def test_choose_arrow_keys_and_ignores_random_text():
 def test_other_choice_does_not_prefix_match_yes(monkeypatch):
     import threading
 
-    from modulus.core.resources.runtime.terminal import Activity
+    from modulus.terminal import Activity
 
     config = parse_deployment("d", '[terminal.t]\ninput = "f"\n[flow.f]\ninput = "t"')
 
@@ -307,7 +307,7 @@ def test_a_question_carries_structured_details_for_the_asker():
 
 
 def test_a_request_is_saved_with_its_task_before_the_chat_ends(tmp_path, monkeypatch):
-    from modulus.core.sessions import list_sessions
+    from modulus.core.sessions.store import list_sessions
 
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
     monkeypatch.chdir(tmp_path)

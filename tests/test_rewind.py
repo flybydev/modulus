@@ -16,10 +16,10 @@ from rich.console import Console
 
 from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import Agent
-from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow
 from modulus.core.resources.human import asking
-from modulus.core.resources.runtime.terminal.chat import TerminalChat
+from modulus.core.serving.deployment import Deployment
+from modulus.terminal.chat import TerminalChat
 from tests.deployments import parse_deployment
 from tests.fakes import ScriptedLLM
 from tests.test_code import code
@@ -149,7 +149,7 @@ class _Task:
     @contextlib.contextmanager
     def active(self):
         from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
-        from modulus.core.session_bus import with_session_context
+        from modulus.core.sessions.bus import with_session_context
 
         tokens = [(ORIGIN_WORKSPACE, ORIGIN_WORKSPACE.set(str(self.repo))), (ORIGIN_BRANCH, ORIGIN_BRANCH.set(self.branch)),
                   (WORKSPACE_OVERRIDE, WORKSPACE_OVERRIDE.set(str(self.wt)))]
@@ -220,7 +220,7 @@ def test_chat_undo_and_rewind_use_the_deployments_real_hook(repo, tmp_path, monk
 def test_two_tasks_in_flight_rewinding_one_leaves_the_other(repo, tmp_path):
     import sys
 
-    from modulus.core.session_bus import with_session_context
+    from modulus.core.sessions.bus import with_session_context
     _two_file_repo(repo)
     one = _Task(repo, tmp_path, "t1", "s1", 1)
     two = _Task(repo, tmp_path, "t2", "s1", 2)
@@ -242,7 +242,7 @@ def test_two_tasks_in_flight_rewinding_one_leaves_the_other(repo, tmp_path):
 
 
 def test_undo_in_one_workspace_leaves_another_tasks_changes(repo):
-    from modulus.core.session_bus import with_session_context
+    from modulus.core.sessions.bus import with_session_context
     code("baseline")
     with with_session_context("s1", 1, str(repo)):
         started = time.time()
@@ -260,7 +260,7 @@ def test_undo_in_one_workspace_leaves_another_tasks_changes(repo):
 def test_old_snapshots_across_sessions_stay_capped(repo, monkeypatch):
     import sys
 
-    from modulus.core.session_bus import with_session_context
+    from modulus.core.sessions.bus import with_session_context
     code("baseline")
     module = sys.modules["code_tools.rewind"]
     monkeypatch.setattr(module, "MAX_TOTAL_BYTES", 1)

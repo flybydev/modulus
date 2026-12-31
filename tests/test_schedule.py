@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from modulus.core import schedule
-from modulus.core.live import LiveDeployment
 from modulus.core.project import load_project
+from modulus.core.serving import schedule
+from modulus.core.serving.live import LiveDeployment
 from modulus.core.verify import verify_project
 
 UTC = datetime.UTC
