@@ -12,6 +12,8 @@ TOOL_RESULT_CHARS = 300
 # Progress events show this much of a tool call's arguments and result, and of a change's diff
 EVENT_CHARS = 240
 DIFF_CHARS = 20000
+# How much of an agent's answer its step_done carries, for whoever shows it
+MAX_ANSWER = 20_000
 
 
 @dataclass

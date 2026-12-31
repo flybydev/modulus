@@ -22,7 +22,7 @@ from rich.text import Text
 
 from modulus.core.nodes import load_node_types
 from modulus.core.parser import TomlParser
-from modulus.core.resources.agent.subagent import MAX_ANSWER
+from modulus.core.resources.agent.records import MAX_ANSWER
 from modulus.core.resources.flow import Flow, FlowError
 from modulus.core.runs import RunStore
 from modulus.terminal.screen import formatting

@@ -30,39 +30,28 @@ import json
 import sys
 import threading
 import time
-import traceback
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from modulus.core.git.worktree import _flow_worktree, _read_only_checkout, in_flow_worktree
 from modulus.core.invariants import invariant
-from modulus.core.models.flow import EXIT, EdgeConfig, FlowConfig, StepConfig
+from modulus.core.models.flow import FlowConfig, StepConfig
 from modulus.core.nodes import NodeTypes
 from modulus.core.resources.agent import Agent, Budget, Stopped
-from modulus.core.resources.agent.subagent import MAX_ANSWER
 from modulus.core.resources.flow.arrivals import Arrival
-from modulus.core.resources.flow.graph import (
-    back_edges,
-    edge_targets,
-    forward_reach,
-    starts_of,
-    take_edges,
-)
-from modulus.core.resources.flow.outcome import EXPECTED_ERRORS, FlowError, FlowResult, error_text
-from modulus.core.resources.flow.routing import pick_route
-from modulus.core.resources.flow.run import FinalAnswer, FlowRun
-from modulus.core.resources.flow.steps import StepDone, run_step
-from modulus.core.resources.human import Waiting
+from modulus.core.resources.flow.delivery import finish_step
+from modulus.core.resources.flow.graph import back_edges, edge_targets, forward_reach, starts_of
+from modulus.core.resources.flow.outcome import FlowError, FlowResult
+from modulus.core.resources.flow.run import FlowRun
+from modulus.core.resources.flow.steps import run_step
 
 MAX_STEP_RUNS = 200
 # Steps that may run at the same time in one flow
 MAX_PARALLEL_STEPS = 8
 # Bounded grace period to wait for running parallel steps to finish on cancel before abandoning them
 CANCEL_GRACE_SECONDS = 2.0
-# step_done events carry the start of the step's output, for watching a run
-PREVIEW_CHARS = 300
 # How deep flow steps may nest (a flow running a flow running a flow ...)
 MAX_FLOW_DEPTH = 8
 
@@ -207,7 +196,7 @@ class Flow:
                             f"do its flow steps run each other in a circle?", self.name, None, [])
         run = FlowRun(self, input_text, query=query, session_id=session_id, on_event=on_event, cancel=cancel,
                       depth=depth, checkpoint=checkpoint, budget=budget)
-        emit, trace, runs = run.emit, run.trace, run.runs
+        trace = run.trace
         # The agents at work when the request was stopped or failed (FlowRun.remember)
         halted: dict[str, Any] = {}
         over = ""
@@ -219,153 +208,8 @@ class Flow:
                 return FlowResult(saved.get("output", ""), saved.get("trace", []))
             if saved:
                 run.carry_on_from(saved)
-                trace, runs = run.trace, run.runs
-                emit({"event": "resumed", "flow": self.name, "done": len(trace), "pending": list(run.pending)})
-
-        def deliver(name: str, targets: list[str], text: str, entry: dict[str, Any], error: bool = False) -> list[str]:
-            delivered = []
-            max_rounds = run.max_rounds
-            for target in targets:
-                if target not in self.config.steps:
-                    continue
-                # A sibling that already ran in this parallel batch hasn't called finish() yet,
-                # so its run count is one behind until its turn to finish.
-                target_runs = runs.get(target, 0) + (1 if target in run.in_batch else 0)
-                is_loop = (name, target) in self.loops
-                count = run.loop_counts.get((name, target), 0) if is_loop else 0
-                if target_runs >= max_rounds or (is_loop and count + 1 >= max_rounds):
-                    entry["dropped"].append(target)
-                    # The first edge to hit max_rounds goes to on_max_rounds, if the flow has one
-                    fallback = self.config.on_max_rounds
-                    fallback_runs = runs.get(fallback, 0) + (1 if fallback in run.in_batch else 0) if fallback else 0
-                    if fallback in self.config.steps and not run.gave_up and fallback != name and fallback_runs < max_rounds:
-                        run.gave_up.append(name)
-                        run.pending.setdefault(fallback, []).append(Arrival(name, text))
-                        delivered.append(fallback)
-                        entry["gave_up"] = fallback
-                    continue
-                if is_loop:
-                    run.loop_counts[(name, target)] = count + 1
-                    invariant(
-                        run.loop_counts[(name, target)] < run.max_rounds,
-                        "flow loop edge exceeded max_rounds",
-                        lambda name=name, target=target: f"({name} -> {target}) of flow '{self.name}' (max_rounds={self.config.max_rounds}, extra={run.extra_rounds})",
-                    )
-                run.pending.setdefault(target, []).append(Arrival(name, text, error))
-                delivered.append(target)
-            return delivered
-
-        def answer_of(step: StepConfig, output: str, targets: list[str]) -> dict[str, str]:
-            """
-            For step_done, the output beyond its preview: an agent's answer, and what a step sent an agent to work on
-            (why its last answer came back, say). Not every step's: nobody reads the rest while the flow runs.
-            """
-            to_agent = any(t in self.config.steps and self.config.steps[t].is_agent for t in targets)
-            return {"answer": output[:MAX_ANSWER]} if output and (step.is_agent or to_agent) else {}
-
-        shown_names = self.titles()
-
-        def next_shown(entry: dict[str, Any]) -> list[str]:
-            """Where a step's answer goes, for people: only steps whose own lines they see."""
-            return [shown_names[to] for to in entry["next"] if shown_names.get(to)]
-
-        finished_rounds: set[tuple[str, int]] = {
-            (e["step"], e["round"])
-            for e in trace
-            if e.get("step") is not None and e.get("round") is not None
-        }
-
-        def finish(done: StepDone) -> FlowResult | None:
-            """Send a step's answer (or error) on, in the order steps would have run one at a time. A result ends the flow."""
-            name, step, ran, where, entry = done.name, done.step, done.agent, done.where, done.entry
-            step_round = (name, entry["round"])
-            invariant(
-                step_round not in finished_rounds,
-                "flow step finished twice in the same round",
-                lambda name=name, r=entry["round"]: f"step '{name}' of flow '{self.name}' round {r}",
-            )
-            finished_rounds.add(step_round)
-            if done.shared_agent is not None and ran is not None:
-                done.shared_agent.adopt(ran)
-            reply, failure = done.reply, done.failure
-            if isinstance(failure, Waiting):
-                if failure.step is None:
-                    failure.step = name
-                raise failure
-            runs[name] = runs.get(name, 0) + 1
-            run.in_batch.discard(name)
-            trace.append(entry)
-
-            if isinstance(failure, Stopped):
-                entry.update(error="Stopped", output="")
-                emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": None, "next": [],
-                      "dropped": [], "exit": False, "error": "Stopped"})
-                raise FlowError(f"Stopped during step '{name}' of flow '{self.name}'", self.name, name, trace,
-                                stopped=True)
-            if failure is not None:
-                message = error_text(failure)
-                if not isinstance(failure, EXPECTED_ERRORS):
-                    print(f"[modulus] flow {self.name}, step {name} failed:", file=sys.stderr)
-                    traceback.print_exception(type(failure), failure, failure.__traceback__, file=sys.stderr)
-                entry["error"] = message
-                entry["output"] = ""
-                if step.on_error is None:
-                    emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": None, "next": [],
-                          "dropped": [], "exit": False, "error": message})
-                    raise FlowError(f"Step '{name}' of flow '{self.name}' failed: {message}", self.name, name, trace)
-                error = f"Step '{name}' failed: {message}"
-                if step.on_error == EXIT:
-                    entry["exit"] = True
-                    emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": None, "next": [],
-                          "dropped": [], "exit": True, "error": message})
-                    run.remember()
-                    return run.finished(error)
-                entry["next"] = deliver(name, [step.on_error], error, entry, error=True)
-                emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": None,
-                      "next": entry["next"], "next_shown": next_shown(entry), "dropped": entry["dropped"],
-                      "exit": False, "error": message})
-                if not entry["next"]:
-                    run.results.append((name, error))
-                return None
-
-            called = {call["name"] for call in entry["tool_calls"] if not call["is_error"]}
-            if step.routes:
-                route, output, how = pick_route(step.routes, reply, called)
-                entry["route"] = {"label": route.label, "to": route.to, "how": how}
-                targets = [route.to]
-            else:
-                output = reply.strip()
-                targets, entry["skipped"] = take_edges(cast(list[EdgeConfig], step.next), output, called)
-            if runs[name] > 1 and run.last_output.get(name) is not None and output.strip() == run.last_output[name].strip():
-                # Going round a loop without getting anywhere
-                warning = f"same answer as its round {runs[name] - 1}: the loop isn't making progress"
-                entry.setdefault("warnings", []).append(warning)
-                emit({"event": "warning", **where, "text": warning})
-            run.last_output[name] = output
-            entry["output"] = output
-            if ran is not None:
-                if ran.last_stop_reason == "max_tokens":
-                    # Reasoning models spend max_tokens on thinking too, and can run out before answering
-                    entry["truncated"] = True
-                run.final[name] = FinalAnswer(ran, output, ran.last_answered, list(ran.last_tool_calls), entry)
-
-            cut = {"cut_short": entry["cut_short"]} if entry.get("cut_short") else {}
-            if EXIT in targets:
-                entry["exit"] = True
-                emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": entry["route"],
-                      "next": [], "dropped": [], "exit": True, "preview": output[:PREVIEW_CHARS],
-                      **answer_of(step, output, targets), **cut})
-                run.remember()
-                return run.finished(output)
-
-            entry["next"] = deliver(name, targets, output, entry)
-            emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": entry["route"],
-                  "next": entry["next"], "next_shown": next_shown(entry), "skipped": entry["skipped"],
-                  "dropped": entry["dropped"], "exit": False,
-                  "preview": output[:PREVIEW_CHARS], **answer_of(step, output, targets), **cut})
-            if not entry["next"]:
-                run.results.append((name, output))
-            return None
+                trace = run.trace
+                run.emit({"event": "resumed", "flow": self.name, "done": len(trace), "pending": list(run.pending)})
 
         # Steps that are ready together (none waits on another) run at the same time, unless parallel = false
         parallel = self.config.params.get("parallel", True) is not False
@@ -461,7 +305,7 @@ class Flow:
                                 run.pending[name] = inbox
                                 continue
                             try:
-                                finish(outcome)
+                                finish_step(run, outcome)
                             except FlowError:
                                 if outcome.agent is not None:
                                     halted[name] = (outcome.agent, outcome.entry)
@@ -503,7 +347,7 @@ class Flow:
             first_error: FlowError | None = None
             for done in outcomes:
                 try:
-                    result = finish(done)
+                    result = finish_step(run, done)
                 except FlowError as exc:
                     if done.agent is not None:
                         halted[done.name] = (done.agent, done.entry)

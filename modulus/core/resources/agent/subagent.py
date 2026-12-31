@@ -19,6 +19,7 @@ from modulus.core.git.worktree import _WORKTREE_APPLY_LOCK, _snapshot_working_tr
 from modulus.core.resources.agent.agent import MAX_AGENT_DEPTH, Agent
 from modulus.core.resources.agent.helpers import HelperHandle, next_helper_id, register_helper
 from modulus.core.resources.agent.loop import CUT_SHORT
+from modulus.core.resources.agent.records import MAX_ANSWER
 from modulus.core.resources.agent.workspace import WORKSPACE_OVERRIDE
 from modulus.core.resources.human import asking_as, steering
 from modulus.core.resources.inbox import current_inbox
@@ -86,10 +87,6 @@ def _with_cut(reply: str, agent: Agent) -> str:
     if not agent.last_cut_short:
         return reply
     return f"{reply}\n\n[cut short: {CUT_SHORT[agent.last_cut_short]}, so this answer may be incomplete]"
-
-
-# How much of an agent's answer its step_done carries, for whoever shows it (characters)
-MAX_ANSWER = 20_000
 
 
 def _nested(where: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
