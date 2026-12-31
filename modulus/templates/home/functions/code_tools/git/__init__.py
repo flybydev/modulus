@@ -4,5 +4,6 @@
 
 """
 A request's change, from its first edit to its merge. `change_since.py` says what changed, `rewind.py` takes it back,
-`commit_step.py` writes the commit, and `merge_step.py` lands it: start with that one.
+`commit_step.py` writes the commit message, `merge_step.py` decides what becomes of the change and commits it (start with that
+one), and `land.py` merges it.
 """

@@ -52,7 +52,8 @@ from code_tools.git.change_report import rounds
 from code_tools.git.change_since import changes, revert, undo
 from code_tools.git.commit_intent import judge_commit
 from code_tools.git.commit_step import check_message, prepare_commit
-from code_tools.git.merge_step import give_up, merge
+from code_tools.git.give_up import give_up
+from code_tools.git.merge_step import merge
 from code_tools.git.show_change import show_change
 from code_tools.git.update_branch import update_branch
 from code_tools.routing import baseline, route, route_rules

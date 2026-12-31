@@ -57,7 +57,7 @@ class Parts:
 git_and_checks = Parts("git.merge_step", "stopping", "checks.static_checks", "git.change_since", "git.held_back",
                        "checks.weakened_tests", "checks.choosing_tests", "checks.running_tests", "git.change_report", "routing",
                        "git.commit_step", "checks.verify_merged", "git.commit_intent", "checks.check_step",
-                       "checks.related_run", "checks.evidence")
+                       "checks.related_run", "checks.evidence", "git.land", "git.give_up")
 shell = Parts("shell.commands", "shell.parsing", "shell.dangers", "shell.git_calls", "shell.rules", "shell.approval")
 
 
