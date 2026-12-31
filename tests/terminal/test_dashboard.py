@@ -16,8 +16,18 @@ from tests.support.tui import _chat
 run_cmd = importlib.import_module("modulus.cli.commands.run")
 
 
-def test_dashboard_renders_machine_models_and_navigates_tasks():
+def _agent(provider, model, **more):
+    llm = SimpleNamespace(provider=SimpleNamespace(config=SimpleNamespace(type=provider)), params={}, get_model=lambda: model)
+    return SimpleNamespace(llm=llm, **more)
 
+
+def _rendered(renderable, width):
+    out = io.StringIO()
+    Console(file=out, force_terminal=False, color_system=None, width=width).print(renderable)
+    return out.getvalue()
+
+
+def test_dashboard_renders_machine_models_and_navigates_tasks():
     from modulus.terminal import HELP, Running
     from modulus.terminal.dashboard import (
         DashboardState,
@@ -34,14 +44,7 @@ def test_dashboard_renders_machine_models_and_navigates_tasks():
 
     chat, buf = _chat()
     # Attach a fake agent with provider/model/pricing and spent stats
-    fake_provider = SimpleNamespace(config=SimpleNamespace(type="anthropic"))
-    fake_llm = SimpleNamespace(
-        provider=fake_provider,
-        params={},
-        get_model=lambda: "claude-sonnet-5-5",
-    )
-    fake_agent = SimpleNamespace(llm=fake_llm)
-    chat.deployment.flows = {"main": SimpleNamespace(agents={"coder": fake_agent})}
+    chat.deployment.flows = {"main": SimpleNamespace(agents={"coder": _agent("anthropic", "claude-sonnet-5-5")})}
     chat.deployment.prices = {}
     chat.spent = {"cost": 0.15, "requests": 2, "input": 10000, "output": 2000, "agents": {"coder": 0.15}}
 
@@ -79,10 +82,7 @@ def test_dashboard_renders_machine_models_and_navigates_tasks():
     assert "Checking auth handlers" in state.items[2]["snippet"]
 
     # Render to string and verify all sections appear
-    out_buf = io.StringIO()
-    c = Console(file=out_buf, force_terminal=False, color_system=None, width=120)
-    c.print(state.render(width=120, height=40))
-    rendered = out_buf.getvalue()
+    rendered = _rendered(state.render(width=120, height=40), 120)
     assert "Modulus Dashboard" in rendered
     assert "Machine" in rendered
     assert "Providers & Models" in rendered
@@ -157,24 +157,10 @@ def test_dashboard_subagents_subflows_and_idle_parallel_view(monkeypatch):
     chat, out = _chat()
 
     # Subagent attached via AgentTool and agent inside a nested subflow
-    sub_llm = SimpleNamespace(
-        provider=SimpleNamespace(config=SimpleNamespace(type="google")),
-        params={},
-        get_model=lambda: "gemini-2.5-flash",
-    )
-    sub_agent = SimpleNamespace(name="explorer", llm=sub_llm, tools=[])
-    subflow_llm = SimpleNamespace(
-        provider=SimpleNamespace(config=SimpleNamespace(type="openai")),
-        params={},
-        get_model=lambda: "gpt-4o-mini",
-    )
-    subflow_agent = SimpleNamespace(name="helper", llm=subflow_llm, tools=[])
-    lead_llm = SimpleNamespace(
-        provider=SimpleNamespace(config=SimpleNamespace(type="anthropic")),
-        params={},
-        get_model=lambda: "claude-sonnet-5-5",
-    )
-    lead_agent = SimpleNamespace(name="coder", llm=lead_llm, tools=[SimpleNamespace(name="explore", agent=sub_agent)])
+    sub_agent = _agent("google", "gemini-2.5-flash", name="explorer", tools=[])
+    subflow_agent = _agent("openai", "gpt-4o-mini", name="helper", tools=[])
+    lead_agent = _agent("anthropic", "claude-sonnet-5-5", name="coder",
+                        tools=[SimpleNamespace(name="explore", agent=sub_agent)])
     subflow = SimpleNamespace(agents={"helper": subflow_agent}, subflows={})
     chat.deployment.flows = {"main": SimpleNamespace(agents={"coder": lead_agent}, subflows={"sub": subflow})}
     chat.deployment.prices = {}
@@ -244,11 +230,7 @@ def test_dashboard_machine_alignment_and_live_network_rates(monkeypatch):
     assert state._machine["rx_bps"] == 102_400.0
     assert state._machine["tx_bps"] == 25_600.0
 
-    buf = io.StringIO()
-    c = Console(file=buf, force_terminal=False, color_system=None, width=80)
-    c.print(state._render_machine_panel())
-    rendered = buf.getvalue()
-
+    rendered = _rendered(state._render_machine_panel(), 80)
     assert "online" in rendered
     assert "↓ 100.0 KB/s" in rendered
     assert "↑ 25.0 KB/s" in rendered
@@ -300,10 +282,7 @@ def test_dashboard_graphs_cpu_gpu_battery_and_network(monkeypatch):
 
     chat, _ = _chat()
     state = view.DashboardState(chat, machine_ttl=1.0)
-    buf = io.StringIO()
-    c = Console(file=buf, force_terminal=False, color_system=None, width=100)
-    c.print(state._render_graphs_panel(100))
-    rendered_no_hw = buf.getvalue()
+    rendered_no_hw = _rendered(state._render_graphs_panel(100), 100)
     assert "Graphs" in rendered_no_hw
     assert "CPU" in rendered_no_hw
     assert "Net ↓" in rendered_no_hw
@@ -312,40 +291,14 @@ def test_dashboard_graphs_cpu_gpu_battery_and_network(monkeypatch):
     assert "Battery" not in rendered_no_hw
 
     # 2. Machine with GPU and battery: Graphs panel includes CPU, GPU, Battery, Net ↓, Net ↑
+    hw = {**base_sample, "gpu_name": "Apple M3 Pro", "battery_charging": False, "battery_status": "batt"}
     hw_samples = iter([
-        {
-            **base_sample,
-            "cpu_pct": 30.0,
-            "gpu_pct": 40.0,
-            "gpu_name": "Apple M3 Pro",
-            "battery_pct": 85.0,
-            "battery_charging": False,
-            "battery_status": "batt",
-            "rx_bytes": 100_000,
-            "tx_bytes": 50_000,
-        },
-        {
-            **base_sample,
-            "cpu_pct": 65.0,
-            "gpu_pct": 75.0,
-            "gpu_name": "Apple M3 Pro",
-            "battery_pct": 84.0,
-            "battery_charging": False,
-            "battery_status": "batt",
-            "rx_bytes": 100_000 + 204_800,
-            "tx_bytes": 50_000 + 102_400,
-        },
-        {
-            **base_sample,
-            "cpu_pct": 100.0,
-            "gpu_pct": 100.0,
-            "gpu_name": "Apple M3 Pro",
-            "battery_pct": 83.0,
-            "battery_charging": False,
-            "battery_status": "batt",
-            "rx_bytes": 100_000 + 409_600,
-            "tx_bytes": 50_000 + 204_800,
-        },
+        {**hw, "cpu_pct": 30.0, "gpu_pct": 40.0, "battery_pct": 85.0,
+         "rx_bytes": 100_000, "tx_bytes": 50_000},
+        {**hw, "cpu_pct": 65.0, "gpu_pct": 75.0, "battery_pct": 84.0,
+         "rx_bytes": 100_000 + 204_800, "tx_bytes": 50_000 + 102_400},
+        {**hw, "cpu_pct": 100.0, "gpu_pct": 100.0, "battery_pct": 83.0,
+         "rx_bytes": 100_000 + 409_600, "tx_bytes": 50_000 + 204_800},
     ])
     monkeypatch.setattr(view, "collect_machine_info", lambda: dict(next(hw_samples)))
     now[0] = 300.0
@@ -370,10 +323,7 @@ def test_dashboard_graphs_cpu_gpu_battery_and_network(monkeypatch):
     assert len(state_hw2._history["net_tx"]) == 2
 
     # 80-column render must not crop the latest '█' bar alongside peak network labels
-    buf2 = io.StringIO()
-    c2 = Console(file=buf2, force_terminal=False, color_system=None, width=80)
-    c2.print(state_hw2._render_graphs_panel(80))
-    rendered_80 = buf2.getvalue()
+    rendered_80 = _rendered(state_hw2._render_graphs_panel(80), 80)
     assert "Graphs" in rendered_80
     assert "CPU" in rendered_80
     assert "GPU" in rendered_80

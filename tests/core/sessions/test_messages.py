@@ -24,7 +24,7 @@ from typer.testing import CliRunner
 
 from modulus.cli.main import app as cli
 from modulus.core.runs import RunStore
-from modulus.core.sessions import bus, messages, protocol
+from modulus.core.sessions import bus, messages, protocol, reports
 from modulus.core.sessions.bus import AttachConnection, send_session_message, with_session_context
 from modulus.core.sessions.messages import Message
 from modulus.terminal.sessions.sent import MAX_TRIES, STARTED_BEFORE
@@ -43,6 +43,7 @@ from tests.support.sessions import send_message as send
 from tests.support.waiting import wait_for
 
 pytestmark = pytest.mark.usefixtures("quick_messages")
+
 
 def sent_id(text):
     return getattr(text, "message_id", "")
@@ -280,8 +281,6 @@ def test_a_message_cut_off_without_a_run_to_resume_is_given_again_and_says_so(li
 
 
 def test_a_message_that_was_cut_off_too_often_is_dropped_and_the_coordinator_hears_of_it(live):
-    from modulus.core.sessions import reports
-
     turns = []
     messages.keep(WORKER, Message("m1", "input", 1, "crash it", {"session": BOSS}))
     for _ in range(MAX_TRIES):
@@ -627,8 +626,6 @@ def test_modulus_send_prints_how_a_message_stands_also_for_a_closed_session(live
 
 @pytest.mark.parametrize("kept, conversation", [(True, ""), (True, "cccc77778888"), (False, "")])
 def test_the_report_of_a_crash_says_that_the_messages_are_kept_when_there_are_any(live, kept, conversation):
-    from modulus.core.sessions import reports
-
     messages.keep(WORKER, Message("m1", "input", 1, "one", {"session": BOSS}))
     if not kept:
         messages.settle(WORKER, "m1")
@@ -640,8 +637,6 @@ def test_the_report_of_a_crash_says_that_the_messages_are_kept_when_there_are_an
 
 
 def test_the_messages_of_a_dismissed_task_are_dropped_and_the_coordinator_hears_of_it(live):
-    from modulus.core.sessions import reports
-
     chat = chat_of([], reports_to=BOSS)
 
     async def _run():
@@ -659,8 +654,6 @@ def test_the_messages_of_a_dismissed_task_are_dropped_and_the_coordinator_hears_
 
 
 def test_a_run_that_ends_the_session_each_time_isnt_resumed_for_ever(live, tmp_path):
-    from modulus.core.sessions import reports
-
     resumed, store = [], RunStore(tmp_path, "code")
 
     def back():     # the run stays interrupted, as when the session dies again
