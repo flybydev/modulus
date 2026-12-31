@@ -5,9 +5,10 @@
 """Small projects written as files, and what Modulus makes of them."""
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 from modulus.core.models import StepConfig
-from modulus.core.nodes import load_node_types
+from modulus.core.nodes import NodeType, NodeTypes, load_node_types
 from modulus.core.project import load_project
 from modulus.core.resources.agent import Agent
 from modulus.core.verify import verify_project
@@ -98,6 +99,14 @@ def chat_project(tmp_path: Path, monkeypatch) -> Path:
 def node(name, type, **params):
     settings = {k: params.pop(k) for k in ("next", "routes", "retries", "retry_delay", "timeout", "on_error") if k in params}
     return StepConfig(name, type=type, params=params, **settings)
+
+
+def node_functions(**functions):
+    """Node types that each run a function of the text, the settings and the context."""
+    types = NodeTypes()
+    for name, run in functions.items():
+        types.types[name] = NodeType(name=name, folder=Path("."), _module=SimpleNamespace(run=run))
+    return types
 
 
 def node_types(tmp_path, monkeypatch):

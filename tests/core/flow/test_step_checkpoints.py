@@ -24,6 +24,7 @@ from modulus.core.resources.llm.messages import (
 from modulus.core.resources.tool import Function
 from modulus.core.runs import Checkpoint, RunStore
 from tests.support.fakes import PricedLLM, tool_call
+from tests.support.projects import agents
 
 
 class Record:
@@ -61,6 +62,16 @@ def make(llm, ran):
         ran.append(1)
         return "seen"
     return Agent("a", llm, tools={"look": Function("look", look)}, max_iter=10)
+
+
+def test_a_finished_run_gives_its_answer_again_without_running():
+    checkpoint = Checkpoint(Record(), "flow")
+    both = FlowConfig("f", steps={"a": StepConfig("a", "a"), "b": StepConfig("b", "b")})
+    first = Flow(both, agents(a=["A"], b=["B"])).run("go", checkpoint=checkpoint)
+    team = agents(a=["again"], b=["again"])
+    second = Flow(both, team).run("go", checkpoint=checkpoint)
+    assert second.output == first.output == "## a\n\nA\n\n## b\n\nB" and len(second.trace) == 2
+    assert not team["a"].llm.messages and not team["b"].llm.messages
 
 
 def test_a_crashed_request_resumes_at_its_turn_and_is_not_charged_twice():

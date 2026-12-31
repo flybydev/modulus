@@ -9,11 +9,13 @@ import threading
 
 import pytest
 
+from modulus.core.budget import budget_context, get_spend
 from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.flow import Flow, FlowError
-from tests.support.fakes import ScriptedLLM
-from tests.support.projects import AGENT, agents, last_input, project_problems
+from modulus.core.runs import RunStore
+from tests.support.fakes import PricedLLM, ScriptedLLM
+from tests.support.projects import AGENT, agents, last_input, node_functions, project_problems
 
 ROUTER = '''
 [node.router]
@@ -31,11 +33,11 @@ flow = "code"
 '''
 
 
-def build(texts, team):
+def build(texts, team, node_types=None):
     parser = TomlParser()
     flows = {}
     for name, text in texts.items():
-        flows[name] = Flow(parser.parse_flow_text(name, text), team, flows=flows)
+        flows[name] = Flow(parser.parse_flow_text(name, text), team, node_types, flows=flows)
     return flows
 
 
@@ -126,6 +128,34 @@ def test_stopping_stops_the_flow_inside_a_flow_step():
     with pytest.raises(FlowError) as info:
         flows["assistant"].run("add median", on_event=stop_in_code, cancel=cancel)
     assert info.value.stopped and info.value.step == "code"
+
+
+def test_a_flow_step_stops_its_flow_at_its_time_limit_and_when_the_request_is_stopped():
+    for timeout, message in ((0.1, "timed out after 0.1s"), (30, "Stopped during step 'outer'")):
+        cancel, told = threading.Event(), threading.Event()
+
+        def wait(text, cfg, ctx, timeout=timeout, cancel=cancel, told=told):
+            if timeout == 30:
+                cancel.set()
+            if ctx.cancel.wait(5):
+                told.set()
+            return "late"
+        flows = build({"f": f'[node.outer]\nflow = "inner"\ntimeout = {timeout}',
+                       "inner": '[node.wait]\ntype = "wait"\nnext = ["more"]\n[node.more]\nagent = "never"'},
+                      agents(never=[]), node_functions(wait=wait))
+        with pytest.raises(FlowError, match=message) as raised:
+            flows["f"].run("go", cancel=cancel)
+        assert raised.value.stopped == (timeout == 30) and told.wait(2), message
+
+
+def test_a_flow_that_two_steps_run_counts_twice_in_the_months_spending(tmp_path):
+    store = RunStore(tmp_path, "d").create("r1", "chat", "go", None).store
+    team = {"paid": Agent("paid", PricedLLM("1", "2"))}
+    flows = build({"f": '[node.a]\nflow = "inner"\nnext = ["b"]\n[node.b]\nflow = "inner"',
+                   "inner": '[node.paid]\nagent = "paid"'}, team)
+    with budget_context(tmp_path, store, "r1"):
+        flows["f"].run("go")
+    assert get_spend(store) == pytest.approx(1.55 * 2)
 
 
 def test_flows_that_run_each_other_stop_instead_of_recursing_forever():
