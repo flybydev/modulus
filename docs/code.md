@@ -267,6 +267,7 @@ It counts neither as passed nor as failed: the change isn't merged, also when th
 The same goes for a rerun that compares failing tests with the files from before the change or with the origin branch: when it couldn't finish, the answer says that it can't be told whether those tests failed there too, rather than calling them new or old, and they hold the change back.
 After the check's first look the merge compares them again.
 A test whose rerun on the merged result couldn't finish isn't taken for a flaky one.
+A suite that can't start at all (a missing plugin, a `conftest.py` that can't be loaded, a wrong `TEST_COMMAND`) never counts as passed, not even when it can't start on the origin branch either: the message says how it ended and what to fix.
 
 The code agent follows such a run with a small pytest plugin, loaded through the run's environment (`PYTEST_PLUGINS`), so the output is what your pytest options make it.
 A run the plugin can't follow (pytest in a container, or tox) and any other test command get 15 minutes, as do the agents' own runs of some tests.

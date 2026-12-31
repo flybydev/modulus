@@ -28,6 +28,7 @@ from code_tools.checks.running_tests import (
     _cached_targeted_run,
     _known,
     _many_tests,
+    _never_ran,
     _not_compared,
     _parallel,
     _test_run,
@@ -327,7 +328,7 @@ def _new_failures(result: dict, related: bool = False) -> tuple[bool, list[str],
     """
     if result["ok"]:
         return True, [], {}
-    if result.get("unfinished"):
+    if result.get("unfinished") or _never_ran(result):
         return False, [], {}
     if (_var("TEST_BASELINE") or "true").lower() == "false":
         # Nothing to compare with: every failure counts
@@ -467,7 +468,7 @@ def _check(text: str, ctx) -> str:
     before["tests_run"] = result.get("tests") or _tests_fact("full" if full else "related", result, passed)
     # Fewer tests than at the baseline means something only when all of them ran
     test_count = result.get("test_count") if full else None
-    summary = result["summary"]
+    summary = _never_ran(result) or result["summary"]
     if passed and result["failing"]:
         summary += "; nothing that fails is new"
     if undecided:

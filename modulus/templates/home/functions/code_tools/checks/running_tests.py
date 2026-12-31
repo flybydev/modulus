@@ -301,6 +301,22 @@ def failures(output: str) -> list[str]:
     return found
 
 
+def _never_ran(result: dict) -> str:
+    """
+    Why a run says nothing about the tests, and what to do about it, when it ended without running them: the command
+    can't be started, or pytest stopped before its first test. "" for any other run. One that ends the same way without
+    the change is no failure they share, so it's never a pass.
+    """
+    code = result.get("code")
+    # The shell's codes for a command it can't start, and pytest's for all but passed (0), failed (1) and no tests (5)
+    stopped = code in (126, 127) or "pytest" in (result["command"] or "") and code not in (None, 0, 1, 5, 124)
+    if result["ok"] or result["failing"] or not stopped:
+        return ""
+    return (f"the tests didn't run: `{result['command']}` ended with exit code {code} and names no test that failed, so "
+            f"nothing shows whether they pass. Fix what stopped it, which its output says (a missing plugin, a conftest.py "
+            f"that can't be loaded), or the command itself (TEST_COMMAND)")
+
+
 def _finished_tests(output: str) -> list[tuple[str, str]]:
     """The tests that finished and how ("PASSED", ...), from verbose pytest output that may end anywhere."""
     return PYTEST_FINISHED.findall(output) + [(name, how) for how, name in PYTEST_WORKER_FINISHED.findall(output)]

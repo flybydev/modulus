@@ -11,11 +11,15 @@ The flow runs with worktree isolation against a real git repository, with script
 one for the commit step and work that stopped or waits. checks/test_choosing_tests.py has when the whole suite runs.
 """
 import json
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from modulus.cli.commands.init import HOME_TEMPLATE
+from modulus.core import settings
+from modulus.core.git.branches import CheckUnfinished
 from modulus.core.git.worktree import _snapshot_working_tree
 from modulus.core.insights import Report, load_runs
 from modulus.core.project import load_project
@@ -34,7 +38,7 @@ from tests.support.coding_flow import (
 )
 from tests.support.fakes import tool_call
 from tests.support.git_repos import commit_on_origin, content_on_origin, flow_branches, git
-from tests.support.tool_parts import git_and_checks
+from tests.support.tool_parts import code, git_and_checks
 
 
 def test_no_agent_in_the_home_project_has_the_merge_tool(home_template):
@@ -159,6 +163,37 @@ def test_failures_the_origin_branch_already_had_dont_block_a_merge_and_only_they
     assert len(on_origin) == 1 and on_origin[0].endswith(" tests/test_calc.py::test_add"), runs
     # What failed before is counted too
     assert tests == {"scope": "full", "status": "passed", "passed": 1, "failed": 1, "skipped": 0}
+
+
+@pytest.mark.parametrize("command", [f"{sys.executable} -m pytest --no-such-option", "no-such-test-program"])
+def test_a_suite_that_doesnt_start_passes_neither_the_check_nor_a_merge(repo, monkeypatch, command):
+    # It doesn't start on the origin branch or before the change either: that's no failure they share, but no result at all
+    monkeypatch.setenv("CODE_TEST_COMMAND", command)
+    settings.set_var("TEST_SCOPE", "full")
+    ctx = SimpleNamespace(outputs={"route": '{"route": "task"}', "lead": "done"}, step="check", stopped=lambda: False,
+                          log=lambda line: None)
+    code("baseline")("add notes", ctx)
+    (repo / "pkg/more.py").write_text("x = 1\n")
+    checked = json.loads(code("check")("", ctx))
+    assert checked["passed"] is False and "didn't run" in checked["summary"] and "TEST_COMMAND" in checked["summary"]
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "Add more")
+    git_and_checks._baseline[repo]["full_run_due"] = True
+    for verify in (git_and_checks._verify_merged, git_and_checks._verify_rest):
+        with pytest.raises(CheckUnfinished, match="didn't run.*TEST_COMMAND"):
+            verify(str(repo), ["pkg/more.py"])
+        assert git_and_checks._baseline[repo]["merge_tests"]["status"] == "failed"
+
+
+def test_a_change_that_keeps_the_suite_from_starting_is_told_so_though_the_origin_branch_has_failures(repo, monkeypatch):
+    # tests/test_calc.py fails there, but its tests do run
+    monkeypatch.setenv("CODE_TEST_COMMAND", f"{sys.executable} -m pytest -q -p no:cacheprovider")
+    (repo / "tests/conftest.py").write_text("import no_such_module\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "Break the conftest")
+    git_and_checks._baseline[repo] = {"full_run_due": True}
+    problem = git_and_checks._verify_rest(str(repo), ["tests/conftest.py"])
+    assert problem and "no_such_module" in problem
 
 
 def test_a_test_that_passes_when_run_again_on_the_merged_result_is_named_as_flaky(gated, repo, tmp_path, monkeypatch):

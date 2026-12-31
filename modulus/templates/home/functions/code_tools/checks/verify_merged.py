@@ -17,6 +17,7 @@ from code_tools.checks.running_tests import (
     _failing_again,
     _full_suite,
     _known,
+    _never_ran,
     _parallel,
     _run_tests_in,
     _tests_fact,
@@ -156,6 +157,7 @@ def _merge_failures(root: Path, tests: str, whole: str, result: dict,
     if result.get("unfinished"):
         # Nothing to compare: not even that the origin branch's tests can't finish either makes this a pass
         raise CheckUnfinished(f"it can't be told whether the tests pass on the merged tree. {result['output'][-2000:]}")
+    never_ran = _never_ran(result)
     new_failing = sorted(set(result["failing"]) - _known())
     if result["failing"] and not new_failing:
         return None
@@ -216,10 +218,16 @@ def _merge_failures(root: Path, tests: str, whole: str, result: dict,
                 there_too = _run_tests_in(origin_dir, whole, " (on the origin branch)")
             if there_too.get("unfinished"):
                 not_told = _why_not_compared({"": there_too["summary"]}, "on the origin branch")
-            elif not there_too["ok"]:
+            elif never_ran and _never_ran(there_too):
+                raise CheckUnfinished(f"on the merged tree {never_ran}. It's the same on the origin branch.\n"
+                                      f"{result['output'][-2000:]}")
+            elif not there_too["ok"] and not never_ran:
                 return None
-    told = (f"the tests fail on the merged tree ({result['summary']}{'; ' + not_told if not_told else ''}): "
-            + ", ".join(new_failing[:20]) + "\n" + result["output"][-2000:])
+    if never_ran:
+        told = f"on the merged tree {never_ran}{'; ' + not_told if not_told else ''}\n{result['output'][-2000:]}"
+    else:
+        told = (f"the tests fail on the merged tree ({result['summary']}{'; ' + not_told if not_told else ''}): "
+                + ", ".join(new_failing[:20]) + "\n" + result["output"][-2000:])
     if not_told:
         raise CheckUnfinished(told)
     return told
