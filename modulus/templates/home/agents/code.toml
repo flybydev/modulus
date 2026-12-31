@@ -8,7 +8,7 @@ llm = "mid"
 # The workspace, its git status and its AGENTS.md, in the prompt on every request
 context = "functions/code.environment"
 turn_context = "functions/code.now"
-tools = ["read_file", "outline", "definition", "references", "repo_map", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_python", "run_tests", "todo_write", "ask_user", "withdraw_question", "notify_person", "explore", "delegate", "review", "helper_result", "stop_helper", "message_helper", "web_search", "web_fetch", "models", "read_process", "stop_process", "schedule_wakeup", "list_sessions", "send_to_session", "withdraw_message", "answer_session", "watch_session", "list_claude_sessions", "send_to_claude", "listen_for_claude", "stop_listening_for_claude", "list_terminals", "open_terminal", "read_terminal", "send_terminal", "watch_terminal", "close_terminal", "read_crash_log", "add_skill", "notes", "list_processes", "checkpoint", "undo_to_checkpoint", "update_branch"]
+tools = ["read_file", "outline", "definition", "references", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_python", "run_tests", "todo_write", "ask_user", "withdraw_question", "notify_person", "explore", "delegate", "review", "helper_result", "stop_helper", "message_helper", "web_search", "web_fetch", "models", "read_process", "stop_process", "schedule_wakeup", "list_sessions", "send_to_session", "withdraw_message", "answer_session", "watch_session", "list_claude_sessions", "send_to_claude", "listen_for_claude", "stop_listening_for_claude", "list_terminals", "open_terminal", "read_terminal", "send_terminal", "watch_terminal", "close_terminal", "read_crash_log", "add_skill", "notes", "list_processes", "checkpoint", "undo_to_checkpoint", "update_branch"]
 # The MCP servers you added with /connect; this asks you before the first use of each tool
 connections = "functions/code.permit_connection"
 # Skills: the home project's skills/, account-wide (~/.agents/skills, ~/.claude/skills), and the repository's own (.modulus/skills, .claude/skills)
@@ -151,10 +151,6 @@ function = "functions/code.definition"
 [tool.references]
 type = "function"
 function = "functions/code.references"
-
-[tool.repo_map]
-type = "function"
-function = "functions/code.repo_map"
 
 [tool.list_files]
 type = "function"

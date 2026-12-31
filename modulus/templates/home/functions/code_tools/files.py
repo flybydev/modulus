@@ -523,7 +523,7 @@ OUTLINE_PATTERNS = re.compile(
 
 
 def python_definitions(tree) -> list[tuple[int, "Definition"]]:
-    """The classes, functions and methods of a parsed Python module, in order, as (depth, node): what outline and repo_map list."""
+    """The classes, functions and methods of a parsed Python module, in order, as (depth, node): what outline and the symbol index list."""
     import ast as python_ast
 
     found: list[tuple[int, Definition]] = []

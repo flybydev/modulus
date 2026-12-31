@@ -260,7 +260,7 @@ def test_only_the_agent_that_edited_is_told(pyright, diagnostics, monkeypatch):
 
 @pytest.mark.parametrize("name, arguments", [
     ("search", ["amount"]), ("list_files", []), ("outline", ["shop/price.py"]), ("read_file", ["shop/price.py"]),
-    ("run_command", ["git status"]), ("definition", ["total"]), ("references", ["total"]), ("repo_map", []),
+    ("run_command", ["git status"]), ("definition", ["total"]), ("references", ["total"]),
     ("todo_write", [["[ ] Fix it"]])])
 def test_errors_found_after_the_edits_result_come_with_the_next_one(pyright, diagnostics, monkeypatch, name, arguments):
     pyright(found=[["shop/order.py", 2]])

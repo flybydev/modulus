@@ -9,7 +9,6 @@ from typing import Annotated
 
 from code_tools import rewind
 from code_tools.diagnostics import tells_errors
-from code_tools.repomap import repo_map_brief
 from code_tools.rex import _rex_available
 from code_tools.routing import APPROVALS
 from code_tools.running_tests import test_command
@@ -187,7 +186,7 @@ def _hand_over_later(what: str, yes: str):
 def environment() -> str:
     """
     What the coding agents should know about where they work that rarely changes, for their system prompt: the
-    repository's guide, notes and map. It has to be the same for every worktree of a repository: a provider's prompt
+    repository's guide and notes. It has to be the same for every worktree of a repository: a provider's prompt
     cache holds a system prompt only whole, so one path in it makes each new worktree pay for all of it again. Where they
     are is in place(), and what changes from one request to the next in now(), which go with the request.
     """
@@ -207,9 +206,6 @@ def environment() -> str:
     notes = planning_notes_brief()
     if notes:
         parts.append(notes)
-    repo = repo_map_brief()
-    if repo:
-        parts.append(repo)
     return "\n\n".join(parts + _brief())
 
 

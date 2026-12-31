@@ -2,7 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""The coder's repo_map tool: symbol extraction per language, ranking, caps, cache and ignore rules."""
+"""The coder's index of symbols: extraction per language, the cache, and which files are left out."""
 import importlib
 import json
 import os
@@ -20,10 +20,16 @@ from tests.tool_parts import code
 
 @pytest.fixture
 def rm(repo):
-    code("repo_map")    # loads the functions folder onto sys.path
+    code("definition")    # loads the functions folder onto sys.path
+    return importlib.import_module("code_tools.repomap")
+
+
+def listed():
+    """The index of the workspace: each file with its symbols' lines."""
     module = importlib.import_module("code_tools.repomap")
-    module._brief.clear()
-    return module
+    root = module.workspace()
+    return "\n".join(f"{path}: {[signature for _, signature, *_ in info['defs']]}"
+                     for path, info in module.analyze(root, module.candidate_files(root)).items())
 
 
 def names(found):
@@ -273,44 +279,6 @@ def make(repo, files):
         path.write_text(text)
 
 
-def test_referenced_files_rank_first(rm, repo):
-    make(repo, {"core.py": "def central_helper():\n    pass\n",
-                "lonely.py": "def unused_thing():\n    pass\n",
-                **{f"user{i}.py": f"from core import central_helper\n\ndef use{i}():\n    central_helper()\n" for i in range(4)}})
-    out = code("repo_map")()
-    assert out.index("core.py") < out.index("lonely.py")
-    assert "def central_helper():" in out
-
-
-def test_focus_boosts_files_and_neighbours_and_symbols(rm, repo):
-    make(repo, {"a.py": "def alpha():\n    beta_fn()\n", "b.py": "def beta_fn():\n    pass\n",
-                "c.py": "def gamma():\n    pass\n", "d.py": "def delta():\n    pass\n"})
-    out = code("repo_map")(focus=["c.py"])
-    assert out.index("c.py") < out.index("d.py") and out.index("c.py") < out.index("b.py")
-    by_symbol = code("repo_map")(focus=["alpha"])
-    assert by_symbol.index("a.py") < by_symbol.index("d.py")
-    assert by_symbol.index("b.py") < by_symbol.index("d.py")    # used by the focus file
-
-
-def test_recent_changes_rank_higher(rm, repo):
-    make(repo, {"old.py": "def old_one():\n    pass\n", "new.py": "def new_one():\n    pass\n"})
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
-    env = {**os.environ, "GIT_AUTHOR_DATE": "2001-01-01T00:00:00", "GIT_COMMITTER_DATE": "2001-01-01T00:00:00"}
-    subprocess.run(["git", "commit", "-qm", "old", "old.py"], cwd=repo, check=True, env=env)
-    subprocess.run(["git", "commit", "-qm", "new"], cwd=repo, check=True)
-    assert "new.py" in rm.recent_files(repo) and "old.py" not in rm.recent_files(repo)
-    out = code("repo_map")()
-    assert out.index("new.py") < out.index("old.py")
-
-
-def test_token_cap(rm, repo):
-    make(repo, {f"m{i}.py": "".join(f"def function_number_{i}_{j}(argument):\n    pass\n" for j in range(20)) for i in range(30)})
-    small = code("repo_map")(max_tokens=300)
-    assert len(small) // 4 <= 300 + 40 and "more files not shown" in small
-    big = code("repo_map")(max_tokens=20000)
-    assert len(big) > len(small) * 3
-
-
 def test_ignore_rules(rm, repo):
     make(repo, {"keep.py": "def keep_me():\n    pass\n", "secret_ignored.py": "def hidden():\n    pass\n",
                 "vendor/lib.py": "def vendored():\n    pass\n", "node_modules/x/i.js": "function dep() {}\n",
@@ -318,7 +286,7 @@ def test_ignore_rules(rm, repo):
                 "logo.png": "not really", "huge.py": "x = 1\n" + "# pad\n" * 100_000,
                 "docs/readme.txt": "text"})
     (repo / ".gitignore").write_text("secret_ignored.py\n")
-    out = code("repo_map")(max_tokens=5000)
+    out = listed()
     assert "keep.py" in out and "docs/readme.txt" in out
     for gone in ("secret_ignored", "vendor/", "node_modules", "app.min.js", "api_pb2", "logo.png", "huge.py"):
         assert gone not in out
@@ -326,20 +294,20 @@ def test_ignore_rules(rm, repo):
 
 def test_cache_is_used_and_invalidated_by_mtime_and_size(rm, repo):
     make(repo, {"x.py": "def first_name():\n    pass\n"})
-    assert "first_name" in code("repo_map")()
+    assert "first_name" in listed()
     assert (repo / ".modulus" / "repo_map.json").is_file()
     stat = (repo / "x.py").stat()
     # same size and mtime: the cache wins even though the content differs
     (repo / "x.py").write_text("def other_name():\n    pass\n")
     os.utime(repo / "x.py", ns=(stat.st_atime_ns, stat.st_mtime_ns))
     assert (repo / "x.py").stat().st_size == stat.st_size
-    assert "first_name" in code("repo_map")()
+    assert "first_name" in listed()
     # a changed mtime re-reads it
     os.utime(repo / "x.py", ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
-    assert "other_name" in code("repo_map")()
+    assert "other_name" in listed()
     # a changed size re-reads it
     (repo / "x.py").write_text("def third_name_longer():\n    pass\n")
-    assert "third_name_longer" in code("repo_map")()
+    assert "third_name_longer" in listed()
 
 
 def _git(cwd, *args):
@@ -348,7 +316,7 @@ def _git(cwd, *args):
 
 @pytest.fixture
 def in_worktree(rm, repo, tmp_path, monkeypatch):
-    """Map a new worktree of `repo`, as a flow does: the map, and the files whose symbols were worked out for it."""
+    """Index a new worktree of `repo`, as a flow does: the index, and the files whose symbols were worked out for it."""
     parsed, real = [], rm._extract_located
     monkeypatch.setattr(rm, "_extract_located", lambda name, text: parsed.append(name) or real(name, text))
 
@@ -359,7 +327,7 @@ def in_worktree(rm, repo, tmp_path, monkeypatch):
         parsed.clear()
         tokens = WORKSPACE_OVERRIDE.set(str(path)), ORIGIN_WORKSPACE.set(str(repo))
         try:
-            return code("repo_map")(), list(parsed)
+            return listed(), list(parsed)
         finally:
             WORKSPACE_OVERRIDE.reset(tokens[0])
             ORIGIN_WORKSPACE.reset(tokens[1])
@@ -370,7 +338,7 @@ def test_a_new_worktree_starts_from_the_checkouts_cache(repo, in_worktree):
     make(repo, {"a.py": "def alpha():\n    pass\n", "b.py": "def beta():\n    alpha()\n"})
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "files")
-    whole = code("repo_map")()
+    whole = listed()
     assert in_worktree("one") == (whole, [])
     # A file that changed since the checkout was mapped is read, and only that one
     make(repo, {"a.py": "def gamma():\n    pass\n"})
@@ -383,7 +351,7 @@ def test_a_worktrees_file_with_the_checkouts_time_and_size_but_other_content_is_
     make(repo, {"a.py": "def alpha():\n    pass\n"})
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "files")
-    code("repo_map")()
+    listed()
     stat = (repo / "a.py").stat()
 
     def other(path):
@@ -403,7 +371,7 @@ def test_what_a_worktree_read_serves_the_next_one_and_never_the_checkouts_own_ed
     assert _git(repo, "status", "--porcelain") == "" and not list((repo / ".git").glob("modulus-repo-map.*"))
     assert in_worktree("two") == (whole, [])
     make(repo, {"a.py": "def gamma():\n    pass\n"})
-    out = code("repo_map")()
+    out = listed()
     assert "gamma" in out and "alpha" not in out
 
 
@@ -415,7 +383,7 @@ def test_a_worktree_leaves_a_modulus_folder_alone_where_the_cache_would_show_in_
     assert _git(repo, "status", "--porcelain") == "" and not (repo / ".modulus/repo_map.json").exists()
 
 
-def test_a_warm_map_reads_no_file_again_and_its_work_grows_no_faster_than_the_repository(rm, repo, monkeypatch):
+def test_a_warm_index_reads_no_file_again_and_its_work_grows_no_faster_than_the_repository(rm, repo, monkeypatch):
     # The calls it makes, not the time it takes, which other work on the machine is in too
     read, real = [], Path.read_bytes
     monkeypatch.setattr(Path, "read_bytes", lambda path: read.append(path.name) or real(path))
@@ -428,13 +396,13 @@ def test_a_warm_map_reads_no_file_again_and_its_work_grows_no_faster_than_the_re
                 (folder / f"mod{i}.py").write_text(
                     f"from pkg{d ^ 1}.mod{i} import thing_{d ^ 1}_{i}\n\n\nclass Cls{d}_{i}:\n    def method(self):\n"
                     f"        return thing_{d ^ 1}_{i}()\n\n\ndef thing_{d}_{i}():\n    return 1\n")
-        code("repo_map")()    # cold
+        listed()    # cold
         assert len(read) >= 50 * len(folders)
         read.clear()
         calls = Counter()
         sys.setprofile(lambda frame, event, arg: calls.update((event,)))
         try:
-            out = code("repo_map")()
+            out = listed()
         finally:
             sys.setprofile(None)
         assert "pkg" in out and read == []
@@ -443,56 +411,13 @@ def test_a_warm_map_reads_no_file_again_and_its_work_grows_no_faster_than_the_re
     assert twice_as_large < 2.5 * small
 
 
-def test_environment_grows_by_no_more_than_the_cap(rm, repo):
-    make(repo, {f"m{i}.py": "".join(f"def function_number_{i}_{j}(argument):\n    pass\n" for j in range(20)) for i in range(60)})
-    with_map = code("environment")()
-    rm._brief[repo.resolve()] = ""
-    without = code("environment")()
-    assert "## Repository map" in with_map and "## Repository map" not in without
-    growth = (len(with_map) - len(without)) // 4
-    assert 0 < growth <= rm.BRIEF_TOKENS + 60
-
-
-def test_common_method_names_do_not_outrank_a_specifically_imported_module(rm, repo):
-    noisy = "".join(f"class C{i}:\n    def print(self): pass\n    def next(self): pass\n    def clear(self): pass\n" for i in range(3))
-    make(repo, {"noisy.py": noisy, "core.py": "def specific_central_thing():\n    pass\n",
-                **{f"user{i}.py": f"def use{i}(x):\n    x.print(); x.next(); x.clear()\n    specific_central_thing()\n" for i in range(6)},
-                **{f"other{i}.py": "class K:\n    def print(self): pass\n    def next(self): pass\n    def clear(self): pass\n" for i in range(2)}})
-    out = code("repo_map")()
-    assert out.index("core.py") < out.index("noisy.py")
-
-
-def test_brief_is_breadth_first_within_the_cap(rm, repo):
-    make(repo, {f"pkg{i % 10}/mod{i}.py": f"class Thing{i}:\n    def method(self, a): pass\n\ndef helper_{i}(a):\n    pass\n"
-                for i in range(300)})
-    brief = rm.repo_map_brief()
-    files = [line for line in brief.splitlines() if ".py" in line and not line.startswith("##")]
-    assert len(files) >= 40 and len(brief) // 4 <= rm.BRIEF_TOKENS + 60
-    assert "def " not in brief and "method" not in brief and "use repo_map" in brief
-
-
-def test_detail_drops_before_files(rm, repo):
-    make(repo, {f"m{i}.py": "".join(f"def function_number_{i}_{j}(argument):\n    pass\n" for j in range(20)) for i in range(30)})
-    def shown(out):
-        return sum(1 for line in out.splitlines() if line.startswith("m") and ".py" in line)
-
-    full = code("repo_map")(max_tokens=20000)
-    small = code("repo_map")(max_tokens=300)
-    tight = code("repo_map")(max_tokens=1400)
-    assert shown(full) == 30 and full.count("def ") >= 600
-    # 300 tokens could hold only a few files with signatures; instead many files appear, without signatures
-    assert shown(small) >= 5 and "def " not in small
-    # at 1400 every file is still listed, with fewer signatures than the full map
-    assert shown(tight) == 30 and 0 < tight.count("def ") < full.count("def ")
-
-
 def test_warm_call_does_not_rewrite_the_cache_when_files_are_skipped(rm, repo):
     make(repo, {"a.py": "def alpha():\n    pass\n"})
     (repo / "big.py").write_text("x = 1\n" + "# pad\n" * 100_000)
-    code("repo_map")()
+    listed()
     cache = repo / ".modulus" / "repo_map.json"
     before = cache.stat().st_mtime_ns
-    code("repo_map")()
+    listed()
     assert cache.stat().st_mtime_ns == before
 
 
@@ -500,38 +425,8 @@ def test_existing_modulus_gitignore_gets_the_cache_line(rm, repo):
     (repo / ".modulus").mkdir()
     (repo / ".modulus" / ".gitignore").write_text("permissions")
     make(repo, {"a.py": "def alpha():\n    pass\n"})
-    code("repo_map")()
+    listed()
     assert "repo_map.json" in (repo / ".modulus" / ".gitignore").read_text().splitlines()
-
-
-def test_brief_skips_a_cold_scan_of_a_big_repo(rm, repo, monkeypatch):
-    make(repo, {"a.py": "def alpha():\n    pass\n"})
-    monkeypatch.setattr(rm, "BRIEF_COLD_FILES", 0)
-    assert rm.repo_map_brief() == ""
-
-
-def test_attribute_like_names_used_everywhere_do_not_outrank_a_specific_module(rm, repo):
-    holder = "class Holder:\n    def width(self): pass\n    def file(self): pass\n"
-    make(repo, {"holder.py": holder, "core.py": "def specific_central_thing():\n    pass\n",
-                **{f"user{i}.py": f"def use{i}(width, file):\n    return width, file\n" for i in range(40)},
-                **{f"core_user{i}.py": f"def c{i}():\n    specific_central_thing()\n" for i in range(5)}})
-    out = code("repo_map")()
-    assert out.index("core.py") < out.index("holder.py")
-
-
-def test_detail_never_increases_down_the_ranking(rm, repo):
-    make(repo, {f"m{i}.py": f"class Box{i}:\n    def first_method_{i}(self, a): pass\n    def second_method_{i}(self, a): pass\n" +
-                ("def shared_thing():\n    pass\n" if i == 0 else "x = shared_thing()\n") for i in range(30)})
-    for cap in (400, 700, 1000, 1500, 2500):
-        levels = []
-        for line in code("repo_map")(max_tokens=cap).split("\n"):
-            if line.startswith("m") and ".py" in line:
-                levels.append(0 if line.rstrip().endswith(".py") or ": " in line else 1)
-            elif line.startswith("    ") and levels:
-                levels[-1] = 2
-            elif line.startswith("  ") and levels:
-                levels[-1] = max(levels[-1], 1)
-        assert levels == sorted(levels, reverse=True)
 
 
 def test_definition_tool_returns_file_line_and_code(rm, repo):

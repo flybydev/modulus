@@ -37,7 +37,7 @@ from code_tools.meta import (
     withdraw_question,
 )
 from code_tools.permissions import allow_suggested, forget_approval, session_approvals, suggested_rules
-from code_tools.repomap import definition, references, repo_map
+from code_tools.repomap import definition, references
 from code_tools.review import review_rounds
 from code_tools.rex import close_terminal, list_terminals, open_terminal, read_terminal, send_terminal, watch_terminal
 from code_tools.risks import risks

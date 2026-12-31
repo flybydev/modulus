@@ -3,24 +3,20 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-A repository map: a ranked outline of the files that matter and their top-level symbols, within a token
-cap. Python goes through ast (the same definitions outline lists); other languages through regexes that
-look for definition lines; unknown files are listed by name. A file ranks higher the more other files
-mention the names it defines (a small PageRank over the file graph), and files changed recently in git
-or close to what the request names rank higher still. Each file's symbols and words are cached by modification time
-and size in .modulus/repo_map.json, so a second call only re-reads what changed. In a new worktree every file has a new
-modification time: there, a file with the very content the checkout's cache describes takes its symbols and words.
+Where a repository's symbols are defined and used (`definition` and `references`), from an index of its files. Python goes
+through ast (the same definitions outline lists); other languages through regexes that look for definition lines. Each file's
+symbols and words are cached by modification time and size in .modulus/repo_map.json, so a second call only re-reads what
+changed. In a new worktree every file has a new modification time: there, a file with the very content the checkout's cache
+describes takes its symbols and words.
 """
 import ast
 import bisect
 import hashlib
 import io
 import json
-import math
 import os
 import re
 import secrets
-import subprocess
 import time
 import tokenize
 from collections.abc import Iterable
@@ -49,24 +45,7 @@ from modulus.core.resources.tool import function
 CACHE_VERSION = 6
 MAX_FILE_BYTES = 400_000
 MAX_FILES = 20_000
-RECENT_DAYS = 14
 MAX_SIGNATURE = 110
-MAX_DEFS_PER_FILE = 40
-# A name defined in more files than this (main, run, setup) says nothing about which file is meant
-MAX_DEFINERS = 4
-BRIEF_TOKENS = 1000
-BRIEF_FILES = 50
-BRIEF_NAMES = 3
-# Method and function names so common that mentioning one says nothing about which file is meant
-COMMON_NAMES = {"print", "next", "stop", "clear", "save", "set", "get", "run", "start", "close", "open", "read",
-                "write", "send", "load", "dump", "add", "remove", "delete", "update", "reset", "copy", "keys",
-                "values", "items", "pop", "push", "append", "extend", "insert", "find", "main", "setup", "init",
-                "test", "type", "format", "parse", "build", "call", "apply", "check", "create", "handle",
-                "render", "show", "hide", "wait", "emit", "post", "map", "filter", "sort", "join", "split",
-                "strip", "index", "count", "size", "length", "data", "value", "key", "name", "result", "error",
-                "log", "info", "debug", "warn", "enter", "exit", "step", "done", "put", "cancel", "flush", "kill"}
-BRIEF_COLD_FILES = 3000
-
 VENDORED = {"vendor", "vendors", "third_party", "thirdparty", "site-packages", "bower_components", "Pods", "out",
             "coverage", ".gradle", ".cache", ".venv", "venv", "env", ".eggs"}
 BINARY = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".docx", ".zip", ".gz", ".tar", ".tgz", ".bz2",
@@ -402,188 +381,9 @@ def analyze(root: Path, names: list[str]) -> dict[str, dict]:
     return result
 
 
-def recent_files(root: Path) -> set[str]:
-    if not _is_git():
-        return set()
-    try:
-        done = subprocess.run(["git", "log", f"--since={RECENT_DAYS}.days", "--name-only", "--pretty=format:"],
-                              cwd=root, capture_output=True, text=True, timeout=20)
-    except (OSError, subprocess.TimeoutExpired):
-        return set()
-    changed = {line.strip() for line in done.stdout.splitlines() if line.strip()}
-    status = _run(["git", "status", "--porcelain"], 20)[1]
-    changed |= {line[3:].strip().strip('"') for line in status.splitlines() if len(line) > 3}
-    return changed
-
-
 def _is_test(path: str) -> bool:
     name = path.rsplit("/", 1)[-1]
     return bool(re.search(r"(^|/)(tests?|spec|__tests__)/", path) or name.startswith("test_") or re.search(r"[._]test\.\w+$|\.spec\.\w+$", name))
-
-
-def build_graph(files: dict[str, dict]) -> tuple[dict[str, set[str]], dict[str, dict[str, float]]]:
-    """(name -> files defining it, file -> {file it mentions names from: summed specificity of those names})."""
-    # Only top-level names count as definitions: a method name seen in another file is usually an attribute
-    # or a local variable, not a reference to that class.
-    definers: dict[str, set[str]] = {}
-    for path, info in files.items():
-        for depth, _, name, *_ in info["defs"]:
-            if depth == 0 and len(name) >= 3 and not (name.startswith("__") and name.endswith("__")) and name not in COMMON_NAMES:
-                definers.setdefault(name, set()).add(path)
-    users: dict[str, int] = {}
-    for info in files.values():
-        for word in info["words"]:
-            if word in definers:
-                users[word] = users.get(word, 0) + 1
-    edges: dict[str, dict[str, float]] = {path: {} for path in files}
-    total = len(files)
-    # A name used in a large share of all files is generic whatever its definers
-    max_users = max(10, total // 10)
-    for path, info in files.items():
-        for word in info["words"]:
-            owners = definers.get(word)
-            if owners and len(owners) <= MAX_DEFINERS and users[word] <= max_users:
-                # Rare names say more about which file is meant (an inverse-frequency weight, as aider does)
-                weight = math.log(1 + total / max(len(owners), users[word])) * (0.25 if _is_test(path) else 1.0)
-                for owner in owners:
-                    if owner != path:
-                        edges[path][owner] = edges[path].get(owner, 0.0) + weight
-    return definers, edges
-
-
-def rank(files: dict[str, dict], edges: dict[str, dict[str, float]], focus: set[str], recent: set[str]) -> dict[str, float]:
-    """PageRank over "mentions names defined in", with the focus files as where the walk restarts, then boosts."""
-    paths = list(files)
-    if not paths:
-        return {}
-    teleport = {p: (1.0 / len(focus) if p in focus else 0.0) for p in paths} if focus else {p: 1.0 / len(paths) for p in paths}
-    score = {p: 1.0 / len(paths) for p in paths}
-    out_weight = {p: sum(edges[p].values()) for p in paths}
-    for _ in range(20):
-        fresh = {p: 0.15 * teleport[p] for p in paths}
-        spare = 0.0
-        for p in paths:
-            if out_weight[p]:
-                for target, weight in edges[p].items():
-                    fresh[target] += 0.85 * score[p] * weight / out_weight[p]
-            else:
-                spare += score[p]
-        share = 0.85 * spare / len(paths)
-        score = {p: fresh[p] + share for p in paths}
-    top = max(score.values()) or 1.0
-    ranked = {p: score[p] / top * (0.3 if _is_test(p) else 1.0) for p in paths}
-    neighbors: set[str] = set()
-    for p in focus:
-        neighbors |= set(edges.get(p, {}))
-    for p in paths:
-        if any(p in edges[f] for f in focus if f in edges) or p in edges and any(f in edges[p] for f in focus):
-            neighbors.add(p)
-    for p in paths:
-        if p in focus:
-            ranked[p] += 3.0
-        elif p in neighbors:
-            ranked[p] += 1.5
-        if p in recent:
-            ranked[p] += 0.25
-    return ranked
-
-
-def resolve_focus(items: list[str], files: dict[str, dict], definers: dict[str, set[str]]) -> set[str]:
-    """Files named by paths (a file, a folder, or a file name) or by symbols they define."""
-    found: set[str] = set()
-    for item in items:
-        item = item.strip().strip("`").removeprefix("./")
-        if not item:
-            continue
-        hits = {p for p in files if p == item or p.startswith(item.rstrip("/") + "/") or p.endswith("/" + item)}
-        found |= hits or definers.get(item, set())
-    return found
-
-
-def _tokens(text: str) -> int:
-    return (len(text) + 3) // 4
-
-
-def _visible(info: dict) -> list:
-    return [d for d in info["defs"] if not (d[0] > 0 and d[2].startswith("_") and not d[2].startswith("__"))]
-
-
-def _full(path: str, info: dict, methods: bool = True) -> str:
-    defs = [d for d in _visible(info) if methods or d[0] == 0]
-    block = [path + ":" if defs else path]
-    for depth, signature, *_ in defs[:MAX_DEFS_PER_FILE]:
-        block.append("  " + "  " * depth + signature)
-    if len(defs) > MAX_DEFS_PER_FILE:
-        block.append(f"  ... {len(defs) - MAX_DEFS_PER_FILE} more")
-    return "\n".join(block)
-
-
-def _compact(path: str, info: dict) -> str:
-    """One line: the path and the names of its top-level classes and functions."""
-    top = [d[2] for d in info["defs"] if d[0] == 0 and not d[2].startswith("_")]
-    if not top:
-        return path
-    more = f", +{len(top) - BRIEF_NAMES}" if len(top) > BRIEF_NAMES else ""
-    return f"{path}: {', '.join(top[:BRIEF_NAMES])}{more}"[:110]
-
-
-def render(files: dict[str, dict], ranked: dict[str, float], max_tokens: int, brief: bool = False) -> str:
-    """Files from the highest rank down within the token cap. Detail goes before files: every file that fits
-    gets a one-line entry, then the best-ranked ones are upgraded to top-level signatures and then to
-    signatures with methods while room is left. A brief stops at BRIEF_FILES and stays one line each."""
-    order = sorted(ranked, key=lambda p: (-ranked[p], p))
-    if brief:
-        order = order[:BRIEF_FILES]
-    level = {}
-    text = {}
-    used = 0
-    for path in order:
-        line = _compact(path, files[path])
-        cost = _tokens(line + "\n")
-        if used + cost > max_tokens:
-            break
-        level[path] = 0
-        text[path] = line
-        used += cost
-    shown = [p for p in order if p in level]
-    if not brief:
-        # Detail runs down from the top rank: signatures for every file first, then methods, each pass
-        # stopping at the first file that doesn't fit so a lower-ranked file never has more than a higher one.
-        for depth_level, methods in ((1, False), (2, True)):
-            for path in shown:
-                block = _full(path, files[path], methods)
-                extra = _tokens(block + "\n") - _tokens(text[path] + "\n")
-                if used + extra > max_tokens:
-                    break
-                text[path], level[path] = block, depth_level
-                used += extra
-    lines = [text[p] for p in shown]
-    left = len(ranked) - len(shown)
-    if left > 0:
-        lines.append(f"[{left} more files not shown: use repo_map with focus or a larger max_tokens]" if brief
-                     else f"[{left} more files not shown: raise max_tokens or pass focus]")
-    return "\n".join(lines)
-
-
-def build_map(max_tokens: int, focus: list[str] | None = None, brief: bool = False) -> str:
-    root = workspace()
-    files = analyze(root, candidate_files(root))
-    if not files:
-        return "No files found."
-    definers, edges = build_graph(files)
-    ranked = rank(files, edges, resolve_focus(focus or [], files, definers), recent_files(root))
-    return render(files, ranked, max(100, max_tokens), brief)
-
-
-@function("A ranked outline of the repository: its most important files and their top-level classes, functions and "
-          "methods with signatures, within a token cap. Files that many others use come first. Use it to find where "
-          "code lives before searching. Pass focus (file paths, folders or symbol names) to rank those and the files "
-          "that use or are used by them higher.", read_only=True)
-@tells_errors
-# A None default with a plain list type keeps the tool's schema a plain array
-def repo_map(focus: Annotated[list[str], "Paths, folders or symbol names to centre the map on"] = None,  # type: ignore[assignment]
-             max_tokens: Annotated[int, "Roughly how many tokens the map may take"] = 2000) -> str:
-    return build_map(max_tokens, focus)
 
 
 MAX_DEF_MATCHES = 5
@@ -1064,21 +864,3 @@ def references(
     if rest:
         out.append(f"\n[{len(rest)} more in {len({name for name, _ in rest})} file(s) not shown]")
     return "\n".join(out) + note
-
-
-# The map in the system prompt, built on a session's first request and kept so the prompt (and the
-# provider's cache of it) doesn't change after that
-_brief: dict[Path, str] = {}
-
-
-def repo_map_brief() -> str:
-    root = workspace()
-    if root not in _brief:
-        try:
-            # A cold scan of a big repository would stall the first request: the tool still has the full map
-            cold = not (root / ".modulus" / "repo_map.json").is_file()
-            body = "" if cold and len(candidate_files(root)) > BRIEF_COLD_FILES else build_map(BRIEF_TOKENS, brief=True)
-        except Exception:
-            body = ""
-        _brief[root] = f"## Repository map\nThe most referenced files, with their top-level classes and functions; use repo_map for details.\n{body}" if body and body != "No files found." else ""
-    return _brief[root]

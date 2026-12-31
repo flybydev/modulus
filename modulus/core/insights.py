@@ -57,7 +57,7 @@ _VERIFY = re.compile(r"\b(?:pytest|ruff|pyright|mypy|tsc|eslint|jest|vitest|carg
                      r"scripts/check\.sh|node\s+--check)\b")
 _LOOK = re.compile(r"^(?:grep|egrep|rg|ag|find|ls|cat|head|tail|sed\s+-n|wc|tree|file|stat|git\s+(?:log|show|"
                    r"status|diff|grep|blame|ls-files))\b")
-NAVIGATION = {"search", "read_file", "list_files", "outline", "repo_map", "definition", "references"}
+NAVIGATION = {"search", "read_file", "list_files", "outline", "definition", "references"}
 TOOL_KINDS = {
     "navigation": {*NAVIGATION, "find_files"},
     "verification": {"run_tests", "check"},
