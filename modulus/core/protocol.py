@@ -15,8 +15,6 @@ from __future__ import annotations
 from typing import Any
 
 VERSION = 1
-# What a session or report that names no version speaks: Modulus 0.59 and earlier
-UNVERSIONED = 0
 
 # The one-line requests a session's socket takes
 REQUESTS = ("message", "message_status", "withdraw", "attach", "output")

@@ -181,7 +181,7 @@ def verify_flow_step(flow, step, project: Project, node_types=None) -> Iterator[
 
 
 def _verify_service_settings(flow) -> Iterator[str]:
-    """[flow] settings for running a flow's triggers (they were [deployment] settings before 0.23)."""
+    """[flow] settings for running a flow's triggers."""
     params = flow.params
     if "sweep_every" in params and not positive_number(params["sweep_every"]):
         yield "invalid 'sweep_every': expected how often to look for runs to resume, in seconds, like 30"
@@ -428,12 +428,11 @@ def verify_project(project: Project) -> list[str]:
             elif nt.kind == "reply" and not nt.has_callable("send"):
                 problems.append(f"nodes/{nt.name}/node.py: reply node type '{nt.name}' has no send() function")
             elif nt.kind == "reply" and not nt.builtin:
-                # Before 0.23 the reply (sink) held the conversation; now only the trigger's hooks are called
                 hooks = [h for h in ("ask", "progress", "failed", "notify") if nt.has_callable(h)]
                 if hooks:
                     problems.append(
                         f"nodes/{nt.name}/node.py: reply node type '{nt.name}' defines {', '.join(f'{h}()' for h in hooks)}, "
-                        f"which only a trigger's module gets called with since Modulus 0.23: move them to the "
+                        f"which only a trigger's module gets called with: move them to the "
                         f"trigger that starts the runs")
         except Exception as e:
             problems.append(f"nodes/{nt.name}/node.py: {e}")

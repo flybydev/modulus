@@ -15,6 +15,7 @@ from modulus.core.nodes import NodeContext, NodeError, load_node_types
 from modulus.core.parser import TomlParser
 from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow
+from tests.deployments import parse_deployment
 from tests.pdf import write_pdf
 from tests.test_flow import agents, last_input
 
@@ -92,7 +93,7 @@ def test_a_file_node_without_input_sends_its_file_when_the_deployment_starts(tmp
     (tmp_path / "in.txt").write_text("summarize me")
     team = agents(summarizer=["short"])
     flows = {"s": Flow(TomlParser().parse_flow_text("s", '[node.summarizer]\nagent = "summarizer"'), team)}
-    config = TomlParser().parse_deployment_text("d", '''
+    config = parse_deployment("d", '''
 [file.source]
 path = "in.txt"
 

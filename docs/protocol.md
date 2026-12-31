@@ -55,9 +55,9 @@ A client connects to the socket, sends one line of JSON (UTF-8, ending in a newl
 {"type": "output", "output": {"task": 1, "shell": "p1", "lines": 20}}
 ```
 
-A request that isn't taken gets `{"ok": false, "error": "<why>"}`. That includes a `type` the session doesn't know, also when it has a `text`. A request without a `type` is an `attach` when `attach` is true, an `output` when it has that field, and otherwise a `message`: that's how Modulus 0.59 and earlier send them.
+A request that isn't taken gets `{"ok": false, "error": "<why>"}`. That includes a `type` the session doesn't know, also when it has a `text`. A request without a `type` isn't taken either.
 
-**Delivery of a message.** `ok` means it's in the task's queue and [kept on disk](#kept-messages). It wakes the task once that is idle and no request waits for an answer; a request that's running can take it in on the way. It's refused when the task doesn't exist, when the session is closing, when it can't be written to disk, and at a cap on [automatic work](running.md#background-watching-and-automatic-wake-ups). A session without `message.kept` (Modulus 0.61 and earlier) has it in memory only, and loses it if it closes first.
+**Delivery of a message.** `ok` means it's in the task's queue and [kept on disk](#kept-messages). It wakes the task once that is idle and no request waits for an answer; a request that's running can take it in on the way. It's refused when the task doesn't exist, when the session is closing, when it can't be written to disk, and at a cap on [automatic work](running.md#background-watching-and-automatic-wake-ups). A session without `message.kept` has it in memory only, and loses it if it closes first.
 
 ### Kept messages
 
@@ -130,7 +130,7 @@ The `brief` of an `input` says what its request may take. Only the session that 
 
 A value that can't be used is refused, and nothing runs. A field the session doesn't know is ignored, and the reply names it in `brief.ignored`. No field grants a permission.
 
-The brief belongs to the conversation it came to, and is saved with it, with what was spent. Requests without one go on under it, a new one replaces it, and `/new` ends it. [Limits for a worker](running.md#limits-for-a-worker) says what happens at a limit. A session without `message.brief` (Modulus 0.62 and earlier) would ignore the field without a word, so don't send it there: put the files and limits in the text.
+The brief belongs to the conversation it came to, and is saved with it, with what was spent. Requests without one go on under it, a new one replaces it, and `/new` ends it. [Limits for a worker](running.md#limits-for-a-worker) says what happens at a limit. A session without `message.brief` would ignore the field without a word, so don't send it there: put the files and limits in the text.
 
 ### Withdrawing
 
@@ -233,7 +233,7 @@ Files in the mailbox's `if-gone` folder have the same fields and a `lock`: the p
 
 **Secrets** (keys, tokens, and the values of environment variables named like one) are taken out of an outcome's `text`, `summary` and `data` before anything is cut.
 
-**Earlier answers in the `text`** come last, after the result, and are marked as earlier, since a later round may have corrected them. The result and what became of the work go first when room is short: the earlier answers get what is left, and of those the middle ones are cut first, then the first one. A session without `outcome.rounds` (Modulus 0.60.0 and earlier) tells the last answer only, and one that gets such an outcome needs nothing new: its agent reads the `text`.
+**Earlier answers in the `text`** come last, after the result, and are marked as earlier, since a later round may have corrected them. The result and what became of the work go first when room is short: the earlier answers get what is left, and of those the middle ones are cut first, then the first one. A session without `outcome.rounds` tells the last answer only, and one that gets such an outcome needs nothing new: its agent reads the `text`.
 
 ## Questions that go up
 
@@ -244,11 +244,10 @@ A question goes to the session its worker reports to. That session can answer it
 - **When it's over,** answered anywhere, withdrawn, or gone with its session, it leaves every mailbox. The session that asked takes it out of all of them. A copy whose question isn't in the first mailbox (the second in its `chain`) any more is over too.
 - **What only the person may allow** has `person_only`. The first coordinator can decline it, and passing it up takes it to the person at once, past the levels between. No session in the chain can give the yes.
 - **A session that's gone.** While a question is open, the session that asked looks whether the one that has it is running. After 10 seconds without it the question goes to the next one up, or the person is notified when there is none or only they may allow it. A session that restarts gets 120 seconds, and so does one that never noted who it reports to. One that comes back finds the question on its list, and is asked again only if it didn't go up.
-- **Modulus 0.59 or earlier.** One in the middle leaves a question to the person when it passes it up. A question from one (its report's `capabilities` don't have `report.answer`) is passed to the person from any level, since it doesn't look after its questions.
 
 ## No circles
 
-A session can't report to one that reports to it, itself or through others. `--reports-to` and `open_terminal` refuse such a link, and name the chain. A resumed session whose saved link would close a circle by now starts without the link, says so, and forgets it. Links of closed sessions count too, except of those that ran Modulus 0.59 or earlier.
+A session can't report to one that reports to it, itself or through others. `--reports-to` and `open_terminal` refuse such a link, and name the chain. A resumed session whose saved link would close a circle by now starts without the link, says so, and forgets it. Links of closed sessions count too.
 
 ## Jobs
 
@@ -271,8 +270,6 @@ A session can report to another and have workers of its own. Its request ends on
 **`done` is reported once,** also when the session restarts in between: the note that the job is open is on disk, in the mailbox's `jobs` folder, which is the session's own. A session that closes, or turns to another conversation, reports its open job with the status `closed`.
 
 **A crash** is reported by whoever first finds the registry entry it left behind, if that says a task was `running` or `blocked` or had a job.
-
-**A worker with Modulus 0.59 or earlier** has no `state` in its tasks, so it counts as running for as long as it's open. A coordinator with one of those versions ignores these fields, and its agent reads the same in the `text`.
 
 ## Who may do what
 
@@ -304,6 +301,5 @@ These rules hold between sessions that follow them: `from`, `from_session` and a
 - **A new field** can come at any time. Whoever reads a message ignores the fields it doesn't know.
 - **A new type or kind** can come at any time, with a new capability. Whoever sends one looks in `capabilities` first; whoever gets one it doesn't know refuses it or says that it's skipped, as above.
 - **The version** goes up only when something that exists changes its meaning or goes away. A session goes on talking to one with another version, and relies on `capabilities`.
-- **No version** means Modulus 0.59 or earlier. 0.59 takes every request on this page, but doesn't look at the `type` of a one-line request: anything with a `text` is a `message` to it. It gives its agent the text of any report, and ignores `protocol` and `capabilities`.
 
 Chats that are open during an update go on running the version they started with, so sessions with different versions meet all the time.

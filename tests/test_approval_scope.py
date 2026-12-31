@@ -437,7 +437,6 @@ def test_words_that_only_begin_like_a_choice_stay_the_persons_own(action):
     (f"{SESSION}: `git add` with any arguments, `ssh b: read-only commands`", SESSION),
     (f"{SESSION}: only this exact command", SESSION), (f"{HERE}: `make`", "yes, always"),
     (f"{EVERYWHERE}: `make` with any arguments", "yes, always"), ("yes, always: `make`", "yes, always"),
-    ("yes, and don't ask again for `make`", SESSION), ("yes, and always allow `make` in this workspace", "yes, always"),
 ])
 def test_a_choice_of_an_older_version_still_counts(repo, monkeypatch, said, chosen):
     """A question asked before an update can be answered after it, with choices this version words otherwise."""

@@ -203,24 +203,6 @@ def test_a_reply_whose_usage_was_repeated_on_each_turn_counts_its_tokens_once():
     assert calls["unpriced"] == calls["carried_on"] == 1
 
 
-def test_calls_from_before_042_without_cache_figures_are_left_out_of_the_tokens():
-    # A cache figure of 0, and one of what was written, are figures: those misses happened
-    known = _run_with(_used(1000, 0, 100, 0.0), {**_used(5000, None, 10, 0.0), "cache_write_tokens": 4000})
-    old = _run_with(_used(70_000, None, 100, 0.0), _used(80_000, None, 100, 0.0))
-    report = Report()
-    report.add_runs([known, old])
-    data, text = report.to_dict(), report.summary()
-    assert data["calls_without_cache_data"] == 2 and "2 calls from before 0.42 aren't in the tokens" in text
-    assert {kind: v["new_input_tokens"] for kind, v in data["spend"].items()} == {
-        "navigation": 500, "edits": 500, "answers": 5000}
-    assert sum(v["new_input_tokens"] for v in data["new_input_by_result"].values()) == 6000
-    # A newer run's call without them is of a provider without a cache: its input is new
-    report = Report()
-    report.add_runs([_run_with({**_used(70_000, None, 100, 0.0), "at": 5.0})])
-    assert report.no_cache_data == 0 and report.to_dict()["spend"]["edits"]["new_input_tokens"] == 35_000
-    assert "before 0.42" not in report.summary()
-
-
 def test_new_input_is_counted_by_the_tool_whose_result_the_call_carried():
     calls = [{"name": "read_file"}, {"name": "edit_file"}, {"name": "run_tests"}, {"name": "todo_write"}]
     turns = [{**_used(1000, 0, 10, 0.0), "calls": [0]},             # the request
@@ -265,15 +247,14 @@ def test_cache_misses_are_explained_by_a_gap_a_changed_prompt_a_fallback_or_comp
         turn(16_000, 15_000, 450), turn(17_000, 0, 460, served_by="claude-y"),
         turn(18_000, 17_000, 470), turn(6_000, 0, 480),         # compaction
         turn(7_000, 6_000, 490), turn(8_000, 0, 500),           # nothing explains it
-        {"input_tokens": 9_000, "cached_input_tokens": 0},       # an older run's turn
+        {"input_tokens": 9_000, "cached_input_tokens": 0},       # nor this, which has no time
     ]}
     report = Report()
     report.add_runs([{"trace": [step]}])
     assert report.cache["claude-x"][0] == sum(t["input_tokens"] for t in step["turns"])
     assert {cause: n for cause, (n, _) in report.cache_misses.items()} == {
         "the cache expired (a gap over 5 minutes)": 1, "the tools or system prompt changed": 1,
-        "another model answered (a fallback)": 1, "the history was rewritten (compaction)": 1, "unexplained": 1,
-        "unknown (a run from before 0.42)": 1}
+        "another model answered (a fallback)": 1, "the history was rewritten (compaction)": 1, "unexplained": 2}
     assert "Prompt cache" in report.summary()
     # A model that never reads its cache (a local server) is left out
     report = Report()

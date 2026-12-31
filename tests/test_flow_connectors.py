@@ -5,14 +5,14 @@
 """
 Flows hold every kind of node: agents, subflows, step node types, and the connectors that used to
 live in deployments, triggers (where work comes in) and replies (where results go). A flow file's
-nodes are [node.<name>] blocks; [step.<name>] is the old name and is refused with the way to fix it.
+nodes are [node.<name>] blocks.
 These are the parsing and verify rules; running a flow's triggers is tested elsewhere.
 """
 from pathlib import Path
 
 import pytest
 
-from modulus.core.nodes import load_node_types, read_manifest
+from modulus.core.nodes import load_node_types
 from modulus.core.parser import TomlParser
 
 TRIGGER_TOML = """
@@ -143,7 +143,6 @@ def test_node_blocks_are_a_flows_nodes():
 DESCRIPTION = 'description = "Shout what comes in, and send it out"'
 # What is wrong with the flow: the edit that makes it so, and words of the problem that verify reports
 BROKEN_FLOWS = {
-    "[step.] blocks": ("[node.shout]", "[step.shout]", "flows/shout.toml", "[node.", "modulus migrate"),
     "next names no node": ('next = ["outbox"]', 'next = ["nowhere"]', "Node 'shout'", "nowhere", "[node.nowhere]"),
     "bad sweep_every": (DESCRIPTION, 'description = "x"\nsweep_every = -1', "flows/shout.toml", "sweep_every"),
     "bad one_at_a_time": (DESCRIPTION, 'description = "x"\none_at_a_time = "yes"', "flows/shout.toml", "one_at_a_time"),
@@ -191,28 +190,6 @@ def test_trigger_and_reply_kinds_load(project):
     assert types.errors == {}
     assert types.get("inbox").kind == "trigger" and types.get("outbox").kind == "reply"
     assert types.get("chat").kind == "trigger"
-
-
-@pytest.mark.parametrize("old, new", [("source", "trigger"), ("sink", "reply")])
-def test_old_kind_names_are_refused_with_the_new_name(tmp_path, old, new):
-    _write(tmp_path, {"n/node.toml": f'[node]\nname = "n"\nkind = "{old}"\n', "n/node.py": "def send(*a):\n    pass\n"})
-    with pytest.raises(ValueError) as e:
-        read_manifest(tmp_path / "n")
-    assert f'"{new}"' in str(e.value)
-
-
-def test_the_discord_pack_uses_the_new_kinds():
-    root = Path(__file__).resolve().parents[1] / "nodes" / "discord" / "nodes"
-    assert read_manifest(root / "interactions").kind == "trigger"
-    assert read_manifest(root / "thread").kind == "reply"
-
-
-def test_no_flow_shipped_with_modulus_uses_step_blocks():
-    repo = Path(__file__).resolve().parents[1]
-    folders = [repo / "modulus" / "templates", repo / "nodes", repo / "examples"]
-    offenders = [str(p.relative_to(repo)) for folder in folders for p in folder.rglob("*.toml")
-                 if "[step." in p.read_text(encoding="utf-8")]
-    assert offenders == []
 
 
 # ----------------------------

@@ -7,8 +7,6 @@ from typing import Any
 
 # Node sections of a deployment file, and which of them take an input / produce an output
 NODE_TYPES = ("text", "api", "web", "terminal", "flow", "console", "file", "node")
-# Earlier names of node types, still read: [chat.x] is a web node
-NODE_ALIASES = {"chat": "web"}
 INPUT_NODES = {"api", "web", "terminal", "flow", "console", "file"}
 OUTPUT_NODES = {"text", "api", "web", "terminal", "flow", "file"}
 # A file node with an input writes each arriving value to its path; one without an input reads the
@@ -27,9 +25,6 @@ class NodeConfig:
     type: str
     inputs: list[str] = field(default_factory=list)   # each value that arrives at any of them is handled on its own
     params: dict[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self):
-        self.type = NODE_ALIASES.get(self.type, self.type)
 
     @property
     def path(self) -> str:

@@ -300,11 +300,6 @@ def test_anything_but_an_allow_asks_the_person_and_their_yes_runs_it(repo, class
     assert len(model.asked) == 1 and len(person.asked) == 1 and (repo / "made.txt").exists()
 
 
-def test_an_old_prompts_approve_still_allows(repo, classifier):
-    classifier(f"```json\n{says('approve')}\n```")
-    assert shell._approve(ORDINARY) is None
-
-
 def test_a_command_too_long_to_show_the_classifier_whole_asks(repo, classifier):
     model, person = classifier(says("allow")), Person("no")
     with asking(person):

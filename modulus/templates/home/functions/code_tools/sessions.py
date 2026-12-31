@@ -95,27 +95,6 @@ def _opened_here(entry: dict) -> bool:
     return bool(tail) and any(str(p).rsplit(":", 1)[-1] == tail for p in _rex_panes)
 
 
-def _in_pane(worker: dict, other_than: str, wait: float = 5.0, mine: str | None = None) -> dict | None:
-    """The live session now running where `worker` (its registry entry) ran, other than session `other_than`: before
-    0.63, /new starts a new session (and ID) in the same pane, so a worker is followed by its Rex pane, or by its process
-    when it has none. Waits up to `wait` seconds for it to appear."""
-    from modulus.core.session_bus import current_session_context, list_live_sessions
-
-    def where(entry: dict) -> tuple[str, object]:
-        tail = str(entry.get("rex_block") or "").rsplit(":", 1)[-1]
-        return ("pane", tail) if tail else ("process", entry.get("pid"))
-    # A watcher's thread has no session context: it passes the session it belongs to
-    mine = mine if mine is not None else str((current_session_context() or {}).get("session_id") or "")
-    deadline = time.monotonic() + wait
-    while True:
-        for entry in list_live_sessions():
-            if where(entry) == where(worker) and str(entry.get("session_id") or "") not in (other_than, mine):
-                return entry
-        if time.monotonic() >= deadline:
-            return None
-        time.sleep(0.1)
-
-
 def _find_session(query: str) -> tuple[dict | None, str]:
     """The live session `query` names (its ID, name or conversation, or a unique prefix), or None and why not."""
     from modulus.core.addresses import match
@@ -178,7 +157,7 @@ def send_to_session(
     and the outcome names what was changed outside them. They allow nothing. Give a file to two workers to let them share it.
     """
     from modulus.core import brief
-    from modulus.core.protocol import MESSAGE_BRIEF, SESSION_ADDRESS
+    from modulus.core.protocol import MESSAGE_BRIEF
     from modulus.core.session_bus import current_session_context, send_session_message
 
     query = (session or "").strip()
@@ -241,37 +220,16 @@ def send_to_session(
 
         to_task = 1 if task is None else task
 
-        stays = SESSION_ADDRESS in (target.get("capabilities") or [])
-
         def send(sid: str, message: str, given: dict | None = None) -> dict:
             connection = AttachConnection(sid)
             try:
                 # /new has the priority of the task that follows it, or that could come before it
-                return connection.send_and_wait(to_task, message,
-                                                priority=priority or "" if stays or message != "/new" else "",
-                                                brief=given)
+                return connection.send_and_wait(to_task, message, priority=priority or "", brief=given)
             finally:
                 connection.close()
-        renamed = ""
         try:
-            if fresh and stays:
+            if fresh:
                 send(target_sid, "/new")
-            elif fresh:
-                try:
-                    send(target_sid, "/new")
-                except TimeoutError:
-                    raise
-                except OSError:
-                    # /new ends the session it was sent to, which can close the connection before it confirms:
-                    # whether it took is seen next, by the new session appearing in the pane
-                    pass
-                # In 0.62 and earlier, /new starts a new session in the same pane: send the task there
-                after = _in_pane(target, other_than=target_sid)
-                if after is None:
-                    return (f"Error: session {short_target} started a new conversation, but its new session didn't "
-                            "appear; list_sessions shows it")
-                target_sid = str(after.get("session_id") or "")
-                renamed = f" (its new session is {target_sid[:8]}: use that ID from now on)"
             outcome = send(target_sid, body, fields)
         except (OSError, TimeoutError) as exc:
             return f"Error: session {short_target} didn't confirm the message: {exc}"
@@ -281,11 +239,11 @@ def send_to_session(
         how = (_when(outcome) if outcome.get("queued") else
                over.get(str(outcome.get("state")), "started"))
         return (f"Sent to session {target_sid[:8]} task #{to_task} as a request ({how})"
-                + (", in a new conversation" if fresh else "") + _kept(outcome) + renamed + _ignored(outcome, priority)
+                + (", in a new conversation" if fresh else "") + _kept(outcome) + _ignored(outcome, priority)
                 + unbriefed + shared + _unknown_fields(outcome)
                 + (". It reports to this session: how the request ends arrives here by itself."
                    if my_sid and target.get("reports_to") == my_sid else
-                   ". watch_session wakes you when it finishes or asks; it follows the pane through /new."))
+                   ". watch_session wakes you when it finishes or asks;"))
     if fresh:
         return "Error: fresh=true is only for a session you started (in a pane you opened with open_terminal)."
 
@@ -472,12 +430,8 @@ def answer_session(
 
 def _next_up(report, me: str) -> str:
     """The session a question goes to from this one, or "" for the person."""
-    from modulus.core import protocol, reports
+    from modulus.core import reports
 
-    if f"report.{protocol.ANSWER}" not in report.capabilities:
-        # It was asked by a session on 0.59 or earlier, which wouldn't see to it that its question goes on when a
-        # session that has it closes, or leaves every mailbox once it's answered
-        return ""
     above = [one for one in reports.chain_above(me) if one not in (me, report.worker, *reports.passed(report))]
     return above[0] if above else ""
 
@@ -528,7 +482,6 @@ def watch_session(
         return f"Error: couldn't reach session {short}: {exc}"
     stopped = threading.Event()
     current = {"connection": connection}
-    followed = bool(target.get("rex_block")) or _opened_here(target)
 
     meta = {"session": target_sid}
 
@@ -568,8 +521,7 @@ def watch_session(
 
     def finished(message: dict) -> None:
         ended = (message.get("task"), message.get("at"))
-        # A session on an older version gives no time: its requests are only in the stream, once
-        if ended[1] is not None and ended in told:
+        if ended in told:
             return
         told.add(ended)
         said = str(message.get("result") or message.get("error") or "").strip()
@@ -626,19 +578,13 @@ def watch_session(
         return False
 
     def follow() -> None:
-        nonlocal target_sid
         ended = ""
         try:
             while not stopped.is_set():
                 ended = _follow(current["connection"])
                 current["connection"].close()
                 if "session ended" in ended:
-                    # In 0.62 and earlier, /new starts a new session in the same pane: keep following the worker there
-                    after = _in_pane(target, other_than=target_sid, mine=me) if followed else None
-                    if after is None:
-                        break
-                    target_sid = meta["session"] = str(after.get("session_id") or "")
-                    ended = "its new conversation couldn't be reached"
+                    break
                 elif stopped.wait(REATTACH_AFTER[0]):
                     break
                 if not reattach(target_sid):

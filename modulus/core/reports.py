@@ -112,9 +112,7 @@ def _read(raw: bytes) -> Report:
         raise ValueError("it isn't JSON") from None
     if not isinstance(found, dict):
         raise ValueError("it isn't a JSON object")
-    # One that names no version is from 0.59 or earlier, not from this one
-    values = {"protocol": protocol.UNVERSIONED, "capabilities": [], **found}
-    values = {f.name: values[f.name] for f in fields(Report) if f.name in values}
+    values = {f.name: found[f.name] for f in fields(Report) if f.name in found}
     missing = [f.name for f in fields(Report)
                if f.name not in values and f.default is MISSING and f.default_factory is MISSING]
     if missing:
@@ -347,8 +345,7 @@ def _task_of_pane(coordinator: str, pane: str, home: Path | None) -> int | None:
 def tell_if_died(entry: dict[str, Any], home: Path | None = None) -> bool:
     """
     Tell the coordinator that a session is gone, from the registry entry it left behind: its process ended without
-    closing it, in the middle of a request or with its job open. Whoever finds the entry says so, before removing it. A
-    session on 0.59 or earlier doesn't write what it's doing, so nothing is known to be lost with it.
+    closing it, in the middle of a request or with its job open. Whoever finds the entry says so, before removing it.
 
     False when the report couldn't be written (a full disk, say): the entry is all that's known of the crash, so it has
     to stay for the next one who looks.
@@ -429,7 +426,7 @@ _LINKS = "links"
 
 
 def link_note(session: str, home: Path | None = None) -> dict[str, Any]:
-    """What a session noted of its link, {} without one (it never reported to any, or runs 0.59 or earlier)."""
+    """What a session noted of its link, {} without one (it never reported to any)."""
     if not (folder(home) / session / _LINKS).is_dir():
         return {}
     with contextlib.suppress(ValueError):

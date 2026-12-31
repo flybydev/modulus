@@ -61,7 +61,7 @@ LONGEST_RETRY_SECONDS = 30 * 60.0
 # The longest wait after a failure while there's a question no turn was given yet: a worker stands still for it
 NEW_QUESTION_SECONDS = 5 * 60.0
 # How often a session with open questions looks whether those who have them are there, and how long one has to be away
-# before its questions go on. One that restarts, or doesn't say that it does (0.59), gets reports.STARTING_SECONDS
+# before its questions go on. One that restarts, or doesn't say that it does, gets reports.STARTING_SECONDS
 LOOK_AFTER_SECONDS = 1.0
 GONE_SECONDS = 10.0
 # The most that is shown on the way: Claude Code is given 40,000 characters of a tool result, without the middle of a longer

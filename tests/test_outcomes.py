@@ -646,21 +646,6 @@ def test_a_lost_connection_is_made_again_and_what_was_missed_is_told(watching, w
     assert inbox.monitors()[0].live
 
 
-def test_a_question_asked_before_the_watch_reaches_a_new_conversation_still_wakes(watching, watched, monkeypatch, live):
-    from code_tools import sessions
-    watch, _, woken = watching
-    monkeypatch.setattr(sessions, "_opened_here", lambda _entry: True)
-    watch()
-    renewed = Watched(live, session_id="wwww99998888")
-    try:
-        renewed.snapshot["questions"] = [{"id": "q7", "question": "Which one?"}]
-        watched.server.stop()
-        assert until(lambda: woken)
-        assert woken[0].startswith("[automatic] session wwww9999 asks (question q7): Which one?")
-    finally:
-        renewed.server.stop()
-
-
 def test_a_watch_says_when_its_session_closes(watching, watched):
     watch, inbox, woken = watching
     watch()

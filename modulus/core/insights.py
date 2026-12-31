@@ -161,8 +161,6 @@ class Report:
     calls: Counter = field(default_factory=Counter)
     # New input by the kind of tool whose result the call carried: kind -> [calls, new input] (see _count_carried)
     carried: dict[str, list[float]] = field(default_factory=dict)
-    # Calls left out of the tokens, as nothing was recorded of their cache (see _without_cache_data)
-    no_cache_data: int = 0
     # The run with the most new tokens: (new input and output, its id, when it started)
     largest_run: tuple[float, str, float] = (0.0, "", 0.0)
     runs: int = 0
@@ -170,7 +168,7 @@ class Report:
     # (see add_runs): cause -> [misses, prompt tokens sent again]
     cache: dict[str, list[int]] = field(default_factory=dict)
     cache_misses: dict[str, list[int]] = field(default_factory=dict)
-    # Where the time went, from run traces (0.42 and later): seconds in model calls, in each kind of tool call,
+    # Where the time went, from run traces: seconds in model calls, in each kind of tool call,
     # and waiting for the person's answers
     seconds: dict[str, float] = field(default_factory=dict)
     # How long requests took to start, by the route they took (see _startup): one entry per run
@@ -390,9 +388,7 @@ class Report:
                         continue
                     dollars = float(turn.get("cost") or 0)
                     repeated = bool(turn.get("input_tokens")) and id(turn) not in own
-                    unknown = not repeated and _without_cache_data(turn)
-                    self.no_cache_data += unknown
-                    used = [0, 0, 0] if repeated or unknown else _tokens(turn)
+                    used = [0, 0, 0] if repeated else _tokens(turn)
                     self._count_call(turn, repeated)
                     kinds = _kinds(turn, calls) or ["answers"]
                     for kind in kinds:
@@ -416,12 +412,11 @@ class Report:
             if not isinstance(turn, dict):
                 continue
             if id(turn) in own:
-                if not _without_cache_data(turn):
-                    kinds = [FIRST_CALL] if first else kinds or [NO_RESULT]
-                    for kind in kinds:
-                        entry = self.carried.setdefault(kind, [0.0, 0.0])
-                        entry[0] += 1 / len(kinds)
-                        entry[1] += _tokens(turn)[0] / len(kinds)
+                kinds = [FIRST_CALL] if first else kinds or [NO_RESULT]
+                for kind in kinds:
+                    entry = self.carried.setdefault(kind, [0.0, 0.0])
+                    entry[0] += 1 / len(kinds)
+                    entry[1] += _tokens(turn)[0] / len(kinds)
                 first, kinds = False, []
             kinds += _kinds(turn, calls)
 
@@ -463,7 +458,7 @@ class Report:
                 "spend_calls": {name: self.calls[name] for name in ("priced", "unpriced", "without_tokens", "carried_on")},
                 "new_input_by_result": {kind: {"calls": round(n, 1), "new_input_tokens": round(new)}
                                         for kind, (n, new) in self._carried_order()},
-                "calls_without_cache_data": self.no_cache_data, "dominant_run": self._dominant_run(),
+                "dominant_run": self._dominant_run(),
                 "denied": self.denied, "images_read": self.images_read, "tools": dict(self.tools.most_common()),
                 "patterns": dict(self.patterns.most_common()), "per_100_commands": per,
                 "examples": self.examples, "went_another_way": self.went_another_way, "workarounds": self.workarounds,
@@ -612,9 +607,6 @@ class Report:
         if missing := self.calls["without_tokens"]:
             lines.append(f"  {missing} calls have no token counts (failed, stopped, or from an older run) and aren't in the "
                          "tokens")
-        if self.no_cache_data:
-            lines.append(f"  {self.no_cache_data} calls from before 0.42 aren't in the tokens: nothing was recorded of their "
-                         "cache, so all their input would count as new")
         if run := self._dominant_run():
             lines.append(f"  One run holds {100 * run['share']:.0f}% of the new input and output: {run['id']}"
                          + (f" ({run['date']})" if run["date"] else ""))
@@ -640,20 +632,6 @@ def _tokens(turn: dict[str, Any]) -> list[int]:
     """A turn's TOKEN_KINDS: its `input_tokens` are the whole prompt, on every backend. 0 for what wasn't recorded."""
     prompt, cached, output = (int(turn.get(k) or 0) for k in ("input_tokens", "cached_input_tokens", "output_tokens"))
     return [max(0, prompt - cached), cached, output]
-
-
-def _before_042(turn: dict[str, Any]) -> bool:
-    """Whether a turn is from a run before 0.42, which didn't record when each call started."""
-    return not turn.get("at")
-
-
-def _without_cache_data(turn: dict[str, Any]) -> bool:
-    """
-    Whether a call has tokens but its run, from before 0.42, recorded nothing of the cache. In a newer run, that's a
-    provider without a cache: all its input is new.
-    """
-    return (bool(turn.get("input_tokens")) and _before_042(turn)
-            and turn.get("cached_input_tokens") is None and turn.get("cache_write_tokens") is None)
 
 
 def _kinds(turn: dict[str, Any], calls: list[Any]) -> list[str]:
@@ -689,8 +667,8 @@ def _miss_cause(before: dict[str, Any], turn: dict[str, Any]) -> str:
         return "the history was rewritten (compaction)"
     if turn.get("prompt") and before.get("prompt") and turn["prompt"] != before["prompt"]:
         return "the tools or system prompt changed"
-    if _before_042(turn) or _before_042(before):
-        return "unknown (a run from before 0.42)"
+    if not turn.get("at") or not before.get("at"):
+        return "unexplained"
     gap = float(turn["at"]) - float(before["at"]) - float(before.get("elapsed") or 0)
     return "the cache expired (a gap over 5 minutes)" if gap > CACHE_LIFETIME else "unexplained"
 
@@ -727,8 +705,8 @@ def _startup(record: dict[str, Any]) -> tuple[str, dict[str, float]] | None:
     """
     The route a run took and how long it took to start, in seconds from when it was sent: to its first model call (the
     triage agent's, unless a prefix picked the route), to the first one of the agent the route leads to, and how much
-    of that was making its worktree. Tidying up after earlier flows was part of that until 0.60; since then it goes on in
-    the background and isn't timed. None for a run without a route or from before the worktree was timed.
+    of that was making its worktree. Tidying up after earlier flows goes on in the background
+    and isn't timed. None for a run without a route.
     """
     took, started = record.get("worktree_seconds"), record.get("started")
     steps = _routed(record.get("trace"))

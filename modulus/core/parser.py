@@ -11,20 +11,17 @@ from typing import Any, TypeVar, cast
 from modulus.core.models import (
     AgentConfig,
     ConditionConfig,
-    DeploymentConfig,
     EdgeConfig,
     EmbeddingConfig,
     FlowConfig,
     LLMConfig,
     MemoryConfig,
-    NodeConfig,
     ProviderConfig,
     RouteConfig,
     StepConfig,
     ToolConfig,
     VarsConfig,
 )
-from modulus.core.models.deployment import NODE_ALIASES, NODE_TYPES
 from modulus.core.models.flow import AGENT_STEP, DEFAULT_MAX_ROUNDS, FLOW_STEP
 
 T = TypeVar('T')
@@ -363,11 +360,6 @@ class TomlParser:
                     raise ValueError(f"{path}: nodes are [node.<name>] blocks")
                 for step_name, block in blocks.items():
                     steps[step_name] = self.parse_step_block(step_name, block)
-            elif section == "step":
-                # Flow files before 0.23 called their nodes steps
-                first = next(iter(blocks), "<name>") if isinstance(blocks, dict) else "<name>"
-                raise ValueError(f"[step.{first}] blocks are now [node.{first}] (Modulus 0.23): convert "
-                                 f"the project with `modulus migrate` from Modulus 0.32 (pip install 'flyby-modulus<0.33')")
             elif section != "flow":
                 _warn_unknown(section, ("flow", "node"), path)
 
@@ -389,45 +381,6 @@ class TomlParser:
             on_max_rounds=on_max_rounds,
             isolation=isolation,
             steps=steps,
-            params={k: v for k, v in settings.items() if k not in known_keys},
-        )
-
-    def parse_node_block(self, node_type: str, name: str, block: dict[str, Any]) -> NodeConfig:
-        return NodeConfig(
-            name=name,
-            type=node_type,
-            inputs=_names(block.get("input"), f"{node_type}.{name}", "input"),
-            params={k: v for k, v in block.items() if k != "input"},
-        )
-
-    def parse_deployment_text(self, name: str, text: str, path: str = "deployment") -> DeploymentConfig:
-        """
-        Parse deployments/<name>.toml: a [deployment] table and node blocks ([api.x], [flow.x], ...).
-        """
-        doc = tomllib.loads(text)
-        settings = doc.get("deployment", {})
-        if not isinstance(settings, dict):
-            raise ValueError(f"[deployment] in {path} must be a table")
-        nodes: dict[str, NodeConfig] = {}
-        for section, blocks in doc.items():
-            if section in NODE_TYPES or section in NODE_ALIASES:
-                for node_name, block in blocks.items():
-                    if node_name in nodes:
-                        raise ValueError(f"{path}: [{section}.{node_name}] and [{nodes[node_name].type}.{node_name}] "
-                                         f"have the same name; node names must be unique")
-                    nodes[node_name] = self.parse_node_block(NODE_ALIASES.get(section, section), node_name, block)
-            elif section != "deployment":
-                _warn_unknown(section, ("deployment",) + NODE_TYPES, path)
-
-        port = settings.get("port")
-        if port is not None and (isinstance(port, bool) or not isinstance(port, int)):
-            raise ValueError(f"deployment {name} has invalid 'port': expected a number")
-        known_keys = {"port", "host"}
-        return DeploymentConfig(
-            name=name,
-            port=port,
-            host=str(settings.get("host", "0.0.0.0")),
-            nodes=nodes,
             params={k: v for k, v in settings.items() if k not in known_keys},
         )
 

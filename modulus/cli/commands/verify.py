@@ -4,7 +4,6 @@
 
 import os
 
-from modulus.cli.pick import runnable_flows
 from modulus.core.live import flow_files
 from modulus.core.project import PROJECT_FILE, load_project, relative_path
 from modulus.core.verify import (
@@ -83,11 +82,6 @@ from modulus.core.verify import (
 from modulus.core.verify.approvals import ignored_in_workspace
 
 
-def _stale(problem: str) -> bool:
-    """A file from before 0.23 that nothing reads any more: worth saying, but it can't break a flow."""
-    return problem.startswith("deployments/")
-
-
 def verify(online: bool = False, flow: str | None = None) -> bool:
     """Check the whole project, or with `flow` only the files that flow uses."""
     if not os.path.isfile(PROJECT_FILE):
@@ -102,10 +96,6 @@ def verify(online: bool = False, flow: str | None = None) -> bool:
             return False
         used = set(flow_files(project, flow))
         problems = [p for p in problems if p.split(": ", 1)[0] in used]
-    elif runnable_flows(project):
-        for problem in (p for p in problems if _stale(p)):
-            print(f"Not used: {problem}")
-        problems = [p for p in problems if not _stale(p)]
     if flow is None and (warning := ignored_in_workspace(project)):
         print(f"Warning: {warning}")
 

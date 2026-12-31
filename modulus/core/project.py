@@ -24,19 +24,18 @@ from modulus.core.models import DeploymentConfig, FlowConfig, VarsConfig
 from modulus.core.parser import NAME_PATTERN, TomlParser
 
 PROJECT_FILE = "modulus.toml"
-# The bundled packs' chat triggers, which the runtime serves itself (as the terminal, web and api
-# nodes of deployments before 0.23), and the reply node that answers each
+# The bundled packs' chat triggers, which the runtime serves itself, and the reply node that answers each
 CHAT_TRIGGERS = {"terminal.chat": "terminal", "web.chat": "web", "api.request": "api"}
 CHAT_REPLIES = {"terminal.chat": "terminal.reply", "web.chat": "web.reply", "api.request": "api.response"}
 HOME_ENV = "MODULUS_HOME"
 LAYOUT_FILE = ".modulus.layout.json"
 # Each kind of file and the folder it lives in
-KIND_DIRS = {"agent": "agents", "flow": "flows", "deployment": "deployments"}
-KINDS = ("agent", "flow", "deployment")
+KIND_DIRS = {"agent": "agents", "flow": "flows"}
+KINDS = ("agent", "flow")
 
 
 def home() -> Path:
-    """The home project, where agents, flows and deployments live when no other project is chosen."""
+    """The home project, where agents and flows live when no other project is chosen."""
     return Path(os.environ.get(HOME_ENV) or Path.home() / ".modulus").expanduser()
 
 
@@ -244,14 +243,9 @@ def load_project(root: str | Path = ".", overrides: dict[tuple[str, str], str | 
             if kind == "agent":
                 attempt(kind, name, lambda text, where, n=name: project.agents.__setitem__(
                     n, parser.parse_agent_text(n, text, where)))
-            elif kind == "flow":
+            else:
                 attempt(kind, name, lambda text, where, n=name: project.flows.__setitem__(
                     n, parser.parse_flow_text(n, text, where)))
-            else:
-                # Deployments are gone since 0.23: their triggers and replies live in flows
-                project.errors[relative_path(kind, name)] = (
-                    "deployments are gone in Modulus 0.23: a flow holds its triggers and replies now. "
-                    "Turn this one into a flow with `modulus migrate` from Modulus 0.32 (pip install 'flyby-modulus<0.33')")
 
     # Load installed packs' agents/ and flows/ as "<pack>.<name>" and their pack.toml [vars] defaults
     _load_packs(root, project, parser, strict)

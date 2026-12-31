@@ -255,7 +255,7 @@ This wait doesn't count toward time limits either, and stopping the request ends
 The cores of a session that ended or crashed are free at once.
 Test runs inside another one use its cores.
 When the shared state in `~/.modulus` can't be read or written, tests run without sharing or taking turns.
-Not counted: test commands on some tests for other runners than pytest, `-n` set in a project's own pytest options, and sessions still running 0.59 or older (whose full runs do count).
+Not counted: test commands on some tests for other runners than pytest, `-n` set in a project's own pytest options.
 
 <a id="when-a-test-run-is-ended"></a>**A run that has to finish goes on while its tests do.**
 The whole suite, at the check and at the merge, and the reruns of failing tests aren't ended after a set time when the test command is pytest.
@@ -481,7 +481,7 @@ Beyond that:
 - **Suggested rules.**
   When you've allowed the same thing at least 3 times, in 2 sessions or on 2 days, and never declined it, the question adds a line: `You've allowed this 4 times: 'yes, always' saves a rule for ...`.
   `/permissions suggest` lists these with their counts, `/permissions allow <n>` saves one from the list you last saw in this chat and workspace (for the workspace, when that's the only one you allowed it in, else for every project), and `modulus insights` lists them for all workspaces.
-  Dangerous and destructive actions don't count, nor does what a rule covers already, nor approvals logged before 0.52, which name the workspace's folder without its path.
+  Dangerous and destructive actions don't count, nor does what a rule covers already.
   Nothing is saved unless you choose it.
   An action the model only sent another way doesn't count either way; your answer to its second try does.
   What a rule or the mode `allow` let through doesn't count, and a rule as broad as `python3` is never suggested.

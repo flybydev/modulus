@@ -16,6 +16,7 @@ from modulus.core.resources.flow import Flow
 from modulus.core.resources.human import NoOneToAsk, ask_user, asking, can_ask, pick
 from modulus.core.resources.runtime.terminal import TerminalChat
 from modulus.core.resources.tool import Function, function
+from tests.deployments import parse_deployment
 from tests.fakes import ScriptedLLM, tool_call
 
 
@@ -72,7 +73,7 @@ def test_the_terminal_chat_asks_and_passes_the_answer_back(monkeypatch):
     agent = Agent("a", ScriptedLLM(tool_call("dangerous"), "All gone"), tools={"dangerous": Function("dangerous", dangerous)})
     parser = TomlParser()
     flows = {"f": Flow(parser.parse_flow_text("f", '[node.a]\nagent = "a"'), {"a": agent})}
-    config = parser.parse_deployment_text("d", '[terminal.t]\ninput = "f"\n[flow.f]\ninput = "t"')
+    config = parse_deployment("d", '[terminal.t]\ninput = "f"\n[flow.f]\ninput = "t"')
 
     class Source:
         deployment = Deployment(config, flows)
@@ -88,8 +89,7 @@ def test_the_terminal_chat_asks_and_passes_the_answer_back(monkeypatch):
 
 
 def _run_choose(keys, choices):
-    parser = TomlParser()
-    config = parser.parse_deployment_text("d", '[terminal.t]\ninput = "f"\n[flow.f]\ninput = "t"')
+    config = parse_deployment("d", '[terminal.t]\ninput = "f"\n[flow.f]\ninput = "t"')
 
     class Source:
         deployment = Deployment(config, {})
@@ -121,8 +121,7 @@ def test_other_choice_does_not_prefix_match_yes(monkeypatch):
 
     from modulus.core.resources.runtime.terminal import Activity
 
-    parser = TomlParser()
-    config = parser.parse_deployment_text("d", '[terminal.t]\ninput = "f"\n[flow.f]\ninput = "t"')
+    config = parse_deployment("d", '[terminal.t]\ninput = "f"\n[flow.f]\ninput = "t"')
 
     class Source:
         deployment = Deployment(config, {})
@@ -315,7 +314,7 @@ def test_a_request_is_saved_with_its_task_before_the_chat_ends(tmp_path, monkeyp
     agent = Agent("a", ScriptedLLM("done"))
     parser = TomlParser()
     flows = {"f": Flow(parser.parse_flow_text("f", '[node.a]\nagent = "a"'), {"a": agent})}
-    config = parser.parse_deployment_text("d", '[terminal.t]\ninput = "f"\n[flow.f]\ninput = "t"')
+    config = parse_deployment("d", '[terminal.t]\ninput = "f"\n[flow.f]\ninput = "t"')
 
     class Source:
         deployment = Deployment(config, flows)

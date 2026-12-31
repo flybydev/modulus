@@ -21,7 +21,7 @@ from modulus.core.resources.human import asking, unattended
 from modulus.core.session_bus import with_session_context
 from tests.test_approvals import chat  # noqa: F401  (a fixture)
 from tests.test_permissions import Person, classifier, code, mode, rules, says  # noqa: F401
-from tests.tool_parts import shell
+from tests.tool_parts import deleted_outside, shell
 
 from code_tools import decision_log, delete_targets, permissions, rex  # noqa: E402  # isort: skip
 
@@ -314,6 +314,6 @@ def test_no_rule_covers_a_delete_on_another_machine(repo, monkeypatch):
 
 def test_the_paths_a_command_deletes_outside_are_found_for_other_checks(places):
     outside, _ = places
-    found = delete_targets.deleted_outside(f"cd build; rm -rf x {outside}/sub; rm $Y")
+    found = deleted_outside(f"cd build; rm -rf x {outside}/sub; rm $Y")
     assert (f"{outside}/sub", Path(outside).resolve() / "sub") in [item[:2] for item in found]
     assert ("$Y", None) in [item[:2] for item in found] and len(found) == 2

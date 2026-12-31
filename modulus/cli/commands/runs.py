@@ -17,7 +17,7 @@ from typing import Any
 
 from colorama import Fore, Style
 
-from modulus.cli.pick import choose_deployment
+from modulus.cli.pick import choose_flow
 from modulus.core.crash import scrub_value
 from modulus.core.project import load_project
 from modulus.core.resources.llm.prices import money
@@ -383,7 +383,7 @@ def resume(deployment: str | None = None, run_id: str | None = None, max_cost: f
     from modulus.core.resources.runtime.terminal import TerminalChat
 
     project = load_project(".")
-    name = choose_deployment(project, deployment, "resume")
+    name = choose_flow(project, deployment, "resume")
     if name is None:
         return False
     record = RunStore(Path("."), name).find(run_id)

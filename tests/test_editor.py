@@ -80,7 +80,6 @@ def test_doc_reports_problems_in_its_own_file(tmp_path, monkeypatch):
     doc = Project(tmp_path).doc("flow", "research")
     assert doc["issues"] == ["Node 'a' uses agent 'ghost', which doesn't exist yet (agents/ghost.toml): "
                              "create it, or use one of: analyst, researcher, verifier"]
-    assert Project(tmp_path).doc("deployment", "default")["issues"] == []
 
 
 def test_prompt_files_can_be_read_and_written_but_project_files_cannot(tmp_path, monkeypatch):

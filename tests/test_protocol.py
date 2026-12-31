@@ -12,7 +12,6 @@ import json
 import os
 import re
 import socket
-import threading
 from dataclasses import fields
 from pathlib import Path
 
@@ -21,7 +20,7 @@ import pytest
 from modulus.core import messages, protocol, reports, session_bus
 from modulus.core.reports import Report
 from modulus.core.resources.runtime.terminal import jobs, outcomes, reporting, sent
-from modulus.core.session_bus import AttachConnection, SessionBusServer, list_live_sessions, send_session_message
+from modulus.core.session_bus import AttachConnection, SessionBusServer, list_live_sessions
 from tests.test_reports_to import BOSS, WORKER, chat_as, running
 from tests.test_reports_to import live as live
 from tests.test_reports_to import short_home as short_home
@@ -201,58 +200,13 @@ def test_an_unknown_request_is_refused_with_the_reason_and_not_taken_as_a_messag
         assert session.got == []
 
 
-def test_unknown_fields_of_a_request_are_ignored_and_requests_of_the_last_release_are_taken(short_home):
-    """Those of 0.59 are written as it writes them: without a type."""
+def test_unknown_fields_of_a_request_are_ignored(short_home):
     with serving(short_home) as session:
         assert session.ask({"type": "message", "text": "hi", "priority": "now"}) == {"ok": True, "task": 1}
         reply = attached_reply(short_home, {"type": "input", "task": 1, "text": "go", "ack": "a", "priority": "now"})
         assert reply["type"] == "input_result" and session.got == ["hi", "go"]
-        assert session.ask({"to_task": None, "from": {"session": BOSS, "task": 1, "folder": "/w"}, "text": "old"}) \
-            == {"ok": True, "task": 1}
-        assert session.ask({"output": {"task": 1, "shell": "p1", "lines": 5}}) == {"ok": True, "output": "printed"}
-        assert session.ask({"attach": True, "interactive": False})["type"] == "snapshot"
-        assert session.got == ["hi", "go", "old"]
-
-
-# ---------- the last release (0.59): its messages as it writes them ----------
-
-def test_a_session_of_the_last_release_can_be_written_to(short_home):
-    """Its entry names no version, and it tells requests apart by these fields alone."""
-    folder = session_bus.live_dir(short_home)
-    folder.mkdir(parents=True)
-    got = []
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as old:
-        old.bind(str(folder / f"{WORKER}.sock"))
-        old.listen(4)
-        old.settimeout(5)
-        (folder / f"{WORKER}.json").write_text(json.dumps({
-            "session_id": WORKER, "deployment": "code", "folder": "/w", "pid": os.getpid(), "started_at": 1.0,
-            "tasks": [{"id": 1, "title": "main"}], "socket": str(folder / f"{WORKER}.sock"), "reports_to": BOSS}))
-
-        def answer(reply):
-            conn, _ = old.accept()
-            with conn, conn.makefile("rb") as sent:
-                got.append(json.loads(sent.readline()))
-                conn.sendall((json.dumps(reply) + "\n").encode())
-
-        def asked(reply, ask):
-            thread = threading.Thread(target=answer, args=(reply,), daemon=True)
-            thread.start()
-            result = ask()
-            thread.join(5)
-            return result
-
-        assert asked({"ok": True, "task": 1}, lambda: send_session_message(WORKER, "hi", home=short_home))["ok"]
-        assert asked({"ok": True, "output": "x"},
-                     lambda: session_bus.shell_output(WORKER, 1, "p1", 5, home=short_home)) == "x"
-        snapshot = {"ok": True, "type": "snapshot", "session_id": WORKER, "tasks": []}
-        connection = asked(snapshot, lambda: AttachConnection(WORKER, home=short_home))
-        connection.close()
-        assert connection.snapshot == snapshot
-    message, output, attach = got
-    assert message["text"] == "hi" and "attach" not in message and "output" not in message
-    assert output["output"] == {"task": 1, "shell": "p1", "lines": 5} and "attach" not in output
-    assert attach["attach"] is True and attach["interactive"] is True
+        # One without a type isn't taken for a message
+        assert session.ask({"text": "no type"})["ok"] is False and session.got == ["hi", "go"]
 
 
 # ---------- reports ----------
@@ -285,17 +239,16 @@ def transcript(chat):
                     for item in chat.tasks.current.transcript)
 
 
-def test_a_report_says_its_version_and_one_of_the_last_release_has_none(live):
+def test_a_report_says_its_version(live):
     reports.post(Report("new", protocol.OUTCOME, BOSS, WORKER, "x"))
-    put(old_report())
-    old, new = reports.pending(BOSS)
-    assert (old.protocol, old.capabilities) == (protocol.UNVERSIONED, [])
+    put(old_report(protocol=9))
+    other, new = reports.pending(BOSS)
     assert (new.protocol, new.capabilities) == (protocol.VERSION, list(protocol.CAPABILITIES))
     # Leaving one to the person writes it again: it still says what its worker speaks
-    assert reports.leave(BOSS, old.id) and reports.pending(BOSS)[0].protocol == protocol.UNVERSIONED
+    assert other.protocol == 9 and reports.leave(BOSS, other.id) and reports.pending(BOSS)[0].protocol == 9
 
 
-def test_a_report_of_the_last_release_reaches_the_coordinator_as_it_is(quick):
+def test_a_report_reaches_the_coordinator_as_it_is(quick):
     turns = []
     put(old_report())
 

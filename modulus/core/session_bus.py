@@ -254,13 +254,6 @@ def _read_json_line(conn: socket.socket, max_bytes: int = MAX_MESSAGE_BYTES) -> 
     return data, None
 
 
-def _request_type(req: dict[str, Any]) -> Any:
-    """The type a one-line request names. One from Modulus 0.59 or earlier names none, and its fields tell."""
-    if req.get("type") is not None:
-        return req["type"]
-    return "attach" if req.get("attach") is True else "output" if "output" in req else "message"
-
-
 def _send_json_line(conn: socket.socket, payload: dict[str, Any]) -> None:
     raw = (json.dumps(payload) + "\n").encode("utf-8")
     try:
@@ -377,7 +370,7 @@ class SessionBusServer:
         """Write what the session's tasks are doing, and how many merges it has queued or going, when that changed."""
         with self._lock:
             if self._sock is not None and not self._stop.is_set() and not self.socket_path.exists():
-                # A session on 0.59 or earlier took this one for gone while it was busy, and removed its files
+                # Something removed its files (a cleaned temporary folder, say)
                 try:
                     before, self._sock = self._sock, self._listen()
                     before.close()
@@ -751,7 +744,7 @@ class SessionBusServer:
             if not isinstance(req, dict):
                 _send_json_line(conn, {"ok": False, "error": "request must be a JSON object"})
                 return
-            kind = _request_type(req)
+            kind = req.get("type")
             if kind not in protocol.REQUESTS:
                 # Also with a text: what a later version means by it isn't a message
                 _send_json_line(conn, {"ok": False, "error": protocol.unknown("request", kind)})
@@ -1081,8 +1074,7 @@ class AttachConnection:
         self._sock.settimeout(timeout)
         try:
             self._sock.connect(str(sock_path))
-            # A session on 0.59 or earlier goes by `attach`, not by the type
-            hello = {"type": "attach", "attach": True, "interactive": interactive}
+            hello = {"type": "attach", "interactive": interactive}
             self._sock.sendall((json.dumps(hello) + "\n").encode("utf-8"))
             self._buf = b""
             first = self._read_line()
@@ -1203,7 +1195,7 @@ class AttachConnection:
                 if msg.get("type") == "closed":
                     break
         except TimeoutError as exc:
-            raise _Unconfirmed(f"the session did not confirm the message in time (one started before 0.25 never does); "
+            raise _Unconfirmed(f"the session did not confirm the message in time; "
                                f"{_MAYBE_SENT}") from exc
         except (BrokenPipeError, ConnectionResetError) as exc:
             raise _Unconfirmed(f"the session closed the connection; {_MAYBE_SENT}") from exc

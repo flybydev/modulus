@@ -12,9 +12,9 @@ from modulus.core.resources.human import asking, unattended
 from modulus.core.resources.inbox import TaskInbox, with_inbox
 from tests.test_permissions import Person, classifier, code, mode, panes, places, rules, says  # noqa: F401
 from tests.test_saved_rules import log
-from tests.tool_parts import shell
+from tests.tool_parts import deleted_outside, shell
 
-from code_tools import classifier_facts, delete_targets, rex, state  # noqa: E402  # isort: skip
+from code_tools import classifier_facts, rex, state  # noqa: E402  # isort: skip
 
 
 @pytest.fixture
@@ -167,14 +167,14 @@ def test_a_delete_that_the_saved_rules_find_outside_isnt_inside_for_the_mode(pla
             "sudo rm ~/x", "env -C ~ rm x", "bash -c 'rm ~/x'", "bash -c \"bash -c 'rm ~/x'\"", "eval 'rm ~/x'",
             "caffeinate rm ~/x", "echo 'rm ~/x' | sh", "sh <<'E'\nrm ~/x\nE", "echo $(rm ~/x)", "true & rm ~/x",
             "if true; then rm ~/x; fi", "rm a # ok\nrm ~/x", "X=~/x; rm $X", "nice -n 5 rm ~/x", "rm a ~/x > b"):
-        outside = delete_targets.deleted_outside(command)
+        outside = deleted_outside(command)
         found += bool(outside)
         if outside and classifier_facts.stays_inside(command):
             missed.append((command, outside))
     assert not missed and found > 45
     # Clearing out a temporary folder or the workspace's own files is no delete outside, to either
     for command in (f"rm -rf {tmp}/x", f"rm -rf {tmp}/*", "rm -rf build", "find . -name x -delete", f"cp a {tmp}"):
-        assert not delete_targets.deleted_outside(command) and classifier_facts.stays_inside(command), command
+        assert not deleted_outside(command) and classifier_facts.stays_inside(command), command
 
 
 def test_a_setting_that_changes_what_a_program_does_isnt_sure_to_stay_inside(places):    # noqa: F811

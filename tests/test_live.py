@@ -365,7 +365,6 @@ def test_the_editor_tests_an_agent_or_flow_in_the_running_deployment(tmp_path, m
         remove_run_file(root, "default")
 
 
-STALE = '[deployment]\nport = 1\n[api.x]\npath = "/x"\n'
 
 
 def test_verify_and_apply_dont_stop_at_files_no_flow_uses(tmp_path, monkeypatch):
@@ -378,13 +377,6 @@ def test_verify_and_apply_dont_stop_at_files_no_flow_uses(tmp_path, monkeypatch)
 
     def run(*args):
         return CliRunner().invoke(cli.app, ["--project", str(root), *args])
-    (root / "deployments").mkdir()
-    (root / "deployments/weather.toml").write_text(STALE)
-    result = run("verify")
-    assert result.exit_code == 0 and "Not used: deployments/weather.toml" in result.output, result.output
-    result = run("apply")
-    assert result.exit_code == 0 and "Skipping deployments/weather.toml" in result.output, result.output
-
     # Another flow's problem is reported for the project, but not for the flow that doesn't use it
     (root / "flows/other.toml").write_text('[node.a]\nagent = "missing"\n')
     assert run("verify").exit_code == 1

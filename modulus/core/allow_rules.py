@@ -205,8 +205,7 @@ def suggestions(decisions: Iterable[dict[str, Any]],
     The rules a log of decisions suggests, the most used first: what the person allowed at least MIN_APPROVALS times,
     in MIN_SPREAD sessions or on as many days, and never declined. Yeses to hard limits and to destructive actions
     don't count, nor do those that can't be saved. `covered(pattern, workspace)` says a saved rule allows it already.
-    A workspace is its whole path. Logs from before 0.52 have only the folder's name, which several can share, so a yes
-    in them doesn't count (a no still does).
+    A workspace is its whole path.
     """
     found: dict[str, Suggestion] = {}
     where: dict[str, set[str]] = {}
@@ -222,9 +221,7 @@ def suggestions(decisions: Iterable[dict[str, Any]],
         if not str(person).startswith("yes") or line.get("outcome") != "allowed":
             declined |= keys
             continue
-        # Logs from before `lasting` was written: a terminal pane's id means nothing tomorrow
-        if (line.get("hard_limit") or line.get("destructive")
-                or not line.get("lasting", line.get("kind") != "terminal")):
+        if line.get("hard_limit") or line.get("destructive") or not line.get("lasting"):
             continue
         workspace, day = str(line.get("workspace") or ""), _day(line.get("at"))
         if not os.path.isabs(workspace) or day is None:

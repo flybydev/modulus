@@ -196,16 +196,6 @@ def test_a_worker_is_still_the_coordinators_after_it_restarts(live, monkeypatch)
     asyncio.run(_run())
 
 
-def test_a_paneless_worker_is_followed_by_its_process(live, monkeypatch):
-    from code_tools import sessions
-
-    entries = [{"session_id": "stranger", "pid": 1}, {"session_id": "in-a-pane", "pid": 2, "rex_block": "block:9"},
-               {"session_id": "renewed", "pid": 2}]
-    monkeypatch.setattr("modulus.core.session_bus.list_live_sessions", lambda home=None: entries)
-    found = sessions._in_pane({"session_id": "before", "pid": 2}, other_than="before", wait=0)
-    assert found is not None and found["session_id"] == "renewed"
-
-
 LINK = f"--reports-to {BOSS}"
 
 

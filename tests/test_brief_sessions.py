@@ -24,11 +24,11 @@ from rich.console import Console
 
 from modulus.core import messages, protocol, reports, scope, session_bus
 from modulus.core.brief import FILES_HEAD, UNREADABLE, Brief, Work, current_brief, with_brief
-from modulus.core.parser import TomlParser
 from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.runtime.terminal import TerminalChat, addressing, reporting
 from modulus.core.session_bus import AttachConnection, with_session_context
 from modulus.core.sessions import record_session, session_tasks
+from tests.deployments import parse_deployment
 from tests.fakes import tool_call
 from tests.test_merge_gate import (  # noqa: F401
     _flow_branches,
@@ -344,7 +344,7 @@ class Worker:
     def __init__(self, scripted, repo):
         self.script, self.agents = scripted
         self.repo = repo
-        config = TomlParser().parse_deployment_text("code", '[terminal.chat]\ninput = "coding"\n[flow.coding]\ninput = "chat"')
+        config = parse_deployment("code", '[terminal.chat]\ninput = "coding"\n[flow.coding]\ninput = "chat"')
         self.deployment = Deployment(config, {"coding": self.script()}, root=repo.parent / "state")
         self.boss, self.got = boss_chat()
         self.chat = self.start()

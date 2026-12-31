@@ -123,7 +123,7 @@ def _states(entry: dict[str, Any]) -> set[str]:
     tasks = [t for t in entry.get("tasks") or [] if isinstance(t, dict)]
     states = {str(t["state"]) for t in tasks if t.get("state")}
     if not states:
-        # 0.59 and earlier don't say: at work for as long as it's open, as reports.job_open has it
+        # It hasn't said yet: at work for as long as it's open, as reports.job_open has it
         return {"running"}
     jobs = {str(t["job"].get("state")) for t in tasks if isinstance(t.get("job"), dict)}
     return states | ({"running"} if "open" in jobs else set()) | ({"stalled"} if "stalled" in jobs else set())

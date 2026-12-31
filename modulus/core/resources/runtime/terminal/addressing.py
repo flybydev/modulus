@@ -18,10 +18,9 @@ from rich.text import Text
 
 from modulus.core import addresses, reports, sessions
 from modulus.core.brief import UNREADABLE, Work, from_dict
-from modulus.core.protocol import SESSION_ADDRESS
 from modulus.core.resources.runtime.terminal.formatting import clip
 from modulus.core.resources.runtime.terminal.task import Task
-from modulus.core.session_bus import _registry_entry, workers_of
+from modulus.core.session_bus import workers_of
 from modulus.core.sessions import address_of, saved_session, session_tasks
 
 
@@ -222,24 +221,11 @@ def _left_behind(chat: Any, task: Task, deleted: bool = False) -> str:
     return " ".join(parts)
 
 
-def _from_an_older_session(chat: Any) -> bool:
-    """
-    Whether the /new that runs came from a session before 0.63. That one waits for a session with another id to appear,
-    and sends the next task there.
-    """
-    sender = chat.sent.command_from("/new")
-    entry = _registry_entry(sender) if sender else {}
-    return bool(entry) and SESSION_ADDRESS not in (entry.get("capabilities") or [])
-
-
 def new_conversation(chat: Any, task: Task | None, conversation: str, deleted: bool = False) -> None:
     """
     The chat goes on with another conversation (/new in its first task), under the same address. `deleted`: the one
     before is gone.
     """
-    if _from_an_older_session(chat):
-        _change_address(chat, task, conversation)
-        return
     note = _left_behind(chat, task, deleted) if task is not None else ""
     with chat._input_lock:
         # Without a session bus the chat has claimed no address
@@ -291,23 +277,6 @@ def _tell_task(chat: Any, task: Task, note: str) -> None:
         chat.reporting.new_conversation(task)
     if chat.listening is not None:
         chat.listening.wake()
-
-
-def _change_address(chat: Any, task: Task | None, conversation: str) -> None:
-    """What /new did before 0.63: the chat becomes another session, and takes its messages along."""
-    claimed = _claim_new(chat)
-    own = chat.session_id
-    with chat._input_lock:
-        chat.sent.move(own, claimed.address)
-        chat.hold(claimed.address, conversation, True)
-        if task is not None:
-            task.session_id = conversation
-            task.brief = None
-    before, chat.claimed = chat.claimed, claimed
-    _saved_or_said(chat, lambda: remember(chat, reports_to=chat.reports_to))
-    if chat._textual_app is not None:
-        chat._textual_app._restart_session_bus()
-    _keep_or_release(chat, own, before)
 
 
 def cant_switch(chat: Any, saved: dict[str, Any]) -> str:

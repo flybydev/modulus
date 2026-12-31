@@ -8,6 +8,7 @@ import threading
 from types import SimpleNamespace
 
 from modulus.core.resources.runtime.terminal.task import Task, TaskManager
+from tests.deployments import parse_deployment
 
 
 def test_task_manager_ids_and_session_ids():
@@ -181,7 +182,7 @@ def _make_dep(agent):
 
     parser = TomlParser()
     flows = {"code": Flow(parser.parse_flow_text("code", '[node.main]\nagent = "coder"'), {"coder": agent})}
-    config = parser.parse_deployment_text("code", '[terminal.term]\ninput = "code"\n[flow.code]\ninput = "term"')
+    config = parse_deployment("code", '[terminal.term]\ninput = "code"\n[flow.code]\ninput = "term"')
 
     class Source:
         deployment = Deployment(config, flows)

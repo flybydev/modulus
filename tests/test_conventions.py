@@ -383,15 +383,15 @@ LINE_LIMIT = 1000
 # The files that had more when the limit came, with the most each may have. Lower one in any change; raise one only when
 # the request asks for it
 LINES_OVER_LIMIT: dict[str, int] = {
-    "modulus/core/resources/agent/loop.py": 2058,
-    "modulus/core/resources/flow/engine.py": 1019,
+    "modulus/core/resources/agent/loop.py": 2057,
+    "modulus/core/resources/flow/engine.py": 1017,
     "modulus/core/resources/runtime/terminal/activity.py": 1111,
     "modulus/core/resources/runtime/terminal/chat.py": 1849,
     "modulus/core/resources/runtime/terminal/commands.py": 1152,
     "modulus/core/resources/runtime/terminal/textual_app.py": 1847,
-    "modulus/core/session_bus.py": 1252,
+    "modulus/core/session_bus.py": 1244,
     "modulus/core/worktree.py": 1568,
-    "modulus/templates/home/functions/code_tools/permissions.py": 1158,
+    "modulus/templates/home/functions/code_tools/permissions.py": 1141,
     "modulus/templates/home/functions/code_tools/repomap.py": 1084,
 }
 
@@ -423,7 +423,7 @@ def test_python_files_stay_within_their_size():
 
 # The most lines all the Python files of a folder may have together. A change that needs more removes something first: the
 # limit is raised only when the request asks for that
-TOTAL_LINES: dict[str, int] = {"modulus/": 80_500, "tests/": 76_446}
+TOTAL_LINES: dict[str, int] = {"modulus/": 79_100, "tests/": 75_400}
 # How far under its limit a folder may get before the limit has to come down too, so what a trim removed stays removed
 TOTAL_LINES_SPARE = 1500
 

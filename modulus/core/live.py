@@ -73,8 +73,7 @@ def used_files(project, config) -> list[str]:
     flows = project.deployment_flows(config)
     agents = project.flow_agents(flows)
     service = config.params.get("flow")
-    paths = [] if service else [relative_path("deployment", config.name)]
-    paths += ["modulus.toml"]
+    paths = ["modulus.toml"]
     paths += [_flow_file(name) for name in flows]
     if service:
         paths.insert(0, _flow_file(service))
@@ -404,7 +403,7 @@ class LiveDeployment:
                 "runs": [e.describe() for e in self.deployment.active_runs()]}
 
 
-# A flow with triggers that `modulus run` is serving (the same class: deployments go away in 0.23)
+# A flow with triggers that `modulus run` is serving
 LiveFlow = LiveDeployment
 
 

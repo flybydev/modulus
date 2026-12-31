@@ -21,6 +21,7 @@ from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow, FlowError
 from modulus.core.resources.runtime.terminal import TerminalChat
 from modulus.core.runs import RunStore
+from tests.deployments import parse_deployment
 from tests.test_flow import agents, last_input
 
 CHAIN = '[node.a]\nagent = "a"\nnext = ["b"]\n[node.b]\nagent = "b"\nnext = ["c"]\n[node.c]\nagent = "c"'
@@ -116,7 +117,7 @@ flow = "inner"'''), team, flows=flows)
 def deployment_with(team, tmp_path, flow_text=CHAIN):
     parser = TomlParser()
     flows = {"f": Flow(parser.parse_flow_text("f", flow_text), team)}
-    config = parser.parse_deployment_text("d", '[terminal.chat]\ninput = "f"\n[flow.f]\ninput = "chat"')
+    config = parse_deployment("d", '[terminal.chat]\ninput = "f"\n[flow.f]\ninput = "chat"')
     return Deployment(config, flows, root=tmp_path)
 
 
@@ -261,7 +262,7 @@ def test_a_resumed_run_counts_what_no_checkpoint_says_it_spent(tmp_path, monkeyp
     flows["f"] = Flow(parser.parse_flow_text(
         "f", f'[flow]\nmax_cost = 0.02\n[node.first]\n{first}\nnext = ["b"]\n[node.b]\nagent = "b"\nnext = ["c"]\n'
              '[node.c]\nagent = "c"'), team, flows=flows)
-    config = parser.parse_deployment_text("d", '[terminal.chat]\ninput = "f"\n[flow.f]\ninput = "chat"')
+    config = parse_deployment("d", '[terminal.chat]\ninput = "f"\n[flow.f]\ninput = "chat"')
     deployment = Deployment(config, flows, root=tmp_path)
     event = deployment.new_event("chat")
     if before == "a finished subflow":

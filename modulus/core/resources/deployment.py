@@ -324,9 +324,8 @@ class Deployment:
 
     def _conversation_nodes(self, origin: str) -> list[NodeConfig]:
         """
-        The nodes that hear about a run started at `origin`: its questions, progress and failures.
-        A trigger that defines any of ask/progress/failed/notify owns that conversation; otherwise
-        (deployments before 0.23) the reply nodes downstream of it do.
+        The nodes that hear about a run started at `origin`, its questions, progress and failures: the trigger itself,
+        when it defines any of ask/progress/failed/notify, else the reply nodes downstream of it.
         """
         from modulus.core.reply import replies_on
         if not replies_on():
@@ -425,8 +424,7 @@ class Deployment:
             raise ValueError(f"There's no paused run {run_id!r} in deployment {self.name}")
         event = self._resumed(record, event)
         record.set(status="running", pid=os.getpid(), error=None)
-        # What the run spent before, for the chat to show the whole run's totals (a run saved before 0.41.1 has only
-        # its cost, or nothing when it never stopped cleanly: then the count starts again). The flow charges the cost
+        # What the run spent before, for the chat to show the whole run's totals. The flow charges the cost
         # to its own budget (Checkpoint.carry).
         usage = carried_usage(record.data)
         if on_event is not None and any(usage.values()):

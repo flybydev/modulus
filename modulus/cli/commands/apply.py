@@ -109,8 +109,7 @@ def apply(deployment_name: str | None = None) -> bool:
     if PROJECT_FILE in errors:
         return False
 
-    # TODO: write .modulus.state.toml so `plan` can diff against applied state
-    ok = apply_ollama_models(project, agents) and not any(not p.startswith("deployments/") for p in errors)
+    ok = apply_ollama_models(project, agents) and not errors
     print(f"{Fore.GREEN}Apply complete.{Style.RESET_ALL}" if ok else f"{Fore.RED}Apply finished with errors.{Style.RESET_ALL}")
     print("No flow is serving HTTP to update (`modulus run <flow>` starts one). A terminal chat picks up changed "
           "files by itself, with its next request.")

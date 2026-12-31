@@ -55,3 +55,11 @@ class Parts:
 git_flow = Parts("git_flow", "stopping", "static_checks", "change_since", "held_back", "weakened", "choosing_tests",
                  "running_tests", "told", "routing", "commit_step", "verify_merged", "asks", "checking")
 shell = Parts("shell", "shell_read", "shell_danger", "shell_calls", "shell_rules", "shell_approve")
+
+
+def deleted_outside(command: str) -> list[Any]:
+    """All that a command, run in the workspace, deletes outside it, as the saved rules' check reads it."""
+    from code_tools import delete_targets as targets
+
+    parts = targets._parts(command)
+    return targets._deletes(parts, command, targets._places(parts, command, ()), targets._makes_links(parts))

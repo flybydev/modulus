@@ -411,7 +411,7 @@ def test_a_setting_that_changes_what_runs_is_never_saved_for_good(repo):
 
 def decision(key="make x", session="s1", person="yes", **more):
     return {"at": time.time(), "session": session, "workspace": "/srv/project", "kind": "command", "action": key,
-            "keys": [key], "hard_limit": False, "destructive": False, "person": person,
+            "keys": [key], "hard_limit": False, "destructive": False, "lasting": True, "person": person,
             "outcome": "allowed" if person.startswith("yes") else "declined", **more}
 
 

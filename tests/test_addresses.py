@@ -32,14 +32,13 @@ from modulus.core.session_bus import (
     session_env,
     with_session_context,
 )
-from tests.test_messages import chat_of, send, state
+from tests.test_messages import chat_of, state
 from tests.test_messages import quick as quick
 from tests.test_outcomes import Gate, soon
 from tests.test_reports import answer_here, ask, asker, coordinator, the_question
 from tests.test_reports_to import BOSS, WORKER, chat_as, entry_of, running
 from tests.test_reports_to import live as live
 from tests.test_reports_to import short_home as short_home
-from tests.test_session_bus import before_addresses as before_addresses
 
 CONVERSATION = "0123456789ab"
 
@@ -312,17 +311,6 @@ def test_renaming_a_conversation_keeps_its_address(live):
     asyncio.run(_run())
 
 
-def test_a_persons_new_isnt_taken_for_the_one_another_task_runs(live):
-    chat, seen = chat_as(WORKER), []
-    messages.keep(WORKER, messages.Message("m1", "input", 2, "/new", {"session": BOSS}))
-    with chat.sent.at_once("m1"):
-        assert chat.sent.command_from("/new") == BOSS
-        other = threading.Thread(target=lambda: seen.append(chat.sent.command_from("/new")))
-        other.start()
-        other.join()
-    assert seen == [""] and chat.sent.command_from("/new") == ""
-
-
 def test_deleting_a_conversation_keeps_the_messages_of_a_chat_that_starts_with_it(live):
     saved(live, address="s-aaaaaa")
     messages.keep("s-aaaaaa", messages.Message("m1", "input", 1, "waits"))
@@ -469,44 +457,6 @@ def test_messages_a_full_disk_left_at_the_old_address_run_once_when_it_has_room(
     assert turns == ["one", "two"]
 
 
-@pytest.mark.usefixtures("before_addresses")
-@pytest.mark.parametrize("fails", ["the new file", "the old file"])
-def test_queued_messages_a_full_disk_kept_from_a_new_address_run_once(live, monkeypatch, fails):
-    """The chat has them in its queue: they're handled where their files are, and not taken up again after that."""
-    turns, gate, full = [], Gate(), []
-    keep, change = messages.keep, messages._change
-    chat = chat_of(turns, gate, reports_to=BOSS)
-
-    def full_disk(on, do):
-        def write(*args, **more):
-            if full and fails == on and (on == "the new file" or args[0] == WORKER and args[1] == "m2"):
-                raise OSError(28, "No space left on device")
-            return do(*args, **more)
-        return write
-    monkeypatch.setattr(messages, "keep", full_disk("the new file", keep))
-    monkeypatch.setattr(messages, "_change", full_disk("the old file", change))
-
-    async def _run():
-        async with running(chat_as(BOSS)), running(chat):
-            with with_session_context(BOSS, 1, str(live)):
-                for text, id in (("slow one", "m1"), ("/new", "c1"), ("two", "m2")):
-                    await asyncio.to_thread(send, text, id)
-            assert await soon(gate.started.is_set)
-            full.append(True)
-            gate.go.set()
-            assert await soon(lambda: turns == ["slow one", "two"] and chat.tasks.tasks[1].status == "done")
-            assert chat.session_id != WORKER
-            full.clear()
-            assert await soon(lambda: not messages.unsettled(WORKER)) and state("m2") == "done"
-        again = chat_of(turns, reports_to=BOSS)
-        again.session_id = chat.conversation
-        async with running(again):
-            await asyncio.sleep(0.3)
-            assert again.session_id == chat.session_id and not messages.unsettled(again.session_id)
-    asyncio.run(_run())
-    assert turns == ["slow one", "two"]
-
-
 def test_a_message_that_comes_along_while_a_request_has_it_is_over_with_that_request(live):
     chat = chat_as(WORKER)
     task = chat.tasks.tasks[1]
@@ -624,26 +574,6 @@ def test_a_job_with_parts_left_is_told_as_left_and_never_as_done(live, monkeypat
             assert not any("Job done" in t for t in told), told
     asyncio.run(_run())
     assert (CONVERSATION, CONVERSATION) in asked
-
-
-@pytest.mark.usefixtures("before_addresses")
-def test_new_from_a_coordinator_of_an_older_version_gives_the_worker_another_address(live):
-    """It waits for a session with another id in the pane, and sends the next task there."""
-    turns, gate = [], Gate()
-    chat = chat_of(turns, gate, reports_to=BOSS)
-
-    async def _run():
-        async with running(chat_as(BOSS)), running(chat):
-            with with_session_context(BOSS, 1, str(live)):
-                for text, id in (("slow one", "m1"), ("/new", "c1"), ("three", "m3")):
-                    await asyncio.to_thread(send, text, id)
-            assert await soon(gate.started.is_set)
-            gate.go.set()
-            assert await soon(lambda: chat.session_id != WORKER and state("m3") == "done")
-            assert state("c1") == "done" and entry_of(chat.session_id)["reports_to"] == BOSS
-            assert addresses.claim(chat.session_id) is None and not addresses.is_live(WORKER)
-    asyncio.run(_run())
-    assert turns == ["slow one", "three"]
 
 
 def test_a_fresh_task_reaches_a_busy_worker_after_the_new_that_came_with_it(live, monkeypatch):

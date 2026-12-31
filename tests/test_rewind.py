@@ -20,6 +20,7 @@ from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow
 from modulus.core.resources.human import asking
 from modulus.core.resources.runtime.terminal.chat import TerminalChat
+from tests.deployments import parse_deployment
 from tests.fakes import ScriptedLLM
 from tests.test_code import code
 
@@ -34,7 +35,7 @@ def _chat(tmp_path, monkeypatch, hook="functions/undo.put_back"):
     team = {"explainer": Agent("explainer", ScriptedLLM("a", "b", "c", "d", "e"), memories=[memory])}
     parser = TomlParser()
     flows = {"ask": Flow(parser.parse_flow_text("ask", '[node.explainer]\nagent = "explainer"'), team)}
-    config = parser.parse_deployment_text("demo", f'[terminal.main]\ninput = "ask"\nundo = "{hook}"\n[flow.ask]\ninput = "main"')
+    config = parse_deployment("demo", f'[terminal.main]\ninput = "ask"\nundo = "{hook}"\n[flow.ask]\ninput = "main"')
 
     class Source:
         deployment = Deployment(config, flows, memories={"explainer": {"chat": memory}})

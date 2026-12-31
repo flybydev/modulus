@@ -104,7 +104,7 @@ def claim(address: str, home: Path | None = None) -> Claim | None:
 
 
 def claim_unlocked(address: str, home: Path | None = None) -> Claim | None:
-    """The same without the lock, going by the registry alone, as before 0.63: two chats that start at once can both get it."""
+    """The same without the lock, going by the registry alone: two chats that start at once can both get it."""
     return None if is_live(address, home) else Claim(address, live_dir(home) / f"{address}.lock", None)
 
 

@@ -14,6 +14,7 @@ from rich.console import Console
 
 from modulus.core.resources.memory.conversation import LocalConversationMemory
 from modulus.core.resources.runtime.terminal import DONE, Activity, TerminalChat, append_log
+from tests.deployments import parse_deployment
 from tests.tui_helpers import _chat, _render_activity_to_text
 
 run_cmd = importlib.import_module("modulus.cli.commands.run")
@@ -706,7 +707,7 @@ def test_a_chat_can_start_with_a_first_message():
     llm = ScriptedLLM("Started on it")
     parser = TomlParser()
     flows = {"f": Flow(parser.parse_flow_text("f", '[node.a]\nagent = "a"'), {"a": Agent("a", llm)})}
-    config = parser.parse_deployment_text("d", '[terminal.t]\ninput = "f"\n[flow.f]\ninput = "t"')
+    config = parse_deployment("d", '[terminal.t]\ninput = "f"\n[flow.f]\ninput = "t"')
 
     class Source:
         deployment = Deployment(config, flows)

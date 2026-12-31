@@ -15,6 +15,7 @@ from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow, pick_route
+from tests.deployments import parse_deployment
 from tests.fakes import ScriptedLLM
 
 
@@ -173,7 +174,7 @@ def research_deployment(team):
     flow = Flow(research_loop(), team)
     config = DeploymentConfig("default", 8080, nodes={
         "ask": NodeConfig("ask", "api", ["research"], {"path": "/research", "trace": True}),
-        "chat": NodeConfig("chat", "chat", ["research"]),
+        "chat": NodeConfig("chat", "web", ["research"]),
         "research": NodeConfig("research", "flow", ["ask", "chat"]),
     })
     return Deployment(config, {"research": flow})
@@ -367,7 +368,7 @@ def test_a_flow_without_steps_is_an_error_not_an_empty_answer():
     from modulus.core.resources.runtime import build_app
 
     config = DeploymentConfig("default", 8080, nodes={
-        "chat": NodeConfig("chat", "chat", ["empty"]),
+        "chat": NodeConfig("chat", "web", ["empty"]),
         "empty": NodeConfig("empty", "flow", ["chat"]),
     })
     client = TestClient(build_app(Deployment(config, {"empty": Flow(FlowConfig("empty"), {})})), raise_server_exceptions=False)
@@ -451,7 +452,7 @@ def test_one_chat_page_reaches_every_running_deployment():
     def deployment(name, port, reply, chats):
         team = agents(echo=[reply] * 5)
         flow = Flow(FlowConfig("f", steps={"echo": StepConfig("echo", "echo")}), team)
-        nodes = {c: NodeConfig(c, "chat", ["f"], {"title": c.upper()}) for c in chats}
+        nodes = {c: NodeConfig(c, "web", ["f"], {"title": c.upper()}) for c in chats}
         nodes["f"] = NodeConfig("f", "flow", list(chats))
         return Deployment(DeploymentConfig(name, port, nodes=nodes), {"f": flow})
 
@@ -591,7 +592,7 @@ def test_requests_in_different_conversations_run_at_the_same_time(tmp_path):
     llm = ConcurrencyLLM(*["ok"] * 6)
     team = {"a": Agent("a", llm)}
     flows = {"f": Flow(parser.parse_flow_text("f", '[node.a]\nagent = "a"'), team)}
-    config = parser.parse_deployment_text("d", '[terminal.chat]\ninput = "f"\n[flow.f]\ninput = "chat"')
+    config = parse_deployment("d", '[terminal.chat]\ninput = "f"\n[flow.f]\ninput = "chat"')
     deployment = Deployment(config, flows, root=tmp_path)
 
     def two(first, second, barrier=None):

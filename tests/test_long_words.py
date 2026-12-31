@@ -25,6 +25,8 @@ run_command = load_function(f"{HOME_TEMPLATE}/functions/code.run_command")    # 
 
 from code_tools import broad_rules, delete_targets, git_reach, permissions, shell_approve, shell_read, shell_rules  # noqa: E402
 
+from tests.tool_parts import deleted_outside  # noqa: E402
+
 LONG = 15_000
 
 
@@ -95,7 +97,7 @@ def test_a_delete_is_found_to_be_outside_as_before(repo, tmp_path, monkeypatch):
         wrong += [path] * (delete_targets.is_outside(path) != before)
     # What a pattern finds is a link, named by a [ that nothing closes too
     for word, outside in [("a[*/", True), ("s*/[?/", True), ("a[*", False), ("[*", False), ("[a]*/", True), ("s*", False)]:
-        wrong += [word] * (any(delete_targets.deleted_outside(f"rm -rf {word}")) != outside)
+        wrong += [word] * (any(deleted_outside(f"rm -rf {word}")) != outside)
     assert not wrong
 
 

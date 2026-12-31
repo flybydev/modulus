@@ -39,7 +39,7 @@ def _changing(deployment: str) -> Iterator[None]:
     try:
         held = hold_file(_sessions_dir() / f"{deployment}.lock")
     except OSError:
-        # A home folder that can't be locked, say: as before 0.63
+        # A home folder that can't be locked, say
         yield
         return
     with held:

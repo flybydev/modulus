@@ -121,7 +121,7 @@ Those marked (tested) are enforced by `tests/test_conventions.py`.
   fix ("LLM 'x' references non-existent provider 'y': add a [provider.y] block"). Runtime warnings print as
   `[modulus] warning: ...`.
 - **Few dependencies.** The editor and chat page are plain JavaScript with no build step and no libraries (DOM built with the
-  `h()` helper in `state.js`). PDF output is hand-written. Add a Python dependency only when it's the provider's own SDK or
+  `h()` helper in `state.js`). Add a Python dependency only when it's the provider's own SDK or
   clearly unavoidable.
 - **Editing TOML.** Writes go through `editor/document.py` (tested).
 - **Docs.** Plain, direct prose in full sentences, written for users; no emojis anywhere (tested). A change in behavior updates

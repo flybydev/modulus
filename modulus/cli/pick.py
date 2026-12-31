@@ -50,7 +50,7 @@ def choose_flow(project, name: str | None, command: str,
 
     names = runnable_flows(project)
     for path, error in project.errors.items():
-        if path.startswith(("flows/", "deployments/")):
+        if path.startswith("flows/"):
             print(f"{Fore.RED}Skipping {path}: {error}{Style.RESET_ALL}")
     if not names:
         print(f"{Fore.RED}{project.root} has no flow with triggers yet, so there's nothing to {command}. Add a "
@@ -84,6 +84,3 @@ def choose_flow(project, name: str | None, command: str,
             return answer
         print(f"  Type a number from 1 to {len(names)}, or a flow's name")
 
-
-# The name before 0.23, when `modulus run` served deployments
-choose_deployment = choose_flow

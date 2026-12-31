@@ -22,7 +22,7 @@ import pytest
 
 from modulus.core import merge_queue, reports
 from modulus.core.resources.human import ask_user
-from modulus.core.resources.runtime.terminal import addressing, jobs, reporting
+from modulus.core.resources.runtime.terminal import jobs, reporting
 from modulus.core.session_bus import AttachConnection, list_live_sessions, live_dir
 from tests.test_outcomes import Gate, boss_chat, send, soon, worker_chat
 from tests.test_reports_to import BOSS, WORKER, entry_of, running
@@ -387,27 +387,6 @@ def test_a_manager_that_closes_on_a_full_disk_tells_of_its_job_when_it_is_back(l
     assert "couldn't be told how the job of task #1 stands" in "".join(manager._untold_at_close)
 
 
-def test_a_job_left_at_another_address_on_a_full_disk_is_told_once_there_is_room(live, monkeypatch):
-    gate, (boss, got), full = Gate(), boss_chat(), full_disk(monkeypatch, "post")
-
-    async def _run():
-        async with running(boss), running(worker(gate)):
-            manager = manager_chat([], ["part 1"])
-            async with running(manager):
-                send("the job", MANAGER)
-                assert await soon(lambda: got)
-                assert manager._keep_note(manager.tasks.tasks[1], "said meanwhile")
-                full.append(True)
-                addressing._change_address(manager, manager.tasks.tasks[1], "0123456789ab")
-                assert manager.session_id != MANAGER and len(got) == 1
-                full.clear()
-                assert await soon(lambda: len(got) == 2)
-                await asyncio.sleep(0.5)
-            gate.go.set()
-    asyncio.run(_run())
-    assert "while its job was open" in got[1] and "".join(got).count("said meanwhile") == 1
-
-
 def test_an_outcome_whose_note_cant_be_written_is_told_once_and_holds_up_no_other(live, monkeypatch):
     """The coordinator has it: only the job's note on disk doesn't say so yet."""
     manager = manager_chat([], left=lambda: "1 item of its plan not done")
@@ -548,58 +527,8 @@ def test_a_worker_that_waits_for_an_answer_is_blocked_and_one_that_merges_holds_
     asyncio.run(_run())
 
 
-def as_the_last_release_writes(session):
-    """Take out of a live session's entry what 0.59 doesn't write."""
-    file = live_dir() / f"{session}.json"
-    entry = json.loads(file.read_text())
-    for field in ("protocol", "capabilities", "merging"):
-        entry.pop(field, None)
-    entry["tasks"] = [{k: v for k, v in task.items() if k not in ("state", "job")} for task in entry["tasks"]]
-    file.write_text(json.dumps(entry))
-
-
-def test_a_worker_of_the_last_release_holds_the_job_open_until_it_closes(live, monkeypatch):
-    (boss, got), old = boss_chat(), worker_chat(reports_to=MANAGER)
-    monkeypatch.setattr(old, "_notify_session_bus_tasks", lambda: None)
-
-    async def _run():
-        async with running(boss), running(manager_chat([], ["part 1"])):
-            async with running(old):
-                as_the_last_release_writes(WORKER)
-                send("the job", MANAGER)
-                assert await soon(lambda: got)
-                # The part is done and handled, but its entry doesn't say that it's idle
-                assert await soon(lambda: old.tasks.current.last_done and reports.pending(MANAGER) == [])
-                await settled(got, 1)
-                assert job_of(MANAGER)["running"] == 1
-            assert await soon(lambda: len(got) == 2)
-            await settled(got, 2)
-    asyncio.run(_run())
-    assert "Job done" in got[1]
-
-
-def test_a_manager_of_the_last_release_is_at_work_for_as_long_as_it_is_open(live, monkeypatch):
-    """It says "finished" when its parts are handed out, as it always did; the director's own job stays open."""
-    top, turns = "tttt99990000", []
-    director = worker_chat(lambda text, *_: turns.append(text) or "ok", reports_to=top, session=BOSS)
-    old = worker_chat(reports_to=BOSS, session=MANAGER)
-    monkeypatch.setattr(old, "_notify_session_bus_tasks", lambda: None)
-
-    async def _run():
-        async with running(director):
-            async with running(old):
-                as_the_last_release_writes(MANAGER)
-                reports.post(reports.Report("outcome-1", "outcome", BOSS, MANAGER, "finished (done)\nIdle, with nothing queued.",
-                                            data={"task": 1}))
-                assert await soon(lambda: reports.pending(top))
-                assert reports.pending(top)[0].data["job"]["state"] == "open"
-            assert await soon(lambda: len(reports.pending(top)) == 2)
-            assert [r.data["job"]["state"] for r in reports.pending(top)] == ["open", "done"]
-    asyncio.run(_run())
-
-
-def test_a_director_of_the_last_release_is_told_in_words(live):
-    """It reads the fields it knows and gives its agent the text, so the text says it all."""
+def test_a_director_is_told_in_words(live):
+    """Whoever doesn't know the newer fields gives its agent the text, so the text says it all."""
     gate = Gate()
 
     async def _run():

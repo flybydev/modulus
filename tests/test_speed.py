@@ -16,6 +16,7 @@ from modulus.core.resources.flow import Flow
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 from modulus.core.resources.runtime.terminal import TerminalChat
 from modulus.core.resources.tool import Function, function
+from tests.deployments import parse_deployment
 from tests.fakes import ScriptedLLM
 from tests.test_cost import PricedLLM
 
@@ -57,7 +58,7 @@ def chat(*replies, flow_text='[node.a]\nagent = "a"'):
     agent = Agent("a", PricedLLM(*replies))
     parser = TomlParser()
     flows = {"f": Flow(parser.parse_flow_text("f", flow_text), {"a": agent})}
-    config = parser.parse_deployment_text("d", '[terminal.t]\ninput = "f"\n[flow.f]\ninput = "t"')
+    config = parse_deployment("d", '[terminal.t]\ninput = "f"\n[flow.f]\ninput = "t"')
 
     class Source:
         deployment = Deployment(config, flows)

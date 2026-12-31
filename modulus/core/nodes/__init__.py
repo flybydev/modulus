@@ -65,8 +65,6 @@ BUNDLED_PACKS_DIR = Path(__file__).resolve().parents[2] / "packs"
 PROJECT_NODES_DIR = "nodes"
 MANIFEST = "node.toml"
 NODE_KINDS = ("step", "trigger", "reply")
-# Kinds before 0.23, refused with their new name
-OLD_KINDS = {"source": "trigger", "sink": "reply"}
 FIELD_KINDS = ("string", "text", "number", "bool", "enum", "list", "dict")
 # Step settings every type shares, which a node type's fields can't reuse
 STEP_KEYS = {"type", "agent", "next", "routes", "retries", "retry_delay", "timeout", "on_error"}
@@ -461,8 +459,6 @@ def read_manifest(folder: Path, builtin: bool = False) -> NodeType:
             raise ValueError(f"field '{f['key']}' has kind '{f.get('kind')}'; use one of {', '.join(FIELD_KINDS)}")
         f.setdefault("kind", "string")
     kind = str(node.get("kind") or "step")
-    if kind in OLD_KINDS:
-        raise ValueError(f'[node] kind is "{kind}", which is now "{OLD_KINDS[kind]}" (Modulus 0.23)')
     if kind not in NODE_KINDS:
         raise ValueError(f"[node] kind is '{kind}'; use one of {', '.join(NODE_KINDS)}")
     entry = str(node.get("entry", "node.py:run"))

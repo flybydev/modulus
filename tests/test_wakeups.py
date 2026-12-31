@@ -23,6 +23,7 @@ from modulus.core.resources.inbox import (
     require_inbox,
     with_inbox,
 )
+from tests.deployments import parse_deployment
 
 HOME_FUNCS = Path(__file__).resolve().parent.parent / "modulus" / "templates" / "home" / "functions"
 if str(HOME_FUNCS) not in sys.path:
@@ -430,7 +431,7 @@ def _flow_chat(llm, vars=None):
     parser = TomlParser()
     agent = Agent("a", llm, tools={"look": Function("look", lambda page: f"page {page}", "look")}, max_iter=50)
     flows = {"f": Flow(parser.parse_flow_text("f", '[node.a]\nagent = "a"'), {"a": agent})}
-    config = parser.parse_deployment_text("d", '[terminal.t]\ninput = "f"\n[flow.f]\ninput = "t"')
+    config = parse_deployment("d", '[terminal.t]\ninput = "f"\n[flow.f]\ninput = "t"')
     return TerminalChat(SimpleNamespace(deployment=Deployment(config, flows, vars=vars)), "t",
                         console=Console(file=io.StringIO(), width=100, color_system=None))
 

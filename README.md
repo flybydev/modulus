@@ -114,8 +114,6 @@ On four small tasks in this repository in December 2026, the coding agent (`modu
 | [The editor](docs/editor.md) | Editing projects as node graphs, the Test pane, shortcuts. |
 | [Command line](docs/cli.md) | Every command and option. |
 
-Upgrading a project from Modulus 0.22 or earlier? Convert it with Modulus 0.32 first (`pip install 'flyby-modulus<0.33'`, then `modulus migrate`).
-
 ## Contributing
 
 Contributions are welcome: fork the repository, make your change on a branch, and open a pull request that says what it does and why. [AGENTS.md](AGENTS.md) explains how the code is organized, how to test it and the conventions it follows, for people and coding agents alike, and [Where things live](docs/contributing/where-things-live.md) lists the files of each part. For ideas, questions and bugs, open an issue.

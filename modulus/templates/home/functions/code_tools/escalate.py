@@ -97,8 +97,6 @@ def _kept(session_id: str | None, root: Path) -> _Kept:
         found = json.loads(file.read_text(encoding="utf-8")) if file is not None else {}
     except (OSError, ValueError):
         return _Kept()
-    if isinstance(found, list):     # only the names, before 0.58
-        found = {"escalated": found}
     if not isinstance(found, dict):
         return _Kept()
     unfinished: Any = found.get("unfinished") or {}

@@ -435,139 +435,6 @@ def _fill_gcp_project(path: Path) -> str | None:
     return project
 
 
-# Superseded home-template files removed on update or migration from older installs
-_RETIRED_HOME_FILES = (
-    # 0.23: deployments are gone; flows/code.toml and flows/flow.toml chat in the terminal, and the
-    # work they run is flows/coding.toml and flows/building.toml
-    "deployments/code.toml",
-    "deployments/flow.toml",
-    "flows/build.toml",
-    "deployments/builder.toml",
-    "agents/builder.toml",
-    "agents/builder_review.toml",
-    "prompts/builder.prompt",
-    "prompts/builder_review.prompt",
-    "functions/builder.py",
-    "deployments/coder.toml",
-    "agents/coder.toml",
-    "agents/coder_ask.toml",
-    "agents/coder_explore.toml",
-    "agents/coder_quick.toml",
-    "agents/coder_review.toml",
-    "agents/coder_triage.toml",
-    "agents/coder_worker.toml",
-    "prompts/coder.prompt",
-    "prompts/coder_ask.prompt",
-    "prompts/coder_explore.prompt",
-    "prompts/coder_quick.prompt",
-    "prompts/coder_review.prompt",
-    "prompts/coder_triage.prompt",
-    "prompts/coder_worker.prompt",
-)
-
-
-def _migrate_coder_state(root: Path) -> list[str]:
-    """Migrate persisted state (sessions, runs, conversation memory, CODER_SETUP) from 'coder' to 'code'."""
-    import json
-
-    migrated: list[str] = []
-
-    # 1. Sessions: .modulus/sessions/coder.json -> .modulus/sessions/code.json
-    sessions_dir = root / ".modulus" / "sessions"
-    old_sessions = sessions_dir / "coder.json"
-    new_sessions = sessions_dir / "code.json"
-    if old_sessions.is_file():
-        if not new_sessions.exists():
-            old_sessions.rename(new_sessions)
-        else:
-            try:
-                old_data = json.loads(old_sessions.read_text(encoding="utf-8"))
-                new_data = json.loads(new_sessions.read_text(encoding="utf-8"))
-                if isinstance(old_data, dict) and isinstance(new_data, dict):
-                    merged = {**old_data, **new_data}
-                    new_sessions.write_text(json.dumps(merged, indent=2), encoding="utf-8")
-            except (OSError, ValueError):
-                pass
-            old_sessions.unlink(missing_ok=True)
-        migrated.append(".modulus/sessions/code.json")
-
-    # 2. Run history: .modulus/runs/coder/ -> .modulus/runs/code/
-    old_runs = root / ".modulus" / "runs" / "coder"
-    new_runs = root / ".modulus" / "runs" / "code"
-    if old_runs.is_dir():
-        if not new_runs.exists():
-            old_runs.rename(new_runs)
-        else:
-            for item in old_runs.iterdir():
-                dest = new_runs / item.name
-                if not dest.exists():
-                    shutil.move(str(item), str(dest))
-            shutil.rmtree(old_runs, ignore_errors=True)
-        for run_file in new_runs.glob("*.json"):
-            try:
-                data = json.loads(run_file.read_text(encoding="utf-8"))
-                if isinstance(data, dict) and data.get("deployment") == "coder":
-                    data["deployment"] = "code"
-                    run_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
-            except (OSError, ValueError):
-                pass
-        migrated.append(".modulus/runs/code/")
-
-    # 3. Persisted conversation memory: .modulus/memory/conversations/coder/ -> .../code/
-    old_mem = root / ".modulus" / "memory" / "conversations" / "coder"
-    new_mem = root / ".modulus" / "memory" / "conversations" / "code"
-    if old_mem.is_dir():
-        if not new_mem.exists():
-            old_mem.rename(new_mem)
-        else:
-            for item in old_mem.rglob("*"):
-                if item.is_file():
-                    rel = item.relative_to(old_mem)
-                    dest = new_mem / rel
-                    if not dest.exists():
-                        dest.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.move(str(item), str(dest))
-            shutil.rmtree(old_mem, ignore_errors=True)
-        migrated.append(".modulus/memory/conversations/code/")
-
-    # 4. modulus.toml: CODER_SETUP -> setup.done from home template, and setup command
-    project_file = root / "modulus.toml"
-    if project_file.is_file():
-        import re
-        import tomllib
-
-        text = project_file.read_text(encoding="utf-8")
-        updated = text
-        template_setup = tomllib.loads((HOME_TEMPLATE / "modulus.toml").read_text(encoding="utf-8")).get("setup", {})
-        done_var = template_setup.get("done", "")
-        if done_var and "CODER_SETUP" in updated:
-            if done_var not in updated:
-                updated = updated.replace("CODER_SETUP", done_var)
-            else:
-                try:
-                    parsed_vars = tomllib.loads(updated).get("vars", {})
-                except tomllib.TOMLDecodeError:
-                    parsed_vars = {}
-                old_val = parsed_vars.get("CODER_SETUP", "")
-                new_val = parsed_vars.get(done_var, "")
-                if old_val and not new_val:
-                    updated = re.sub(
-                        rf'^({re.escape(done_var)}\s*=\s*)""\s*$',
-                        rf'\1"{old_val}"',
-                        updated,
-                        flags=re.MULTILINE,
-                    )
-                updated = re.sub(r'^CODER_SETUP\s*=.*\n?', "", updated, flags=re.MULTILINE)
-                updated = updated.replace('done = "CODER_SETUP"', f'done = "{done_var}"')
-        if 'command = "modulus code --setup"' in updated:
-            updated = updated.replace('command = "modulus code --setup"', 'command = "modulus --setup"')
-        if updated != text:
-            project_file.write_text(updated, encoding="utf-8")
-            migrated.append("modulus.toml (migrated CODER_SETUP)")
-
-    return migrated
-
-
 # Each template file as this home last got it, to tell the person's edits from a new version's changes
 TEMPLATE_BASE = Path(".modulus") / "template-base"
 
@@ -827,30 +694,14 @@ def init_home(root=None, ollama_url=None, update: bool = False, quiet: bool = Fa
 
     root = Path(root) if root else home()
     existed = (root / "modulus.toml").is_file()
-    migrating = any((root / p).is_file() for p in _RETIRED_HOME_FILES)
-    added, updated, removed = [], [], []
-    if update or migrating:
-        for rel in _RETIRED_HOME_FILES:
-            stale = root / rel
-            if stale.is_file():
-                stale.unlink()
-                removed.append(rel)
-        updated.extend(_migrate_coder_state(root))
+    added, updated = [], []
     for source in sorted(HOME_TEMPLATE.rglob("*")):
         if not source.is_file() or "__pycache__" in source.parts:
             continue
         rel = source.relative_to(HOME_TEMPLATE).as_posix()
         target = root / rel
         if target.exists():
-            replace = update or (
-                migrating
-                and (
-                    rel in ("flows/building.toml", "flows/coding.toml", "flows/code.toml", "flows/flow.toml",
-                            "functions/code.py")
-                    or rel.startswith("functions/code_tools/")
-                )
-            )
-            if replace and target.name != "modulus.toml":
+            if update and target.name != "modulus.toml":
                 if target.read_bytes() != source.read_bytes():
                     updated.append(rel)
                 _update_file(root, rel, source.read_bytes(), source.read_bytes(), updated)
@@ -890,7 +741,7 @@ def init_home(root=None, ollama_url=None, update: bool = False, quiet: bool = Fa
     if quiet:
         print(f"{'Added code to' if existed else 'Created'} {root}")
         return
-    if existed and not added and not updated and not removed:
+    if existed and not added and not updated:
         print(f"{root} is already set up" + (" and up to date" if update else " (`modulus update` brings Modulus Flow up to date)"))
         return
     print(f"{'Updated Modulus Flow in' if existed else 'Created'} {root}")
@@ -898,8 +749,6 @@ def init_home(root=None, ollama_url=None, update: bool = False, quiet: bool = Fa
         print(f"  + {path}")
     for path in updated:
         print(f"  ~ {path}")
-    for path in removed:
-        print(f"  - {path}")
     print("  modulus flow          describe an application, and Modulus Flow writes it here")
     print("  modulus run           pick a deployment to run")
     print("  modulus config        pick a deployment to edit")

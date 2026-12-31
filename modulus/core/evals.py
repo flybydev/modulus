@@ -131,9 +131,6 @@ def load_eval(path: Path) -> EvalSpec:
     if data.get("draft"):
         raise EvalError(f"{path}: draft eval file (draft = true) — review the cases, add real checks, "
                         "and remove draft = true before running")
-    if "deployment" in data and "flow" not in data:
-        raise EvalError(f'{path}: evals name a flow since Modulus 0.23: write flow = "{data["deployment"]}" '
-                        f'(`modulus migrate` in Modulus 0.32 does it)')
     kind = data.get("kind", "flow")
     if kind not in ("flow", "approvals"):
         raise EvalError(f'{path}: kind is "flow" or "approvals", not {kind!r}')

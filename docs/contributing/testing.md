@@ -30,6 +30,7 @@ Pushing the tag starts `.github/workflows/publish.yml`, which asserts that the t
 ## Fakes
 
 - A scripted LLM and a bag-of-words embedder in `tests/fakes.py`.
+- A deployment written as TOML in `tests/deployments.py`.
 - Fault-injecting fakes and bounded-execution helpers in `tests/faults.py`.
 - Fake Gemini and Anthropic clients (and a local stand-in for the Anthropic API) in `tests/test_gemini.py` and
   `tests/test_anthropic.py`.

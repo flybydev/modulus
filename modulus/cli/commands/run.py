@@ -634,7 +634,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
     else:
         names = runnable_flows(project)
         for path, error in project.errors.items():
-            if path.startswith(("flows/", "deployments/")):
+            if path.startswith("flows/"):
                 print(f"{Fore.RED}Skipping {path}: {error}{Style.RESET_ALL}")
         if not names:
             print(f"{Fore.RED}This project has no flows with triggers to run.{Style.RESET_ALL}")

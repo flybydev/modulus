@@ -141,8 +141,8 @@ def test_classifier_policy_approves_pytest_and_refuses_push_and_dangerous(tmp_pa
             user_msg = messages[-1].content or ""
             seen_commands.append(user_msg)
             if "pytest -q" in user_msg:
-                return LLMResponse(text=json.dumps({"decision": "approve", "reason": "local test run"}))
-            return LLMResponse(text=json.dumps({"decision": "refuse", "reason": "pushes to remote"}))
+                return LLMResponse(text=json.dumps({"decision": "allow", "reason": "local test run"}))
+            return LLMResponse(text=json.dumps({"decision": "ask", "reason": "pushes to remote"}))
 
     monkeypatch.setattr(permissions, "_get_classifier_llm", lambda: FakeClassifierLLM())
 

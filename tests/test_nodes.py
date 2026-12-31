@@ -376,7 +376,7 @@ def test_a_failed_request_answers_with_the_error_and_the_step():
     flow = Flow(FlowConfig("f", steps={"a": step("a")}), team)
     config = DeploymentConfig("d", 8080, nodes={
         "ask": NodeConfig("ask", "api", ["f"], {"trace": True}),
-        "chat": NodeConfig("chat", "chat", ["f"]),
+        "chat": NodeConfig("chat", "web", ["f"]),
         "f": NodeConfig("f", "flow", ["ask", "chat"]),
     })
     client = TestClient(build_app(Deployment(config, {"f": flow})))
@@ -615,7 +615,7 @@ def test_requests_can_be_stopped_by_id_and_free_the_deployment():
     # Busy until stopped, however slow the machine is to queue the second request
     team = {"a": Agent("a", UntilStoppedLLM())}
     config = DeploymentConfig("d", 8080, nodes={
-        "ask": NodeConfig("ask", "api", ["f"]), "chat": NodeConfig("chat", "chat", ["f"]),
+        "ask": NodeConfig("ask", "api", ["f"]), "chat": NodeConfig("chat", "web", ["f"]),
         "f": NodeConfig("f", "flow", ["ask", "chat"]),
     })
     deployment = Deployment(config, {"f": Flow(FlowConfig("f", steps={"a": step("a")}), team)})

@@ -22,7 +22,7 @@ from typer.testing import CliRunner
 
 from modulus.cli.commands.init import HOME_TEMPLATE, init_home
 from modulus.cli.main import app
-from modulus.cli.pick import choose_deployment
+from modulus.cli.pick import choose_flow
 from modulus.core.build import build_providers, load_function
 from modulus.core.parser import TomlParser
 from modulus.core.project import HOME_ENV, find_root, load_project
@@ -31,6 +31,7 @@ from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow
 from modulus.core.resources.runtime.terminal import TerminalChat, short_args
 from modulus.core.resources.tool import Function, function
+from tests.deployments import parse_deployment
 from tests.fakes import ScriptedLLM, tool_call
 from tests.test_flow import AGENT, project_problems
 
@@ -120,20 +121,20 @@ def two_apps(tmp_path):
 
 def test_choose_a_flow_to_run(tmp_path, capsys):
     project = two_apps(tmp_path)
-    assert choose_deployment(project, "web", "run") == "web"
-    assert choose_deployment(project, "nope", "run") is None
-    assert choose_deployment(project, None, "run", interactive=False) is None
+    assert choose_flow(project, "web", "run") == "web"
+    assert choose_flow(project, "nope", "run") is None
+    assert choose_flow(project, None, "run", interactive=False) is None
     assert "modulus run <name>" in capsys.readouterr().out
 
     answers = iter(["9", "2"])
-    assert choose_deployment(project, None, "run", ask=lambda _: next(answers), interactive=True) == "web"
+    assert choose_flow(project, None, "run", ask=lambda _: next(answers), interactive=True) == "web"
     listing = capsys.readouterr().out
     assert "terminal" in listing and "web :9100  On the web" in listing and "from 1 to 2" in listing
-    assert choose_deployment(project, None, "run", ask=lambda _: "", interactive=True) == "default"
-    assert choose_deployment(project, None, "run", ask=lambda _: "web", interactive=True) == "web"
+    assert choose_flow(project, None, "run", ask=lambda _: "", interactive=True) == "default"
+    assert choose_flow(project, None, "run", ask=lambda _: "web", interactive=True) == "web"
 
     del project.flows["web"]
-    assert choose_deployment(project, None, "run", interactive=False) == "default"
+    assert choose_flow(project, None, "run", interactive=False) == "default"
 
 
 def test_the_editor_shows_one_flows_files(tmp_path):
@@ -173,7 +174,7 @@ def terminal_chat(*explainer_replies):
                                tools={"read_file": Function("read_file", read_file)})}
     parser = TomlParser()
     flows = {"ask": Flow(parser.parse_flow_text("ask", '[node.explainer]\nagent = "explainer"'), team)}
-    config = parser.parse_deployment_text("demo", '[terminal.main]\ntitle = "Ask"\ninput = "ask"\n[flow.ask]\ninput = "main"')
+    config = parse_deployment("demo", '[terminal.main]\ntitle = "Ask"\ninput = "ask"\n[flow.ask]\ninput = "main"')
 
     class Source:
         deployment = Deployment(config, flows)
@@ -450,13 +451,6 @@ def test_the_build_check_wants_new_tools_that_load_and_were_tried(flow_home):
     (flow_home / "agents/user.toml").unlink()
     assert t["try_tool"]("functions/calc.double", '{"n": 4}') == "It returned: 8"
     assert json.loads(t["check"]("", ctx)) == {"ok": True}
-
-
-def test_a_web_node_was_once_called_chat():
-    parser = TomlParser()
-    old = parser.parse_deployment_text("d", '[deployment]\nport = 9\n[chat.page]\ninput = "f"\n[flow.f]\ninput = "page"')
-    new = parser.parse_deployment_text("d", '[deployment]\nport = 9\n[web.page]\ninput = "f"\n[flow.f]\ninput = "page"')
-    assert old.nodes["page"].type == new.nodes["page"].type == "web"
 
 
 def test_new_creates_an_empty_flow_to_build(tmp_path, monkeypatch):
@@ -744,52 +738,6 @@ def test_modulus_without_a_command_is_the_chat(tmp_path, monkeypatch):
 # ----------------------------
 # A home from an older version
 # ----------------------------
-
-def test_init_home_migrates_the_files_and_state_of_retired_names(tmp_path):
-    """Upgrading an older ~/.modulus: Flow was once called builder, and the code agent coder."""
-    from modulus.cli.commands.init import _RETIRED_HOME_FILES
-
-    # Stale code_tools: replaced also without `update`, as ensure_flow calls it
-    stale_tool = "functions/code_tools/state.py"
-    state = tmp_path / ".modulus"
-    old = {**dict.fromkeys((*_RETIRED_HOME_FILES, stale_tool), "# legacy\n"),
-           "flows/build.toml": '[flow]\nstart = "builder"\n[node.builder]\nagent = "builder"\n',
-           "flows/code.toml": '[flow]\nstart = "triage"\n[node.triage]\nagent = "coder_triage"\n',
-           # An empty CODE_SETUP beside the old name's
-           "modulus.toml": '[vars]\nSTRONG_MODEL = "custom-model"\nCODER_SETUP = "1"\nCODE_SETUP = ""\n\n'
-                           '[setup]\ndone = "CODER_SETUP"\ncommand = "modulus code --setup"\n',
-           ".modulus/sessions/coder.json": json.dumps({"/tmp/repo": [{"id": "s1"}]}),
-           ".modulus/runs/coder/run1.json":
-               json.dumps({"id": "run1", "deployment": "coder", "status": "done", "started_at": 1.0}),
-           ".modulus/memory/conversations/coder/session/s1.json": '[{"role": "user", "content": "hi"}]'}
-    for rel, text in old.items():
-        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / rel).write_text(text, encoding="utf-8")
-
-    init_home(tmp_path, quiet=True)
-
-    assert [rel for rel in _RETIRED_HOME_FILES if (tmp_path / rel).exists()] == []
-    for rel in ("flows/flow.toml", "flows/building.toml", "agents/flow.toml", "functions/flow.py", "flows/code.toml",
-                "flows/coding.toml", "agents/code.toml", stale_tool):
-        assert (tmp_path / rel).read_bytes() == (HOME_TEMPLATE / rel).read_bytes(), rel
-
-    # Sessions, runs, and memory are under 'code'
-    assert not (state / "sessions/coder.json").exists()
-    assert json.loads((state / "sessions/code.json").read_text(encoding="utf-8")) == {"/tmp/repo": [{"id": "s1"}]}
-    assert not (state / "runs/coder").exists()
-    run = json.loads((state / "runs/code/run1.json").read_text(encoding="utf-8"))
-    assert (run["id"], run["deployment"]) == ("run1", "code")
-    assert not (state / "memory/conversations/coder").exists()
-    assert (state / "memory/conversations/code/session/s1.json").is_file()
-
-    # The person's settings stay, and CODER_SETUP's value goes to CODE_SETUP
-    settings = (tmp_path / "modulus.toml").read_text(encoding="utf-8")
-    assert 'STRONG_MODEL = "custom-model"' in settings
-    assert 'CODE_SETUP = "1"' in settings
-    assert "CODER_SETUP" not in settings
-    assert 'done = "CODE_SETUP"' in settings
-    assert 'command = "modulus --setup"' in settings
-
 
 def _small_template(tmp_path, monkeypatch, *rels):
     """

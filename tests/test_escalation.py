@@ -624,15 +624,6 @@ def test_the_old_phrase_after_a_stopped_request_goes_once_to_who_was_stopped(in_
     assert request("thanks", modulus=["Sure"]) == "Sure"
 
 
-def test_what_an_older_modulus_kept_of_a_conversation_is_still_read(working_flow, tmp_path):
-    script, _ = working_flow
-    kept = tmp_path / "home" / ".modulus" / "escalated" / "s.json"
-    kept.parent.mkdir(parents=True, exist_ok=True)
-    kept.write_text('["coordinator"]')
-    assert script(coordinator=["Checked"]).run("[automatic] wake-up: look", session_id="s").output == "Checked"
-    assert json.loads(kept.read_text()) == {"escalated": ["coordinator"], "unfinished": {}}
-
-
 # ---------- the coordinator's job, kept in its view ----------
 
 ASKED = "Move the billing module to the new API, and please keep the old names working"

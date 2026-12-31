@@ -147,7 +147,7 @@ NEW_FILES = {
 }
 
 
-# The kinds of file the editor edits (a project's deployments/ folder is only reported, since 0.23)
+# The kinds of file the editor edits
 KINDS = ("agent", "flow")
 
 

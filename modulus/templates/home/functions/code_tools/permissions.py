@@ -869,8 +869,7 @@ _COMMANDS_COVERED = re.compile(r"only this exact command|`[^`]+`( with any argum
 def _choice(action: Action, answer: str, hard: bool = False) -> str | None:
     """
     The choice an answer is, or None for the person's own words: one the action offers, or one without what it covers.
-    A question from before an update may have offered other words, so any choice about commands counts, and the longer
-    ones from before 0.51.
+    A question from before an update may have offered other words, so any choice about commands counts.
     """
     text = answer.strip().lower()
     if text in (YES, YES_SESSION, YES_ALWAYS, NO):
@@ -881,10 +880,6 @@ def _choice(action: Action, answer: str, hard: bool = False) -> str | None:
         if text == choice or text.startswith(start) and (
                 text in offered or _COMMANDS_COVERED.fullmatch(text.removeprefix(start))):
             return YES_SESSION if choice == YES_SESSION else YES_ALWAYS
-    if text.startswith("yes, and don't ask again"):
-        return YES_SESSION
-    if text.startswith("yes, and always allow"):
-        return YES_ALWAYS
     return None
 
 
@@ -1136,9 +1131,8 @@ def classify(action: Action, find: Callable[[Action], dict[str, Any]] | None = N
         return Verdict("none", _one_line(f"classifier error: {exc}"))
     if not isinstance(data, dict):
         return Verdict("none", "invalid classifier response")
-    # "approve" and "refuse" are what the prompt asked for before 0.51: a person's own copy may still say them
     answers: dict[str, Literal["allow", "ask", "avoid"]] = {
-        "allow": "allow", "approve": "allow", "ask": "ask", "refuse": "ask", "avoid": "avoid"}
+        "allow": "allow", "ask": "ask", "avoid": "avoid"}
     decision = answers.get(
         str(data.get("decision") or "").strip().lower())
     reason = _one_line(str(data.get("reason") or "")) or "no reason given"

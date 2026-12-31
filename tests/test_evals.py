@@ -46,7 +46,6 @@ def test_eval_files_with_problems_are_refused_with_the_fix(tmp_path):
         return str(e.value)
 
     assert "name the flow" in problem('[[case]]\ninput = "hi"\nexpect_contains = ["x"]\n')
-    assert 'write flow = "d"' in problem('deployment = "d"\n[[case]]\ninput = "hi"\nexpect_contains = ["x"]\n')
     assert "has no cases" in problem('flow = "d"\n')
     assert "checks nothing" in problem('flow = "d"\n[[case]]\ninput = "hi"\n')
     assert "has no input" in problem('flow = "d"\n[[case]]\nexpect_contains = ["x"]\n')

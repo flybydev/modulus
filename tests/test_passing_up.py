@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-import json
 import time
 
 import pytest
@@ -345,53 +344,8 @@ def test_the_person_is_told_once_when_no_session_is_left(live, told, monkeypatch
     assert len(told) == 1 and f"{MANAGER[:8]}, which has its question, isn't running" in told[0]
 
 
-# ---------- sessions of the last release ----------
-
-def as_the_last_release_wrote(session, question):
-    """A question in a mailbox without what 0.59 doesn't write."""
-    file = reports.folder() / session / f"{question}.json"
-    found = json.loads(file.read_text())
-    for field in ("protocol", "capabilities"):
-        del found[field]
-    found["data"].pop("person_only", None)
-    file.write_text(json.dumps(found))
-
-
-@pytest.mark.parametrize("only_person", [False, True])
-def test_a_question_of_an_old_worker_goes_to_the_person_who_is_told(live, told, only_person):
-    from code_tools.sessions import answer_session
-
-    answers, top = [], []
-
-    def respond(text):
-        if not only_person:
-            return asker(answers, QUESTION)(text)
-        with only_the_person():
-            return asker(answers, QUESTION)(text)
-    worker = chat_as(WORKER, MANAGER, respond)
-
-    async def _run():
-        async with running(level(TOP, None, top)), running(worker):
-            worker.reporting._look_after = lambda: None         # it has no such thing
-            async with running(level(BOSS, TOP, top)), running(level(MANAGER, BOSS, [])):
-                ask(worker)
-                assert await soon(lambda: ids(MANAGER))
-                as_the_last_release_wrote(MANAGER, ids(MANAGER)[0])
-                with with_session_context(MANAGER, 1, str(live)), notify.with_notifier(notify.Notifier()):
-                    said = answer_session("wwww", ids(MANAGER)[0], pass_up=True)
-                # The worker wouldn't take it further if the next one closed, or out of its mailbox once it's answered
-                assert everywhere() == [MANAGER] and "to the person" in said
-                assert len(told) == 1 and QUESTION in told[0]
-                reports.close(MANAGER, the_question(worker)["id"])
-                assert everywhere() == []
-                answer_here(worker, "MIT")
-                assert await soon(lambda: answers == ["MIT"])
-    asyncio.run(_run())
-    assert top == []
-
-
 @pytest.mark.parametrize("old", [MANAGER, BOSS])
-def test_an_old_session_in_between_passes_a_question_to_the_person_and_it_stays_there(live, told, old):
+def test_a_question_left_to_the_person_on_the_way_up_stays_there(live, told, old):
     answers, top = [], []
     worker = chat_as(WORKER, MANAGER, asker(answers, QUESTION))
 
@@ -402,7 +356,7 @@ def test_an_old_session_in_between_passes_a_question_to_the_person_and_it_stays_
             question = ids(MANAGER)[0]
             if old == BOSS:
                 reports.pass_up(MANAGER, question, BOSS)
-            assert reports.leave(old, question)       # all that 0.59 does, besides telling the person
+            assert reports.leave(old, question)
             await looks(worker)
             assert ids(TOP) == [] and reports.pending(old)[0].left
             answer_here(worker, "MIT")

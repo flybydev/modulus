@@ -73,12 +73,6 @@ def is_outside(path: Path) -> bool:
     return not any(path != temp and path.parts[:len(temp.parts)] == temp.parts for temp in temps)
 
 
-def deleted_outside(command: str, start: Collection[Path] | None = ()) -> list[Deleted]:
-    """All that a command deletes outside. `start`: the folders it may begin in (empty: the workspace; None: unknown)."""
-    parts = _parts(command)
-    return _deletes(parts, command, _places(parts, command, start), _makes_links(parts))
-
-
 def rules_for(command: str, segments: list[list[str]], allow: list[str],
               start: Collection[Path] | None = ()) -> Callable[[list[str]], list[str]]:
     """
