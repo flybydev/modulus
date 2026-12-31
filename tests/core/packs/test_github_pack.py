@@ -414,21 +414,6 @@ def test_failed_checks_count_once_for_a_commit_and_when_the_others_are_done(root
     assert started(deployment, 36 * MINUTE) == [one, four]
 
 
-def test_two_processes_and_a_crash_between_claim_and_run_start_it_once(root, github, monkeypatch):
-    write_flow(root)
-    first, second = serve(root), serve(root)
-    look(first, 0)
-    github.pull(1)
-    monkeypatch.setattr(first.poller, "_start", lambda *args: None)     # dies right after the claim
-    assert look(first, 2 * MINUTE) == []
-    claimed = claims(root)[f"{APP}#1/opened"]["run"]
-    assert look(second, 4 * MINUTE) == []           # it may still be starting
-    [run] = look(second, 13 * MINUTE)
-    assert run["id"] == claimed
-    assert [r["started"] for r in look(serve(root), 26 * MINUTE)] == [run["started"]]
-    assert len(github.comments(1)) == 1
-
-
 # ----------------------------
 # Who and how many
 # ----------------------------

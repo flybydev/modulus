@@ -177,62 +177,9 @@ def test_subagent_traces_are_recorded_and_secrets_scrubbed():
     assert "<redacted>" in serialized
 
 
-def test_cli_runs_export_test_writes_scrubbed_record_and_stub(tmp_path: Path, monkeypatch):
-    """`modulus runs <deployment> <id> --export-test <dir>` writes scrubbed JSON + assertion stub."""
-    project = tmp_path / "proj"
-    (project / "deployments").mkdir(parents=True)
-    (project / "modulus.toml").write_text("", encoding="utf-8")
-    (project / "deployments" / "demo.toml").write_text("", encoding="utf-8")
-
+def test_cli_runs_export_test_scrubs_secrets_and_paths_and_hydrates(tmp_path: Path, monkeypatch):
+    """`--export-test` leaves out secrets, and replaces home, repo, worktree and the `~/` prefix but no other `~`."""
     secret = "sk-proj-SUPERSECRETKEY1234567890ABCDEF"
-    record_dir = RunStore(project, "demo").folder
-    record_dir.mkdir(parents=True, exist_ok=True)
-    record = RunRecord(
-        record_dir / "run123456789abc.json",
-        {
-            "id": "run123456789abc",
-            "text": f"use {secret}",
-            "status": "done",
-            "trace": [
-                {
-                    "node": "main",
-                    "steps": [
-                        {
-                            "step": "lead",
-                            "agent": "lead",
-                            "turns": [{"turn": 1, "text": "", "calls": []}],
-                            "tool_calls": [],
-                            "output": f"token was {secret}",
-                        }
-                    ],
-                }
-            ],
-        },
-    )
-    record.save()
-
-    out_dir = tmp_path / "exported"
-    monkeypatch.chdir(project)
-    ok = cli_runs("demo", "run123456789", export_test=out_dir)
-    assert ok is True
-
-    json_file = out_dir / "demo_run123456789.json"
-    py_file = out_dir / "demo_run123456789.py"
-    assert json_file.exists()
-    assert py_file.exists()
-
-    raw = json_file.read_text(encoding="utf-8")
-    assert secret not in raw
-    assert "<redacted>" in raw
-
-    # The exported JSON can be fed straight into scripted_from_run().
-    llms = scripted_from_run(json_file)
-    assert "lead" in llms
-    assert llms["lead"].chat([]).text == "token was <redacted>"
-
-
-def test_cli_runs_export_test_scrubs_paths_and_hydrates(tmp_path: Path, monkeypatch):
-    """`--export-test` replaces home, repo, worktree, and `~/` prefix without touching literal `~`."""
     project = tmp_path / "proj"
     (project / "deployments").mkdir(parents=True)
     (project / "modulus.toml").write_text("", encoding="utf-8")
@@ -247,7 +194,7 @@ def test_cli_runs_export_test_scrubs_paths_and_hydrates(tmp_path: Path, monkeypa
         record_dir / "pathscrub0001.json",
         {
             "id": "pathscrub0001",
-            "text": f"Check {home}/docs, ~/.modulus/config, {project}/app.py, {worktree_path}/x.py, and ~2s",
+            "text": f"Use {secret} to check {home}/docs, ~/.modulus/config, {project}/app.py, {worktree_path}/x.py, and ~2s",
             "status": "done",
             "flows": {"code": {"worktree_path": worktree_path, "origin_path": str(project)}},
             "trace": [
@@ -259,7 +206,7 @@ def test_cli_runs_export_test_scrubs_paths_and_hydrates(tmp_path: Path, monkeypa
                             "agent": "lead",
                             "turns": [{"turn": 1, "text": "", "calls": []}],
                             "tool_calls": [],
-                            "output": f"home={home} tilde=~/x repo={project} wt={worktree_path} approx=~2s",
+                            "output": f"home={home} tilde=~/x repo={project} wt={worktree_path} approx=~2s token={secret}",
                         }
                     ],
                 }
@@ -273,7 +220,9 @@ def test_cli_runs_export_test_scrubs_paths_and_hydrates(tmp_path: Path, monkeypa
     assert cli_runs("demo", "pathscrub0001", export_test=out_dir) is True
 
     json_file = out_dir / "demo_pathscrub000.json"
+    assert json_file.with_suffix(".py").exists()
     raw = json_file.read_text(encoding="utf-8")
+    assert secret not in raw
     assert str(home) not in raw
     assert f"/{username}/" not in raw
     assert str(project) not in raw
@@ -295,3 +244,6 @@ def test_cli_runs_export_test_scrubs_paths_and_hydrates(tmp_path: Path, monkeypa
     assert f"repo={tmp_path / 'rp'}" in out_text
     assert f"wt={tmp_path / 'ws'}" in out_text
     assert "approx=~2s" in out_text
+
+    # The exported file can be replayed as it is
+    assert scripted_from_run(json_file)["lead"].chat([]).text.endswith("token=<redacted>")

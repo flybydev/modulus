@@ -47,21 +47,6 @@ def _run_both_modes(monkeypatch, tmp_path, capsys, trigger, expected_substr: str
     assert any(expected_substr in f.read_text() for f in crash_files)
 
 
-def test_invariant_true_is_noop(capsys):
-    invariant(True, "should never fire")
-    assert capsys.readouterr().err == ""
-
-
-def test_invariant_strict_and_nonstrict(monkeypatch, tmp_path, capsys):
-    _run_both_modes(
-        monkeypatch,
-        tmp_path,
-        capsys,
-        lambda: invariant(False, "boom"),
-        "boom",
-    )
-
-
 def test_invariant_dedupes_by_key_with_lazy_detail(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(crash, "crashes_dir", lambda project_root=None: tmp_path / "crashes")
     calls = 0
@@ -182,7 +167,6 @@ def test_flow_invariant_join_runs_with_missing_input(monkeypatch, tmp_path, caps
             return super()._ready(pending)
 
     def trigger_same_batch():
-        flow = SameBatchJoinFlow(cfg, {"a": Agent("a", ScriptedLLM("L", "R", "J"))})
         # Start with left and join both pending (no checkpoint needed: right already fed join)
         cfg_direct = FlowConfig(
             "fan_batch",

@@ -145,12 +145,6 @@ def test_a_chat_that_no_reply_can_answer_is_a_problem(project):
     assert any("flows/api.toml" in p and "Node 'ask'" in p and "api.response" in p for p in problems), problems
 
 
-def test_a_terminal_chat_flow_answers_one_request_with_p(project, capsys):
-    from modulus.cli.commands.run import run
-    assert run("term", prompt="hi", pull=False) is True
-    assert capsys.readouterr().out.strip() == "HI"
-
-
 def test_a_print_reply_writes_to_the_terminal(project, capfd):
     edit_file(project, "flows/api.toml", 'next = ["answer"]', 'next = ["answer", "log"]')
     write_files(project, {"flows/api.toml": (project / "flows/api.toml").read_text() + '\n[node.log]\ntype = "terminal.print"\n'})

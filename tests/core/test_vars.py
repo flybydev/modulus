@@ -4,12 +4,17 @@
 
 """A provider's type and a model taken from [vars] or the environment, and the folder a command started in."""
 import os
+from io import StringIO
 
+from rich.console import Console
 from typer.testing import CliRunner
 
 from modulus.cli.main import app
 from modulus.core.project import load_project
+from modulus.core.serving.live import LiveDeployment
 from modulus.core.verify import verify_project
+from modulus.terminal import TerminalChat
+from tests.support.projects import ECHO_CHAT, write_files
 
 AGENT = """[agent]
 llm = "main"
@@ -136,48 +141,20 @@ def test_unknown_profile_raises_with_available_names(tmp_path):
         load_project(tmp_path, profile="missing")
 
 
-def test_live_deployment_and_terminal_profile_switching(tmp_path):
-    from io import StringIO
-
-    from rich.console import Console
-
-    from modulus.core.serving.live import LiveDeployment
-    from modulus.terminal import TerminalChat
-
-    (tmp_path / "modulus.toml").write_text(
-        '[vars]\n'
-        'GREETING = "hi"\n'
-        '\n'
-        '[profile.formal]\n'
-        'GREETING = "hello"\n'
-    )
-    (tmp_path / "flows").mkdir()
-    (tmp_path / "flows" / "main.toml").write_text(
-        '[flow]\n'
-        'description = "echo"\n'
-        '[node.say]\n'
-        'type = "template"\n'
-        'template = "{input}"\n'
-    )
-    (tmp_path / "flows" / "app.toml").write_text(
-        '[node.chat]\n'
-        'type = "terminal.chat"\n'
-        'next = ["main"]\n'
-        '[node.main]\n'
-        'flow = "main"\n'
-        'next = ["answer"]\n'
-        '[node.answer]\n'
-        'type = "terminal.reply"\n'
-    )
-
-    live = LiveDeployment("app", tmp_path)
+def _chat_with(tmp_path, settings):
+    """A running flow whose modulus.toml has `settings`, a terminal chat with it, and what the chat prints."""
+    write_files(tmp_path, {"modulus.toml": settings, "flows/app.toml": ECHO_CHAT})
+    live, out = LiveDeployment("app", tmp_path), StringIO()
     live.start()
-    assert live.profile is None
-    assert "formal" in live.profiles()
-
-    out = StringIO()
     chat = TerminalChat(live, "chat", session_id="s1")
     chat.console = Console(file=out, force_terminal=False, color_system=None)
+    return live, chat, out
+
+
+def test_live_deployment_and_terminal_profile_switching(tmp_path):
+    live, chat, out = _chat_with(tmp_path, '[vars]\nGREETING = "hi"\n[profile.formal]\nGREETING = "hello"\n')
+    assert live.profile is None
+    assert "formal" in live.profiles()
 
     assert chat.handle("/profile") is True
     assert "Active profile: default" in out.getvalue()
@@ -239,32 +216,8 @@ def test_merge_settings_adds_profile_tables_to_existing_home(tmp_path):
 
 
 def test_terminal_profile_masks_raw_secrets(tmp_path):
-    from io import StringIO
-
-    from rich.console import Console
-
-    from modulus.core.serving.live import LiveDeployment
-    from modulus.terminal import TerminalChat
-
-    (tmp_path / "modulus.toml").write_text(
-        '[vars]\nX = "1"\n'
-        '[profile.secret]\n'
-        'OPENAI_API_KEY = "sk-super-secret"\n'
-        'ANTHROPIC_API_KEY = "@env:ANTHROPIC_API_KEY"\n'
-    )
-    (tmp_path / "flows").mkdir()
-    (tmp_path / "flows" / "main.toml").write_text('[node.say]\ntype = "template"\ntemplate = "{input}"\n')
-    (tmp_path / "flows" / "app.toml").write_text(
-        '[node.chat]\ntype = "terminal.chat"\nnext = ["main"]\n[node.main]\nflow = "main"\nnext = ["answer"]\n'
-        '[node.answer]\ntype = "terminal.reply"\n'
-    )
-
-    live = LiveDeployment("app", tmp_path)
-    live.start()
-    out = StringIO()
-    chat = TerminalChat(live, "chat", session_id="s1")
-    chat.console = Console(file=out, force_terminal=False, color_system=None)
-
+    _, chat, out = _chat_with(tmp_path, '[vars]\nX = "1"\n[profile.secret]\nOPENAI_API_KEY = "sk-super-secret"\n'
+                                        'ANTHROPIC_API_KEY = "@env:ANTHROPIC_API_KEY"\n')
     chat.handle("/profile")
     text = out.getvalue()
     assert "sk-super-secret" not in text
@@ -272,75 +225,30 @@ def test_terminal_profile_masks_raw_secrets(tmp_path):
     assert "ANTHROPIC_API_KEY=@env:ANTHROPIC_API_KEY" in text
 
 
-def test_home_profile_provider_base_url_reaches_built_providers(tmp_path):
+def test_a_profiles_base_url_reaches_the_tiers_its_for_and_no_other(tmp_path):
     from modulus.cli.commands.init import init_home
     from modulus.core.build import build_providers
 
-    home = tmp_path / "home"
+    home, server = tmp_path / "home", "http://gpu-box:8000/v1"
     init_home(home)
-    settings = (home / "modulus.toml").read_text()
-    settings += (
-        "\n[profile.internal]\n"
-        'PROVIDER = "vllm"\n'
-        'PROVIDER_CHEAP = "vllm"\n'
-        'PROVIDER_MID = "vllm"\n'
-        'PROVIDER_STRONG = "vllm"\n'
-        'PROVIDER_BASE_URL = "http://gpu-box:8000/v1"\n'
-        'VLLM_API_KEY = "test-key"\n'
-    )
-    (home / "modulus.toml").write_text(settings)
-
-    project = load_project(home, profile="internal")
-    agents = (
-        "code",
-        "code_quick",
-        "code_ask",
-        "code_explore",
-        "code_worker",
-        "code_review",
-        "code_triage",
-        "flow",
-        "flow_review",
-    )
-    for name in agents:
-        providers = build_providers({**project.agents[name], "vars": {"vars": project.vars}})
-        assert providers, f"{name} has no providers"
-        for pname, provider in providers.items():
-            assert provider.base_url == "http://gpu-box:8000/v1", f"{name}.{pname} got {provider.base_url!r}"
-
-
-def test_home_profile_per_tier_base_url_keeps_hosted_tiers_on_their_own_address(tmp_path):
-    # A mixed profile: the cheap tier on a local vLLM server, the others on a hosted provider
-    from modulus.cli.commands.init import init_home
-    from modulus.core.build import build_providers
-
-    home = tmp_path / "home"
-    init_home(home)
-    settings = (home / "modulus.toml").read_text()
-    settings += (
-        "\n[profile.mixed]\n"
-        'PROVIDER_CHEAP = "vllm"\n'
-        'PROVIDER_MID = "openai"\n'
-        'PROVIDER_STRONG = "openai"\n'
-        'PROVIDER_BASE_URL_CHEAP = "http://gpu-box:8000/v1"\n'
-        'VLLM_API_KEY = "test-key"\n'
-        'OPENAI_API_KEY = "sk-test"\n'
-    )
-    (home / "modulus.toml").write_text(settings)
-
-    project = load_project(home, profile="mixed")
-    seen = set()
-    for name in ("code", "code_quick", "code_ask", "code_explore", "code_worker", "code_review",
-                 "code_triage", "flow", "flow_review"):
-        providers = build_providers({**project.agents[name], "vars": {"vars": project.vars}})
-        for pname, provider in providers.items():
-            kind = type(provider).__name__
-            seen.add(kind)
-            if kind == "VLLMProvider":
-                assert provider.base_url == "http://gpu-box:8000/v1", f"{name}.{pname} got {provider.base_url!r}"
-            else:
-                assert "base_url" not in provider.params, f"{name}.{pname} kept a base_url: {provider.params!r}"
-    assert seen == {"VLLMProvider", "OpenAIProvider"}
+    # One with every tier on a local vLLM server, and one with only the cheap tier there and the others hosted
+    with (home / "modulus.toml").open("a") as settings:
+        settings.write(f'\n[profile.internal]\nPROVIDER = "vllm"\nPROVIDER_CHEAP = "vllm"\nPROVIDER_MID = "vllm"\n'
+                       f'PROVIDER_STRONG = "vllm"\nPROVIDER_BASE_URL = "{server}"\nVLLM_API_KEY = "test-key"\n'
+                       f'\n[profile.mixed]\nPROVIDER_CHEAP = "vllm"\nPROVIDER_MID = "openai"\nPROVIDER_STRONG = "openai"\n'
+                       f'PROVIDER_BASE_URL_CHEAP = "{server}"\nVLLM_API_KEY = "test-key"\nOPENAI_API_KEY = "sk-test"\n')
+    for profile, kinds in (("internal", {"VLLMProvider"}), ("mixed", {"VLLMProvider", "OpenAIProvider"})):
+        project, seen, wrong = load_project(home, profile=profile), set(), []
+        for name in ("code", "code_quick", "code_ask", "code_explore", "code_worker", "code_review",
+                     "code_triage", "flow", "flow_review"):
+            providers = build_providers({**project.agents[name], "vars": {"vars": project.vars}})
+            assert providers, f"{name} has no providers"
+            for provider in providers.values():
+                kind = type(provider).__name__
+                seen.add(kind)
+                if provider.params.get("base_url") != (server if kind == "VLLMProvider" else None):
+                    wrong.append((name, kind, provider.params))
+        assert seen == kinds and not wrong, (profile, seen, wrong)
 
 
 def test_a_prompt_gets_its_model_familys_addendum(tmp_path, monkeypatch):

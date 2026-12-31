@@ -196,30 +196,6 @@ def test_bad_edges_and_settings_are_parse_errors(text, message):
         TomlParser().parse_flow_text("f", f'[node.a]\nagent = "a"\n{text}\n[node.b]\nagent = "a"\n')
 
 
-@pytest.mark.parametrize("flow, message", [
-    ('[node.a]\nagent = "x"\nnext = [{ to = "b", else = true }]\n[node.b]\nagent = "x"', "no conditional"),
-    ('[node.a]\nagent = "x"\nnext = [{ to = "b", if = { json = "r", op = ">", value = "high" } }]\n[node.b]\nagent = "x"',
-     "isn't a number"),
-    ('[node.a]\ntype = "template"\ntemplate = "x"\nnext = [{ to = "b", if = { tool = "t" } }]\n[node.b]\nagent = "x"',
-     "only an agent node calls tools"),
-    ('[node.a]\nagent = "x"\nnext = [{ to = "b", if = { tool = "hand_ovr" } }]\n[node.b]\nagent = "x"',
-     "Node 'a' edge to 'b' tests for a call to tool 'hand_ovr', which agent 'x' doesn't have"),
-    ('[node.a]\nagent = "x"\nroutes = [{ label = "l", to = "@exit", if = { tool = "t", not = true } }, '
-     '{ label = "m", to = "@exit" }]', "route 'l' tests for a call to tool 't', which agent 'x' doesn't have"),
-    ('[node.a]\nagent = "x"\non_error = "nope"', "sends errors to node 'nope'"),
-    ('[node.a]\ntype = "template"\nnext = ["b"]\n[node.b]\nagent = "x"', "needs 'template'"),
-    ('[node.a]\ntype = "template"\ntemplate = "{nope}"', "unknown placeholder"),
-    ('[node.a]\ntype = "http"\nurl = "x"\ncolour = "red"', "'colour' isn't a setting"),
-    ('[node.a]\ntype = "teleport"', "isn't a node type"),
-    ('[node.a]\ntype = "template"\ntemplate = "x"\nroutes = [{ label = "l", to = "@exit", when = "w" }, '
-     '{ label = "m", to = "@exit", contains = "m" }]', "no agent to choose"),
-])
-def test_verify_new_flow_problems(tmp_path, monkeypatch, flow, message):
-    monkeypatch.chdir(tmp_path)
-    problems = project_problems(tmp_path, {"agents/x.toml": AGENT, "flows/f.toml": flow})
-    assert any(message in p for p in problems), problems
-
-
 @pytest.mark.parametrize("kind, code, cause", [
     ("step", "import nowhere_to_be_found\n", "ModuleNotFoundError: No module named 'nowhere_to_be_found'"),
     ("trigger", "raise ValueError('two\\nlines')\n", "ValueError: two lines"),

@@ -154,15 +154,20 @@ def test_a_run_that_ctrl_c_ends_is_paused_and_resumes_from_its_step(tmp_path, en
     assert [r.status for r in deployment.run_store.list()] == ["done"]
 
 
-def test_a_runs_tokens_and_cost_are_saved_as_it_goes_and_carried_on_when_it_resumes(tmp_path, monkeypatch):
+@pytest.fixture
+def a_cent_a_call(monkeypatch):
+    """Each model call costs a cent, as a priced model's would."""
+    from modulus.core.resources.agent import Agent
+    monkeypatch.setattr(Agent, "_record_call_cost", lambda self, llm, response: self.budget.charge(0.01) or 0.01)
+
+
+def test_a_runs_tokens_and_cost_are_saved_as_it_goes_and_carried_on_when_it_resumes(tmp_path, monkeypatch, a_cent_a_call):
     from modulus.core.resources.llm.llm import LLMResponse
 
     monkeypatch.setattr("modulus.core.runs.USAGE_SAVE_INTERVAL", 0)
     team = agents(a=[LLMResponse(text="A", input_tokens=1200, output_tokens=30)],
                   b=[LLMResponse(text="B", input_tokens=2000, output_tokens=50)],
                   c=[LLMResponse(text="C", input_tokens=500, output_tokens=7)])
-    # Each model call costs a cent, as a priced model's would
-    monkeypatch.setattr(type(team["a"]), "_record_call_cost", lambda self, llm, response: self.budget.charge(0.01) or 0.01)
     deployment = deployment_with(team, tmp_path)
     event = deployment.new_event("chat")
     paused = deployment.push("chat", "go", "s1", on_event=stop_at("b", event.cancel), event=event)
@@ -177,13 +182,6 @@ def test_a_runs_tokens_and_cost_are_saved_as_it_goes_and_carried_on_when_it_resu
     [done] = deployment.run_store.list()
     assert done.data["usage"] == {"cost": 0.03, "input_tokens": 3700, "output_tokens": 87}
     assert done.data["cost"] == 0.03
-
-
-@pytest.fixture
-def a_cent_a_call(monkeypatch):
-    """Each model call costs a cent, as a priced model's would."""
-    from modulus.core.resources.agent import Agent
-    monkeypatch.setattr(Agent, "_record_call_cost", lambda self, llm, response: self.budget.charge(0.01) or 0.01)
 
 
 def calls_of(team: dict[str, Any]) -> dict[str, int]:
@@ -595,7 +593,6 @@ def test_run_record_cost_rounding_and_error_clearing(tmp_path):
 
 
 def test_run_store_prune_by_age_and_count(tmp_path):
-    import json
     import time
 
     from modulus.core.runs import KEEP_DAYS, KEEP_RUNS
@@ -643,39 +640,15 @@ def test_run_store_prune_by_age_and_count(tmp_path):
 
 def test_run_store_find_and_lookup_by_index(tmp_path):
     store = RunStore(tmp_path, "dep")
-    r1 = store.create("aaaa1111", "chat", "one", None)
-    r1.set(status="paused", updated=100.0)
-    r2 = store.create("bbbb2222", "chat", "two", None)
-    r2.set(status="paused", updated=200.0)
-
-    # list() is newest-first: index "1" -> r2, index "2" -> r1
-    assert store.find("1").id == "bbbb2222"
-    assert store.find("2").id == "aaaa1111"
-    assert store.find("0") is None
-    assert store.find("3") is None
-    assert store.find("1000") is None
-
-    assert store.lookup("1").id == "bbbb2222"
-    assert store.lookup("2").id == "aaaa1111"
-    assert store.lookup("0") is None
-    assert store.lookup("3") is None
-    assert store.lookup("1000") is None
-    # A 4-digit string is treated as a run id, not a 1-based list index
-    assert store.lookup("0001") is None
-    assert store.find("0001") is None
-
-
-def test_checkpoint_save_serializes_non_json_values(tmp_path):
-    store = RunStore(tmp_path, "dep")
-    rec = store.create("r_ckpt", "chat", "hi", None)
-    rec.checkpoint("main").save({"path": tmp_path / "a.txt", "text": "café"})
-    loaded = store.get("r_ckpt").checkpoint("main").load()
-    assert loaded == {"path": str(tmp_path / "a.txt"), "text": "café"}
+    for run_id, updated in (("aaaa1111", 100.0), ("bbbb2222", 200.0)):
+        store.create(run_id, "chat", "go", None).set(status="paused", updated=updated)
+    # The newest is 1. Four digits are the start of a run's id, not a place in the list
+    expected = {"1": "bbbb2222", "2": "aaaa1111", "0": None, "3": None, "1000": None, "0001": None}
+    for search in (store.find, store.lookup):
+        assert {wanted: found and found.id for wanted in expected for found in [search(wanted)]} == expected, search
 
 
 def test_run_store_list_handles_missing_started(tmp_path):
-    import json
-
     store = RunStore(tmp_path, "dep")
     rec = store.create("r_norm", "chat", "hi", None)
     legacy = store.folder / "r_legacy.json"
@@ -684,50 +657,29 @@ def test_run_store_list_handles_missing_started(tmp_path):
     assert [r.id for r in listed] == [rec.id, "r_legacy"]
 
 
-def test_run_record_describe_and_idempotent_remove(tmp_path):
+def test_a_run_is_saved_described_and_removed(tmp_path):
     store = RunStore(tmp_path, "dep")
-    rec = store.create("r_desc", "chat", "hello", None)
-    rec.set(step="draft", error="oops", cost=0.25)
-    info = rec.describe()
-    assert info["id"] == "r_desc"
-    assert info["status"] == "running"
-    assert info["node"] == "chat"
-    assert info["text"] == "hello"
-    assert isinstance(info["started"], float)
-    assert isinstance(info["updated"], float)
-    assert info["step"] == "draft"
-    assert info["error"] == "oops"
-    assert info["cost"] == 0.25
+    rec = store.create("r1", "chat", "hello", "sess1")
+    saved = json.loads((store.folder / "r1.json").read_text(encoding="utf-8"))
+    assert saved["updated"] >= saved["started"]
+    first = {"status": "running", "node": "chat", "text": "hello", "session_id": "sess1", "flows": {}}
+    assert {key: saved[key] for key in first} == first
 
-    # Missing optional text defaults to ""
-    rec.data.pop("text", None)
-    assert rec.describe()["text"] == ""
+    # What isn't JSON is saved as text
+    rec.set(step="draft", error="oops", cost=0.25, extra=tmp_path / "file.txt")
+    rec.checkpoint("main").save({"path": tmp_path / "a.txt", "text": "café"})
+    store.prune()       # a recent run stays
+    loaded = store.get("r1")
+    assert loaded.data["extra"] == str(tmp_path / "file.txt")
+    assert loaded.checkpoint("main").load() == {"path": str(tmp_path / "a.txt"), "text": "café"}
 
-    # Removing twice is a no-op (missing_ok=True)
-    rec.remove()
-    rec.remove()
-    assert store.get("r_desc") is None
+    info = loaded.describe()
+    assert isinstance(info["started"], float) and isinstance(info["updated"], float)
+    said = {"id": "r1", "status": "running", "node": "chat", "text": "hello", "step": "draft", "error": "oops", "cost": 0.25}
+    assert {key: info[key] for key in said} == said
+    del loaded.data["text"]
+    assert loaded.describe()["text"] == ""
 
-
-def test_run_store_create_initial_fields_and_save_non_json(tmp_path):
-    import json
-
-    store = RunStore(tmp_path, "dep")
-    rec = store.create("r_init", "chat", "hello", "sess1")
-    raw = json.loads((store.folder / "r_init.json").read_text(encoding="utf-8"))
-    assert raw["status"] == "running"
-    assert raw["node"] == "chat"
-    assert raw["text"] == "hello"
-    assert raw["session_id"] == "sess1"
-    assert raw["flows"] == {}
-    assert raw["updated"] >= raw["started"]
-
-    # Non-JSON values stored on a record serialize via default=str
-    rec.data["extra"] = tmp_path / "file.txt"
-    rec.save()
-    reloaded = store.get("r_init")
-    assert reloaded.data["extra"] == str(tmp_path / "file.txt")
-
-    # prune() with default now=None keeps recent runs
-    store.prune()
-    assert store.get("r_init") is not None
+    loaded.remove()
+    loaded.remove()     # gone already: nothing to do
+    assert store.get("r1") is None
