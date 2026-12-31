@@ -137,7 +137,8 @@ JAVA_OTHERS = {
 JAVA_CONSTRUCTORS = [
     "public Demo(int a) { this.a = a; }", "Demo(int a) { }", "Demo(int a) {\n        fill();\n    }",
     "public Demo(int a)\n    {\n    }", "public Demo(int a,\n                int b) {\n    }", "Demo(\n            int a) {\n    }",
-    '@Inject protected Demo(@Named("a") int a) throws IOException {\n    }', "public <T extends Item> Demo(List<T> items) {\n    }",
+    '@Inject @Size(max = 3) protected Demo(@Named("a") int a) throws IOException {\n    }',
+    "<T extends Item> Demo(List<T> items) {\n    }",
 ]
 
 
