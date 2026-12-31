@@ -22,6 +22,7 @@ costs nothing) and for the agents' requests.
 """
 import getpass
 import os
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
 
@@ -35,7 +36,6 @@ from modulus.core.setup_detect import (
     local_models,
     save_secret,
     setup_config,
-    write_vars,
 )
 
 
@@ -203,6 +203,13 @@ def ask_local(ask: Ask, provider: str, current: dict[str, str]) -> tuple[str, li
     return url, models
 
 
+def _write_vars(path: Path, values: dict[str, str]) -> None:
+    """Set these [vars] in modulus.toml, keeping its other ones, its comments and everything else."""
+    from modulus.editor.document import update_table
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    path.write_text(update_table(text, "vars", {**tomllib.loads(text).get("vars", {}), **values}), encoding="utf-8")
+
+
 def run_setup(root: Path, ask: Ask | None = None) -> dict[str, str]:
     """Ask the setup questions and write the answers to <root>/modulus.toml. Returns what was written."""
     ask = ask or Ask()
@@ -265,7 +272,7 @@ def run_setup(root: Path, ask: Ask | None = None) -> dict[str, str]:
     # Apps the project's agents make share these; PROVIDER is the first tier's
     values["PROVIDER"] = values[f"PROVIDER_{tiers[0][0]}"]
     values[config["done"]] = "done"
-    write_vars(path, values)
+    _write_vars(path, values)
 
     ask.say(f"\nSaved. {config['title'][0].upper() + config['title'][1:]} uses:")
     for tier, word, _ in tiers:

@@ -12,8 +12,6 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-import tomlkit
-
 # Tiers when the [setup] table doesn't list its own
 TIERS = (
     ("STRONG", "strong", "work that needs careful judgment"),
@@ -201,16 +199,6 @@ def setup_config(root: Path) -> dict | None:
     return {"title": str(setup.get("title") or "this project"), "done": str(setup.get("done") or "SETUP_DONE"),
             "tiers": tiers, "like": like, "efforts": [e for e in setup.get("efforts") or [] if isinstance(e, dict) and e.get("label")],
             "command": str(setup.get("command") or "modulus run --setup")}
-
-
-def write_vars(path: Path, values: dict[str, str]) -> None:
-    """Set [vars] entries in modulus.toml, keeping its comments and everything else."""
-    doc = tomlkit.parse(path.read_text(encoding="utf-8")) if path.is_file() else tomlkit.document()
-    if "vars" not in doc:
-        doc["vars"] = tomlkit.table()
-    for name, value in values.items():
-        doc["vars"][name] = value  # type: ignore[index]  # tomlkit table
-    path.write_text(tomlkit.dumps(doc), encoding="utf-8")
 
 
 def needs_setup(root: Path) -> bool:
