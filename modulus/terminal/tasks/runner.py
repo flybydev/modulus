@@ -703,6 +703,7 @@ class TaskRunnerMixin(ChatHost):
                                 due_at=float(due_at),
                             )
                         else:
+                            # One unit is enough here, where duration() has two
                             overdue_secs = max(0.0, -remaining)
                             if overdue_secs >= 60:
                                 overdue_str = f"{int(round(overdue_secs / 60))}m"

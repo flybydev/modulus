@@ -819,6 +819,7 @@ def format_scoreboard(rows: list[dict[str, Any]]) -> str:
     lines = ["| Profile | Passed | Time | Cost | Workarounds | Newest run |", "| --- | --- | --- | --- | --- | --- |"]
     for r in sorted(rows, key=lambda r: (-r["passed"] / max(1, r["cases"]), r["seconds"])):
         when = time.strftime("%Y-%m-%d", time.localtime(r["started"])) if r.get("started") else ""
+        # Not the terminal's duration(): minutes and two digits of seconds in each row, so that a column compares
         minutes, seconds = divmod(int(r["seconds"]), 60)
         cost = f"${r['cost']:.2f}"
         if r.get("cost_basis"):

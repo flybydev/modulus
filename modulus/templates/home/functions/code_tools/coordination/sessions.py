@@ -22,6 +22,7 @@ MAX_BRIEF_BYTES = 24 * 1024
 
 
 def _format_age(started_at: float | int | None) -> str:
+    """How long a session has run, to the minute: the terminal's duration() is for how long work took, to the second."""
     if not started_at:
         return "unknown"
     elapsed = max(0, int(time.time() - float(started_at)))

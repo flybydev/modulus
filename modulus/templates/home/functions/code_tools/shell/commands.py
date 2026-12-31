@@ -891,6 +891,7 @@ def list_processes() -> str:
     for pid, entry in _processes.items():
         code = entry["process"].poll()
         status = "running" if code is None else f"exited with code {code}"
+        # Not the terminal's duration(): the agent gets minutes and two digits of seconds, however long it runs
         minutes, seconds = divmod(int(time.time() - entry["started"]), 60)
         log = f" (output: {entry['log']})" if entry.get("log") else ""
         command = one_line(entry["command"], 120)

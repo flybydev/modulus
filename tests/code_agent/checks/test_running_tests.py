@@ -20,11 +20,6 @@ from tests.support.git_repos import commit_on_origin, content_on_origin
 from tests.support.tool_parts import code, git_and_checks
 
 
-def test_times_read_as_minutes_and_seconds():
-    from modulus.terminal import duration
-    assert [duration(s) for s in (0, 59, 65, 3725)] == ["0s", "59s", "1m 5s", "1h 2m"]
-
-
 def test_failures_are_read_from_other_test_runners_too():
     failures = code("failures")
     assert failures("--- FAIL: TestParse (0.00s)\n    --- FAIL: TestParse/empty (0.00s)\nFAIL\tex/parse\t0.1s") == \

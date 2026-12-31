@@ -29,6 +29,7 @@ from modulus.core.sessions.reports import chain_above
 
 
 def _describe(entry: dict) -> str:
+    # Whole minutes only: the terminal's duration() is for how long work took, to the second
     age = max(0, int(time.time() - float(entry.get("started_at") or time.time())))
     tasks = len(entry.get("tasks") or [])
     name = f" {entry['name']}" if entry.get("name") else ""
