@@ -37,6 +37,7 @@ from typing import Any
 
 import tomlkit
 
+from modulus.core.git.run import git
 from modulus.core.insights import PATTERNS, Report, command_patterns
 from modulus.core.resources.llm.prices import money
 from modulus.core.verify.approvals import auto_problems
@@ -271,6 +272,7 @@ def prepare(spec: EvalSpec, case: Case, folder: Path) -> Path | None:
         return None
     if folder.exists():
         shutil.rmtree(folder)
+    # Not git(): the folder it would run in is the one this makes
     done = subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(spec.repo), str(folder)],
                           capture_output=True, text=True)
     if done.returncode != 0:
@@ -286,8 +288,8 @@ def prepare(spec: EvalSpec, case: Case, folder: Path) -> Path | None:
         else:
             _shell(item, folder)
     # Committed, so the setup isn't part of the change being judged
-    subprocess.run(["git", "-c", "user.name=modulus", "-c", "user.email=eval@modulus", "commit", "-qam", "eval setup",
-                    "--allow-empty"], cwd=folder, capture_output=True)
+    git(folder, "-c", "user.name=modulus", "-c", "user.email=eval@modulus", "commit", "-qam", "eval setup",
+        "--allow-empty")
     return folder
 
 
@@ -297,10 +299,9 @@ def _back_to_setup(folder: Path) -> None:
     and merges its work (the code agent's merge_to_origin), and checks compare against HEAD, so without this
     finished work would look like no change at all.
     """
-    head = subprocess.run(["git", "log", "-1", "--format=%H", "--grep=^eval setup$"], cwd=folder,
-                          capture_output=True, text=True).stdout.strip()
+    head = git(folder, "log", "-1", "--format=%H", "--grep=^eval setup$").stdout.strip()
     if head:
-        subprocess.run(["git", "reset", "-q", "--soft", head], cwd=folder, capture_output=True)
+        git(folder, "reset", "-q", "--soft", head)
 
 
 def _shell(command: Any, folder: Path) -> None:
@@ -313,13 +314,12 @@ def _shell(command: Any, folder: Path) -> None:
 def _changed_lines(folder: Path) -> int:
     """Count added + deleted lines across tracked changes (staged or unstaged) and untracked files."""
     total = 0
-    done = subprocess.run(["git", "diff", "HEAD", "--numstat"], cwd=folder, capture_output=True, text=True)
+    done = git(folder, "diff", "HEAD", "--numstat")
     for line in done.stdout.splitlines():
         parts = line.split("\t")
         if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
             total += int(parts[0]) + int(parts[1])
-    untracked = subprocess.run(["git", "ls-files", "-z", "--others", "--exclude-standard"],
-                               cwd=folder, capture_output=True, text=True)
+    untracked = git(folder, "ls-files", "-z", "--others", "--exclude-standard")
     for rel in untracked.stdout.split("\0"):
         if not rel:
             continue
@@ -594,9 +594,8 @@ def run_case(spec: EvalSpec, case: Case, runner: Runner, scratch: Path,
         graded = {"passed": False, "failed": [f"error: {result['error'].get('message')}"]}
     diff = ""
     if folder is not None:
-        subprocess.run(["git", "add", "-A"], cwd=folder, capture_output=True)
-        diff = subprocess.run(["git", "diff", "--cached", "--stat"], cwd=folder, capture_output=True,
-                              text=True).stdout.strip()
+        git(folder, "add", "-A")
+        diff = git(folder, "diff", "--cached", "--stat").stdout.strip()
     return {"case": case.name, "passed": graded["passed"], "failed": graded["failed"],
             "seconds": round(seconds, 1),
             "cost": None if cost_basis == "unknown" else round(result.get("cost") or 0.0, 6),

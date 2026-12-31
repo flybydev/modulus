@@ -46,7 +46,8 @@ from code_tools.state import (  # noqa: F401  (others import some of these from 
     workspace,
 )
 from code_tools.stopping import _merge_in_time, _stopping, _watch_step
-from modulus.core.git.branches import already_on, git, is_ancestor, landed_by_hand, merge_trees, work_start
+from modulus.core.git.branches import already_on, is_ancestor, landed_by_hand, merge_trees, work_start
+from modulus.core.git.run import git
 from modulus.core.resources.human import ask_user
 
 

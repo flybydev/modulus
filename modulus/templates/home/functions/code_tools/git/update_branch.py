@@ -25,12 +25,12 @@ from code_tools.git import rewind
 from code_tools.state import _baseline, _plans, _tree_state, workspace
 from modulus.core.git.branches import (
     commit_tree,
-    git,
     is_ancestor,
     merge_trees,
     with_versions_of,
     work_start,
 )
+from modulus.core.git.run import git
 from modulus.core.resources.tool import function
 
 WAITING = "refs/modulus/update/"

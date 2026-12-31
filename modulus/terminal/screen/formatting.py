@@ -314,12 +314,9 @@ def _segments_to_text(line) -> Text:
 
 def _workspace_files(root: str) -> list[str]:
     """List workspace files for @file completion, preferring git ls-files (respects .gitignore)."""
-    import subprocess
+    from modulus.core.git.run import git
     try:
-        res = subprocess.run(
-            ["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-            capture_output=True, text=True, timeout=2.0,
-        )
+        res = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", timeout=2.0)
         if res.returncode == 0:
             return [line.replace(os.sep, "/") for line in res.stdout.split("\0") if line]
     except Exception:

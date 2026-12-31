@@ -33,6 +33,7 @@ from typing import Any
 
 from modulus.core.build import resolve_value
 from modulus.core.crash import SHORTEST_SECRET, register_secret
+from modulus.core.git.run import git
 from modulus.core.project import home
 from modulus.core.resources.mcp import (
     CALL_TIMEOUT,
@@ -97,8 +98,7 @@ def here() -> Path:
     """The repository the command was started in (the main checkout, from a worktree too), or the folder outside one."""
     folder = Path(os.environ.get("MODULUS_CWD") or os.getcwd()).resolve()
     try:
-        found = subprocess.run(["git", "-C", str(folder), "rev-parse", "--git-common-dir"], capture_output=True,
-                               text=True, timeout=5)
+        found = git(folder, "rev-parse", "--git-common-dir", timeout=5)
     except (OSError, subprocess.SubprocessError):
         return folder
     if found.returncode or not found.stdout.strip():

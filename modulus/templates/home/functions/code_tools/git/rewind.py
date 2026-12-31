@@ -23,13 +23,13 @@ import hashlib
 import json
 import os
 import shutil
-import subprocess
 import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
 
 from code_tools.state import SENSITIVE, NoOneToAsk, _is_git, _run, ask_person, workspace
+from modulus.core.git.run import git, git_bytes
 
 KEEP_REQUESTS = 50
 MAX_FILE_BYTES = 5_000_000
@@ -492,7 +492,7 @@ def on_new_base(names: list[str], old: str, new: str, was: dict[str, str | None]
     root = workspace()
 
     def at(commit: str, rel: str) -> bytes | None:
-        shown = subprocess.run(["git", "show", f"{commit}:{rel}"], cwd=root, capture_output=True)
+        shown = git_bytes(root, "show", f"{commit}:{rel}")
         return shown.stdout if shown.returncode == 0 else None
 
     for folder in _folders():
@@ -522,7 +522,7 @@ def _brought_along(original: bytes | None, old: bytes | None, new: bytes | None)
         files = [Path(scratch) / name for name in ("original", "old", "new")]
         for file, content in zip(files, (original, old, new), strict=True):
             file.write_bytes(content)
-        merged = subprocess.run(["git", "merge-file", "-p", "--ours", *map(str, files)], capture_output=True)
+        merged = git_bytes(scratch, "merge-file", "-p", "--ours", *map(str, files))
     return merged.stdout if merged.returncode == 0 else original
 
 
@@ -587,7 +587,7 @@ def after_command(before: tuple[dict, set[str]] | None) -> None:
         if name not in tree:
             record(file, None, known=True)
         elif name not in dirty:
-            shown = subprocess.run(["git", "show", f"HEAD:{name}"], cwd=root, capture_output=True)
+            shown = git_bytes(root, "show", f"HEAD:{name}")
             if shown.returncode == 0:
                 record(file, shown.stdout, known=True)
             else:
@@ -599,7 +599,7 @@ def after_command(before: tuple[dict, set[str]] | None) -> None:
 
 def _origin_dirty(root: Path) -> set[str] | None:
     """Paths git reports as changed in the origin, or None when it isn't a git checkout."""
-    done = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True)
+    done = git(root, "status", "--porcelain")
     if done.returncode != 0:
         return None
     return {line[3:].split(" -> ")[-1] for line in done.stdout.splitlines()}

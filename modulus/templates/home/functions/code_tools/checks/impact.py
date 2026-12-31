@@ -34,6 +34,7 @@ import tomllib
 from collections import Counter, deque
 from pathlib import Path
 
+from modulus.core.git.run import git
 from modulus.core.state.files import write_atomic
 
 # A selection bigger than this isn't a quick run: the whole suite decides instead
@@ -186,8 +187,8 @@ def _python_files(root: Path) -> list[str] | None:
 def _listed(root: Path, *patterns: str) -> list[str] | None:
     """The files git lists for `patterns`, tracked and new. With -z: else it escapes names with accents."""
     try:
-        out = subprocess.run(["git", "ls-files", "-z", "-co", "--exclude-standard", "--", *patterns], cwd=root,
-                             capture_output=True, text=True, errors="replace", timeout=30).stdout
+        out = git(root, "ls-files", "-z", "-co", "--exclude-standard", "--", *patterns, timeout=30,
+                  errors="replace").stdout
     except (OSError, subprocess.SubprocessError):
         return None
     return [name for name in out.split("\0") if name]
@@ -292,8 +293,7 @@ def _traces(root: Path, since: str, changed: list[str]) -> tuple[list[str], re.P
         if not settings and Path(path).suffix != ".py" or is_test(path):
             continue
         try:
-            old = subprocess.run(["git", "show", f"{since}:{path}"], cwd=root, capture_output=True, text=True,
-                                 errors="replace", timeout=30)
+            old = git(root, "show", f"{since}:{path}", timeout=30, errors="replace")
             new = (root / path).read_text(encoding="utf-8") if (root / path).is_file() else ""
         except (OSError, UnicodeDecodeError, subprocess.SubprocessError):
             continue

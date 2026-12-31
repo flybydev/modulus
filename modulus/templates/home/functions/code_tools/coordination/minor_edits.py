@@ -13,7 +13,6 @@ while one is queued or running the edit is refused. A commit that fails puts the
 import json
 import os
 import re
-import subprocess
 import time
 import tomllib
 from collections.abc import Callable
@@ -27,6 +26,7 @@ from code_tools.git.change_since import is_test_file
 from code_tools.git.commit_step import _coauthor_trailer_args, _commit_rules, _recent_subjects, _usable_commit_message
 from code_tools.git.held_back import _secret_line
 from code_tools.state import _NOT_NOTES, SENSITIVE, _is_git, _read, _run, _stop_flag, _var, git_ignores, workspace
+from modulus.core.git.run import git
 from modulus.core.git.worktree import _git_merge_lock, _git_until_stopped
 from modulus.core.resources.agent import Stopped
 from modulus.core.resources.llm.messages import ToolOutput
@@ -197,8 +197,7 @@ def _head() -> str | None:
 
 def _clean(file: Path) -> bool:
     """Whether git sees no uncommitted changes to a file. Only by what it lists: it warns of a folder that isn't there yet."""
-    done = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all", "--", _pathspec(file)],
-                          cwd=workspace(), capture_output=True, text=True, timeout=60)
+    done = git(workspace(), "status", "--porcelain", "--untracked-files=all", "--", _pathspec(file), timeout=60)
     return done.returncode == 0 and not done.stdout.strip()
 
 
@@ -261,8 +260,7 @@ def _commit(file: Path, message: str, new: bool) -> tuple[int, str]:
 
 def _names(*args: str) -> set[str]:
     """The files a `git diff` or `git diff-tree` names, from the top of the repository."""
-    done = subprocess.run(["git", *args, "--name-only", "--no-renames", "-z"], cwd=workspace(), capture_output=True,
-                          text=True, errors="surrogateescape", timeout=60)
+    done = git(workspace(), *args, "--name-only", "--no-renames", "-z", timeout=60)
     return {name for name in done.stdout.split("\0") if name} if done.returncode == 0 else set()
 
 

@@ -9,10 +9,11 @@ is touched. With an older git these say they can't tell, and callers go on witho
 
 import os
 import re
-import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from modulus.core.git.run import git, git_bytes
 
 _TRAILER = re.compile(r"(Co-authored|Signed-off)-by: .+", re.IGNORECASE)
 
@@ -22,11 +23,6 @@ class CheckUnfinished(Exception):
     For the `verify` of merge_flow_branch to raise, with why, when it couldn't tell whether the change is good (a check
     ran out of time on a busy machine): neither a pass nor a failure.
     """
-
-
-def git(folder: str | Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", "-C", str(folder), *args], capture_output=True, text=True, errors="surrogateescape",
-                          env={**os.environ, **env} if env else None)
 
 
 @dataclass
@@ -108,8 +104,7 @@ def joined_message(messages: list[str]) -> str:
 
 def files_added(folder: str, head: str, target: str) -> list[Path]:
     """The files merging `target` onto `head` creates in the checkout (not ones already there, which git ignores)."""
-    added = subprocess.run(["git", "-C", folder, "diff", "--name-only", "--no-renames", "--diff-filter=A",
-                            "-z", f"{head}...{target}"], capture_output=True)
+    added = git_bytes(folder, "diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", f"{head}...{target}")
     paths = [Path(folder) / os.fsdecode(name) for name in added.stdout.split(b"\0") if name]
     return [path for path in paths if not os.path.lexists(path)]
 

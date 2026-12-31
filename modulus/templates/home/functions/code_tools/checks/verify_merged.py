@@ -27,12 +27,12 @@ from code_tools.checks.static_checks import _parse_check_findings, _run_check, c
 from code_tools.state import _baseline, _clip_middle, _var, workspace
 from code_tools.stopping import _stopping
 from modulus.core.git.branches import CheckUnfinished
+from modulus.core.git.run import git
 
 
 @contextmanager
 def _origin_copy(root: Path) -> Iterator[Callable[[], Path | None]]:
     """Gives a function that returns a worktree of the origin branch's tip (HEAD^1 in `root`), made on first use."""
-    import subprocess
     import tempfile
 
     origin_scratch: list[Path] = []
@@ -40,17 +40,11 @@ def _origin_copy(root: Path) -> Iterator[Callable[[], Path | None]]:
     def _origin_tree() -> Path | None:
         if origin_scratch:
             return origin_scratch[0]
-        head1 = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "HEAD^1"],
-            capture_output=True, text=True,
-        )
+        head1 = git(root, "rev-parse", "HEAD^1")
         if head1.returncode != 0 or not head1.stdout.strip():
             return None
         tmp = Path(tempfile.mkdtemp(prefix="modulus-origin-base-"))
-        add = subprocess.run(
-            ["git", "-C", str(root), "worktree", "add", "--detach", "--quiet", str(tmp), head1.stdout.strip()],
-            capture_output=True, text=True,
-        )
+        add = git(root, "worktree", "add", "--detach", "--quiet", str(tmp), head1.stdout.strip())
         if add.returncode != 0:
             shutil.rmtree(tmp, ignore_errors=True)
             return None
@@ -61,8 +55,7 @@ def _origin_copy(root: Path) -> Iterator[Callable[[], Path | None]]:
         yield _origin_tree
     finally:
         for tmp in origin_scratch:
-            subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(tmp)],
-                           capture_output=True, text=True)
+            git(root, "worktree", "remove", "--force", str(tmp))
             shutil.rmtree(tmp, ignore_errors=True)
 
 

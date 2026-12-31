@@ -415,7 +415,7 @@ LINES_OVER_LIMIT: dict[str, int] = {
     "modulus/terminal/commands/builtin.py": 1152,
     "modulus/terminal/screen/textual_app.py": 1847,
     "modulus/core/sessions/bus.py": 1244,
-    "modulus/core/git/worktree.py": 1568,
+    "modulus/core/git/worktree.py": 1452,
     "modulus/templates/home/functions/code_tools/approvals/permissions.py": 1141,
 }
 

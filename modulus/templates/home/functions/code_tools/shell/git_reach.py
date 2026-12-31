@@ -14,6 +14,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
+from modulus.core.git.run import git
+
 Reach = Literal["reads", "here", "beyond"]
 
 _READS = frozenset("""
@@ -226,8 +228,7 @@ def _is_branch(name: str, root: Path) -> bool:
     if name in ("HEAD", "@"):
         return False
     try:
-        found = subprocess.run(["git", "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"],
-                               cwd=root, capture_output=True, text=True, timeout=10)
+        found = git(root, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes", timeout=10)
     except (OSError, ValueError, subprocess.SubprocessError):
         return True
     # In any letter case, as on a disk that doesn't tell them apart `MAIN` is `main`

@@ -21,7 +21,8 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from code_tools.state import SENSITIVE, workspace
-from modulus.core.git.branches import git, is_ancestor, merge_trees, work_start
+from modulus.core.git.branches import is_ancestor, merge_trees, work_start
+from modulus.core.git.run import git
 from modulus.core.git.worktree import _snapshot_at_start, _snapshot_working_tree, _worktrees, uncommitted_files
 from modulus.core.resources.tool import function
 from modulus.core.runs import RUNS_DIR

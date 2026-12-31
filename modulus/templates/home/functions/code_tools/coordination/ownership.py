@@ -21,6 +21,7 @@ from typing import Any
 
 from code_tools.approvals.permissions import Action, _checkout, _first_lines, permit
 from code_tools.state import git_ignores, workspace
+from modulus.core.git.run import git
 from modulus.core.sessions.brief import current_brief
 
 # How many files a note names
@@ -136,11 +137,10 @@ def overlaps(names: list[str], target: dict[str, Any], coordinator: str) -> str:
 
 def _known_files(top: Path) -> list[str]:
     try:
-        out = subprocess.run(["git", "-C", str(top), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-                             capture_output=True, timeout=30)
+        out = git(top, "ls-files", "-z", "--cached", "--others", "--exclude-standard", timeout=30, errors="replace")
     except (OSError, subprocess.SubprocessError):
         return []
-    return [name for name in out.stdout.decode(errors="replace").split("\0") if name] if out.returncode == 0 else []
+    return [name for name in out.stdout.split("\0") if name] if out.returncode == 0 else []
 
 
 def note_outside(files: Iterable[str]) -> None:

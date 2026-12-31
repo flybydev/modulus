@@ -7,13 +7,13 @@ What changed since the request began, against the snapshot taken then: the files
 reviewer reads, and taking it back.
 """
 
-import os
 import re
 import shutil
 from pathlib import Path
 
 from code_tools.git import rewind
 from code_tools.state import _baseline, _is_git, _run, git_names, workspace
+from modulus.core.git.run import git, git_bytes
 
 # How much of the diff the reviewer gets in its input, so it doesn't spend turns reading it
 REVIEW_DIFF_CHARS = 40000
@@ -192,7 +192,6 @@ def _files_tree() -> str:
     The git tree of the workspace's files as they are, new ones included and caches not: what a commit of all of them
     would hold. Made with an index of its own. "" when it can't be told.
     """
-    import subprocess
     import tempfile
 
     root = workspace()
@@ -202,16 +201,14 @@ def _files_tree() -> str:
         if index.is_file():
             shutil.copy2(index, own)
 
-        def git(*args: str, names: str = "") -> subprocess.CompletedProcess[str]:
-            return subprocess.run(["git", *args], cwd=root, env={**os.environ, "GIT_INDEX_FILE": str(own)}, input=names,
-                                  capture_output=True, text=True)
+        env = {"GIT_INDEX_FILE": str(own)}
         new = [name for name in _untracked() if not CACHE_FILES.search(name)]
-        if git("add", "-u").returncode != 0:
+        if git(root, "add", "-u", env=env).returncode != 0:
             return ""
-        if new and git("--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul",
-                       names="\0".join(new)).returncode != 0:
+        if new and git_bytes(root, "--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul",
+                             input="\0".join(new).encode(), env=env).returncode != 0:
             return ""
-        made = git("write-tree")
+        made = git(root, "write-tree", env=env)
         return made.stdout.strip() if made.returncode == 0 else ""
 
 

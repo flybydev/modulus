@@ -17,6 +17,7 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from modulus.core.approvals.session_grants import granted
+from modulus.core.git.run import git, git_bytes
 from modulus.core.hooks import MAX_OUTPUT as MAX_OUTPUT
 from modulus.core.hooks import clip_middle as _clip_middle  # noqa: F401  (re-exported to the code_tools modules)
 from modulus.core.resources.human import NoOneToAsk, QuestionWithdrawn
@@ -54,8 +55,7 @@ def _todo_file(root: Path) -> Path | None:
     """Where a workspace's todo list is kept on disk: in its git folder, which lasts exactly as long as the
     workspace (a flow's worktree included) and is never committed. None outside a git repository."""
     try:
-        out = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=root, capture_output=True, text=True,
-                             timeout=10)
+        out = git(root, "rev-parse", "--absolute-git-dir", timeout=10)
     except (OSError, subprocess.SubprocessError):
         return None
     folder = out.stdout.strip()
@@ -197,10 +197,8 @@ def git_ignores(full: Path, root: Path) -> bool:
     if ".git" in (part.lower() for part in rel.parts):
         return False
 
-    def git(*args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, timeout=10)
     try:
-        ignored = git("check-ignore", "-q", "--", rel.as_posix()).returncode
+        ignored = git(root, "check-ignore", "-q", "--", rel.as_posix(), timeout=10).returncode
         if ignored == 0:
             return True
         # Above 1 git can't say (a path in a submodule)
@@ -208,7 +206,8 @@ def git_ignores(full: Path, root: Path) -> bool:
             return False
         # `design/*` ignores what's in the folder, and git doesn't say that of the folder itself. In any case: where
         # SRC is the folder src, git would list nothing in SRC
-        others = git("ls-files", "--cached", "--others", "--exclude-standard", "--", f":(icase,literal){rel.as_posix()}")
+        others = git(root, "ls-files", "--cached", "--others", "--exclude-standard", "--",
+                     f":(icase,literal){rel.as_posix()}", timeout=10)
         return others.returncode == 0 and not others.stdout
     except (OSError, subprocess.SubprocessError):
         return False
@@ -233,8 +232,8 @@ def planning_notes() -> list[Path]:
         return []
     excluded = [f":(exclude,glob)**/{name}/**" for name in _NOT_NOTES]
     try:
-        out = subprocess.run(["git", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--",
-                              "*.md", *excluded], cwd=root, capture_output=True, text=True, timeout=10)
+        out = git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", "*.md", *excluded,
+                  timeout=10)
     except (OSError, subprocess.SubprocessError):
         return []
     if out.returncode != 0:
@@ -313,6 +312,7 @@ def _rel(path: Path) -> str:
 
 
 def _run(args: list[str], timeout: float = 30, env: dict[str, str] | None = None) -> tuple[int, str]:
+    """Any program in the workspace, as text to show: (its exit code, both its outputs). Never raises when it can't run."""
     try:
         done = subprocess.run(args, cwd=workspace(), capture_output=True, text=True, errors="replace", timeout=timeout,
                               env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", **(env or {})})
@@ -558,7 +558,7 @@ def git_names(*args: str) -> list[str] | None:
     characters in quotes, escaped, and no such file exists. None when git fails, which isn't the same as no files.
     """
     try:
-        done = subprocess.run(["git", *args], cwd=workspace(), capture_output=True, text=True, errors="replace", timeout=60)
+        done = git(workspace(), *args, timeout=60, errors="replace")
     except (OSError, subprocess.SubprocessError):
         return None
     return [name for name in done.stdout.split("\0") if name] if done.returncode == 0 else None
@@ -575,10 +575,9 @@ def _tree_state() -> str:
     """
     root = workspace()
     # Which files differ from the commit, and what's staged of them; their contents are read here
-    command = ["git", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--untracked-files=all",
-               "--no-renames", "--ignore-submodules=none"]
     try:
-        done = subprocess.run(command, cwd=root, capture_output=True, timeout=60)
+        done = git_bytes(root, "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z",
+                         "--untracked-files=all", "--no-renames", "--ignore-submodules=none", timeout=60)
     except (OSError, subprocess.SubprocessError):
         done = None
     if done is None or done.returncode != 0:

@@ -75,6 +75,7 @@ class PRInfo:
 
 
 def _default_runner(cmd: list[str], *, cwd: Path | None = None, timeout: int = 60) -> subprocess.CompletedProcess[str]:
+    """Not git() from run.py: it runs gh as well, and a caller can put another runner in its place (quiet_runner)."""
     return subprocess.run(
         cmd,
         cwd=str(cwd) if cwd is not None else None,

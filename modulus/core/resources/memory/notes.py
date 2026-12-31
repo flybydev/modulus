@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import IO, Any
 
 from modulus.core.crash import scrub_secrets
+from modulus.core.git.run import git
 from modulus.core.resources.memory.memory import Memory
 from modulus.core.state.files import hold_file, write_atomic
 
@@ -76,13 +77,7 @@ def resolve_repo_key(workspace: str | Path | None = None) -> str:
     canonical = base_path
     label = base_path.name
     try:
-        proc = subprocess.run(
-            ["git", "-C", str(base_path), "rev-parse", "--git-common-dir"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
+        proc = git(base_path, "rev-parse", "--git-common-dir", timeout=5)
         if proc.returncode == 0 and proc.stdout.strip():
             common = Path(proc.stdout.strip())
             if not common.is_absolute():

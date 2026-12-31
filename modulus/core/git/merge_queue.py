@@ -22,7 +22,6 @@ import contextlib
 import hashlib
 import json
 import os
-import subprocess
 import sys
 import threading
 import time
@@ -31,7 +30,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from modulus.core.git.branches import commit_tree, git, is_ancestor, merge_trees, work_start
+from modulus.core.git.branches import commit_tree, is_ancestor, merge_trees, work_start
+from modulus.core.git.run import git
 from modulus.core.state.files import hold_file, is_held
 from modulus.core.state.machine_lock import machine_store
 from modulus.core.state.store import Conflict
@@ -56,7 +56,7 @@ def _folder() -> Path:
 
 def _key(repo: str) -> str:
     """The list of the repository `repo` is a checkout or a worktree of."""
-    found = subprocess.run(["git", "-C", repo, "rev-parse", "--git-common-dir"], capture_output=True, text=True)
+    found = git(repo, "rev-parse", "--git-common-dir")
     common = os.path.realpath(os.path.join(repo, found.stdout.strip() or ".git"))
     return f"merges/{hashlib.sha256(common.encode()).hexdigest()[:16]}.json"
 

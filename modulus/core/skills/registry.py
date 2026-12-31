@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from modulus.core.git.run import git
 from modulus.core.skills.audit import SkillAudit, audit_skill
 from modulus.core.skills.loader import (
     SKILL_FILE,
@@ -122,10 +123,7 @@ def parse_source(source: str) -> tuple[str, str | None, bool]:
 
 def _git_head(folder: Path) -> str | None:
     try:
-        res = subprocess.run(
-            ["git", "-C", str(folder), "rev-parse", "HEAD"],
-            capture_output=True, text=True, timeout=10,
-        )
+        res = git(folder, "rev-parse", "HEAD", timeout=10)
         if res.returncode == 0:
             return res.stdout.strip() or None
     except (OSError, subprocess.SubprocessError):
@@ -249,6 +247,7 @@ def fetch_skills(source: str, subpath: str | None = None) -> FetchResult:
         root = Path(tmpdir.name) / "repo"
         env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
         try:
+            # Not git(): the folder it would run in is the one this makes
             res = subprocess.run(
                 ["git", "clone", "--depth", "1", url, str(root)],
                 capture_output=True, text=True, timeout=60, env=env,

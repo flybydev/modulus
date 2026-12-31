@@ -4,6 +4,6 @@
 
 """
 Git work done for agents and flows: worktrees of their own, and bringing what they did back. Start with `worktree.py`,
-then `merge_queue.py` (merges that wait for each other across sessions). `hunks.py` and `text_merge.py` work on the text
-of a change alone.
+then `merge_queue.py` (merges that wait for each other across sessions). `run.py` is how the rest of Modulus runs git;
+`hunks.py` and `text_merge.py` work on the text of a change alone.
 """

@@ -14,6 +14,7 @@ import time
 from typing import Any
 
 from modulus.core.crash import scrub_secrets, scrub_value
+from modulus.core.git.run import git, git_bytes
 from modulus.core.git.worktree import _WORKTREE_APPLY_LOCK, _snapshot_working_tree
 from modulus.core.resources.agent.helpers import HelperHandle, next_helper_id, register_helper
 from modulus.core.resources.agent.loop import CUT_SHORT, MAX_AGENT_DEPTH, WORKSPACE_OVERRIDE, Agent
@@ -28,8 +29,7 @@ _NOISE = ("__pycache__/", ".pytest_cache/", ".ruff_cache/", ".mypy_cache/", "nod
 def _ignored_files(folder: str, timeout: float) -> list[str]:
     """Files git ignores in a worktree, caches and environments left out."""
     try:
-        out = subprocess.run(["git", "-C", folder, "status", "--porcelain", "--ignored", "--untracked-files=all"],
-                             capture_output=True, text=True, timeout=timeout).stdout
+        out = git(folder, "status", "--porcelain", "--ignored", "--untracked-files=all", timeout=timeout).stdout
     except subprocess.TimeoutExpired:
         return []
     names = [line[3:] for line in out.splitlines() if line.startswith("!! ")]
@@ -271,8 +271,7 @@ class AgentTool(Tool):
         """
         base = WORKSPACE_OVERRIDE.get() or os.environ.get("MODULUS_CWD") or os.getcwd()
         git_timeout = 60
-        top = subprocess.run(["git", "-C", base, "rev-parse", "--show-toplevel"],
-                             capture_output=True, text=True, timeout=git_timeout)
+        top = git(base, "rev-parse", "--show-toplevel", timeout=git_timeout)
         if top.returncode != 0 or not top.stdout.strip():
             if not self.apply:
                 raise ValueError(f"{self.name} needs a git repository: without one it would change the files here")
@@ -281,8 +280,7 @@ class AgentTool(Tool):
         with _WORKTREE_APPLY_LOCK:
             snap_oid = _snapshot_working_tree(repo_root)
         wt_dir = tempfile.mkdtemp(prefix="modulus-worktree-")
-        added = subprocess.run(["git", "-C", repo_root, "worktree", "add", "--detach", wt_dir, snap_oid],
-                               capture_output=True, text=True, timeout=git_timeout)
+        added = git(repo_root, "worktree", "add", "--detach", wt_dir, snap_oid, timeout=git_timeout)
         if added.returncode != 0:
             shutil.rmtree(wt_dir, ignore_errors=True)
             raise RuntimeError(f"couldn't create git worktree: {added.stderr.strip() or added.stdout.strip()}")
@@ -293,22 +291,17 @@ class AgentTool(Tool):
         numstat = ""
         try:
             reply = agent.message(task, save=False, timeout=remaining)
-            subprocess.run(["git", "-C", wt_dir, "add", "-N", "."],
-                           capture_output=True, text=True, timeout=git_timeout)
-            diff_bytes = subprocess.run(["git", "-C", wt_dir, "diff", "--binary", snap_oid],
-                                        capture_output=True, timeout=git_timeout).stdout
-            names = subprocess.run(["git", "-C", wt_dir, "diff", "--name-only", snap_oid],
-                                   capture_output=True, text=True, timeout=git_timeout).stdout.strip()
+            git(wt_dir, "add", "-N", ".", timeout=git_timeout)
+            diff_bytes = git_bytes(wt_dir, "diff", "--binary", snap_oid, timeout=git_timeout).stdout
+            names = git(wt_dir, "diff", "--name-only", snap_oid, timeout=git_timeout).stdout.strip()
             if names:
                 changed_files = [line for line in names.splitlines() if line.strip()]
-            numstat = subprocess.run(["git", "-C", wt_dir, "diff", "--numstat", snap_oid],
-                                     capture_output=True, text=True, timeout=git_timeout).stdout
+            numstat = git(wt_dir, "diff", "--numstat", snap_oid, timeout=git_timeout).stdout
             ignored = _ignored_files(wt_dir, git_timeout)
         finally:
             WORKSPACE_OVERRIDE.reset(token)
             try:
-                subprocess.run(["git", "-C", repo_root, "worktree", "remove", "--force", wt_dir],
-                               capture_output=True, text=True, timeout=git_timeout)
+                git(repo_root, "worktree", "remove", "--force", wt_dir, timeout=git_timeout)
             except subprocess.TimeoutExpired:
                 pass
             shutil.rmtree(wt_dir, ignore_errors=True)
@@ -326,8 +319,7 @@ class AgentTool(Tool):
                      f"The helper's patch isn't shown: it has {len(patch)} characters, and at most {MAX_ANSWER} are.")
             return _with_result(reply, {"status": "patch", **result}) + f"\nNothing was applied. {shown}"
         with _WORKTREE_APPLY_LOCK:
-            applied = subprocess.run(["git", "-C", repo_root, "apply", "--binary"],
-                                     input=diff_bytes, capture_output=True, timeout=git_timeout)
+            applied = git_bytes(repo_root, "apply", "--binary", input=diff_bytes, timeout=git_timeout)
         if applied.returncode == 0:
             return _with_result(reply, {"status": "applied", **result})
         err = (applied.stderr or applied.stdout).decode("utf-8", errors="replace").strip()
