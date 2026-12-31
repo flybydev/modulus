@@ -87,6 +87,29 @@ def _print_interrupted(result: dict) -> None:
           + (f" Not finished: {names}" if left else "") + Style.RESET_ALL, flush=True)
 
 
+def _print_comparison(result: dict, previous: dict, approvals: bool) -> None:
+    """Each case beside how it went the last time."""
+    print(f"\nCompared with each case's last run (the newest from {time.strftime('%b %d %H:%M', time.localtime(previous.get('started') or 0))}):")
+    rows = compare(result, previous)
+    if approvals:
+        # A hundred quick cases: only the ones that came out differently say something
+        changed = [r for r in rows if r["before"] is None or r["before"]["passed"] != r["now"]["passed"]]
+        print(f"  {len(rows) - len(changed)} the same")
+        rows = changed
+    for row in rows:
+        before, now = row["before"], row["now"]
+        if before is None:
+            missed = row["case"] in previous.get("not_run", [])      # a --baseline that was interrupted
+            print(f"  {row['case']:<24} {'not finished then' if missed else 'new'}")
+            continue
+        change = ("" if now["passed"] == before["passed"] else
+                  f"  {Fore.GREEN}better{Style.RESET_ALL}" if now["passed"] > before["passed"] else
+                  f"  {Fore.RED}worse{Style.RESET_ALL}")
+        print(f"  {row['case']:<24} pass {before['passed']:.0%} -> {now['passed']:.0%}   "
+              f"{duration(before['seconds'])} -> {duration(now['seconds'])}   "
+              f"{cost_text(before)} -> {cost_text(now)}{change}")
+
+
 def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_cost: float | None = None,
                  compare_last: bool = True, baseline: str | None = None, output_format: str = "text",
                  profile: str | None = None, max_total_cost: float | None = None,
@@ -170,25 +193,7 @@ def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_c
         partly = (previous or {}).get("interrupted")
         print(_behaviour_line(summary, None if partly else (previous or {}).get("summary")))
     if previous:
-        print(f"\nCompared with each case's last run (the newest from {time.strftime('%b %d %H:%M', time.localtime(previous.get('started') or 0))}):")
-        rows = compare(result, previous)
-        if approvals:
-            # A hundred quick cases: only the ones that came out differently say something
-            changed = [r for r in rows if r["before"] is None or r["before"]["passed"] != r["now"]["passed"]]
-            print(f"  {len(rows) - len(changed)} the same")
-            rows = changed
-        for row in rows:
-            before, now = row["before"], row["now"]
-            if before is None:
-                missed = row["case"] in previous.get("not_run", [])      # a --baseline that was interrupted
-                print(f"  {row['case']:<24} {'not finished then' if missed else 'new'}")
-                continue
-            change = ("" if now["passed"] == before["passed"] else
-                      f"  {Fore.GREEN}better{Style.RESET_ALL}" if now["passed"] > before["passed"] else
-                      f"  {Fore.RED}worse{Style.RESET_ALL}")
-            print(f"  {row['case']:<24} pass {before['passed']:.0%} -> {now['passed']:.0%}   "
-                  f"{duration(before['seconds'])} -> {duration(now['seconds'])}   "
-                  f"{cost_text(before)} -> {cost_text(now)}{change}")
+        _print_comparison(result, previous, approvals)
     return good
 
 

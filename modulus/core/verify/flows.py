@@ -194,6 +194,55 @@ def _verify_service_settings(flow) -> Iterator[str]:
         yield "invalid 'keep_runs': expected how many finished runs to keep, like 200 (0: none)"
 
 
+def _verify_edges(flow, step, where: str, project: Project) -> Iterator[str]:
+    """Problems with the nodes a step's `next` leads to, and with the conditions on the way."""
+    targets = set()
+    for edge in step.next:
+        if edge.to == EXIT:
+            yield f"{where}: leave 'next' empty to finish the flow there (\"@exit\" is for routes)"
+        elif edge.to not in flow.steps:
+            yield f"{where} leads to node '{edge.to}', which doesn't exist: add a [node.{edge.to}] block{one_of(flow.steps)}"
+        elif edge.to in targets:
+            yield f"{where} leads to '{edge.to}' twice; combine the conditions, or use one edge"
+        targets.add(edge.to)
+        if edge.condition is not None:
+            yield from verify_condition(edge.condition, f"{where} edge to '{edge.to}'", step, project)
+    if any(e.otherwise for e in step.next) and not any(e.conditional for e in step.next):
+        yield f"{where} has an 'else' edge but no conditional ('if') edges for it to be the alternative to"
+
+
+def _verify_routes(flow, step, where: str, project: Project) -> Iterator[str]:
+    """Problems with the routes a step chooses between: their labels, where they lead and how one is chosen."""
+    labels = set()
+    for route in step.routes:
+        if not NAME_PATTERN.match(route.label):
+            yield f"{where} has a route with an invalid label '{route.label}' (letters, digits, - and _ only)"
+        elif route.label.lower() in labels:
+            yield f"{where} has two routes labelled '{route.label}'"
+        labels.add(route.label.lower())
+        if route.to != EXIT and route.to not in flow.steps:
+            yield (f"{where} route '{route.label}' leads to node '{route.to}', which doesn't exist: add a "
+                   f"[node.{route.to}] block, or lead to \"@exit\" to end the flow{one_of(flow.steps)}")
+        if route.condition is not None:
+            yield from verify_condition(route.condition, f"{where} route '{route.label}'", step, project)
+        if not step.is_agent and route.when and route.condition is None:
+            yield (f"{where} route '{route.label}' is chosen by 'when', but a {step.type} node has no agent "
+                   f"to choose: give it a condition (if, contains or regex)")
+    if len(step.routes) == 1:
+        yield f"{where} has a single route: add another to choose between, or use 'next'"
+
+
+def _reachable(flow, starts: list[str]) -> set[str]:
+    """The nodes a run can come to from these, themselves included."""
+    reached, todo = set(starts), list(starts)
+    while todo:
+        for target in edge_targets(flow.steps[todo.pop()]):
+            if target in flow.steps and target not in reached:
+                reached.add(target)
+                todo.append(target)
+    return reached
+
+
 def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
     if not flow.steps:
         yield "The flow has no nodes yet: add an agent"
@@ -248,36 +297,8 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
             if target in triggers:
                 yield (f"{where} leads to trigger '{target}': work only comes into a flow through a trigger, "
                        f"so nothing can lead to one")
-        targets = set()
-        for edge in step.next:
-            if edge.to == EXIT:
-                yield f"{where}: leave 'next' empty to finish the flow there (\"@exit\" is for routes)"
-            elif edge.to not in flow.steps:
-                yield f"{where} leads to node '{edge.to}', which doesn't exist: add a [node.{edge.to}] block{one_of(flow.steps)}"
-            elif edge.to in targets:
-                yield f"{where} leads to '{edge.to}' twice; combine the conditions, or use one edge"
-            targets.add(edge.to)
-            if edge.condition is not None:
-                yield from verify_condition(edge.condition, f"{where} edge to '{edge.to}'", step, project)
-        if any(e.otherwise for e in step.next) and not any(e.conditional for e in step.next):
-            yield f"{where} has an 'else' edge but no conditional ('if') edges for it to be the alternative to"
-        labels = set()
-        for route in step.routes:
-            if not NAME_PATTERN.match(route.label):
-                yield f"{where} has a route with an invalid label '{route.label}' (letters, digits, - and _ only)"
-            elif route.label.lower() in labels:
-                yield f"{where} has two routes labelled '{route.label}'"
-            labels.add(route.label.lower())
-            if route.to != EXIT and route.to not in flow.steps:
-                yield (f"{where} route '{route.label}' leads to node '{route.to}', which doesn't exist: add a "
-                       f"[node.{route.to}] block, or lead to \"@exit\" to end the flow{one_of(flow.steps)}")
-            if route.condition is not None:
-                yield from verify_condition(route.condition, f"{where} route '{route.label}'", step, project)
-            if not step.is_agent and route.when and route.condition is None:
-                yield (f"{where} route '{route.label}' is chosen by 'when', but a {step.type} node has no agent "
-                       f"to choose: give it a condition (if, contains or regex)")
-        if len(step.routes) == 1:
-            yield f"{where} has a single route: add another to choose between, or use 'next'"
+        yield from _verify_edges(flow, step, where, project)
+        yield from _verify_routes(flow, step, where, project)
         if step.on_error is not None:
             if step.on_error == name:
                 yield f"{where} sends its errors to itself; use 'retries' to try it again"
@@ -295,13 +316,7 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
         wanted = CHAT_REPLIES.get(flow.steps[name].type)
         if wanted is None:
             continue
-        seen, todo = {name}, [name]
-        while todo:
-            for target in edge_targets(flow.steps[todo.pop()]):
-                if target in flow.steps and target not in seen:
-                    seen.add(target)
-                    todo.append(target)
-        if not any(flow.steps[n].type == wanted for n in seen):
+        if not any(flow.steps[n].type == wanted for n in _reachable(flow, [name])):
             yield (f"Node '{name}' is a chat waiting for an answer, but no {wanted} node can be reached from it: "
                    f"add one where its answer is ready")
     if flow.on_max_rounds in triggers:
@@ -325,13 +340,9 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
         return
 
     # The on_max_rounds node is reached when a loop runs out of rounds
-    first = starts + [flow.on_max_rounds] if flow.on_max_rounds in flow.steps else starts
-    reached, todo = set(first), list(first)
-    while todo:
-        for target in edge_targets(flow.steps[todo.pop()]):
-            if target in flow.steps and target not in reached:
-                reached.add(target)
-                todo.append(target)
+    if flow.on_max_rounds is not None and flow.on_max_rounds in flow.steps:
+        starts = [*starts, flow.on_max_rounds]
+    reached = _reachable(flow, starts)
     for name in flow.steps:
         if name not in reached:
             yield f"Node '{name}' is never reached from the start"
@@ -366,80 +377,54 @@ def _budgeted_agents(project: Project) -> set[str]:
     return agents
 
 
-def verify_project(project: Project) -> list[str]:
-    """Every problem in the project, each starting with the file it's in."""
-    problems = [f"{path}: {error}" for path, error in project.errors.items()]
-    backend = project.vars.state.get("backend", "local")
-    if not isinstance(backend, str) or backend not in BACKENDS:
-        problems.append(f"modulus.toml: [state] backend {backend!r} is unknown; available backends: "
-                        f"{', '.join(sorted(BACKENDS))}")
-    if project.vars.telemetry:
-        from modulus.core.telemetry import check as check_telemetry
-        problems += [f"modulus.toml: {p}" for p in check_telemetry(project.vars.telemetry)]
-    if project.vars.budget:
-        budget = project.vars.budget
-        for key in budget:
-            if key not in ("monthly", "warn_at"):
-                problems.append(
-                    f"modulus.toml: [budget] has unknown key '{key}'; allowed keys are monthly and warn_at"
-                )
-        if "monthly" not in budget:
-            problems.append(
-                "modulus.toml: [budget] is missing 'monthly'; set monthly to a positive number of dollars (e.g. monthly = 50.0)"
-            )
-        else:
-            monthly = budget["monthly"]
-            if not isinstance(monthly, (int, float)) or isinstance(monthly, bool) or monthly <= 0:
-                problems.append(
-                    "modulus.toml: [budget] monthly must be a positive number of dollars (e.g. monthly = 50.0)"
-                )
-        if "warn_at" in budget:
-            warn_at = budget["warn_at"]
-            if not isinstance(warn_at, (int, float)) or isinstance(warn_at, bool) or not (0 < warn_at < 1):
-                problems.append(
-                    "modulus.toml: [budget] warn_at must be a fraction between 0 and 1 (e.g. warn_at = 0.8)"
-                )
-    memory_paths: dict[str, str] = {}
-    for name in project.agents:
-        problems += [f"{relative_path('agent', name)}: {p}" for p in verify_agent_file(project.agent_resources(name), name, memory_paths)]
-    problems += verify_agent_tools(project)
-    problems += verify_hooks(project)
-    problems += verify_skills(project)
-    problems += verify_permissions(project)
-    from modulus.core.packs.installer import verify_packs
-    problems += project.pack_errors
-    problems += verify_packs(project.root)
-    node_types = load_node_types(project.root)
-    problems += [f"{path}: {error}" for path, error in node_types.errors.items()]
-    for nt in node_types.types.values():
-        if not nt.builtin and (cause := nt.load_error()):
-            file = os.path.relpath(nt.folder / nt.entry.split(":", 1)[0], project.root)
-            problems.append(f"{file}: node type '{nt.name}' {cause}")
-            continue
-        try:
-            if nt.kind == "trigger" and not any(nt.has_callable(n) for n in ("routes", "run", "due", "poll")):
-                problems.append(f"nodes/{nt.name}/node.py: trigger node type '{nt.name}' has none of routes(), run(), "
-                                f"due() or poll()")
-            elif nt.kind == "trigger" and nt.has_callable("poll") and (
-                    others := [n for n in ("routes", "run", "due") if nt.has_callable(n)]):
-                problems.append(f"nodes/{nt.name}/node.py: trigger node type '{nt.name}' defines poll() and "
-                                f"{', '.join(f'{n}()' for n in others)}: a polled trigger has only poll(), so make them "
-                                f"two node types")
-            elif nt.kind == "reply" and not nt.has_callable("send"):
-                problems.append(f"nodes/{nt.name}/node.py: reply node type '{nt.name}' has no send() function")
-            elif nt.kind == "reply" and not nt.builtin:
-                hooks = [h for h in ("ask", "progress", "failed", "notify") if nt.has_callable(h)]
-                if hooks:
-                    problems.append(
-                        f"nodes/{nt.name}/node.py: reply node type '{nt.name}' defines {', '.join(f'{h}()' for h in hooks)}, "
-                        f"which only a trigger's module gets called with: move them to the "
-                        f"trigger that starts the runs")
-        except Exception as e:
-            problems.append(f"nodes/{nt.name}/node.py: {e}")
-    for name, flow in project.flows.items():
-        problems += [f"{relative_path('flow', name)}: {p}" for p in verify_flow(flow, project, node_types)]
-    # One line per model with the agents that use it: the same model across eight agents is one thing to fix.
-    # A model on the person's own server (Ollama, vLLM) is free, which is just what budgets count it as
+def _verify_budget(budget: dict[str, Any]) -> Iterator[str]:
+    for key in budget:
+        if key not in ("monthly", "warn_at"):
+            yield f"modulus.toml: [budget] has unknown key '{key}'; allowed keys are monthly and warn_at"
+    if "monthly" not in budget:
+        yield "modulus.toml: [budget] is missing 'monthly'; set monthly to a positive number of dollars (e.g. monthly = 50.0)"
+    else:
+        monthly = budget["monthly"]
+        if not isinstance(monthly, (int, float)) or isinstance(monthly, bool) or monthly <= 0:
+            yield "modulus.toml: [budget] monthly must be a positive number of dollars (e.g. monthly = 50.0)"
+    if "warn_at" in budget:
+        warn_at = budget["warn_at"]
+        if not isinstance(warn_at, (int, float)) or isinstance(warn_at, bool) or not (0 < warn_at < 1):
+            yield "modulus.toml: [budget] warn_at must be a fraction between 0 and 1 (e.g. warn_at = 0.8)"
+
+
+def _verify_node_type(nt, project: Project) -> Iterator[str]:
+    """Problems with a node type's code: that it loads, and has the functions its kind is called with."""
+    if not nt.builtin and (cause := nt.load_error()):
+        file = os.path.relpath(nt.folder / nt.entry.split(":", 1)[0], project.root)
+        yield f"{file}: node type '{nt.name}' {cause}"
+        return
+    where = f"nodes/{nt.name}/node.py"
+    try:
+        if nt.kind == "trigger" and not any(nt.has_callable(n) for n in ("routes", "run", "due", "poll")):
+            yield f"{where}: trigger node type '{nt.name}' has none of routes(), run(), due() or poll()"
+        elif nt.kind == "trigger" and nt.has_callable("poll") and (
+                others := [n for n in ("routes", "run", "due") if nt.has_callable(n)]):
+            yield (f"{where}: trigger node type '{nt.name}' defines poll() and "
+                   f"{', '.join(f'{n}()' for n in others)}: a polled trigger has only poll(), so make them "
+                   f"two node types")
+        elif nt.kind == "reply" and not nt.has_callable("send"):
+            yield f"{where}: reply node type '{nt.name}' has no send() function"
+        elif nt.kind == "reply" and not nt.builtin:
+            hooks = [h for h in ("ask", "progress", "failed", "notify") if nt.has_callable(h)]
+            if hooks:
+                yield (f"{where}: reply node type '{nt.name}' defines {', '.join(f'{h}()' for h in hooks)}, "
+                       f"which only a trigger's module gets called with: move them to the "
+                       f"trigger that starts the runs")
+    except Exception as e:
+        yield f"{where}: {e}"
+
+
+def _verify_prices(project: Project) -> Iterator[str]:
+    """
+    One line per model without a price, with the agents that use it: the same model across eight agents is one thing
+    to fix. A model on the person's own server (Ollama, vLLM) is free, which is just what budgets count it as.
+    """
     unpriced: dict[str, list[str]] = {}
     for name in sorted(_budgeted_agents(project)):
         blocks = project.agents[name]
@@ -454,8 +439,39 @@ def verify_project(project: Project) -> list[str]:
                 unpriced.setdefault(model, []).append(relative_path("agent", name))
     for model, where in unpriced.items():
         shown = ", ".join(where[:3]) + (f" and {len(where) - 3} more" if len(where) > 3 else "")
-        problems.append(f"{shown}: model '{model}' has no price, so budgets will count its calls as free; "
-                        f"add it to [prices] in modulus.toml")
+        yield (f"{shown}: model '{model}' has no price, so budgets will count its calls as free; "
+               f"add it to [prices] in modulus.toml")
+
+
+def verify_project(project: Project) -> list[str]:
+    """Every problem in the project, each starting with the file it's in."""
+    problems = [f"{path}: {error}" for path, error in project.errors.items()]
+    backend = project.vars.state.get("backend", "local")
+    if not isinstance(backend, str) or backend not in BACKENDS:
+        problems.append(f"modulus.toml: [state] backend {backend!r} is unknown; available backends: "
+                        f"{', '.join(sorted(BACKENDS))}")
+    if project.vars.telemetry:
+        from modulus.core.telemetry import check as check_telemetry
+        problems += [f"modulus.toml: {p}" for p in check_telemetry(project.vars.telemetry)]
+    if project.vars.budget:
+        problems += _verify_budget(project.vars.budget)
+    memory_paths: dict[str, str] = {}
+    for name in project.agents:
+        problems += [f"{relative_path('agent', name)}: {p}" for p in verify_agent_file(project.agent_resources(name), name, memory_paths)]
+    problems += verify_agent_tools(project)
+    problems += verify_hooks(project)
+    problems += verify_skills(project)
+    problems += verify_permissions(project)
+    from modulus.core.packs.installer import verify_packs
+    problems += project.pack_errors
+    problems += verify_packs(project.root)
+    node_types = load_node_types(project.root)
+    problems += [f"{path}: {error}" for path, error in node_types.errors.items()]
+    for nt in node_types.types.values():
+        problems += _verify_node_type(nt, project)
+    for name, flow in project.flows.items():
+        problems += [f"{relative_path('flow', name)}: {p}" for p in verify_flow(flow, project, node_types)]
+    problems += _verify_prices(project)
     return problems
 
 
