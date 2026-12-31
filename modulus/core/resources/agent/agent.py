@@ -33,7 +33,7 @@ from modulus.core.resources.agent.records import (
     _tool_event,
 )
 from modulus.core.resources.agent.request import Request, _request, _running, _said, report_progress
-from modulus.core.resources.agent.stopping import Stopped, _CombinedEvent, _DeadlineShift, _TimerPause
+from modulus.core.resources.agent.stopping import Guard, Stopped, ToolLimit, ToolTimedOut
 from modulus.core.resources.agent.watchdog import StallError, StallWatchdog
 from modulus.core.resources.agent.with_results import Questions, give_again
 from modulus.core.resources.attachments import take_images
@@ -51,7 +51,7 @@ from modulus.core.resources.human import (
     pause_on_ask,
     steer_requested,
 )
-from modulus.core.resources.llm.llm import CALLER_THREAD, LLM
+from modulus.core.resources.llm.llm import LLM
 from modulus.core.resources.llm.messages import (
     SYSTEM_BOUNDARY,
     Image,
@@ -227,6 +227,9 @@ class Agent:
         self.tool_timeout = tool_timeout
         self._watchdog: StallWatchdog | None = None
         self._effective_cancel: Any = None
+        # When the request that runs has to be answered (time.monotonic), and the limit it came from, in seconds
+        self._deadline: float | None = None
+        self._timeout: float | None = None
         self.last_tool_calls: list[ToolCallRecord] = []
         self.last_memory_events: list[MemoryEvent] = []
         self.last_answered = False
@@ -791,8 +794,7 @@ class Agent:
         return reply
 
     def _compact(self, messages: list[Message], start: int, cleared: bool, chat_raw, warn, tokens: int | None,
-                 run_guarded: Callable | None = None, touch: Callable[[str | None], None] | None = None,
-                 effective_cancel: Any = None) -> tuple[bool, str]:
+                 guard: Guard) -> tuple[bool, str]:
         """
         Shorten this request's work in `messages` (everything after index `start`, the request) in place.
         The first time, clear the results of tool calls older than the last KEEP_ROUNDS rounds; if the
@@ -818,10 +820,7 @@ class Agent:
                 warn(f"the request reached {tokens} tokens (compact_at = {self.compact_at}): cleared {count} older tool results")
                 return True, "cleared"
         if self.compact_llm is not None:
-            summary = self._summarize(
-                messages[:keep_from],
-                run_guarded=run_guarded, touch=touch, effective_cancel=effective_cancel,
-            )
+            summary = self._summarize(messages[:keep_from], guard)
         else:
             summary = chat_raw(messages[:keep_from] + [Message(role="user", content=SUMMARY_REQUEST)]).text.strip()
         if not summary:
@@ -852,9 +851,7 @@ class Agent:
             size, keep = size + more, begin
         return keep if keep > rounds[0] else None
 
-    def _summarize(self, messages: list[Message],
-                   run_guarded: Callable | None = None, touch: Callable[[str | None], None] | None = None,
-                   effective_cancel: Any = None) -> str:
+    def _summarize(self, messages: list[Message], guard: Guard) -> str:
         """The work so far, summarized by compact_llm from a plain-text transcript (any model can read it)."""
         lines = []
         for message in messages:
@@ -868,27 +865,21 @@ class Agent:
         compact_llm = self.compact_llm
         # Only called when the agent has a compact_llm (see _compact)
         assert compact_llm is not None
-        if touch is not None:
-            touch("compaction")
+        guard.touch("compaction")
         call: dict[str, Any] = {}
-        deadline = getattr(self, "_deadline", None)
-        if deadline is not None:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError(f"timed out after {self._timeout:g}s")
-            if _accepts(compact_llm.chat, "timeout"):
-                call["timeout"] = remaining
-        if effective_cancel is not None and _accepts(compact_llm.chat, "cancel"):
-            call["cancel"] = effective_cancel
+        left = guard.time_left()
+        if left is not None and _accepts(compact_llm.chat, "timeout"):
+            call["timeout"] = left
+        if guard.cancel is not None and _accepts(compact_llm.chat, "cancel"):
+            call["cancel"] = guard.cancel
         def invoke():
             return compact_llm.chat(
                 [Message(role="user", content=SUMMARY_REQUEST + "\n\n" + "\n\n".join(lines))], **call
             )
         try:
-            response = run_guarded(invoke) if run_guarded is not None else invoke()
+            response = guard.run(invoke)
         finally:
-            if touch is not None:
-                touch("processing")
+            guard.touch("processing")
         dollars = self._record_call_cost(compact_llm, response)
         if dollars:
             if self.on_event:
@@ -1015,112 +1006,26 @@ class Agent:
             warn(f"{self.llm.get_model()} can't take images, so the {len(self.last_images)} attached image(s) were "
                  "left out: use a profile whose model reads images")
 
-        stall_cancel = threading.Event()
-        effective_cancel = (
-            _CombinedEvent(self.cancel, stall_cancel)
-            if self.cancel is not None
-            else (stall_cancel if self.stall_timeout else None)
-        )
-        watchdog: StallWatchdog | None = None
-        if self.stall_timeout and self.stall_timeout > 0:
-            watchdog = StallWatchdog(
-                self.stall_timeout,
-                on_warn=lambda phase, elapsed: warn(
-                    f"no progress for {elapsed:.0f}s (stuck in {phase})"
-                ),
-                on_abort=lambda phase, elapsed: stall_cancel.set(),
-            )
-            self._watchdog = watchdog
-            watchdog.start()
-
-        self._effective_cancel = effective_cancel
-        try:
-            with pause_on_ask(watchdog), pause_on_ask(_DeadlineShift(self)):
-                answered = self._loop_body(
-                    messages, system, start, tool_specs, emit, context, max_turns,
-                    repeats, warn, watchdog, effective_cancel,
-                )
-            if self.depth == 0 and self.last_cut_short is None:
-                self.budget.finished(self.name)
-            return answered
-        finally:
-            if watchdog is not None:
-                watchdog.stop()
-            self._watchdog = None
-            self._effective_cancel = None
+        guard = Guard(self, warn)
+        with guard.watching():
+            answered = self._loop_body(messages, system, start, tool_specs, emit, context, max_turns, repeats, warn, guard)
+        if self.depth == 0 and self.last_cut_short is None:
+            self.budget.finished(self.name)
+        return answered
 
     def _loop_body(self, messages: list[Message], system: str | None, start: int,
                    tool_specs: list[ToolSpec], emit: Callable[[dict[str, Any]], None],
                    context: int | None, max_turns: int, repeats: dict[str, int],
-                   warn: Callable[[str], None], watchdog: StallWatchdog | None,
-                   effective_cancel: Any) -> tuple[str, bool]:
+                   warn: Callable[[str], None], guard: Guard) -> tuple[str, bool]:
         class _SteerNow(Exception):
             pass
 
-        def touch(phase: str | None = None) -> None:
-            if watchdog is not None:
-                watchdog.touch(phase)
+        def tool_limit() -> ToolLimit | None:
+            return ToolLimit(self.tool_timeout) if self.tool_timeout and self.tool_timeout > 0 else None
 
-        def check():
-            if self.cancel is not None and self.cancel.is_set():
-                raise Stopped()
-            if watchdog is not None and watchdog.stalled:
-                raise StallError(watchdog.stall_reason or f"stalled for {self.stall_timeout:g}s")
-
-        tool_timeout = self.tool_timeout if (self.tool_timeout and self.tool_timeout > 0) else None
-
-        # Any: it returns whatever fn returns (or a ToolResult when a tool call times out)
-        def run_guarded(fn: Callable, *args, timeout_limit: float | None = None,
-                        tool_call: ToolCall | None = None) -> Any:
-            """Run fn(*args) in a daemon thread when a watchdog or timeout_limit is active,
-            polling check() so a hung LLM SDK or deadlocked tool cannot hang the agent."""
-            if timeout_limit is not None and timeout_limit <= 0:
-                timeout_limit = None
-            if watchdog is None and timeout_limit is None:
-                return fn(*args)
-            box: dict[str, Any] = {}
-            done = threading.Event()
-            timer_pause = _TimerPause() if timeout_limit is not None else None
-            with pause_on_ask(timer_pause):
-                ctx = contextvars.copy_context()
-            # The call runs in its own thread, but it's made for this one (see CALLER_THREAD)
-            ctx.run(CALLER_THREAD.set, threading.current_thread())
-
-            def _worker():
-                try:
-                    box["value"] = ctx.run(fn, *args)
-                except BaseException as exc:
-                    box["error"] = exc
-                finally:
-                    done.set()
-
-            thread = threading.Thread(target=_worker, daemon=True)
-            thread.start()
-            poll = 0.05
-            if watchdog is not None:
-                poll = min(poll, watchdog._poll)
-            if timeout_limit is not None:
-                poll = min(poll, max(0.01, timeout_limit / 4.0))
-            active_elapsed = 0.0
-            last_tick = time.monotonic()
-            while not done.wait(poll):
-                now = time.monotonic()
-                if timer_pause is None or not timer_pause.paused:
-                    active_elapsed += now - last_tick
-                last_tick = now
-                check()
-                if timeout_limit is not None and active_elapsed >= timeout_limit:
-                    if tool_call is not None:
-                        return ToolResult(
-                            tool_call.id, tool_call.name,
-                            f"Error: tool '{tool_call.name}' timed out after {timeout_limit:g}s",
-                            is_error=True,
-                        )
-                    raise TimeoutError(f"timed out after {timeout_limit:g}s")
-            check()
-            if "error" in box:
-                raise box["error"]
-            return box["value"]
+        def timed_out(call: ToolCall) -> ToolResult:
+            return ToolResult(call.id, call.name, f"Error: tool '{call.name}' timed out after {self.tool_timeout:g}s",
+                              is_error=True)
 
         def interject(taken: Sequence[str] = ()) -> bool:
             queued = [*taken, *drain_interjections()]
@@ -1140,35 +1045,32 @@ class Agent:
 
         def chat(interruptible: bool = True) -> LLMResponse:
             nonlocal manages_context
-            check()
+            guard.check()
             # `at` (when the call started) and `prompt` (a key of the tools and system prompt it was sent with) let
             # `modulus insights` tell why a call missed the provider's prompt cache: a long gap, or a changed prefix
             turn = {"turn": len(self.last_turns) + 1, "text": "", "calls": [], "at": round(time.time(), 3),
                     "prompt": _prompt_key(system, tool_specs)}
             self.last_turns.append(turn)
-            touch(f"llm turn {turn['turn']}")
+            guard.touch(f"llm turn {turn['turn']}")
             emit({"event": "turn", "turn": turn["turn"], "max": max_turns})
             started = time.monotonic()
             extra = {}
             written: list[str] = []
-            deadline = getattr(self, "_deadline", None)
-            if deadline is not None:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError(f"timed out after {self._timeout:g}s")
-                extra["timeout"] = remaining
+            deadline = self._deadline
+            if (left := guard.time_left()) is not None:
+                extra["timeout"] = left
             # Stream when someone is watching (a chat with live progress), could stop the request,
             # or a stall watchdog is tracking token progress: a streamed reply can be cut off between tokens
-            if self.on_event or self.cancel is not None or watchdog is not None:
+            if self.on_event or self.cancel is not None or guard.watchdog is not None:
                 def on_delta(kind, text):
-                    touch()
+                    guard.touch()
                     if kind == "text":
                         written.append(text)
-                    check()
+                    guard.check()
                     if interruptible and steer_requested():
                         raise _SteerNow()
                     if deadline is not None and time.monotonic() > deadline:
-                        raise TimeoutError(f"timed out after {self._timeout:g}s")
+                        raise guard.out_of_time()
                     if self.on_event:
                         self.on_event({"event": "delta", "kind": kind, "text": text})
                 extra["on_delta"] = on_delta
@@ -1179,12 +1081,12 @@ class Agent:
             while True:
                 written.clear()
                 call = dict(extra)
-                if effective_cancel is not None and _accepts(llm.chat, "cancel"):
-                    call["cancel"] = effective_cancel
+                if guard.cancel is not None and _accepts(llm.chat, "cancel"):
+                    call["cancel"] = guard.cancel
                 if self.compact_at and _accepts(llm.chat, "compact_at"):
                     call["compact_at"] = self.compact_at
                 try:
-                    response = run_guarded(lambda: llm.chat(messages, system=self._system_for(llm, system), tools=tool_specs or None, **call))
+                    response = guard.run(lambda: llm.chat(messages, system=self._system_for(llm, system), tools=tool_specs or None, **call))
                     break
                 except (Stopped, StallError, _SteerNow):
                     turn["text"] = "".join(written).strip()     # the person saw it
@@ -1192,14 +1094,14 @@ class Agent:
                 except Exception as e:
                     questions.take_back()
                     # Stopping closes the connection under the request, which surfaces as a network error
-                    if self.cancel is not None and self.cancel.is_set():
+                    if guard.stopped:
                         turn["text"] = "".join(written).strip()
                         raise Stopped() from e
-                    if watchdog is not None and watchdog.stalled:
-                        raise StallError(watchdog.stall_reason or f"stalled for {self.stall_timeout:g}s") from e
+                    if (stall := guard.stall) is not None:
+                        raise stall from e
                     # Each provider's own timeout error, as one kind of error
                     if deadline is not None and time.monotonic() >= deadline and not isinstance(e, TimeoutError):
-                        raise TimeoutError(f"timed out after {self._timeout:g}s") from e
+                        raise guard.out_of_time() from e
                     fallback = getattr(llm, "fallback", None)
                     if fallback is not None and worth_retrying(e):
                         warn(f"{llm.get_model()} failed ({type(e).__name__}: {str(e)[:120]}): this turn uses its "
@@ -1216,13 +1118,8 @@ class Agent:
                             warn(f"{llm.get_model() if hasattr(llm, 'get_model') else self.name} failed "
                                  f"({type(e).__name__}: {str(e)[:120]}): retrying in {delay:g}s "
                                  f"({retries} of {len(model_errors.MODEL_RETRY_DELAYS)})")
-                            if watchdog is not None:
-                                watchdog.pause()
-                            try:
-                                stopped = model_errors._wait_to_retry(delay, effective_cancel or self.cancel)
-                            finally:
-                                if watchdog is not None:
-                                    watchdog.resume()
+                            with guard.paused():
+                                stopped = model_errors._wait_to_retry(delay, guard.cancel)
                             if stopped:
                                 raise Stopped() from e
                             continue
@@ -1230,16 +1127,11 @@ class Agent:
                         model_name = llm.get_model() if hasattr(llm, "get_model") else self.name
                         hint = model_errors._sign_in_hint(llm)
                         if can_ask():
-                            if watchdog is not None:
-                                watchdog.pause()
-                            try:
+                            with guard.paused():
                                 choice = ask_user(f"The sign-in for {model_name} expired or was refused "
                                                   f"({type(e).__name__}). To sign in again, {hint}, then choose "
                                                   f"Retry: the request carries on where it stopped.", ["Retry", "Stop"])
-                            finally:
-                                if watchdog is not None:
-                                    watchdog.resume()
-                            if (self.cancel is not None and self.cancel.is_set()) or choice.strip().lower() != "retry":
+                            if guard.stopped or choice.strip().lower() != "retry":
                                 raise Stopped() from e
                             model_errors._reset_client(llm)
                             continue
@@ -1250,14 +1142,8 @@ class Agent:
                                 warn(f"the sign-in for {model_name} expired or was refused: {hint}. Waiting up to "
                                      f"{model_errors.SIGN_IN_WAIT / 60:g} minutes, trying again every "
                                      f"{model_errors.SIGN_IN_POLL:g}s")
-                            if watchdog is not None:
-                                watchdog.pause()
-                            try:
-                                stopped = model_errors._wait_to_retry(model_errors.SIGN_IN_POLL,
-                                                                      effective_cancel or self.cancel)
-                            finally:
-                                if watchdog is not None:
-                                    watchdog.resume()
+                            with guard.paused():
+                                stopped = model_errors._wait_to_retry(model_errors.SIGN_IN_POLL, guard.cancel)
                             if stopped:
                                 raise Stopped() from e
                             sign_in_waited += model_errors.SIGN_IN_POLL
@@ -1270,21 +1156,16 @@ class Agent:
                         model_name = llm.get_model() if hasattr(llm, "get_model") else self.name
                         question = (f"Model call failed ({model_name}: {type(e).__name__}: {detail}). "
                                     f"How would you like to proceed?")
-                        if watchdog is not None:
-                            watchdog.pause()
-                        try:
+                        with guard.paused():
                             choice = ask_user(question, ["Retry", "Stop"])
-                        finally:
-                            if watchdog is not None:
-                                watchdog.resume()
-                        if self.cancel is not None and self.cancel.is_set():
+                        if guard.stopped:
                             raise Stopped() from e
                         if choice.strip().lower() == "retry":
                             continue
                         if choice.strip().lower() == "stop":
                             raise Stopped() from e
                     raise
-            touch("processing")
+            guard.touch("processing")
             manages_context = getattr(llm, "manages_context", False)
             if llm is not self.llm:
                 turn["model"] = llm.get_model()
@@ -1338,20 +1219,16 @@ class Agent:
                     interruptible = not steer_requested()
 
         def chat_raw(history: list[Message]) -> LLMResponse:
-            check()
-            touch("compaction")
+            guard.check()
+            guard.touch("compaction")
             call: dict[str, Any] = {}
-            deadline = getattr(self, "_deadline", None)
-            if deadline is not None:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError(f"timed out after {self._timeout:g}s")
-                if _accepts(self.llm.chat, "timeout"):
-                    call["timeout"] = remaining
-            if effective_cancel is not None and _accepts(self.llm.chat, "cancel"):
-                call["cancel"] = effective_cancel
-            response = run_guarded(lambda: self.llm.chat(history, system=self._system_for(self.llm, system), tools=tool_specs or None, **call))
-            touch("processing")
+            left = guard.time_left()
+            if left is not None and _accepts(self.llm.chat, "timeout"):
+                call["timeout"] = left
+            if guard.cancel is not None and _accepts(self.llm.chat, "cancel"):
+                call["cancel"] = guard.cancel
+            response = guard.run(lambda: self.llm.chat(history, system=self._system_for(self.llm, system), tools=tool_specs or None, **call))
+            guard.touch("processing")
             dollars = self._record_call_cost(self.llm, response)
             emit({"event": "turn_done", "turn": len(self.last_turns), "max": max_turns, "elapsed": 0,
                   "input_tokens": None, "output_tokens": response.output_tokens, "context": context,
@@ -1463,8 +1340,8 @@ class Agent:
                 or getattr(self.tools.get(c.name), "isolation", None) == "worktree"
                 for c in response.tool_calls)
             if together:
-                check()
-                touch(f"tools:{','.join(c.name for c in response.tool_calls)}")
+                guard.check()
+                guard.touch(f"tools:{','.join(c.name for c in response.tool_calls)}")
                 for call, (own, purpose) in zip(response.tool_calls, given):
                     emit(_tool_event(call.name, own, json.dumps(own), purpose))
                 started = time.monotonic()
@@ -1486,8 +1363,8 @@ class Agent:
                         finally:
                             slot["done"].set()
 
-                timer_pause = _TimerPause() if tool_timeout is not None else None
-                with pause_on_ask(timer_pause), asking_together():
+                time_limit = tool_limit()
+                with pause_on_ask(time_limit), asking_together():
                     for slot, c in zip(slots, response.tool_calls):
                         t = threading.Thread(
                             target=_run_slot,
@@ -1495,23 +1372,7 @@ class Agent:
                             daemon=True,
                         )
                         t.start()
-                poll = 0.05
-                if watchdog is not None:
-                    poll = min(poll, watchdog._poll)
-                if tool_timeout is not None:
-                    poll = min(poll, max(0.01, tool_timeout / 4.0))
-                active_elapsed = 0.0
-                last_tick = time.monotonic()
-                while not all(s["done"].is_set() for s in slots):
-                    now = time.monotonic()
-                    if timer_pause is None or not timer_pause.paused:
-                        active_elapsed += now - last_tick
-                    last_tick = now
-                    check()
-                    if tool_timeout is not None and active_elapsed >= tool_timeout:
-                        break
-                    time.sleep(poll)
-                check()
+                guard.wait([s["done"] for s in slots], time_limit)
                 ran = []
                 args_by_id = {tc.id: tc.arguments for tc in response.tool_calls}
                 for idx, (c, s) in enumerate(zip(response.tool_calls, slots)):
@@ -1544,15 +1405,11 @@ class Agent:
                             raise s["error"]
                         ran.append(s["result"])
                     else:
-                        ran.append(ToolResult(
-                            c.id, c.name,
-                            f"Error: tool '{c.name}' timed out after {tool_timeout:g}s",
-                            is_error=True,
-                        ))
-                touch("processing")
+                        ran.append(timed_out(c))
+                guard.touch("processing")
             taken: list[str] = []       # what the person interrupted these calls with: it goes after their results
             for i, call in enumerate(response.tool_calls):
-                check()
+                guard.check()
                 own, purpose = given[i]
                 arguments = json.dumps(own, ensure_ascii=False) if own is not None else call.raw_arguments
                 if together:
@@ -1562,11 +1419,13 @@ class Agent:
                     result = ToolResult(tool_call_id=call.id, name=call.name,
                                         content="Skipped: user interjected with a new message.", is_error=True)
                 else:
-                    touch(f"tool:{call.name}")
+                    guard.touch(f"tool:{call.name}")
                     emit(_tool_event(call.name, own, arguments, purpose))
                     started = time.monotonic()
                     try:
-                        result = run_guarded(self._run_tool, call, timeout_limit=tool_timeout, tool_call=call)
+                        result = guard.run(self._run_tool, call, limit=tool_limit())
+                    except ToolTimedOut:
+                        result = timed_out(call)
                     except Waiting as w:
                         args_by_id = {tc.id: tc.arguments for tc in response.tool_calls}
                         self._save_checkpoint(
@@ -1593,7 +1452,7 @@ class Agent:
                             },
                         )
                         raise
-                    touch("processing")
+                    guard.touch("processing")
                 results.append(result)
                 emit({"event": "tool_done", "name": call.name, "is_error": result.is_error,
                       "result": _clip(result.content, EVENT_CHARS), "elapsed": round(time.monotonic() - started, 3),
@@ -1646,9 +1505,7 @@ class Agent:
                 if size >= max(self.compact_at, compact_again_at):
                     before = compacted
                     cleared, compacted = self._compact(
-                        messages, start, cleared, chat_raw, warn, size,
-                        run_guarded=run_guarded, touch=touch, effective_cancel=effective_cancel,
-                    )
+                        messages, start, cleared, chat_raw, warn, size, guard)
                     # An empty summary is asked for once more
                     exhausted = compacted == "summarized" or compacted == before == "empty"
             if self._checkpoint is not None:

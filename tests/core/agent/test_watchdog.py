@@ -416,12 +416,11 @@ class _CountedWaits:
 
 
 def test_any_tool_calling_ask_user_pauses_watchdog_and_tool_timeout(monkeypatch):
-    from modulus.core.resources.agent import agent as agent_module
-    from modulus.core.resources.agent import watchdog
+    from modulus.core.resources.agent import stopping, watchdog
     from modulus.core.resources.human import ask_user, asking
 
     clock, caller, seen = _HandClock(), threading.current_thread(), []
-    monkeypatch.setattr(agent_module, "time", clock)
+    monkeypatch.setattr(stopping, "time", clock)
     monkeypatch.setattr(watchdog, "time", clock)
 
     def approve_cmd(cmd: str) -> str:
