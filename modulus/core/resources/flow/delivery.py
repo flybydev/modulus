@@ -13,7 +13,7 @@ from modulus.core.resources.agent.records import MAX_ANSWER
 from modulus.core.resources.agent.stopping import Stopped
 from modulus.core.resources.flow.arrivals import Arrival
 from modulus.core.resources.flow.graph import take_edges
-from modulus.core.resources.flow.outcome import EXPECTED_ERRORS, FlowError, FlowResult, error_text
+from modulus.core.resources.flow.outcome import EXPECTED_ERRORS, FlowError, error_text
 from modulus.core.resources.flow.routing import pick_route
 from modulus.core.resources.flow.run import FinalAnswer, FlowRun
 from modulus.core.resources.flow.steps import StepDone
@@ -23,8 +23,11 @@ from modulus.core.resources.human import Waiting
 PREVIEW_CHARS = 300
 
 
-def finish_step(run: FlowRun, done: StepDone) -> FlowResult | None:
-    """Put a step that ran in the trace, and pass on its answer or its error. A result ends the flow."""
+def finish_step(run: FlowRun, done: StepDone) -> str | None:
+    """
+    Put a step that ran in the trace, and pass on its answer or its error. Returns the flow's output when the step went
+    to @exit. Ending the flow is left to the batch, where a step before this one may have failed.
+    """
     flow, name, entry, failure = run.flow, done.name, done.entry, done.failure
     invariant(
         not any(e.get("step") == name and e.get("round") == entry["round"] for e in run.trace),
@@ -49,7 +52,7 @@ def finish_step(run: FlowRun, done: StepDone) -> FlowResult | None:
     return _pass_on_answer(run, done)
 
 
-def _pass_on_error(run: FlowRun, done: StepDone, failure: Exception) -> FlowResult | None:
+def _pass_on_error(run: FlowRun, done: StepDone, failure: Exception) -> str | None:
     flow, name, entry, on_error = run.flow, done.name, done.entry, done.step.on_error
     message = error_text(failure)
     if not isinstance(failure, EXPECTED_ERRORS):
@@ -63,8 +66,7 @@ def _pass_on_error(run: FlowRun, done: StepDone, failure: Exception) -> FlowResu
     if on_error == EXIT:
         entry["exit"] = True
         _tell_done(run, done, error=message)
-        run.remember()
-        return run.finished(error)
+        return error
     entry["next"] = _deliver(run, done, [on_error], error, error=True)
     _tell_done(run, done, next_shown=_next_shown(run, done), error=message)
     if not entry["next"]:
@@ -72,7 +74,7 @@ def _pass_on_error(run: FlowRun, done: StepDone, failure: Exception) -> FlowResu
     return None
 
 
-def _pass_on_answer(run: FlowRun, done: StepDone) -> FlowResult | None:
+def _pass_on_answer(run: FlowRun, done: StepDone) -> str | None:
     name, step, entry = done.name, done.step, done.entry
     called = {call["name"] for call in entry["tool_calls"] if not call["is_error"]}
     if step.routes:
@@ -94,8 +96,7 @@ def _pass_on_answer(run: FlowRun, done: StepDone) -> FlowResult | None:
     if EXIT in targets:
         entry["exit"] = True
         _tell_done(run, done, **about)
-        run.remember()
-        return run.finished(output)
+        return output
     entry["next"] = _deliver(run, done, targets, output)
     _tell_done(run, done, next_shown=_next_shown(run, done), skipped=entry["skipped"], **about)
     if not entry["next"]:

@@ -85,6 +85,40 @@ def test_a_run_stopped_between_two_steps_keeps_what_its_agents_answered():
     assert [(t.user, t.reply) for t in team["a"].memories[0].history("s", "a")] == [("go", "A")]
 
 
+def test_a_flow_whose_step_fails_beside_one_that_exits_has_failed_and_runs_that_batch_again(tmp_path):
+    def refuse(text, cfg, ctx):
+        raise ValueError("no")
+    for how, exiting in (("an answer", 'type = "say"\nnext = ["@exit"]'), ("an error", 'type = "refuse"\non_error = "@exit"')):
+        ran = []
+
+        def flaky(text, cfg, ctx, ran=ran):
+            ran.append(text)
+            if len(ran) == 1:
+                raise ValueError("the network was down")
+            return "sent"
+        flow = Flow(TomlParser().parse_flow_text("f", f"""
+[node.a]
+agent = "a"
+next = ["send", "leave"]
+[node.send]
+type = "flaky"
+[node.leave]
+{exiting}
+"""), agents(a=["A"]), node_functions(flaky=flaky, refuse=refuse, say=lambda *_: "bye"))
+        memory = LocalConversationMemory("chat")
+        flow.agents["a"].memories = [memory]
+        checkpoint = RunStore(tmp_path, "d").create(how.replace(" ", "-"), "chat", "go", None).checkpoint("flow")
+        with pytest.raises(FlowError, match="the network was down") as failed:
+            flow.run("go", session_id="s", checkpoint=checkpoint)
+        assert checkpoint.load()["done"] is False, how
+        # What the step beside it answered is in the trace all the same, and what the agent said was saved once
+        assert [entry["step"] for entry in failed.value.trace] == ["a", "send", "leave"], how
+        assert [use["direction"] for use in failed.value.trace[0]["memory"]] == ["recall", "save"], how
+        flow.run("go", session_id="s", checkpoint=checkpoint)
+        assert ran == ["A", "A"], how
+        assert [(t.user, t.reply) for t in memory.history("s", "a")] == [("go", "A")], how
+
+
 GRANTS_MORE_ROUNDS = """
 [flow]
 start = ["work"]

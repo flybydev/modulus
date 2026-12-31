@@ -110,21 +110,23 @@ def _stop_batch(run: FlowRun, steps: list[_ParallelStep]) -> NoReturn:
 
 def finish_batch(run: FlowRun, batch: list[StepDone]) -> FlowResult | None:
     """
-    Pass on what each step answered. A result ends the flow; so does the first step that failed, once the others'
-    answers are in the run's record.
+    Pass on what each step answered, in the order the steps would have run in one after another: the first that exits or
+    fails ends the flow. A failed flow has the other steps' answers in its record too. Memories are saved before the run
+    is marked done, once: a run that ends in between is resumed, and a done one never saves any again.
     """
     run.in_batch = {done.name for done in batch}
     halted, first_error = {}, None
     for done in batch:
         try:
-            result = finish_step(run, done)
+            output = finish_step(run, done)
         except FlowError as e:
             if done.agent is not None:
                 halted[done.name] = (done.agent, done.entry)
             first_error = first_error or e
             continue
-        if result is not None and first_error is None:
-            return result
+        if output is not None and first_error is None:
+            run.remember()
+            return run.finished(output)
     run.in_batch.clear()
     if first_error is not None:
         run.remember(halted, first_error.stopped)
