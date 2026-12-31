@@ -44,8 +44,8 @@ FILE_CLOCK_SLACK = 0.1
 
 def _problems(overrides=None) -> list[str]:
     """Every problem in the project, as `modulus verify` reports them ("path: what's wrong")."""
-    from modulus.cli.commands.verify import verify_project
     from modulus.core.project import load_project
+    from modulus.core.verify import verify_project
     return verify_project(load_project(ROOT, overrides))
 
 

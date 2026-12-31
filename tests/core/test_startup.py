@@ -246,8 +246,7 @@ def test_the_anthropic_check_asks_the_sdk_only_without_a_key(monkeypatch, key, e
     if env:
         monkeypatch.setenv(env, "fake")
     calls = []
-    # verify_provider takes modulus.cli.setup's name for it when that is loaded
-    monkeypatch.setattr("modulus.cli.setup.anthropic_signed_in", lambda: calls.append(1) or signed_in)
+    monkeypatch.setattr("modulus.core.setup_detect.anthropic_signed_in", lambda: calls.append(1) or signed_in)
     provider = ProviderConfig(name="p", type="anthropic", api_key=key, params=params)
     assert list(verify_provider({"p": provider}, {})) == problems
     assert bool(calls) == asked

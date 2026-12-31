@@ -440,8 +440,8 @@ def test_modulus_runs_and_resume(tmp_path, monkeypatch):
         (tmp_path / path).write_text(text)
     monkeypatch.chdir(tmp_path)
     runner = CliRunner()
-    from modulus.core.serving.live import LiveFlow
-    assert LiveFlow("d", tmp_path).start().push("go", "data").error is not None
+    from modulus.core.serving.live import LiveDeployment
+    assert LiveDeployment("d", tmp_path).start().push("go", "data").error is not None
     import re
     listing = re.sub(r"\x1b\[[0-9;]*m", "", runner.invoke(app, ["runs"]).output)
     assert "d\n  1. " in listing and "failed at f" in listing

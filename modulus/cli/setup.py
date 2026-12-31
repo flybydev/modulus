@@ -25,35 +25,18 @@ import os
 from collections.abc import Callable
 from pathlib import Path
 
+from modulus.core import setup_detect
 from modulus.core.setup_detect import (
     PROVIDERS,
     SECRETS_DIR,
     TIERS,
     _current_vars,
-    anthropic_signed_in,
     check_provider,
-    google_signed_in,
     local_models,
     save_secret,
     setup_config,
     write_vars,
 )
-from modulus.core.setup_detect import (
-    _safe_error as _safe_error,
-)
-from modulus.core.setup_detect import (
-    detected_providers as _detected_providers,
-)
-from modulus.core.setup_detect import (
-    needs_setup as needs_setup,
-)
-
-
-def detected_providers() -> list[str]:
-    return _detected_providers(
-        anthropic_signed_in_fn=anthropic_signed_in,
-        google_signed_in_fn=google_signed_in,
-    )
 
 
 class Ask:
@@ -110,7 +93,7 @@ def ask_key(ask: Ask, root: Path, provider: str) -> str | None:
     info = PROVIDERS[provider]
     env = info["key_env"]
     found = bool(os.environ.get(env))
-    cli_signed_in = provider == "anthropic" and anthropic_signed_in()
+    cli_signed_in = provider == "anthropic" and setup_detect.anthropic_signed_in()
     while True:
         options = [
             f"The {env} environment variable ({'set now' if found else 'not set in this shell'})",
@@ -178,7 +161,7 @@ def ask_key(ask: Ask, root: Path, provider: str) -> str | None:
 def ask_vertex(ask: Ask, current: dict[str, str]) -> dict[str, str]:
     from modulus.cli.commands.init import gcp_project
 
-    if not google_signed_in():
+    if not setup_detect.google_signed_in():
         ask.say("\nVertex AI uses your Google Cloud sign-in, and you aren't signed in yet. In another terminal, run:\n"
                 "  gcloud auth application-default login\n"
                 "then answer the questions below (the check at the end will tell you if it works).")
@@ -228,7 +211,7 @@ def run_setup(root: Path, ask: Ask | None = None) -> dict[str, str]:
                                     "efforts": [], "command": "modulus run --setup"}
     current = _current_vars(path)
     names = list(PROVIDERS)
-    detected = detected_providers()
+    detected = setup_detect.detected_providers()
 
     ask.say(f"Setting up {config['title']}. Your answers go in {path} (`{config['command']}` changes them).")
     ask.say("Keys stay yours: Modulus records only where a key is, never shows it, and sends it only to its provider.\n")
@@ -290,7 +273,8 @@ def run_setup(root: Path, ask: Ask | None = None) -> dict[str, str]:
     for provider in picked:
         reference = values.get(f"{provider.upper()}_API_KEY")
         if reference is not None:
-            if provider == "anthropic" and not reference and not os.environ.get("ANTHROPIC_API_KEY") and anthropic_signed_in():
+            if provider == "anthropic" and not reference and not os.environ.get("ANTHROPIC_API_KEY") \
+                    and setup_detect.anthropic_signed_in():
                 ask.say("  anthropic: signed in with `ant auth login`")
             else:
                 where = reference or f"the {PROVIDERS[provider]['key_env']} environment variable"

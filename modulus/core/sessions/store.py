@@ -7,7 +7,6 @@
 import contextlib
 import json
 import secrets
-import sys
 from collections.abc import Iterator
 from datetime import UTC
 from pathlib import Path
@@ -15,29 +14,19 @@ from pathlib import Path
 from modulus.core.state.files import hold_file, write_atomic
 
 # The last conversation of each deployment in each folder, for --continue
-_DEFAULT_SESSIONS = Path(".modulus") / "sessions"
-SESSIONS = _DEFAULT_SESSIONS
+SESSIONS = Path(".modulus") / "sessions"
 # The earlier conversations at an address that are kept with the last one
 MAX_WAS = 20
 # The conversations of a folder that are kept, and how many more keep only their address: who writes to one still goes by it
 MAX_SESSIONS, MAX_ADDRESSES = 20, 200
 
 
-def _sessions_dir() -> Path:
-    run_mod = sys.modules.get("modulus.cli.commands.run")
-    if run_mod is not None:
-        run_sessions = getattr(run_mod, "SESSIONS", _DEFAULT_SESSIONS)
-        if run_sessions != _DEFAULT_SESSIONS:
-            return run_sessions
-    return SESSIONS
-
-
 @contextlib.contextmanager
 def _changing(deployment: str) -> Iterator[None]:
     """Held from reading the saved sessions to writing them, so that two chats don't undo each other's change."""
     try:
-        _sessions_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
-        held = hold_file(_sessions_dir() / f"{deployment}.lock")
+        SESSIONS.mkdir(parents=True, exist_ok=True, mode=0o700)
+        held = hold_file(SESSIONS / f"{deployment}.lock")
     except OSError:
         # A home folder that can't be locked, say
         yield
@@ -47,7 +36,7 @@ def _changing(deployment: str) -> Iterator[None]:
 
 
 def _load_sessions(deployment: str) -> dict:
-    path = _sessions_dir() / f"{deployment}.json"
+    path = SESSIONS / f"{deployment}.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
@@ -70,7 +59,7 @@ def list_sessions(deployment: str, workspace: str) -> list:
 
 def every_session() -> list[dict]:
     """What's saved of the conversations of every deployment and folder."""
-    return [entry for file in sorted(_sessions_dir().glob("*.json"))
+    return [entry for file in sorted(SESSIONS.glob("*.json"))
             for saved in _load_sessions(file.stem).values() for entry in _normalize_entries(saved)]
 
 
@@ -184,7 +173,7 @@ def find_session(entries: list, wanted: str) -> dict | None:
 
 
 def _save_sessions(deployment: str, sessions: dict) -> None:
-    path = _sessions_dir() / f"{deployment}.json"
+    path = SESSIONS / f"{deployment}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     write_atomic(path, json.dumps(sessions, indent=1))
 

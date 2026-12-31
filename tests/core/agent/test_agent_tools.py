@@ -314,8 +314,8 @@ def test_worktree_sees_uncommitted_and_untracked_and_reports_conflicts(tmp_path,
 
 
 def test_verify_rejects_unknown_isolation(tmp_path):
-    from modulus.cli.commands.verify import verify_agent_tools
     from modulus.core.project import load_project
+    from modulus.core.verify.agents import verify_agent_tools
 
     (tmp_path / "modulus.toml").write_text("")
     (tmp_path / "agents").mkdir()

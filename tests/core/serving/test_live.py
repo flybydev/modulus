@@ -152,8 +152,6 @@ def _count_checks(monkeypatch) -> list[int]:
         checks.append(1)
         return real(checked)
     monkeypatch.setattr(core_verify, "verify_project", counted)
-    # The module, not the verify() function modulus.cli.commands exports under the same name
-    monkeypatch.setattr(importlib.import_module("modulus.cli.commands.verify"), "verify_project", counted)
     return checks
 
 

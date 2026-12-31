@@ -403,10 +403,6 @@ class LiveDeployment:
                 "runs": [e.describe() for e in self.deployment.active_runs()]}
 
 
-# A flow with triggers that `modulus run` is serving
-LiveFlow = LiveDeployment
-
-
 # ----------------------------
 # Finding running deployments
 # ----------------------------

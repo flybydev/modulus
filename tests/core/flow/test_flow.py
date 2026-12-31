@@ -246,8 +246,8 @@ def test_text_nodes_run_through_chained_flows_to_outputs(tmp_path, capsys):
 
 def test_example_creates_a_valid_project(tmp_path, monkeypatch):
     from modulus.cli.commands.init import create_example
-    from modulus.cli.commands.verify import verify_project
     from modulus.core.project import load_project
+    from modulus.core.verify import verify_project
 
     monkeypatch.chdir(tmp_path)
     create_example(".")

@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 from modulus.cli import setup
 from modulus.cli.commands.init import init_home
 from modulus.cli.main import app
+from modulus.core import setup_detect
 from modulus.core.build import build_providers, read_secret_file, resolve_value
 from modulus.core.project import HOME_ENV, load_project
 
@@ -27,7 +28,7 @@ def scripted(*answers, secret=KEY):
 def test_setup_records_where_keys_are_never_the_keys(tmp_path, monkeypatch):
     init_home(tmp_path)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.setattr(setup, "google_signed_in", lambda: True)
+    monkeypatch.setattr(setup_detect, "google_signed_in", lambda: True)
     checked = []
     monkeypatch.setattr(setup, "check_provider", lambda p, key, *a: checked.append((p, key)) or None)
     ask, shown = scripted(
@@ -52,7 +53,7 @@ def test_setup_records_where_keys_are_never_the_keys(tmp_path, monkeypatch):
     assert 'GCP_PROJECT = "my-project"' in text and 'CODE_SETUP = "done"' in text
     assert values["EFFORT_STRONG"] == "" and values["EFFORT_MID"] == "low" and values["EFFORT_CHEAP"] == "low"
     assert "# Three tiers of model" in text     # comments survive
-    assert not setup.needs_setup(tmp_path)
+    assert not setup_detect.needs_setup(tmp_path)
 
     # The agents pick it up: the lead runs on Claude with the saved key, the triage agent on Vertex
     project = load_project(tmp_path)
@@ -83,7 +84,8 @@ def test_a_key_that_fails_its_check_is_asked_again(tmp_path, monkeypatch):
 
 
 def test_errors_never_show_the_key():
-    assert "[key]" in setup._safe_error(ValueError(f"bad key {KEY}"), KEY) and KEY not in setup._safe_error(ValueError(KEY), KEY)
+    assert "[key]" in setup_detect._safe_error(ValueError(f"bad key {KEY}"), KEY)
+    assert KEY not in setup_detect._safe_error(ValueError(KEY), KEY)
 
 
 def test_vars_can_point_at_vars_and_files(tmp_path):
@@ -152,8 +154,8 @@ def test_a_project_with_setup_questions_asks_them_when_it_first_runs(tmp_path, m
     (tmp_path / "modulus.toml").write_text('[vars]\n\n[setup]\ntitle = "the helper"\ndone = "HELPER_SETUP"\n'
                                            'tiers = [{ name = "MAIN", like = "MID", job = "everything" }]\n')
     monkeypatch.chdir(tmp_path)
-    assert setup.needs_setup(tmp_path)
-    assert setup.setup_config(tmp_path)["tiers"] == [("MAIN", "main", "everything")]
+    assert setup_detect.needs_setup(tmp_path)
+    assert setup_detect.setup_config(tmp_path)["tiers"] == [("MAIN", "main", "everything")]
     # Without a terminal it can't ask, and says so
     assert run_module.setup_if_needed(False, interactive=True)
     assert "isn't set up yet" in capsys.readouterr().err
@@ -163,17 +165,17 @@ def test_a_project_with_setup_questions_asks_them_when_it_first_runs(tmp_path, m
     values = setup.run_setup(tmp_path, ask)
     assert values["PROVIDER_MAIN"] == "anthropic" and values["HELPER_SETUP"] == "done"
     assert any("Setting up the helper" in line for line in shown)
-    assert not setup.needs_setup(tmp_path)
+    assert not setup_detect.needs_setup(tmp_path)
     # A project without [setup] has nothing to ask
     (tmp_path / "modulus.toml").write_text("[vars]\n")
-    assert not setup.needs_setup(tmp_path) and not run_module.setup_if_needed(True, interactive=True)
+    assert not setup_detect.needs_setup(tmp_path) and not run_module.setup_if_needed(True, interactive=True)
 
 
 def test_anthropic_cli_login_is_detected_and_selectable(tmp_path, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.setattr(setup, "anthropic_signed_in", lambda: True)
-    monkeypatch.setattr(setup, "google_signed_in", lambda: False)
-    assert "anthropic" in setup.detected_providers()
+    monkeypatch.setattr(setup_detect, "anthropic_signed_in", lambda: True)
+    monkeypatch.setattr(setup_detect, "google_signed_in", lambda: False)
+    assert "anthropic" in setup_detect.detected_providers()
     checked = []
     monkeypatch.setattr(setup, "check_provider", lambda p, key, *a: checked.append((p, key)) or None)
     ask, shown = scripted("")   # Enter picks default (option 5: ant auth login)
@@ -196,10 +198,10 @@ def _only_this_machine(monkeypatch):
     """No keys and no cloud sign-ins, and setup looks for what the machine has."""
     for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "GEMINI_API_KEY"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(setup, "google_signed_in", lambda: False)
-    monkeypatch.setattr(setup, "anthropic_signed_in", lambda: False)
+    monkeypatch.setattr(setup_detect, "google_signed_in", lambda: False)
+    monkeypatch.setattr(setup_detect, "anthropic_signed_in", lambda: False)
     monkeypatch.setenv("MODULUS_SETUP_PROBE", "on")
-    monkeypatch.setattr("modulus.core.setup_detect.local_models", lambda *a: [])
+    monkeypatch.setattr(setup_detect, "local_models", lambda *a: [])
 
 
 def test_setup_finds_claude_code_and_uses_its_login_without_asking_for_a_key(tmp_path, monkeypatch):
@@ -233,19 +235,19 @@ def test_setup_says_what_claude_code_still_needs(tmp_path, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     monkeypatch.setenv("PATH", str(tmp_path))
     setup.check_claude_code(ask)
-    assert "isn't on PATH" in shown[-1] and "claude_code" not in setup.detected_providers()
+    assert "isn't on PATH" in shown[-1] and "claude_code" not in setup_detect.detected_providers()
 
 
 def test_setup_offers_a_local_model_and_lists_its_models(tmp_path, monkeypatch):
     init_home(tmp_path)
     for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(setup, "google_signed_in", lambda: False)
-    monkeypatch.setattr(setup, "anthropic_signed_in", lambda: False)
+    monkeypatch.setattr(setup_detect, "google_signed_in", lambda: False)
+    monkeypatch.setattr(setup_detect, "anthropic_signed_in", lambda: False)
     asked_at = []
     monkeypatch.setattr(setup, "local_models",
                         lambda provider, url: asked_at.append((provider, url)) or ["qwen3:14b", "llama4:8b"])
-    monkeypatch.setattr(setup, "detected_providers", lambda: ["ollama"])
+    monkeypatch.setattr(setup_detect, "detected_providers", lambda: ["ollama"])
     names = list(setup.PROVIDERS)
     ask, shown = scripted(
         str(names.index("ollama") + 1),   # Ollama: found, so it's the default

@@ -13,7 +13,7 @@ import time
 import pytest
 
 from modulus.core.nodes import load_node_types
-from modulus.core.serving.live import LiveFlow
+from modulus.core.serving.live import LiveDeployment
 from tests.support.projects import edit_file, problems_of, write_files
 
 STEPS_PY = """
@@ -112,7 +112,7 @@ def test_the_bundled_connectors_have_their_settings(tmp_path):
 
 
 def test_an_api_request_is_answered_by_its_reply_on_its_own_port(project):
-    live = LiveFlow("api", root=project)
+    live = LiveDeployment("api", root=project)
     live.start()
     assert live.ports() == {8811: ["ask"]}
     response = _client(live, 8811).post("/ask", json={"message": "hi"})
@@ -122,14 +122,14 @@ def test_an_api_request_is_answered_by_its_reply_on_its_own_port(project):
 
 def test_an_api_request_with_trace_gets_what_ran(project):
     edit_file(project, "flows/api.toml", 'path = "/ask"', 'path = "/ask"\ntrace = true')
-    live = LiveFlow("api", root=project)
+    live = LiveDeployment("api", root=project)
     live.start()
     body = _client(live, 8811).post("/ask", json={"message": "hi"}).json()
     assert body["output"] == "HI" and "shout" in json.dumps(body["trace"])
 
 
 def test_a_web_chat_is_answered_by_its_reply_whole_or_streamed(project):
-    live = LiveFlow("web", root=project)
+    live = LiveDeployment("web", root=project)
     live.start()
     body = _client(live, 8812).post("/chat", json={"message": "hi"}).json()
     assert body["output"] == "HI"
@@ -154,7 +154,7 @@ def test_a_terminal_chat_flow_answers_one_request_with_p(project, capsys):
 def test_a_print_reply_writes_to_the_terminal(project, capfd):
     edit_file(project, "flows/api.toml", 'next = ["answer"]', 'next = ["answer", "log"]')
     write_files(project, {"flows/api.toml": (project / "flows/api.toml").read_text() + '\n[node.log]\ntype = "terminal.print"\n'})
-    live = LiveFlow("api", root=project)
+    live = LiveDeployment("api", root=project)
     live.start()
     assert _client(live, 8811).post("/ask", json={"message": "hi"}).json() == "HI"
     deadline = time.monotonic() + 5
@@ -201,7 +201,7 @@ type = "api.response"
 [node.chat_reply]
 type = "web.reply"
 """})
-    live = LiveFlow("both", root=project)
+    live = LiveDeployment("both", root=project)
     live.start()
     client = _client(live, 8813)
     assert client.post("/chat", json={"message": "hi"}).json()["output"] == "HI"

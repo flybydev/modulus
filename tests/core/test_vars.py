@@ -7,9 +7,9 @@ import os
 
 from typer.testing import CliRunner
 
-from modulus.cli.commands.verify import verify_project
 from modulus.cli.main import app
 from modulus.core.project import load_project
+from modulus.core.verify import verify_project
 
 AGENT = """[agent]
 llm = "main"

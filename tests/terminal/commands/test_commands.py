@@ -62,7 +62,7 @@ def test_compact_summarizes_older_turns_and_keeps_recent():
 
 
 def test_sessions_list_switch_and_legacy_format(tmp_path, monkeypatch):
-    monkeypatch.setattr(run_cmd, "SESSIONS", tmp_path / "sessions")
+    monkeypatch.setattr("modulus.core.sessions.store.SESSIONS", tmp_path / "sessions")
     ws = str(tmp_path / "proj")
     monkeypatch.setenv("MODULUS_CWD", ws)
 
@@ -118,7 +118,7 @@ def test_new_and_resume_update_session_order_and_snippets(tmp_path, monkeypatch)
     import importlib
     run_cmd = importlib.import_module("modulus.cli.commands.run")
 
-    monkeypatch.setattr(run_cmd, "SESSIONS", tmp_path / "sessions")
+    monkeypatch.setattr("modulus.core.sessions.store.SESSIONS", tmp_path / "sessions")
     ws = str(tmp_path / "repo")
     monkeypatch.setenv("MODULUS_CWD", ws)
 
@@ -150,7 +150,7 @@ def test_pick_session_reprompts_on_invalid_input(tmp_path, monkeypatch, capsys):
     import importlib
     run_cmd = importlib.import_module("modulus.cli.commands.run")
 
-    monkeypatch.setattr(run_cmd, "SESSIONS", tmp_path / "sessions")
+    monkeypatch.setattr("modulus.core.sessions.store.SESSIONS", tmp_path / "sessions")
     ws = str(tmp_path / "repo")
     s1 = run_cmd.session_for("demo", ws, carry_on=False)
     run_cmd.session_for("demo", ws, carry_on=False)
@@ -194,7 +194,7 @@ def test_profile_command_interactive_menu_selects_profile():
 
 
 def test_rename_and_delete_sessions(tmp_path, monkeypatch):
-    monkeypatch.setattr(run_cmd, "SESSIONS", tmp_path / "sessions")
+    monkeypatch.setattr("modulus.core.sessions.store.SESSIONS", tmp_path / "sessions")
     ws = str(tmp_path / "repo")
     monkeypatch.setenv("MODULUS_CWD", ws)
     memory = LocalConversationMemory("conv")

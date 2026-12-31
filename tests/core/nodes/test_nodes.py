@@ -227,7 +227,7 @@ def test_verify_new_flow_problems(tmp_path, monkeypatch, flow, message):
 def test_a_node_type_that_cant_be_loaded_is_a_problem_of_one_line(tmp_path, monkeypatch, capsys, kind, code, cause):
     from modulus.cli.commands.run import headless_flow
     from modulus.core.project import load_project
-    from modulus.core.serving.live import LiveFlow, ReloadError
+    from modulus.core.serving.live import LiveDeployment, ReloadError
     from modulus.core.verify import verify_project
 
     monkeypatch.chdir(tmp_path)
@@ -244,7 +244,7 @@ def test_a_node_type_that_cant_be_loaded_is_a_problem_of_one_line(tmp_path, monk
     (tmp_path / "flows/f.toml").write_text(flow)
     assert [p for p in verify_project(load_project(".")) if "broken" in p] == [listed]
     with pytest.raises(ReloadError) as refused:
-        LiveFlow("f", Path(".")).start()
+        LiveDeployment("f", Path(".")).start()
     assert refused.value.problems == [listed]
     (tmp_path / "flows/f.toml").write_text(f'[node.x]\ntype = "{name}"')
     assert not headless_flow("f", "go", "s", "text", None)

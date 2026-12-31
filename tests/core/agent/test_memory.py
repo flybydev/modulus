@@ -321,7 +321,7 @@ def agent_text(text, tools="[]", memory="[]", remember='"exchanges"'):
 
 
 def verify_text(text, **agent):
-    from modulus.cli.commands.verify import verify_agent_file
+    from modulus.core.verify.agents import verify_agent_file
     problems = list(verify_agent_file(TomlParser().parse_agent_text("f11", agent_text(text, **agent)), "f11"))
     return not problems, "\n".join(problems)
 

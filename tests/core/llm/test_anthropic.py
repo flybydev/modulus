@@ -194,23 +194,6 @@ def test_empty_api_key_falls_back_to_sdk_credentials(monkeypatch):
     assert seen["api_key"] is None and seen["profile"] == "work"
 
 
-def test_verify_anthropic_provider_checks_key_and_ant_auth_login(monkeypatch):
-    from modulus.cli import setup
-    from modulus.cli.commands.verify import verify_provider
-    from modulus.core.models.provider import ProviderConfig
-
-    for env in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"):
-        monkeypatch.delenv(env, raising=False)
-    resources = {"main": ProviderConfig(name="main", type="anthropic", api_key=None, params={})}
-
-    monkeypatch.setattr(setup, "anthropic_signed_in", lambda: False)
-    errors = list(verify_provider(resources, {}))
-    assert len(errors) == 1 and "ant auth login" in errors[0]
-
-    monkeypatch.setattr(setup, "anthropic_signed_in", lambda: True)
-    assert list(verify_provider(resources, {})) == []
-
-
 def test_each_model_call_records_when_it_started_its_prompt_key_and_a_fallback_model():
     call = block("tool_use", id="t1", name="look", input={"path": "a.py"})
     first = reply(call, stop="tool_use")

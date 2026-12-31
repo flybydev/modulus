@@ -419,8 +419,8 @@ def test_cli_skill_add_blocks_risky_and_verify_flags_it(tmp_path, home, monkeypa
     assert "prompt_injection" in res.output
 
     # `modulus verify` also flags it
-    from modulus.cli.commands.verify import verify_skills
     from modulus.core.project import load_project
+    from modulus.core.verify.agents import verify_skills
     proj = tmp_path / "proj"
     proj.mkdir()
     (proj / "modulus.toml").write_text("", encoding="utf-8")

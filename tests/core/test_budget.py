@@ -260,7 +260,7 @@ def test_an_unpriced_model_is_one_warning_and_a_local_one_none(tmp_path):
     assert len(problems) == 1 and "claude-imaginary-9" in problems[0] and "and 1 more" in problems[0]
 
 
-def test_an_unpriced_model_warns_but_does_not_stop_a_flow(tmp_path, capsys, monkeypatch):
+def test_an_unpriced_model_warns_but_does_not_stop_a_flow(tmp_path, capsys):
     from modulus.cli.commands.run import _problems
     from modulus.core.project import load_project
 
@@ -269,10 +269,11 @@ def test_an_unpriced_model_warns_but_does_not_stop_a_flow(tmp_path, capsys, monk
     (tmp_path / "flows").mkdir()
     (tmp_path / "agents" / "a.toml").write_text(
         '[agent]\nllm = "main"\n[provider.p]\ntype = "anthropic"\napi_key = "test-key"\n[llm.main]\nprovider = "p"\nmodel = "claude-imaginary-9"\n')
-    (tmp_path / "flows" / "f.toml").write_text('[node.a]\nagent = "a"\n')
-    monkeypatch.setattr("modulus.core.serving.live.used_files", lambda project, config: ["agents/a.toml", "flows/f.toml"])
+    (tmp_path / "flows" / "f.toml").write_text(
+        '[node.chat]\ntype = "terminal.chat"\nnext = ["a"]\n\n[node.a]\nagent = "a"\nnext = ["answer"]\n\n'
+        '[node.answer]\ntype = "terminal.reply"\n')
     project = load_project(tmp_path)
-    assert _problems(project, None, ["f"]) == []
+    assert _problems(project, project.flow_service("f")) == []
     assert "has no price" in capsys.readouterr().out
 
 

@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from modulus.core.runs import RunStore
-from modulus.core.serving.live import LiveFlow
+from modulus.core.serving.live import LiveDeployment
 from tests.support.projects import edit_file, outbox, write_files
 from tests.support.waiting import wait_until
 
@@ -191,7 +191,7 @@ def _client(live, port=8801):
 
 @pytest.fixture
 def served(project):
-    live = LiveFlow("shout", root=project)
+    live = LiveDeployment("shout", root=project)
     live.start()
     return live, _client(live)
 
@@ -228,7 +228,7 @@ def test_every_reply_reached_sends(project):
     { to = "loud", if = { contains = "!" } },
     { to = "quiet", else = true },
 ]""", 'next = ["loud", "quiet"]')
-    live = LiveFlow("shout", root=project)
+    live = LiveDeployment("shout", root=project)
     live.start()
     _post(_client(live), "hi")
     sent = wait_until(lambda: (lambda s: s if len(s) == 2 else None)(_of(project, "send")))
@@ -307,7 +307,7 @@ def _second_trigger(project, port):
 
 def test_triggers_on_different_ports_are_served_apart(project):
     _second_trigger(project, 8802)
-    live = LiveFlow("shout", root=project)
+    live = LiveDeployment("shout", root=project)
     live.start()
     assert live.ports() == {8801: ["inbox"], 8802: ["other"]}
     first, second = _client(live, 8801), _client(live, 8802)
@@ -320,7 +320,7 @@ def test_triggers_on_different_ports_are_served_apart(project):
 
 def test_triggers_on_the_same_port_share_a_server(project):
     _second_trigger(project, 8801)
-    live = LiveFlow("shout", root=project)
+    live = LiveDeployment("shout", root=project)
     live.start()
     assert live.ports() == {8801: ["inbox", "other"]}
     client = _client(live, 8801)
@@ -355,7 +355,7 @@ def test_reload_picks_up_a_reinstalled_pack_node(project):
     write_files(project, {"packs/kit/pack.toml": '[pack]\nname = "kit"\nversion = "0.1.0"\n',
                      "packs/kit/nodes/outbox/node.toml": REPLY_TOML, "packs/kit/nodes/outbox/node.py": REPLY_PY})
     edit_file(project, "flows/shout.toml", '[node.quiet]\ntype = "outbox"', '[node.quiet]\ntype = "kit.outbox"')
-    live = LiveFlow("shout", root=project)
+    live = LiveDeployment("shout", root=project)
     live.start()
     edit_file(project, "packs/kit/nodes/outbox/node.py", '"kind": "send"', '"kind": "send", "version": 2')
     result = live.reload()
@@ -402,7 +402,7 @@ def test_nodes_see_where_the_runs_answer_goes(project):
     edit_file(project, "flows/shout.toml", '{ to = "quiet", else = true }', '{ to = "where", else = true }')
     write_files(project, {"flows/shout.toml": (project / "flows/shout.toml").read_text()
                      + '\n[node.where]\ntype = "template"\ntemplate = "{input} ({reply_to.chat})"\nnext = ["quiet"]\n'})
-    live = LiveFlow("shout", root=project)
+    live = LiveDeployment("shout", root=project)
     live.start()
     _post(_client(live), "who", chat="c7")
     assert wait_until(lambda: _of(project, "send"))[0]["message"] == "who for c7 (c7)"

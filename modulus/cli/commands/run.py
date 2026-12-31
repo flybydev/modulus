@@ -33,18 +33,6 @@ from modulus.core.serving.live import (
     write_run_file,
 )
 from modulus.core.sessions.store import (
-    SESSIONS as SESSIONS,
-)
-from modulus.core.sessions.store import (
-    _load_sessions as _load_sessions,
-)
-from modulus.core.sessions.store import (
-    _normalize_entries as _normalize_entries,
-)
-from modulus.core.sessions.store import (
-    _save_sessions as _save_sessions,
-)
-from modulus.core.sessions.store import (
     address_of,
     find_session,
     list_sessions,
@@ -52,12 +40,6 @@ from modulus.core.sessions.store import (
     saved_session,
     session_for,
     session_label,
-)
-from modulus.core.sessions.store import (
-    delete_session as delete_session,
-)
-from modulus.core.sessions.store import (
-    rename_session as rename_session,
 )
 
 if TYPE_CHECKING:
@@ -135,7 +117,7 @@ class Runner:
             result["problems"] = [str(e)]
             return result
         loaded.watch(used_files(project, config))
-        problems = _problems(project, config, project.deployment_flows(config))
+        problems = _problems(project, config)
         if problems:
             result["problems"] = problems
             return result
@@ -420,7 +402,8 @@ def _headless_without_triggers(project, name: str, prompt: str, session: str, ou
 
 def setup_if_needed(setup: bool, interactive: bool) -> bool:
     """Ask the project's [setup] questions the first time (or when asked to again). False: they can't be asked."""
-    from modulus.cli.setup import needs_setup, run_setup, setup_config
+    from modulus.cli.setup import run_setup
+    from modulus.core.setup_detect import needs_setup, setup_config
     root = Path.cwd()
     if setup and setup_config(root) is None:
         print("This project has no [setup] table in modulus.toml, so there's nothing to set up")
@@ -735,15 +718,11 @@ def _port_open(port: int) -> bool:
         return False
 
 
-def _problems(project, config, flow_names) -> list[str]:
+def _problems(project, config) -> list[str]:
     """`modulus verify`, limited to the files this flow uses."""
-    # Imported here: verify imports the CLI's other commands' modules
-    from modulus.cli.commands.verify import verify_project
-    from modulus.core.serving.live import used_files
-    from modulus.core.verify import is_advisory
+    from modulus.core.verify import is_advisory, verify_project
 
     used = set(used_files(project, config))
-    used |= {relative_path("agent", name) for name in project.flow_agents(flow_names)}
     found = verify_project(project)
     # Advice (a model with no price) is said once and doesn't stop the flow
     for problem in found:

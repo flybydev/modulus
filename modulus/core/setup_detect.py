@@ -8,7 +8,7 @@ import os
 import shutil
 import stat
 import tomllib
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -168,16 +168,11 @@ def _current_vars(path: Path) -> dict[str, str]:
         return {}
 
 
-def detected_providers(
-    anthropic_signed_in_fn: Callable[[], bool] | None = None,
-    google_signed_in_fn: Callable[[], bool] | None = None,
-) -> list[str]:
-    check_anthropic = anthropic_signed_in_fn or anthropic_signed_in
-    check_google = google_signed_in_fn or google_signed_in
+def detected_providers() -> list[str]:
     found = [p for p, info in PROVIDERS.items() if info["key_env"] and os.environ.get(info["key_env"])]
-    if "anthropic" not in found and check_anthropic():
+    if "anthropic" not in found and anthropic_signed_in():
         found.append("anthropic")
-    if check_google():
+    if google_signed_in():
         found.append("vertex")
     # What this machine has, a quick look each: tests turn it off (MODULUS_SETUP_PROBE=off)
     if os.environ.get("MODULUS_SETUP_PROBE", "on") != "off":
