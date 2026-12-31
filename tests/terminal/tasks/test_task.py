@@ -3,11 +3,31 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """Unit tests for Task and TaskManager in modulus.terminal.tasks.task."""
+import io
 import threading
+import time
+from collections import deque
 from types import SimpleNamespace
 
-from modulus.terminal.tasks.task import Task, TaskManager
+from rich.console import Console
+from rich.text import Text
+
+from modulus.core.resources.agent import Agent
+from modulus.core.resources.human import ask_user, drain_interjections
+from modulus.core.resources.llm.messages import LLMResponse
+from modulus.core.resources.memory.conversation import LocalConversationMemory
+from modulus.core.resources.memory.memory import Turn
+from modulus.core.resources.tool import Function
+from modulus.core.runs import RunStore
+from modulus.core.sessions.store import list_sessions, record_session, session_for
+from modulus.terminal.chat import TerminalChat
+from modulus.terminal.screen.activity import Activity
+from modulus.terminal.screen.textual_app import ModulusTerminalApp
+from modulus.terminal.tasks.task import Task, TaskManager, _TaskConsole
 from tests.support.deployments import source_with
+from tests.support.fakes import ScriptedLLM, tool_call
+from tests.support.faults import assert_returns_within
+from tests.support.tui import _chat
 
 
 def test_task_manager_ids_and_session_ids():
@@ -163,10 +183,6 @@ def test_task_manager_snapshot_fields():
 
 
 def _render_transcript(items: list) -> str:
-    import io
-
-    from rich.console import Console
-
     buf = io.StringIO()
     c = Console(file=buf, width=100, force_terminal=False)
     for item in items:
@@ -174,10 +190,27 @@ def _render_transcript(items: list) -> str:
     return buf.getvalue()
 
 
-def test_snapshot_under_input_lock_does_not_deadlock():
-    from tests.support.faults import assert_returns_within
-    from tests.support.tui import _chat
+def _chat_on(source, session_id: str | None = None) -> TerminalChat:
+    console = Console(file=io.StringIO(), width=100, force_terminal=False)
+    return TerminalChat(source, "term", session_id=session_id, console=console)
 
+
+def _app_with_a_question_panel(chat) -> ModulusTerminalApp:
+    """The chat's app without a screen: a task's questions queue in its panel."""
+    app = ModulusTerminalApp.__new__(ModulusTerminalApp)
+    app.chat = chat
+    app._main_thread_id = threading.get_ident()
+    app._question_lock = threading.Lock()
+    app._question_buf = ""
+    app._transcript_gen = 0
+    app._refresh_bottom = lambda: None
+    app.post_message = lambda _msg: None
+    app.write_transcript_only = lambda _r, gen=None: None
+    chat._textual_app = app
+    return app
+
+
+def test_snapshot_under_input_lock_does_not_deadlock():
     chat, _ = _chat()
     chat.tasks.new("second")
 
@@ -194,17 +227,6 @@ def test_snapshot_under_input_lock_does_not_deadlock():
 
 def test_parallel_task_approval_question_waits_and_is_answerable():
     """A /parallel task calling ask_user waits for an answer in the question panel instead of failing with NoOneToAsk."""
-    import io
-
-    from rich.console import Console
-
-    from modulus.core.resources.agent import Agent
-    from modulus.core.resources.human import ask_user
-    from modulus.core.resources.tool import Function
-    from modulus.terminal import TerminalChat
-    from modulus.terminal.screen.textual_app import ModulusTerminalApp
-    from tests.support.fakes import ScriptedLLM, tool_call
-    from tests.support.faults import assert_returns_within
 
     def approve_action(command: str) -> str:
         """Ask the person to approve a command."""
@@ -216,22 +238,8 @@ def test_parallel_task_approval_question_waits_and_is_answerable():
         "Command was approved and completed.",
     )
     agent = Agent("coder", llm, tools={"approve_action": Function("approve_action", approve_action)})
-    dep = source_with(agent)
-
-    buf = io.StringIO()
-    chat = TerminalChat(dep, "term", console=Console(file=buf, width=100, force_terminal=False))
-
-    # Attach a lightweight ModulusTerminalApp instance so request_user_answer queues into the panel.
-    app = ModulusTerminalApp.__new__(ModulusTerminalApp)
-    app.chat = chat
-    app._main_thread_id = threading.get_ident()
-    app._question_lock = threading.Lock()
-    app._question_buf = ""
-    app._transcript_gen = 0
-    app._refresh_bottom = lambda: None
-    app.post_message = lambda _msg: None
-    app.write_transcript_only = lambda _r, gen=None: None
-    chat._textual_app = app
+    chat = _chat_on(source_with(agent))
+    app = _app_with_a_question_panel(chat)
 
     assert chat.handle("/parallel run dangerous command") is True
     task = chat.tasks.tasks[2]
@@ -261,15 +269,6 @@ def test_parallel_task_approval_question_waits_and_is_answerable():
 
 def test_two_tasks_run_concurrently_with_separate_transcripts():
     """Two tasks running at once write their replies to their own transcripts without cross-talk."""
-    import io
-
-    from rich.console import Console
-
-    from modulus.core.resources.agent import Agent
-    from modulus.core.resources.llm.messages import LLMResponse
-    from modulus.terminal import TerminalChat
-    from tests.support.faults import assert_returns_within
-
     both_started = threading.Barrier(2, timeout=1.5)
 
     class ConcurrentLLM:
@@ -281,11 +280,7 @@ def test_two_tasks_run_concurrently_with_separate_transcripts():
             both_started.wait()
             return LLMResponse(text=f"REPLY_FOR:{text}")
 
-    agent = Agent("coder", ConcurrentLLM())
-    dep = source_with(agent)
-
-    buf = io.StringIO()
-    chat = TerminalChat(dep, "term", console=Console(file=buf, width=100, force_terminal=False))
+    chat = _chat_on(source_with(Agent("coder", ConcurrentLLM())))
 
     # Start task 2 via /parallel, then run task 1 concurrently on a worker thread.
     assert chat.handle("/parallel alpha_work") is True
@@ -310,15 +305,6 @@ def test_two_tasks_run_concurrently_with_separate_transcripts():
 
 def test_parallel_task_cost_counted_and_session_budget_stops_it():
     """A /parallel task's cost is added to chat.spent and task.spent, and a session budget stops it."""
-    import io
-
-    from rich.console import Console
-
-    from modulus.core.resources.agent import Agent
-    from modulus.terminal import TerminalChat
-    from tests.support.fakes import ScriptedLLM
-    from tests.support.faults import assert_returns_within
-
     class PricedLLM(ScriptedLLM):
         price = {"input": 1.0, "output": 10.0, "cached_input": 0.1}
 
@@ -328,12 +314,7 @@ def test_parallel_task_cost_counted_and_session_budget_stops_it():
             resp.output_tokens = 50_000
             return resp
 
-    llm = PricedLLM("first reply", "second reply")
-    agent = Agent("coder", llm)
-    dep = source_with(agent)
-
-    buf = io.StringIO()
-    chat = TerminalChat(dep, "term", console=Console(file=buf, width=100, force_terminal=False))
+    chat = _chat_on(source_with(Agent("coder", PricedLLM("first reply", "second reply"))))
 
     # Run first /parallel task: its cost must appear in both chat.spent and task.spent.
     assert chat.handle("/parallel first paid task") is True
@@ -355,24 +336,11 @@ def test_parallel_task_cost_counted_and_session_budget_stops_it():
 
 def test_a_background_parallel_task_records_no_session_and_reports_no_status(tmp_path, monkeypatch):
     """It must not record <session>-pN in .modulus/sessions/, nor emit OSC 7501 status reports while unfocused."""
-    import io
-
-    from rich.console import Console
-
-    from modulus.core.resources.agent import Agent
-    from modulus.core.resources.llm.messages import LLMResponse
-    from modulus.core.sessions.store import list_sessions
-    from modulus.terminal.chat import TerminalChat
-    from tests.support.fakes import ScriptedLLM
-    from tests.support.faults import assert_returns_within
-
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
     monkeypatch.chdir(tmp_path)
 
-    llm = ScriptedLLM(LLMResponse(text="background ok"))
-    dep = source_with(Agent("coder", llm=llm))
-    buf = io.StringIO()
-    chat = TerminalChat(dep, "term", console=Console(file=buf, width=100, force_terminal=False))
+    dep = source_with(Agent("coder", llm=ScriptedLLM(LLMResponse(text="background ok"))))
+    chat = _chat_on(dep)
 
     recorded: list[tuple[str, str]] = []
     chat.reports.status = lambda state, text="", force=False: recorded.append((state, text))
@@ -391,46 +359,14 @@ def test_a_background_parallel_task_records_no_session_and_reports_no_status(tmp
 
 def test_stopping_waiting_parallel_task_unblocks_worker_and_clears_question():
     """Stopping a /parallel task waiting on ask_user exits its worker and clears app._pending_question."""
-    import io
-    import time
-
-    from rich.console import Console
-
-    from modulus.core.resources.agent import Agent
-    from modulus.core.resources.human import ask_user
-    from modulus.core.resources.llm.messages import LLMResponse, ToolCall
-    from modulus.core.resources.tool import Function
-    from modulus.terminal.chat import TerminalChat
-    from modulus.terminal.screen.textual_app import ModulusTerminalApp
-    from tests.support.fakes import ScriptedLLM
-    from tests.support.faults import assert_returns_within
-
     def need_approval(action: str) -> str:
         """Ask for approval before running an action."""
         return ask_user(f"Approve {action}?", choices=["Yes", "No"])
 
-    llm = ScriptedLLM(
-        LLMResponse(
-            text="",
-            tool_calls=[ToolCall(id="c1", name="need_approval", arguments={"action": "deploy"})],
-            stop_reason="tool_use",
-        ),
-        LLMResponse(text="done"),
-    )
-    dep = source_with(Agent("coder", llm=llm, tools={"need_approval": Function("need_approval", need_approval)}))
-    buf = io.StringIO()
-    chat = TerminalChat(dep, "term", console=Console(file=buf, width=100, force_terminal=False))
-
-    app = ModulusTerminalApp.__new__(ModulusTerminalApp)
-    app.chat = chat
-    app._main_thread_id = threading.get_ident()
-    app._question_lock = threading.Lock()
-    app._question_buf = ""
-    app._transcript_gen = 0
-    app._refresh_bottom = lambda: None
-    app.post_message = lambda _msg: None
-    app.write_transcript_only = lambda _r, gen=None: None
-    chat._textual_app = app
+    llm = ScriptedLLM(tool_call("need_approval", action="deploy"), "done")
+    chat = _chat_on(source_with(
+        Agent("coder", llm=llm, tools={"need_approval": Function("need_approval", need_approval)})))
+    app = _app_with_a_question_panel(chat)
 
     assert chat.handle("/parallel deploy release") is True
     t2 = chat.tasks.tasks[2]
@@ -454,19 +390,6 @@ def test_stopping_waiting_parallel_task_unblocks_worker_and_clears_question():
 
 def test_session_resume_restores_all_tasks_titles_and_transcripts(tmp_path, monkeypatch):
     """Resuming a session restores tasks 1..3 with their ids, titles, session ids, and transcripts."""
-    import io
-    import time
-
-    from rich.console import Console
-
-    from modulus.core.resources.agent import Agent
-    from modulus.core.resources.llm.messages import LLMResponse
-    from modulus.core.resources.memory.conversation import LocalConversationMemory
-    from modulus.core.resources.memory.memory import Turn
-    from modulus.core.sessions.store import list_sessions, session_for
-    from modulus.terminal.chat import TerminalChat
-    from tests.support.fakes import ScriptedLLM
-
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path / "ws"))
 
@@ -475,7 +398,7 @@ def test_session_resume_restores_all_tasks_titles_and_transcripts(tmp_path, monk
     dep1 = source_with(Agent("coder", llm=ScriptedLLM(LLMResponse(text="reply one"), LLMResponse(text="reply two"))))
     dep1.deployment.memories = {"coder": {"conv": mem1}}
 
-    chat1 = TerminalChat(dep1, "term", session_id="sess-step8", console=Console(file=io.StringIO(), width=100))
+    chat1 = _chat_on(dep1, "sess-step8")
     # Task 1 runs a turn
     chat1.tasks.tasks[1].title = "first task"
     mem1.append("sess-step8", "coder", Turn(user="hello task 1", reply="reply from task 1", at=time.time()))
@@ -498,7 +421,7 @@ def test_session_resume_restores_all_tasks_titles_and_transcripts(tmp_path, monk
     mem2 = LocalConversationMemory("conv", shared=True, path=str(mem_dir))
     dep2 = source_with(Agent("coder", llm=ScriptedLLM()))
     dep2.deployment.memories = {"coder": {"conv": mem2}}
-    chat2 = TerminalChat(dep2, "term", session_id="sess-step8", console=Console(file=io.StringIO(), width=100))
+    chat2 = _chat_on(dep2, "sess-step8")
     chat2._restore_tasks()
 
     assert sorted(chat2.tasks.tasks.keys()) == [1, 2, 3]
@@ -518,15 +441,6 @@ def test_session_resume_restores_all_tasks_titles_and_transcripts(tmp_path, monk
 
 def test_session_resume_handles_legacy_entries_and_pre_step8_parallel_runs(tmp_path, monkeypatch):
     """Old session entries without a task list restore task 1, plus any -pN runs from run_store."""
-    import io
-
-    from rich.console import Console
-
-    from modulus.core.resources.agent import Agent
-    from modulus.core.sessions.store import record_session
-    from modulus.terminal.chat import TerminalChat
-    from tests.support.fakes import ScriptedLLM
-
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path / "ws"))
 
@@ -540,7 +454,7 @@ def test_session_resume_handles_legacy_entries_and_pre_step8_parallel_runs(tmp_p
     rec = store.create("run-legacy-p2", "term", "legacy parallel prompt", "legacy-sess-p2")
     rec.finish(output="legacy parallel answer", cost=0.0, trace=[])
 
-    chat = TerminalChat(dep, "term", session_id="legacy-sess", console=Console(file=io.StringIO(), width=100))
+    chat = _chat_on(dep, "legacy-sess")
     chat._restore_tasks()
 
     assert sorted(chat.tasks.tasks.keys()) == [1, 2]
@@ -551,17 +465,7 @@ def test_session_resume_handles_legacy_entries_and_pre_step8_parallel_runs(tmp_p
 
 
 def test_resumed_unfinished_task_2_can_ask_question_and_get_answer(tmp_path, monkeypatch):
-    """An unfinished task 2 resumed via _restore_parallel_runs gets its asker and can ask/receive answers."""
-    import io
-
-    from rich.console import Console
-
-    from modulus.core.resources.agent import Agent
-    from modulus.core.resources.human import ask_user, drain_interjections
-    from modulus.terminal.chat import TerminalChat
-    from tests.support.fakes import ScriptedLLM
-    from tests.support.faults import assert_returns_within
-
+    """An unfinished task 2 carried on by _restore_tasks gets its asker and can ask/receive answers."""
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path / "ws"))
 
@@ -583,7 +487,7 @@ def test_resumed_unfinished_task_2_can_ask_question_and_get_answer(tmp_path, mon
 
     dep.deployment.resume = fake_resume
 
-    chat = TerminalChat(dep, "term", session_id="sess-ask", console=Console(file=io.StringIO(), width=100))
+    chat = _chat_on(dep, "sess-ask")
     pending: list[dict] = []
     ready = threading.Event()
 
@@ -612,29 +516,30 @@ def test_resumed_unfinished_task_2_can_ask_question_and_get_answer(tmp_path, mon
     assert steering_active == [True]
 
 
-def test_queued_message_runs_when_queued_just_as_worker_finishes(tmp_path, monkeypatch):
-    from collections import deque
-
-    from modulus.core.runs import RunStore
-    from modulus.terminal.chat import TerminalChat
-    from modulus.terminal.screen.textual_app import ModulusTerminalApp
-
+def _source_with_runs(tmp_path, monkeypatch) -> SimpleNamespace:
+    """A chat's source that has a run store in `tmp_path` and no flows."""
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
 
-    store = RunStore(tmp_path, "coder")
+    def new_event(node):
+        return SimpleNamespace(cancel=threading.Event(), max_cost=None, error=None, response=None)
+    return SimpleNamespace(deployment=SimpleNamespace(name="coder", run_store=RunStore(tmp_path, "coder"),
+                                                      new_event=new_event))
 
-    class _Dep:
-        name = "coder"
-        run_store = store
 
-        def new_event(self, node):
-            return SimpleNamespace(cancel=threading.Event(), max_cost=None, error=None, response=None)
+def _app_that_draws_nothing(chat) -> ModulusTerminalApp:
+    app = ModulusTerminalApp(chat)
+    app.write_transcript = lambda *a, **kw: None
+    app._refresh_bottom = lambda *a, **kw: None
+    app.post_message = lambda *a, **kw: None
+    return app
 
+
+def test_queued_message_runs_when_queued_just_as_worker_finishes(tmp_path, monkeypatch):
     handled: list[str] = []
     done_event = threading.Event()
 
-    chat = TerminalChat(SimpleNamespace(deployment=_Dep()), node="chat")
+    chat = TerminalChat(_source_with_runs(tmp_path, monkeypatch), node="chat")
 
     def _fake_handle(msg, task=None):
         handled.append(msg)
@@ -643,11 +548,7 @@ def test_queued_message_runs_when_queued_just_as_worker_finishes(tmp_path, monke
         return True
 
     chat.handle = _fake_handle
-    app = ModulusTerminalApp(chat)
-    app.write_transcript = lambda *a, **kw: None
-    app._refresh_bottom = lambda *a, **kw: None
-    app.post_message = lambda *a, **kw: None
-
+    app = _app_that_draws_nothing(chat)
     task = chat.tasks.current
 
     # Simulate a message being queued right after the drain loop sees an empty
@@ -673,26 +574,10 @@ def test_queued_message_runs_when_queued_just_as_worker_finishes(tmp_path, monke
 
 
 def test_idle_enter_runs_queued_message_for_idle_task(tmp_path, monkeypatch):
-    from modulus.core.runs import RunStore
-    from modulus.terminal.chat import TerminalChat
-    from modulus.terminal.screen.textual_app import ModulusTerminalApp
-
-    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
-    monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
-
-    store = RunStore(tmp_path, "coder")
-
-    class _Dep:
-        name = "coder"
-        run_store = store
-
-        def new_event(self, node):
-            return SimpleNamespace(cancel=threading.Event(), max_cost=None, error=None, response=None)
-
     handled: list[str] = []
     done_event = threading.Event()
 
-    chat = TerminalChat(SimpleNamespace(deployment=_Dep()), node="chat")
+    chat = TerminalChat(_source_with_runs(tmp_path, monkeypatch), node="chat")
 
     def _fake_handle(msg, task=None):
         handled.append(msg)
@@ -700,11 +585,7 @@ def test_idle_enter_runs_queued_message_for_idle_task(tmp_path, monkeypatch):
         return True
 
     chat.handle = _fake_handle
-    app = ModulusTerminalApp(chat)
-    app.write_transcript = lambda *a, **kw: None
-    app._refresh_bottom = lambda *a, **kw: None
-    app.post_message = lambda *a, **kw: None
-
+    app = _app_that_draws_nothing(chat)
     task = chat.tasks.current
     task.queued.append("queued-while-idle")
     chat._draft = ""
@@ -717,26 +598,12 @@ def test_idle_enter_runs_queued_message_for_idle_task(tmp_path, monkeypatch):
 
 
 def _restorable_chat(tmp_path, monkeypatch, tasks: list[dict]):
-    from modulus.core.runs import RunStore
-    from modulus.core.sessions.store import record_session
-    from modulus.terminal.chat import TerminalChat
-
-    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
-    monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
-    store = RunStore(tmp_path, "coder")
+    source = _source_with_runs(tmp_path, monkeypatch)
     record_session("coder", str(tmp_path), "sess", "main", tasks=tasks)
-
-    class _Dep:
-        name = "coder"
-        run_store = store
-
-        def new_event(self, node):
-            return SimpleNamespace(cancel=threading.Event(), max_cost=None, error=None, response=None)
-
-    chat = TerminalChat(SimpleNamespace(deployment=_Dep()), node="chat")
+    chat = TerminalChat(source, node="chat")
     chat.session_id = "sess"
     chat.tasks.tasks[1].session_id = "sess"
-    return chat, store
+    return chat, source.deployment.run_store
 
 
 def test_a_dismissed_task_stays_dismissed_when_the_session_is_resumed(tmp_path, monkeypatch):
@@ -758,10 +625,6 @@ def test_a_dismissed_task_stays_dismissed_when_the_session_is_resumed(tmp_path, 
 
 def test_the_focused_task_gets_its_history_back_after_the_banner(tmp_path, monkeypatch):
     """The banner is printed into task 1's transcript first; task 1's earlier requests must still be restored."""
-    from rich.text import Text
-
-    from modulus.terminal.tasks.task import _TaskConsole
-
     chat, store = _restorable_chat(tmp_path, monkeypatch, [{"id": 1, "session_id": "sess", "title": "main"},
                                                           {"id": 2, "session_id": "sess-p2", "title": "other"}])
     store.create("run-1", "chat", "what is new", "sess").set(status="done", output="here is what is new",
@@ -783,12 +646,6 @@ def test_the_focused_task_gets_its_history_back_after_the_banner(tmp_path, monke
 
 def test_a_restored_finished_task_shows_how_long_it_took_and_what_it_cost_in_the_task_list(tmp_path, monkeypatch):
     """The reply's footer scrolls away; the task's row keeps its time and cost, also after a resume."""
-    from io import StringIO
-
-    from rich.console import Console
-
-    from modulus.terminal.screen.activity import Activity
-
     chat, store = _restorable_chat(tmp_path, monkeypatch, [{"id": 1, "session_id": "sess", "title": "main"},
                                                           {"id": 2, "session_id": "sess-p2", "title": "other"},
                                                           {"id": 3, "session_id": "sess-p3", "title": "no time"}])
@@ -801,7 +658,7 @@ def test_a_restored_finished_task_shows_how_long_it_took_and_what_it_cost_in_the
     chat._restore_tasks()
     assert [(t.status, t.elapsed) for t in chat.tasks.tasks.values()][1:] == [("done", 1.0), ("done", None)]
 
-    buf = StringIO()
+    buf = io.StringIO()
     con = Console(file=buf, width=100, force_terminal=False, color_system=None)
     for part in Activity(con)._render_input_chrome(("", [], None, {"tasks": chat.tasks.snapshot(), "focused_task": 1})):
         con.print(part)

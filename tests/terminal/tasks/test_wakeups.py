@@ -2,20 +2,28 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Tests for Phase B: TaskInbox, automatic wake-ups, notify watchers, routing, and terminal lifecycle."""
+"""What wakes a task by itself: timers and background commands, the limits on automatic turns, and what a restart keeps."""
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from code_tools.routing import route_rules
 from code_tools.shell.commands import schedule_wakeup
+from rich.console import Console
 
+from modulus.core.models.deployment import DeploymentConfig
+from modulus.core.models.vars import VarsConfig
+from modulus.core.parser import TomlParser
+from modulus.core.resources.agent import Agent, Budget
+from modulus.core.resources.flow import Flow
 from modulus.core.resources.inbox import (
     MAX_PENDING_WAKEUPS,
     NoInbox,
@@ -25,7 +33,16 @@ from modulus.core.resources.inbox import (
     require_inbox,
     with_inbox,
 )
+from modulus.core.resources.llm.messages import LLMResponse, ToolCall
+from modulus.core.resources.tool import Function
+from modulus.core.serving.deployment import Deployment
+from modulus.core.sessions.store import record_session, session_tasks
+from modulus.terminal.chat import TerminalChat
+from modulus.terminal.screen.textual_app import ModulusTerminalApp
+from modulus.terminal.sessions.sent import SentMessages
+from modulus.terminal.tasks.task import TaskManager
 from tests.support.deployments import parse_deployment
+from tests.support.fakes import PricedLLM, ScriptedLLM, tool_call
 from tests.support.tool_parts import shell
 
 
@@ -156,9 +173,6 @@ def test_run_command_notify_validation_and_delivery(tmp_path, monkeypatch):
 
 
 def test_terminal_lifecycle_and_question_safety():
-    from modulus.terminal.screen.textual_app import ModulusTerminalApp
-    from modulus.terminal.tasks.task import TaskManager
-
     # Transcript formatting distinguishes automatic vs user messages
     auto_render = ModulusTerminalApp._format_queued_transcript("[automatic] wake-up: ping")
     user_render = ModulusTerminalApp._format_queued_transcript("hello user")
@@ -179,10 +193,6 @@ def test_terminal_lifecycle_and_question_safety():
 
 
 def test_inbox_deliver_waits_when_question_open():
-    from modulus.terminal.screen.textual_app import ModulusTerminalApp
-    from modulus.terminal.sessions.sent import SentMessages
-    from modulus.terminal.tasks.task import TaskManager
-
     class _FakeChat:
         def __init__(self) -> None:
             self.tasks = TaskManager("s1")
@@ -242,11 +252,6 @@ def test_inbox_auto_turn_and_cost_limits():
 
 
 def test_watchers_command_lists_and_stops():
-    from rich.console import Console
-
-    from modulus.terminal.chat import TerminalChat
-    from modulus.terminal.tasks.task import TaskManager
-
     chat = object.__new__(TerminalChat)
     chat.tasks = TaskManager("s1")
     t1 = chat.tasks.new("main")
@@ -292,11 +297,6 @@ def test_watchers_command_lists_and_stops():
 
 
 def test_auto_limits_reads_deployment_vars():
-    from modulus.core.models.deployment import DeploymentConfig
-    from modulus.core.models.vars import VarsConfig
-    from modulus.core.serving.deployment import Deployment
-    from modulus.terminal.chat import TerminalChat
-
     dep = Deployment(
         DeploymentConfig(name="d"),
         {},
@@ -316,18 +316,6 @@ def test_auto_limits_reads_deployment_vars():
 
 def _flow_chat(llm, vars=None):
     """A chat on a real deployment, whose flow runs one agent with this model and a `look` tool."""
-    import io
-    from types import SimpleNamespace
-
-    from rich.console import Console
-
-    from modulus.core.parser import TomlParser
-    from modulus.core.resources.agent import Agent
-    from modulus.core.resources.flow import Flow
-    from modulus.core.resources.tool import Function
-    from modulus.core.serving.deployment import Deployment
-    from modulus.terminal.chat import TerminalChat
-
     parser = TomlParser()
     agent = Agent("a", llm, tools={"look": Function("look", lambda page: f"page {page}", "look")}, max_iter=50)
     flows = {"f": Flow(parser.parse_flow_text("f", '[node.a]\nagent = "a"'), {"a": agent})}
@@ -355,8 +343,6 @@ def _wake(chat, times):
 
 
 def test_many_automatic_turns_in_an_hour_are_not_paused_by_default(monkeypatch):
-    from tests.support.fakes import ScriptedLLM
-
     monkeypatch.delenv("AUTO_MAX_TURNS_PER_HOUR", raising=False)
     llm = ScriptedLLM()
     inbox = _wake(_flow_chat(llm), 45)
@@ -367,8 +353,6 @@ def test_many_automatic_turns_in_an_hour_are_not_paused_by_default(monkeypatch):
 @pytest.mark.parametrize("vars, env", [({"AUTO_MAX_TURNS_PER_HOUR": 3}, None), ({"AUTO_MAX_TURNS_PER_HOUR": "3"}, None),
                                        ({}, "3")])
 def test_an_hourly_limit_that_is_set_pauses_automatic_turns(monkeypatch, vars, env):
-    from tests.support.fakes import ScriptedLLM
-
     monkeypatch.delenv("AUTO_MAX_TURNS_PER_HOUR", raising=False)
     if env is not None:
         monkeypatch.setenv("AUTO_MAX_TURNS_PER_HOUR", env)
@@ -383,8 +367,6 @@ def test_an_hourly_limit_that_is_set_pauses_automatic_turns(monkeypatch, vars, e
 
 
 def _thirty_cents_a_call(*replies):
-    from tests.support.fakes import PricedLLM
-
     llm = PricedLLM(*replies)
     llm.price = {"input": 0.3, "output": 0.0}
     return llm
@@ -401,8 +383,6 @@ def test_the_default_cost_cap_stops_repeated_automatic_turns_on_a_priced_model(m
 
 
 def test_the_default_cost_cap_stops_one_long_automatic_turn_on_a_priced_model(monkeypatch):
-    from tests.support.fakes import tool_call
-
     monkeypatch.delenv("AUTO_MAX_COST", raising=False)
     llm = _thirty_cents_a_call(*(tool_call("look", page=str(i)) for i in range(20)))
     inbox = _wake(_flow_chat(llm), 1)
@@ -411,14 +391,6 @@ def test_the_default_cost_cap_stops_one_long_automatic_turn_on_a_priced_model(mo
 
 
 def test_within_turn_auto_cost_cap_stops_overspending():
-    from modulus.core.models.deployment import DeploymentConfig
-    from modulus.core.resources.agent import Agent, Budget
-    from modulus.core.resources.llm.messages import LLMResponse, ToolCall
-    from modulus.core.resources.tool import Function
-    from modulus.core.serving.deployment import Deployment
-    from modulus.terminal.chat import TerminalChat
-    from tests.support.fakes import ScriptedLLM
-
     class Pinging(ScriptedLLM):
         """Goes on calling its tool until it's told that tools are switched off."""
         price = {"input": 1.0, "output": 0.0}
@@ -465,10 +437,6 @@ def test_within_turn_auto_cost_cap_stops_overspending():
             out = agent.message(value, session_id=session_id)
             event.response = out
 
-    import io
-
-    from rich.console import Console
-
     dep = _Dep()
     chat = TerminalChat(
         type("_S", (), {"deployment": dep})(),
@@ -494,12 +462,6 @@ def test_within_turn_auto_cost_cap_stops_overspending():
 
 
 def test_task_runner_queued_message_formatting():
-    from rich.console import Console
-
-    from modulus.terminal.chat import TerminalChat
-    from modulus.terminal.sessions.sent import SentMessages
-    from modulus.terminal.tasks.task import TaskManager
-
     chat = object.__new__(TerminalChat)
     dep = type("_D", (), {"name": "d", "vars": {}})()
     chat.source = type("_S", (), {"deployment": dep})()
@@ -540,7 +502,7 @@ def test_task_runner_queued_message_formatting():
 
 
 # ---------------------------------------------------------------------------
-# Phase E: wake on output (run_command notify_on / notify_cooldown)
+# Waking on a background command's output (run_command notify_on / notify_cooldown)
 # ---------------------------------------------------------------------------
 
 
@@ -724,17 +686,11 @@ def test_background_process_ids_are_monotonic(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Phase I: Watchers survive a restart & recurring timers
+# Watchers over a restart, and recurring timers
 # ---------------------------------------------------------------------------
 
 
 def _make_persistent_chat(tmp_path, monkeypatch, session_id: str, delivered: list[tuple[int, str]]):
-    from rich.console import Console
-
-    from modulus.terminal.chat import TerminalChat
-    from modulus.terminal.sessions.sent import SentMessages
-    from modulus.terminal.tasks.task import TaskManager
-
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
     chat = object.__new__(TerminalChat)
     chat.session_id = session_id
@@ -752,10 +708,17 @@ def _make_persistent_chat(tmp_path, monkeypatch, session_id: str, delivered: lis
     return chat
 
 
+def _resumed(tmp_path, monkeypatch, **saved):
+    """A chat that restored a session whose one task was saved with these values, and what was delivered to it since."""
+    record_session("code", str(tmp_path), "sess-saved", tasks=[{"id": 1, "title": "", "session_id": "sess-saved", **saved}])
+    delivered: list[tuple[int, str]] = []
+    chat = _make_persistent_chat(tmp_path, monkeypatch, "sess-saved", delivered)
+    chat._restore_tasks()
+    return chat, delivered
+
+
 def test_pending_timer_survives_restart_and_shows_restored_in_watchers(tmp_path, monkeypatch):
     """Quit with a pending timer + auto counters, --continue, /watchers marks it restored, and it fires."""
-    from modulus.terminal.screen.textual_app import ModulusTerminalApp
-
     delivered_before: list[tuple[int, str]] = []
     chat1 = _make_persistent_chat(tmp_path, monkeypatch, "sess-timer", delivered_before)
     task1 = chat1.tasks.tasks[1]
@@ -801,18 +764,10 @@ def test_pending_timer_survives_restart_and_shows_restored_in_watchers(tmp_path,
 
 
 def test_a_session_an_older_version_paused_at_30_an_hour_is_not_paused_when_resumed(tmp_path, monkeypatch):
-    from modulus.core.sessions.store import record_session
-
     monkeypatch.delenv("AUTO_MAX_TURNS_PER_HOUR", raising=False)
-    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
     now = time.time()
-    record_session("code", str(tmp_path), "sess-paused", tasks=[{
-        "id": 1, "title": "", "session_id": "sess-paused",
-        "auto_limits": {"turn_times": [now - 60 * i for i in range(30)], "cost": 0.5}}])
-
-    delivered: list[tuple[int, str]] = []
-    chat = _make_persistent_chat(tmp_path, monkeypatch, "sess-paused", delivered)
-    chat._restore_tasks()
+    chat, delivered = _resumed(tmp_path, monkeypatch,
+                               auto_limits={"turn_times": [now - 60 * i for i in range(30)], "cost": 0.5})
     inbox = chat.tasks.tasks[1].inbox
     assert len(inbox.export_state()["auto_turn_times"]) == 30 and inbox.auto_cost == 0.5     # they were restored
     inbox.deliver("[automatic] go on")
@@ -821,34 +776,9 @@ def test_a_session_an_older_version_paused_at_30_an_hour_is_not_paused_when_resu
 
 def test_overdue_timer_fires_once_on_startup_with_overdue_note(tmp_path, monkeypatch):
     """A timer that came due while modulus was closed fires once on startup with the overdue notice."""
-    from modulus.core.sessions.store import record_session
-
-    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
-    past_due = time.time() - 180.0  # 3 minutes ago
-    record_session(
-        "code",
-        str(tmp_path),
-        "sess-overdue",
-        tasks=[
-            {
-                "id": 1,
-                "title": "",
-                "session_id": "sess-overdue",
-                "watchers": [
-                    {
-                        "kind": "wakeup",
-                        "note": "poll CI status",
-                        "due_at": past_due,
-                        "every": 0.0,
-                    }
-                ],
-            }
-        ],
-    )
-
-    delivered: list[tuple[int, str]] = []
-    chat = _make_persistent_chat(tmp_path, monkeypatch, "sess-overdue", delivered)
-    chat._restore_tasks()
+    three_minutes_ago = time.time() - 180.0
+    chat, delivered = _resumed(tmp_path, monkeypatch, watchers=[
+        {"kind": "wakeup", "note": "poll CI status", "due_at": three_minutes_ago, "every": 0.0}])
 
     assert len(delivered) == 1
     tid, msg = delivered[0]
@@ -861,39 +791,9 @@ def test_overdue_timer_fires_once_on_startup_with_overdue_note(tmp_path, monkeyp
 
 def test_lost_notify_watcher_delivers_single_notice_on_restart(tmp_path, monkeypatch):
     """A background notify watcher that was running when modulus quit delivers one notice on continue."""
-    from modulus.core.sessions.store import record_session
-
-    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
-    record_session(
-        "code",
-        str(tmp_path),
-        "sess-notify",
-        tasks=[
-            {
-                "id": 1,
-                "title": "",
-                "session_id": "sess-notify",
-                "watchers": [
-                    {
-                        "kind": "notify",
-                        "pid": "p3",
-                        "command": "pytest -q",
-                    },
-                    {
-                        "kind": "notify_on",
-                        "pid": "p3",
-                        "command": "pytest -q",
-                        "pattern": "FAILED",
-                        "cooldown": 30.0,
-                    },
-                ],
-            }
-        ],
-    )
-
-    delivered: list[tuple[int, str]] = []
-    chat = _make_persistent_chat(tmp_path, monkeypatch, "sess-notify", delivered)
-    chat._restore_tasks()
+    _, delivered = _resumed(tmp_path, monkeypatch, watchers=[
+        {"kind": "notify", "pid": "p3", "command": "pytest -q"},
+        {"kind": "notify_on", "pid": "p3", "command": "pytest -q", "pattern": "FAILED", "cooldown": 30.0}])
 
     # Deduplicated per pid: one notice for p3
     assert len(delivered) == 1
@@ -940,8 +840,6 @@ def test_recurring_timer_fires_repeatedly_and_stops_on_watchers_stop(tmp_path, m
 
 def test_new_command_clears_persisted_watchers(tmp_path, monkeypatch):
     """Nothing persists after /new — neither in the new session nor in the old session."""
-    from modulus.core.sessions.store import session_tasks
-
     delivered: list[tuple[int, str]] = []
     chat = _make_persistent_chat(tmp_path, monkeypatch, "sess-new", delivered)
     task1 = chat.tasks.tasks[1]
@@ -970,15 +868,8 @@ def test_new_command_clears_persisted_watchers(tmp_path, monkeypatch):
 
 
 def test_a_lost_background_command_points_to_its_log(tmp_path, monkeypatch):
-    from modulus.core.sessions.store import record_session
-
-    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
     log = tmp_path / "p4.log"
     log.write_text("epoch 1 done\nepoch 2 done\n")
-    record_session("code", str(tmp_path), "sess-log", tasks=[{
-        "id": 1, "title": "", "session_id": "sess-log",
-        "watchers": [{"kind": "notify", "pid": "p4", "command": "python train.py", "log": str(log)}]}])
-    delivered: list[tuple[int, str]] = []
-    chat = _make_persistent_chat(tmp_path, monkeypatch, "sess-log", delivered)
-    chat._restore_tasks()
+    _, delivered = _resumed(tmp_path, monkeypatch, watchers=[
+        {"kind": "notify", "pid": "p4", "command": "python train.py", "log": str(log)}])
     assert f"what it printed until then is in {log}" in delivered[0][1]
