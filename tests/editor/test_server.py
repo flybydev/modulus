@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from modulus.cli.commands.init import create_example
+from modulus.cli.commands.example import create_example
 from modulus.editor import server as editor_server
 
 RESEARCH = "/api/doc?kind=flow&name=research"

@@ -8,9 +8,10 @@ from .budget import budget
 from .code import code
 from .config import config
 from .eval import eval_command, eval_draft_command, eval_scoreboard
+from .example import create_example
 from .flow import flow
 from .guide import guide
-from .init import create_example, init_home
+from .init import init_home
 from .insights import insights
 from .new import new_flow
 from .packs import install, pack_setup, remove

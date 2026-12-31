@@ -221,7 +221,7 @@ def test_plain_text_requests_and_bare_responses():
 
 
 def test_example_creates_a_valid_project(tmp_path, monkeypatch):
-    from modulus.cli.commands.init import create_example
+    from modulus.cli.commands.example import create_example
     from modulus.core.project import load_project
     from modulus.core.verify import verify_project
 
@@ -345,7 +345,7 @@ def test_a_flow_without_steps_is_an_error_not_an_empty_answer():
 
 
 def test_run_refuses_a_deployment_with_problems(tmp_path, monkeypatch, capsys):
-    from modulus.cli.commands.init import create_example
+    from modulus.cli.commands.example import create_example
     from modulus.cli.commands.run import run
 
     monkeypatch.chdir(tmp_path)

@@ -7,7 +7,7 @@ Editor backend tests: reading and writing project files block by block, and the 
 behind the library sidebar.
 """
 
-from modulus.cli.commands.init import create_example
+from modulus.cli.commands.example import create_example
 from modulus.editor.document import read_blocks, write_blocks
 from modulus.editor.project import Project
 from tests.support.paths import TESTS
