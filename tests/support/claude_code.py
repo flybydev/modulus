@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from modulus.core.resources.llm.claude_code_llm import ClaudeCodeLLM
+from modulus.core.resources.llm.claude_code_llm import ClaudeCodeLLM, _the_server
 from modulus.core.resources.provider.claude_code_provider import ClaudeCodeProvider
 
 # The stand-in: follows the steps in $FAKE_CLAUDE_STEPS (one list per run, by run number), logs what it got
@@ -177,7 +177,11 @@ def fake_claude(tmp_path, monkeypatch):
         steps.write_text(json.dumps(list(runs)))
         llm = ClaudeCodeLLM(ClaudeCodeProvider(params={"command": str(program)}), "claude-opus-5-6")
         return llm, lambda: [json.loads(line) for line in log.read_text().splitlines()]
-    return run
+    yield run
+    # One server holds the requests of the whole process, so one a test leaves waiting would be found by later tests
+    server = _the_server()
+    for request in list(server.requests.values()):
+        server.finish(request)
 
 
 def resumed_session(run):
