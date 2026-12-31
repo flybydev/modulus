@@ -52,6 +52,8 @@ If a later version can be merged, that happens by itself and the `.new` goes awa
 
 A file that Modulus installed and a new version no longer has is removed. When you had edited it, your copy is moved to `.modulus/replaced/`, with the same line saying where. `modulus.toml` and files you made yourself are never removed, and neither is a file from before Modulus kept these records (0.30), because it can't tell whose that is.
 
+A Python file you edited can't work any more when it imports a module that the new version moved or removed, for example your own `functions/code.py`. The new version's file then takes its place, and your copy goes to `.modulus/replaced/`, again with a line saying where, so you can make your change in the new file.
+
 Nothing is updated or removed while another session uses the home project. An update that's stopped partway is finished by the next one.
 
 A project usually holds several applications, each a flow with [triggers](triggers.md), so `modulus run` and `modulus config` work on one at a time: name it (`modulus run <flow>`), or choose from the list they show. `--all` runs every flow that has triggers, or shows every file in the editor.

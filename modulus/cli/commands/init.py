@@ -448,7 +448,7 @@ def _record_base(root: Path, rel: str, data: bytes) -> None:
 # the version the person settled on, and the next update merges against it
 TEMPLATE_OFFERED = Path(".modulus") / "template-offered"
 # What went from its place and may have the person's work in it: a <file>.new that isn't what this home was offered, and
-# a file they edited that is no longer part of the template
+# a file they edited that is no longer part of the template, or that imports one that isn't
 REPLACED = Path(".modulus") / "replaced"
 # A file being updated, while its new contents and its record in TEMPLATE_BASE are written: the SHA-256 of the contents
 # on the first line, then the template version they include. The next start reads from it how far a stopped one got.
@@ -551,17 +551,42 @@ def _catch_up(root: Path, rel: str, notes: list[str]) -> None:
         _settle(root, rel, offered.read_bytes(), notes)
 
 
-def _remove_departed(root: Path, notes: list[str]) -> None:
-    """
-    Take away the files Modulus installed here that this version's template doesn't have. TEMPLATE_BASE says which: what
-    isn't recorded there is the person's, and stays. A copy of one they edited goes to REPLACED first.
-    """
+def _departed(root: Path) -> list[str]:
+    """The files this home has a record of that this version's template doesn't have."""
     current = {rel for rel, _ in _template_files()} | {"modulus.toml"}
     recorded = {path.relative_to(root / records).as_posix()
                 for records in (TEMPLATE_BASE, TEMPLATE_OFFERED, TEMPLATE_UPDATING)
                 for path in (root / records).rglob("*") if path.is_file() and path.suffix != ".part"}
+    return sorted(recorded - current)
+
+
+def _imports_departed(code: bytes, new: bytes, departed: list[str]) -> bool:
+    """Whether the person's edit has this Python file import a departed module, in a line the template's `new` doesn't have."""
+    import ast
+
+    def imported(source: bytes) -> set[str]:
+        names = set()
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Import):
+                names |= {alias.name for alias in node.names}
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names |= {node.module, *(f"{node.module}.{alias.name}" for alias in node.names)}
+        return names
+    # A file in functions/ is imported by its path from there
+    modules = {rel.removeprefix("functions/").removesuffix(".py").replace("/", ".") for rel in departed if rel.endswith(".py")}
+    try:
+        return bool((imported(code) - imported(new)) & modules)
+    except (ValueError, SyntaxError):
+        return False
+
+
+def _remove_departed(root: Path, departed: list[str], notes: list[str]) -> None:
+    """
+    Take away the files Modulus installed here that this version's template doesn't have. TEMPLATE_BASE says which: what
+    isn't recorded there is the person's, and stays. A copy of one they edited goes to REPLACED first.
+    """
     removed = 0
-    for rel in sorted(recorded - current):
+    for rel in departed:
         _catch_up(root, rel, notes)
         target, base = root / rel, root / TEMPLATE_BASE / rel
         was = base.read_bytes() if base.is_file() else None
@@ -571,7 +596,11 @@ def _remove_departed(root: Path, notes: list[str]) -> None:
             target.unlink()
             removed += 1
         _clear_new(root, rel, was or b"", notes)
-        for folder in list(Path(rel).parents)[:-1]:
+        compiled = target.parent / "__pycache__"
+        if target.suffix == ".py" and not target.is_file():
+            for file in compiled.glob(f"{target.stem}.*.pyc"):
+                file.unlink()
+        for folder in [compiled.relative_to(root), *list(Path(rel).parents)[:-1]]:
             with contextlib.suppress(OSError):      # something is still in it
                 (root / folder).rmdir()
         # Last: without it, a start after a stop would take the file for the person's
@@ -666,6 +695,7 @@ def refresh_home(root: Path) -> list[str]:
     in (a three-way merge against the version it came from, TEMPLATE_BASE); when those collide, their file is kept
     and the new version is saved beside it as <file>.new, which every start says until it's resolved
     (unresolved_notes). A file this version adds is added, and one it no longer has is removed (_remove_departed).
+    An edited Python file that would import a removed one couldn't load, so it's replaced, and a copy kept in REPLACED.
     Nothing changes while another live session uses this home, whose running process would reload the new files
     against its old code. Returns notes for the person (empty when there's nothing to say).
 
@@ -686,6 +716,7 @@ def refresh_home(root: Path) -> list[str]:
                 f"added are missing, and merges rely on the old code. Quit the other sessions (modulus attach "
                 f"lists them) and start modulus again", *unresolved_notes(root)]
     notes = move_defaults(root)
+    departed = _departed(root)
     for rel, source in _template_files():
         target, base = root / rel, root / TEMPLATE_BASE / rel
         new = source.read_bytes()
@@ -708,20 +739,23 @@ def refresh_home(root: Path) -> list[str]:
                 _offer(root, rel, new, notes)
             continue
         was = base.read_bytes()
-        if new == was:
-            _clear_new(root, rel, new, notes)
-            continue
-        if mine in (was, new):
+        if new != was and mine in (was, new):
             _update_file(root, rel, new, new, notes)
             continue
-        merged = _merge_edits(rel, was, mine, new)
-        if merged is None:
+        merged = mine if new == was else _merge_edits(rel, was, mine, new)
+        if departed and rel.endswith(".py") and _imports_departed(mine if merged is None else merged, new, departed):
+            _copy_to_replaced(root, rel, "was replaced by this version's, because with your edits it imports code that has "
+                                         "moved or gone", notes)
+            _update_file(root, rel, new, new, notes)
+        elif new == was:
+            _clear_new(root, rel, new, notes)
+        elif merged is None:
             _offer(root, rel, new, notes)
         else:
             _update_file(root, rel, merged, new, notes)
             notes.append(f"{rel}: this version's changes merged into your edited copy")
     # After the new files are there: a home stopped in between has both, and still loads
-    _remove_departed(root, notes)
+    _remove_departed(root, departed, notes)
     if version and installed != version:
         stamp.parent.mkdir(parents=True, exist_ok=True)
         stamp.write_text(version + "\n", encoding="utf-8")

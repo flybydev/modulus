@@ -1266,6 +1266,9 @@ def test_a_file_that_left_the_template_is_removed_with_its_records(tmp_path, mon
     init, _, home, file = _home_with_a_departed_file(tmp_path, monkeypatch)
     own = home / "functions" / "mine.py"        # never installed by Modulus
     own.write_text(NEIGHBOURS)
+    compiled = file.parent / "__pycache__" / "old.cpython-312.pyc"      # it has been run
+    compiled.parent.mkdir()
+    compiled.write_bytes(b"compiled")
     settings = (home / "modulus.toml").read_bytes()
     assert init.refresh_home(home) == ["1 file removed that this version of Modulus no longer has"]
     assert not file.parent.exists() and _records(init, home) == [] and not (home / init.REPLACED).exists()
@@ -1315,6 +1318,36 @@ def test_a_file_that_left_the_template_while_its_new_version_waited(tmp_path, mo
         init.refresh_home(home)
         assert not file.exists() and not new.exists() and _records(init, home) == [], then
         assert [p.read_text() for p in sorted((home / init.REPLACED).rglob("*")) if p.is_file()] == copies, then
+
+
+def test_an_edited_file_that_imports_what_left_the_template_is_replaced_and_kept_aside(tmp_path, monkeypatch):
+    """Kept or merged, it couldn't load: `tools/old.py` is now `moved/new.py`."""
+    was, new = "from tools.old import b\nx = 1\ny = 2\n", "from moved.new import b\nx = 1\ny = 2\n"
+    late = "def late():\n    from tools import old\n    return old\n"
+    for case, mine, template_now, replaced in (
+            ("collides", was.replace("import b", "import b  # mine"), new, True),
+            ("merges", was + late, new, True),
+            ("unchanged in the template", "y = 2\n" + late, "y = 2\n", True),
+            ("merges without it", was + "z = 3\n", new, False)):
+        init, template, home, _ = _home_with_a_departed_file(_folder(tmp_path, case), monkeypatch)
+        rel = "functions/main.py"
+        file, moved = home / rel, template / "functions/moved/new.py"
+        first = "y = 2\n" if case == "unchanged in the template" else was
+        for path in (file, home / init.TEMPLATE_BASE / rel):
+            path.write_text(first)
+        file.write_text(mine)
+        moved.parent.mkdir()
+        moved.write_text(NEIGHBOURS)
+        (template / rel).write_text(template_now)
+        said = [note for note in init.refresh_home(home) if str(file) in note]
+        copy = home / init.REPLACED / rel
+        if replaced:
+            assert file.read_text() == template_now and copy.read_text() == mine, case
+            assert len(said) == 1 and str(copy) in said[0] and not (home / (rel + ".new")).exists(), (case, said)
+        else:
+            assert file.read_text() == new + "z = 3\n" and not copy.exists() and said == [], case
+        load_function(f"{home}/functions/main.__name__")
+        assert init.home_notes(home) == said and init.refresh_home(home) == [], case
 
 
 def test_a_removal_stopped_anywhere_is_finished_and_loses_no_edit(tmp_path, monkeypatch):

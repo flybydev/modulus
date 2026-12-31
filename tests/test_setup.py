@@ -137,6 +137,10 @@ def test_modulus_code_sets_up_the_home_project_and_runs_the_code(tmp_path, monke
     assert flow_for() == "code"
     functions.write_text(shipped)
     assert flow_for() == "modulus"
+    # One that has the chat's functions runs it, also when an earlier version kept them in another module
+    functions.write_text("from code_tools.job import edit_own_file, job_environment, job_now\n")
+    assert flow_for() == "modulus"
+    functions.write_text(shipped)
     # ... or another session uses it, so the new files aren't there
     (home / "flows/modulus.toml").unlink()
     assert flow_for() == "code"
