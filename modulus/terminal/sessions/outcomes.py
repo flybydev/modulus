@@ -113,18 +113,13 @@ def push_merge(coordinator: str, branch: str, facts: dict[str, Any], said: str, 
     """
     head = "\n".join(line for line in (f"The queued merge of {branch} ended.", merge_line(facts), evidence_line(facts)) if line)
     text = "\n\n".join(part for part in (head, said.strip()) if part)
-    return push_outcome(coordinator, capped(scrub_secrets(text), MAX_OUTCOME_BYTES), session_id=session_id, task_id=task_id,
+    return push_outcome(coordinator, cut_to(scrub_secrets(text), MAX_OUTCOME_BYTES), session_id=session_id, task_id=task_id,
                         report_id=f"merge-{re.sub(r'[^A-Za-z0-9_-]', '-', branch)}", if_gone=if_gone,
                         data={"merge": _merge_fields(facts)})
 
 
 def _merge_fields(facts: dict[str, Any]) -> dict[str, Any]:
     return {key: facts[key] for key in MERGE_FIELDS if facts.get(key) is not None}
-
-
-def capped(text: str, room: int = MAX_RESULT_BYTES) -> str:
-    """`text`, or as much of its start as fits in `room` bytes of JSON, saying that it was cut."""
-    return cut_to(text, room)
 
 
 def quoted(text: str, limit: int = 160) -> str:
@@ -146,7 +141,7 @@ def merge_line(facts: dict[str, Any]) -> str:
     where = " in ".join(part for part in (f"on branch {branch}" if branch else "", str(worktree or "")) if part)
     if where and not branch:
         where = f"in {where}"
-    why = capped(scrub_secrets(str(facts.get("why_not_merged") or "no reason was given")).rstrip("."), MAX_REASON_BYTES)
+    why = cut_to(scrub_secrets(str(facts.get("why_not_merged") or "no reason was given")).rstrip("."), MAX_REASON_BYTES)
     return f"Not merged: {why}{f'. The work is {where}' if where else ''}."
 
 
@@ -257,7 +252,7 @@ def _outcome(done: dict[str, Any], request: str, after: list[str], job: Job | No
     said = str(done.get("result") or done.get("error") or "").strip()
     if said:
         left = MAX_OUTCOME_BYTES - json_size("\n".join(lines)) - 200
-        said = capped(said, max(0, min(MAX_RESULT_BYTES, left)))
+        said = cut_to(said, max(0, min(MAX_RESULT_BYTES, left)))
         result["error" if status == "error" else "answer"] = said
         # The agent answers before its flow commits: its "uncommitted" isn't true any more
         since = (done.get("queued") or done.get("merged")) and _SAYS_UNCOMMITTED.search(said)
@@ -576,7 +571,7 @@ class OutcomesMixin(ChatHost):
             its_end = about and job is not None and job.state == "done" and all(one.id != about for one in self._unsent)
             outcome = _Outcome(
                 task, about if its_end else f"outcome-{uuid.uuid4().hex}", self.reports_to, self.session_id,
-                capped(scrub_secrets(text), MAX_OUTCOME_BYTES),
+                cut_to(scrub_secrets(text), MAX_OUTCOME_BYTES),
                 {**(data or {}), **({"notes": notes} if notes else {}), **({"job": job.data()} if job is not None else {})},
                 len(notes), job, about)
         return self._send(outcome, again)

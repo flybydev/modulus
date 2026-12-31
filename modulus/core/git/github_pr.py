@@ -74,16 +74,11 @@ class PRInfo:
         }
 
 
-def _default_runner(cmd: list[str], *, cwd: Path | None = None, timeout: int = 60) -> subprocess.CompletedProcess[str]:
+def _default_runner(cmd: list[str], *, cwd: Path | None = None, timeout: int = 60,
+                    **options: Any) -> subprocess.CompletedProcess[str]:
     """Not git() from run.py: it runs gh as well, and a caller can put another runner in its place (quiet_runner)."""
-    return subprocess.run(
-        cmd,
-        cwd=str(cwd) if cwd is not None else None,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
+    return subprocess.run(cmd, cwd=str(cwd) if cwd is not None else None, capture_output=True, text=True,
+                          timeout=timeout, check=False, **options)
 
 
 def quiet_runner(cmd: list[str], *, cwd: Path | None = None, timeout: int = 600) -> subprocess.CompletedProcess[str]:
@@ -91,17 +86,8 @@ def quiet_runner(cmd: list[str], *, cwd: Path | None = None, timeout: int = 600)
     A runner for inside the terminal chat, which owns the terminal: git, ssh and gh fail instead of prompting on
     it for a password. A push gets time for the repository's pre-push hook.
     """
-    return subprocess.run(
-        cmd,
-        cwd=str(cwd) if cwd is not None else None,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-        stdin=subprocess.DEVNULL,
-        start_new_session=True,
-        env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1"},
-    )
+    return _default_runner(cmd, cwd=cwd, timeout=timeout, stdin=subprocess.DEVNULL, start_new_session=True,
+                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1"})
 
 
 def _run_cmd(cmd: list[str], *, cwd: Path | None = None, runner: Runner = _default_runner) -> subprocess.CompletedProcess[str]:
@@ -111,6 +97,16 @@ def _run_cmd(cmd: list[str], *, cwd: Path | None = None, runner: Runner = _defau
         raise PRError(f"Required command not found: {cmd[0]}") from exc
     except subprocess.TimeoutExpired as exc:
         raise PRError(f"Command timed out: {' '.join(cmd)}") from exc
+
+
+def _error(proc: subprocess.CompletedProcess[str]) -> str:
+    """What a failed command said."""
+    return (proc.stderr or proc.stdout or "").strip()
+
+
+def _why_failed(proc: subprocess.CompletedProcess[str]) -> str:
+    """The same without secrets, or its exit code when it said nothing."""
+    return scrub_secrets(_error(proc)) or f"exit code {proc.returncode}"
 
 
 def _extract_run_id(link: str) -> str | None:
@@ -152,8 +148,7 @@ def fetch_failed_run_log(run_id: str, *, repo: str | None = None, cwd: Path | No
         cmd.extend(["-R", repo])
     proc = _run_cmd(cmd, cwd=cwd, runner=runner)
     if proc.returncode != 0:
-        err = scrub_secrets((proc.stderr or proc.stdout or "").strip())
-        return f"(could not fetch logs for run {run_id}: {err or 'unknown error'})"
+        return f"(could not fetch logs for run {run_id}: {scrub_secrets(_error(proc)) or 'unknown error'})"
     return _tail_lines(scrub_secrets(proc.stdout or ""), log_lines)
 
 
@@ -169,8 +164,7 @@ def inspect_pr(pr: str | int | None = None, *, repo: str | None = None, cwd: Pat
         cmd.extend(["-R", repo])
     proc = _run_cmd(cmd, cwd=cwd, runner=runner)
     if proc.returncode != 0:
-        err = scrub_secrets((proc.stderr or proc.stdout or "").strip())
-        raise PRError(f"gh pr view failed: {err or f'exit code {proc.returncode}'}")
+        raise PRError(f"gh pr view failed: {_why_failed(proc)}")
     try:
         data = json.loads(proc.stdout or "{}")
     except ValueError as exc:
@@ -255,8 +249,7 @@ def current_git_branch(cwd: Path | None = None, *, runner: Runner = _default_run
     """Return the current git branch name, or raise PRError."""
     proc = _run_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=cwd, runner=runner)
     if proc.returncode != 0:
-        err = (proc.stderr or proc.stdout or "").strip()
-        raise PRError(f"Could not determine current git branch: {err}")
+        raise PRError(f"Could not determine current git branch: {_error(proc)}")
     return (proc.stdout or "").strip()
 
 
@@ -268,8 +261,7 @@ def upstream_ref(cwd: Path | None = None, *, runner: Runner = _default_runner) -
         runner=runner,
     )
     if proc.returncode != 0 or not (proc.stdout or "").strip():
-        err = (proc.stderr or proc.stdout or "").strip()
-        raise PRError(f"No upstream tracking branch configured for HEAD: {err or 'set upstream before pushing'}")
+        raise PRError(f"No upstream tracking branch configured for HEAD: {_error(proc) or 'set upstream before pushing'}")
     return (proc.stdout or "").strip()
 
 
@@ -277,25 +269,20 @@ def git_status_porcelain(cwd: Path | None = None, *, runner: Runner = _default_r
     """Return `git status --porcelain` output."""
     proc = _run_cmd(["git", "status", "--porcelain"], cwd=cwd, runner=runner)
     if proc.returncode != 0:
-        err = (proc.stderr or proc.stdout or "").strip()
-        raise PRError(f"git status --porcelain failed: {err}")
+        raise PRError(f"git status --porcelain failed: {_error(proc)}")
     return (proc.stdout or "").strip()
 
 
 def git_status_summary(cwd: Path | None = None, *, runner: Runner = _default_runner) -> str:
     """Return a short `git status -s` summary for review before pushing."""
-    proc = _run_cmd(["git", "status", "-s"], cwd=cwd, runner=runner)
-    if proc.returncode != 0:
-        return ""
-    return (proc.stdout or "").strip()
+    return _git(["status", "-s"], cwd, runner) or ""
 
 
 def commits_ahead_of_upstream(cwd: Path | None = None, *, runner: Runner = _default_runner) -> tuple[int, str]:
     """Return `(count, oneline_log)` of commits in `@{u}..HEAD`: one line for each, whatever its subject holds."""
     count_proc = _run_cmd(["git", "rev-list", "@{u}..HEAD", "--count"], cwd=cwd, runner=runner)
     if count_proc.returncode != 0:
-        err = (count_proc.stderr or count_proc.stdout or "").strip()
-        raise PRError(f"Could not count commits ahead of upstream: {err}")
+        raise PRError(f"Could not count commits ahead of upstream: {_error(count_proc)}")
     try:
         count = int((count_proc.stdout or "0").strip())
     except ValueError as exc:
@@ -342,8 +329,7 @@ def push_branch(branch: str, *, base_branch: str | None = None, cwd: Path | None
                    f"refs/heads/{clean_branch}:refs/heads/{target.branch}"]
     proc = _run_cmd(command, cwd=cwd, runner=runner)
     if proc.returncode != 0:
-        err = scrub_secrets((proc.stderr or proc.stdout or "").strip())
-        raise PRError(f"git push to {upstream} failed: {err or f'exit code {proc.returncode}'}")
+        raise PRError(f"git push to {upstream} failed: {_why_failed(proc)}")
     return scrub_secrets((proc.stdout or proc.stderr or "").strip())
 
 
@@ -388,7 +374,7 @@ class PRPlan:
     open_pr: dict[str, Any] | None = None
 
 
-def _git(args: list[str], cwd: Path, runner: Runner) -> str | None:
+def _git(args: list[str], cwd: Path | None, runner: Runner) -> str | None:
     """A git command's output, or None when it failed."""
     proc = _run_cmd(["git", *args], cwd=cwd, runner=runner)
     return (proc.stdout or "").strip() if proc.returncode == 0 else None
@@ -454,8 +440,7 @@ def _push_target(branch: str, base: str, cwd: Path, runner: Runner) -> PushTarge
 def _gh_json(args: list[str], cwd: Path, runner: Runner) -> Any:
     proc = _run_cmd(["gh", *args], cwd=cwd, runner=runner)
     if proc.returncode != 0:
-        err = scrub_secrets((proc.stderr or proc.stdout or "").strip())
-        raise PRError(f"gh {' '.join(args[:2])} failed: {err or f'exit code {proc.returncode}'}")
+        raise PRError(f"gh {' '.join(args[:2])} failed: {_why_failed(proc)}")
     try:
         return json.loads(proc.stdout or "")
     except ValueError as exc:

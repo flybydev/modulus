@@ -30,7 +30,7 @@ class TaskRunnerMixin(ChatHost):
     def _select_task(self, delta: int) -> bool:
         """Move task selection in the bottom strip by delta (+1 down, -1 up)."""
         with self._input_lock:
-            ids = sorted(self.tasks.tasks)
+            ids = self._task_ids()
             if not ids:
                 self._selected_task = None
                 return False
@@ -81,10 +81,15 @@ class TaskRunnerMixin(ChatHost):
             self.tasks.dismiss(tid)
             ids = sorted(self.tasks.tasks)
             self._selected_task = ids[min(idx, len(ids) - 1)] if ids else None
-        self.sent.dismissed(task)
-        self._tell_dismissed(task)
-        self._save_session_tasks()
+        self._dismissed([task])
         return True
+
+    def _dismissed(self, tasks: list[Task]) -> None:
+        """Settle what waited for tasks that are gone from the list, tell their coordinator, and save the list."""
+        for task in tasks:
+            self.sent.dismissed(task)
+            self._tell_dismissed(task)
+        self._save_session_tasks()
 
     def _next_queued(self, task: Task) -> str | None:
         """The next message for a background task's thread, or None when it's over: then the coordinator is told."""
@@ -154,10 +159,7 @@ class TaskRunnerMixin(ChatHost):
             gone = [t for tid, t in self.tasks.tasks.items() if t.status not in ("running", "waiting") and tid != 1]
             for t in gone:
                 self.tasks.dismiss(t.id)
-        for t in gone:
-            self.sent.dismissed(t)
-            self._tell_dismissed(t)
-        self._save_session_tasks()
+        self._dismissed(gone)
         self.console.print(Text(f"  Cleared {len(gone)} finished task{'s' if len(gone) != 1 else ''}", style="dim"))
 
     def _show_task(self, task_id: int) -> None:

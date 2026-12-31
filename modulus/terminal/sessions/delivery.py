@@ -40,12 +40,15 @@ class DeliveryMixin(ChatHost):
                         task.held.add(text)
                 self.say_paused(task, reason, save=holds)
                 return
-        hook = None
         with self._input_lock:
             if task.id not in self.tasks.tasks:
                 return
             task.queued.append(text)
-            hook = self._on_inbox_deliver
+        self.wake(task)
+
+    def wake(self, task: Task) -> None:
+        """Have the screen start a task's next queued message, when it can; without one, the chat's own loop does."""
+        hook = self._on_inbox_deliver
         if hook is not None:
             hook(task)
 
@@ -135,9 +138,7 @@ class DeliveryMixin(ChatHost):
                 return known
             ahead = put(task, with_id(SentText(format_session_message(sender, text)), kept, priority))
             busy = jobs.busy(self, task)
-            hook = self._on_inbox_deliver
-        if hook is not None:
-            hook(task)
+        self.wake(task)
         if not id:
             return target_id
         when = {"priority": priority, "queued": busy, "ahead": ahead} if priority else {}
@@ -224,9 +225,7 @@ class DeliveryMixin(ChatHost):
                 self.handle(text, task=task)
             return {"queued": False, "output": printed.getvalue().strip(), **stands("done")}
         if busy:
-            hook = self._on_inbox_deliver
-            if hook is not None:
-                hook(task)
+            self.wake(task)
             self._notify_session_bus_tasks()
             return {"queued": True, **stands("queued")}
         _TaskConsole(self, task).print(app._format_queued_transcript(AttachedText(text)))

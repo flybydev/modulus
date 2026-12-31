@@ -129,14 +129,10 @@ def bring_rest(chat: Any) -> None:
             return      # it takes them up itself
         came, moved = chat.sent.bring_rest(), not chat.sent.behind
     if came:
-        latest: dict[str, Any] = {}
-        store = getattr(chat.deployment, "run_store", None)
-        for record in store.list() if store is not None else ():
-            latest.setdefault(str(record.data.get("session_id") or ""), record)
-        chat.sent.restore(latest, RESUMED_STATUSES)
+        chat.sent.restore({of: runs[0] for of, runs in chat._runs_by_conversation().items()}, RESUMED_STATUSES)
         for task in list(chat.tasks.tasks.values()):
-            if task.queued and chat._on_inbox_deliver is not None:
-                chat._on_inbox_deliver(task)
+            if task.queued:
+                chat.wake(task)
     if moved:
         remember(chat)
 

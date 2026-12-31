@@ -32,7 +32,6 @@ AGENT_COMMANDS: dict[str, tuple[str, str]] = {
 COMMANDS = ("/settings", "/set", "/effort", *AGENT_COMMANDS)
 
 
-
 def _chat_node(chat: Any) -> dict[str, Any]:
     """The flow's terminal.chat node's settings (its params), or {}."""
     deployment = getattr(chat, "deployment", None)
@@ -222,7 +221,7 @@ def _effort(chat: Any, args: list[str]) -> None:
     extra = _chat_node(chat).get("effort")
     applied = settings.set_effort(level, extra if isinstance(extra, dict) else None)
     if _rebuild(chat):
-        parts = [f"{k}={v}" for k, v in applied["vars"].items()] + [f"{k}={v}" for k, v in applied["agents"].items()]
+        parts = [f"{k}={v}" for k, v in [*applied["vars"].items(), *applied["agents"].items()]]
         _done(chat, f"Effort {level or 'medium'}", live=False)
         if parts:
             chat.console.print(Text(f"  {', '.join(parts)}", style="dim"))

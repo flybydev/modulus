@@ -473,9 +473,9 @@ class Reporting:
                 first = bool(task.queued) and isinstance(task.queued[0], ReportNotice)
             if not queued:
                 self.chat._deliver_automatic(task, ReportNotice(NOTICE))
-            elif first and self.chat._on_inbox_deliver is not None:
+            elif first:
                 # Queued while the task couldn't take it: nothing else may start it again
-                self.chat._on_inbox_deliver(task)
+                self.chat.wake(task)
 
     def take(self, task: Any) -> str | None:
         """The message of a notice whose turn starts now: all that waits for the task. None when nothing does."""

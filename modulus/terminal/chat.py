@@ -16,6 +16,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from contextlib import AbstractContextManager
+from operator import attrgetter
 from typing import Any
 
 from rich.console import Console
@@ -32,7 +33,6 @@ from modulus.terminal.commands.changes import ChangesMixin
 from modulus.terminal.input.ask import AskMixin
 from modulus.terminal.input.draft import InputMixin
 from modulus.terminal.input.paste import _PasteStore
-from modulus.terminal.screen.activity import Activity
 from modulus.terminal.screen.background_pane import BackgroundPane
 from modulus.terminal.screen.formatting import ACCENT, shorten_home
 from modulus.terminal.screen.listening import Listening
@@ -58,6 +58,12 @@ def _last_lines(background: Background, shell_id: str, lines: int) -> str | None
     """The last lines a shell printed; None when it isn't listed (any more)."""
     shell = next((s for s in background.shells if s.id == shell_id), None)
     return shell.tail(lines)[-MAX_OUTPUT_CHARS:] if shell is not None else None
+
+
+def _kept_on(part: str, name: str) -> Any:
+    """A property that reads and sets the attribute `name` of a part of the chat. host.py has its type."""
+    of = attrgetter(part)
+    return property(lambda chat: getattr(of(chat), name), lambda chat, value: setattr(of(chat), name, value))
 
 
 def run_headless(app) -> object:
@@ -183,69 +189,16 @@ class TerminalChat(InputMixin, RequestMixin, TaskRunnerMixin, RestoreMixin, Deli
             address, conversation = self.session_id, self.conversation
         return with_session_context(address, task_id, os.environ.get("MODULUS_CWD") or os.getcwd(), conversation)
 
-    @property
-    def _in_watch(self) -> bool:
-        return self._view.in_watch
-
-    @_in_watch.setter
-    def _in_watch(self, value: bool) -> None:
-        self._view.in_watch = value
-
-    @property
-    def _selected_task(self) -> int | None:
-        return self._view.selected_task
-
-    @_selected_task.setter
-    def _selected_task(self, value: int | None) -> None:
-        self._view.selected_task = value
-
-    @property
-    def last(self) -> Any:
-        return self.tasks.current.last
-
-    @last.setter
-    def last(self, value: Any) -> None:
-        self.tasks.current.last = value
-
-    @property
-    def _queued(self) -> deque[str]:
-        return self.tasks.current.queued
-
-    @_queued.setter
-    def _queued(self, value: deque[str]) -> None:
-        self.tasks.current.queued = value
-
-    @property
-    def _steer_now(self) -> threading.Event:
-        return self.tasks.current.steer_now
-
-    @_steer_now.setter
-    def _steer_now(self, value: threading.Event) -> None:
-        self.tasks.current.steer_now = value
-
-    @property
-    def _active_activity(self) -> Activity | None:
-        return self.tasks.current.activity
-
-    @_active_activity.setter
-    def _active_activity(self, value: Activity | None) -> None:
-        self.tasks.current.activity = value
-
-    @property
-    def _selected_queued(self) -> int | None:
-        return self.tasks.current.selected_queued
-
-    @_selected_queued.setter
-    def _selected_queued(self, value: int | None) -> None:
-        self.tasks.current.selected_queued = value
-
-    @property
-    def _btw_panel(self) -> dict[str, Any] | None:
-        return self._view.btw_panel
-
-    @_btw_panel.setter
-    def _btw_panel(self, value: dict[str, Any] | None) -> None:
-        self._view.btw_panel = value
+    # Of the view of this chat
+    _in_watch = _kept_on("_view", "in_watch")
+    _selected_task = _kept_on("_view", "selected_task")
+    _btw_panel = _kept_on("_view", "btw_panel")
+    # Of the task that has the focus
+    last = _kept_on("tasks.current", "last")
+    _queued = _kept_on("tasks.current", "queued")
+    _steer_now = _kept_on("tasks.current", "steer_now")
+    _active_activity = _kept_on("tasks.current", "activity")
+    _selected_queued = _kept_on("tasks.current", "selected_queued")
 
     @property
     def deployment(self):

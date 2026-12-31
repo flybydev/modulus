@@ -374,19 +374,14 @@ class RequestMixin(ChatHost):
 
     def _count(self, activity: Activity, task: Task | None = None) -> None:
         with self._input_lock:
-            s = self.spent
-            s["cost"] += activity.cost
-            s["requests"] += 1
-            s["input"] += activity.input_tokens
-            s["output"] += activity.output_tokens
+            for spent in (self.spent, *([task.spent] if task is not None else [])):
+                spent["cost"] += activity.cost
+                spent["requests"] += 1
+                spent["input"] += activity.input_tokens
+                spent["output"] += activity.output_tokens
+            agents = self.spent["agents"]
             for agent, dollars in activity.cost_by_agent.items():
-                s["agents"][agent] = s["agents"].get(agent, 0.0) + dollars
-            if task is not None:
-                ts = task.spent
-                ts["cost"] += activity.cost
-                ts["requests"] += 1
-                ts["input"] += activity.input_tokens
-                ts["output"] += activity.output_tokens
+                agents[agent] = agents.get(agent, 0.0) + dollars
 
     # ---------- the run and its reply on the screen ----------
 
@@ -418,15 +413,18 @@ class RequestMixin(ChatHost):
                 start(activity)
         finally:
             app._active_event = None
-            if owner.activity is activity:
-                owner.activity = None
-            with self._input_lock:
-                self._in_watch = False
-                self._put_back_queued()
+            self._end_watch(owner, activity)
         self.last = event
         self._count(activity)
         self.print_reply(event, activity, console=console)
         return event
+
+    def _end_watch(self, owner: Task, activity: Activity) -> None:
+        if owner.activity is activity:
+            owner.activity = None
+        with self._input_lock:
+            self._in_watch = False
+            self._put_back_queued()
 
     def _watch(self, event, start, task: Task | None = None, task_console=None):
         """Run start(activity) in the background, showing its progress, then the reply."""
@@ -493,11 +491,7 @@ class RequestMixin(ChatHost):
                 # Into a file or a pipe: no status line, which would write a frame ten times a second
                 wait()
         finally:
-            if owner.activity is activity:
-                owner.activity = None
-            with self._input_lock:
-                self._in_watch = False
-                self._put_back_queued()
+            self._end_watch(owner, activity)
         self.last = event
         self._count(activity, task=task)
         self.print_reply(event, activity, console=out)

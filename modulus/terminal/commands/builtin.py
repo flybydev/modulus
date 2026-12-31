@@ -28,14 +28,11 @@ from modulus.terminal.sessions.sent import put
 
 class CommandsMixin(ChatHost):
     def _active_task(self, task: Any = None) -> Any:
-        if task is not None:
-            return task
-        tasks = getattr(self, "tasks", None)
-        return tasks.current if tasks is not None else None
+        return task if task is not None else self.tasks.current
 
     def _task_console(self, task: Any = None) -> Any:
         target = self._active_task(task)
-        if target is not None and getattr(self, "_textual_app", None) is not None:
+        if self._textual_app is not None:
             from modulus.terminal.tasks.task import _TaskConsole
             return _TaskConsole(self, target)
         return self.console
@@ -54,8 +51,7 @@ class CommandsMixin(ChatHost):
         if not text:
             return True
         target = self._active_task(task)
-        if target is not None:
-            self._message_started(target, text)
+        self._message_started(target, text)
         if text.startswith("!"):
             self.run_shell(text[1:].strip(), task=target)
             self._task_console(target).print()
@@ -171,7 +167,7 @@ class CommandsMixin(ChatHost):
         """/new: a new conversation for the chat, with all its tasks, or for the one task it was typed in."""
         new_sid = secrets.token_hex(6)
         out = self._task_console(target)
-        one_task = target if target is not None and target.id != 1 else None
+        one_task = target if target.id != 1 else None
         # Cancel watchers and reset auto limits BEFORE the conversation changes, so the old
         # one keeps its original task session_id and clears its persisted watchers.
         for t in [one_task] if one_task is not None else list(self.tasks.tasks.values()):
@@ -213,7 +209,7 @@ class CommandsMixin(ChatHost):
 
     def _task_command(self, arg: str) -> None:
         """/task <number> shows a task, and /task new [title] makes one."""
-        app = getattr(self, "_textual_app", None)
+        app = self._textual_app
         focus = app.focus_task if app is not None else self.tasks.focus
         words = arg.split(None, 1)
         if words and words[0].lower() == "new":
@@ -255,7 +251,7 @@ class CommandsMixin(ChatHost):
 
     def _sent_by_program(self) -> bool:
         """Whether the command came over the session bus: it answers with text, since no one there sees a menu."""
-        if getattr(self, "_textual_app", None) is None:
+        if self._textual_app is None:
             return False
         from modulus.terminal.screen.console import output_is_captured
         return output_is_captured()
@@ -278,18 +274,18 @@ class CommandsMixin(ChatHost):
                 return
             label = active if active is not None else "default"
             self.console.print(Text(f"  Active profile: {label}", style="dim"))
+            summaries = {name: ", ".join(f"{k}={_safe_profile_value(k, v)}" for k, v in profiles[name].items())
+                         for name in sorted(profiles)}
             if not self.interactive or self._in_watch or self._sent_by_program():
-                for name in sorted(profiles):
+                for name, summary in summaries.items():
                     marker = "* " if name == active else "  "
-                    summary = ", ".join(f"{k}={_safe_profile_value(k, v)}" for k, v in profiles[name].items())
                     self.console.print(Text.assemble(("  " + marker + name, "bold" if name == active else ""),
                                                      ("  " + summary, "dim")))
                 return
             options: list[tuple[str | None, str]] = [
                 (None, "default ([vars] in modulus.toml)" + (" (active)" if active is None else "")),
             ]
-            for name in sorted(profiles):
-                summary = ", ".join(f"{k}={_safe_profile_value(k, v)}" for k, v in profiles[name].items())
+            for name, summary in summaries.items():
                 tag = " (active)" if name == active else ""
                 options.append((name, f"{name}{tag}" + (f"  {summary}" if summary else "")))
             labels = [opt[1] for opt in options]
@@ -304,16 +300,14 @@ class CommandsMixin(ChatHost):
             target = options[labels.index(picked)][0]
         else:
             target = None if args[0].lower() in ("default", "none", "off", "reset") else args[0]
-        tasks_mgr = getattr(self, "tasks", None)
-        if tasks_mgr is not None:
-            with self._input_lock:
-                running = [t.id for t in tasks_mgr.tasks.values() if t.status in ("running", "waiting")]
-            if running:
-                self.console.print(Text(
-                    "  Cannot switch profiles while a task is running; wait for running tasks to finish or stop them first.",
-                    style="yellow",
-                ))
-                return
+        with self._input_lock:
+            running = any(t.status in ("running", "waiting") for t in self.tasks.tasks.values())
+        if running:
+            self.console.print(Text(
+                "  Cannot switch profiles while a task is running; wait for running tasks to finish or stop them first.",
+                style="yellow",
+            ))
+            return
         result = set_profile(target)
         if result.get("ok"):
             if target is None:
@@ -326,11 +320,8 @@ class CommandsMixin(ChatHost):
 
     def show_context(self, task: Any = None) -> None:
         """/context: roughly what fills each agent's context (system prompt, tool definitions, conversation)."""
-        from modulus.terminal.screen.formatting import tokens
-
         target = self._active_task(task)
         out = self._task_console(target)
-        sid = getattr(target, "session_id", None) or getattr(self, "session_id", None)
         agents: dict[str, Any] = {}
         for flow in (getattr(self.deployment, "flows", None) or {}).values():
             for name, agent in (getattr(flow, "agents", None) or {}).items():
@@ -338,13 +329,12 @@ class CommandsMixin(ChatHost):
         rows = []
         for name, agent in agents.items():
             try:
-                rows.append((name, agent.context_report(sid)))
+                rows.append((name, agent.context_report(target.session_id)))
             except Exception:
                 continue
         if not rows:
             out.print(Text("  No agents to report on", style="dim"))
             return
-        from rich.padding import Padding
         from rich.table import Table
 
         # A grid, so a line too long for the terminal wraps under its own column instead of at the left edge
@@ -378,7 +368,7 @@ class CommandsMixin(ChatHost):
         One of `choices`, for a command that asks: in the full-screen chat as a question card (Textual owns the
         terminal, so the arrow-key menu can't read it), else with the arrow-key menu. None when it's cancelled.
         """
-        if getattr(self, "_textual_app", None) is not None and task is not None:
+        if self._textual_app is not None and task is not None:
             from modulus.core.resources.human import NoOneToAsk
             try:
                 answer = self._make_task_asker(task)(question, choices)
@@ -453,14 +443,7 @@ class CommandsMixin(ChatHost):
         """Collapse older turns in every conversation memory for the focused task's session."""
         target = self._active_task(task)
         out = self._task_console(target)
-        sid = target.session_id if target is not None else self.conversation
-        compacted = 0
-        seen = set()
-        for memories in self.deployment.memories.values():
-            for memory in memories.values():
-                if id(memory) not in seen and hasattr(memory, "compact"):
-                    seen.add(id(memory))
-                    compacted += memory.compact(sid)
+        compacted = sum(memory.compact(target.session_id) for memory in self._memories() if hasattr(memory, "compact"))
         if compacted:
             out.print(Text(f"  Compacted {compacted} older turn{'s' if compacted != 1 else ''}", style="dim"))
         else:
@@ -488,9 +471,8 @@ class CommandsMixin(ChatHost):
                 self.console.print(Text(f"  {why}", style="yellow"))
                 return
             addressing.switch(self, found)
-            app = getattr(self, "_textual_app", None)
-            if app is not None and hasattr(app, "_restart_session_bus"):
-                app._restart_session_bus()
+            if self._textual_app is not None:
+                self._textual_app._restart_session_bus()
             self.console.print(Text(f"  Switched to session {chosen}", style="dim"))
             return
         from modulus.core.sessions.bus import list_live_sessions
@@ -544,14 +526,16 @@ class CommandsMixin(ChatHost):
             task.scope = None
             task.said = []
 
+    def _memories(self) -> list[Any]:
+        """Every memory of the deployment's agents, a shared one once."""
+        return list({id(memory): memory for memories in self.deployment.memories.values()
+                     for memory in memories.values()}.values())
+
     def _clear_memories(self, session_id: str) -> None:
         """Drop a session's turns from every conversation memory."""
-        seen = set()
-        for memories in self.deployment.memories.values():
-            for memory in memories.values():
-                if id(memory) not in seen and hasattr(memory, "clear"):
-                    seen.add(id(memory))
-                    memory.clear(session_id)
+        for memory in self._memories():
+            if hasattr(memory, "clear"):
+                memory.clear(session_id)
 
     def rename_command(self, name: str, task: Any = None) -> None:
         """/rename <name>: name the focused task (and also rename the saved session on task 1)."""
@@ -562,11 +546,9 @@ class CommandsMixin(ChatHost):
             out.print(Text("  Use /rename <name>", style="yellow"))
             return
         clean = " ".join(name.split())[:60]
-        if target is not None:
-            target.title = clean
-        if hasattr(self, "_notify_session_bus_tasks"):
-            self._notify_session_bus_tasks()
-        if target is None or target.id == 1:
+        target.title = clean
+        self._notify_session_bus_tasks()
+        if target.id == 1:
             ws = os.environ.get("MODULUS_CWD") or os.getcwd()
             addressing.remember(self)
             rename_session(self.deployment.name, ws, self.conversation, name)
@@ -646,23 +628,17 @@ class CommandsMixin(ChatHost):
                                         style="dim"))
 
     def _notes_memories(self) -> list[NotesMemory]:
-        """Return unique NotesMemory instances across the deployment (deduplicated by resolved folder)."""
-        seen: set[str] = set()
-        result: list[NotesMemory] = []
-        for memories in self.deployment.memories.values():
-            for memory in memories.values():
-                if isinstance(memory, NotesMemory):
-                    key = str(memory.folder().resolve())
-                    if key not in seen:
-                        seen.add(key)
-                        result.append(memory)
-        return result
+        """The deployment's notes, one for each folder."""
+        by_folder: dict[Path, NotesMemory] = {}
+        for memory in self._memories():
+            if isinstance(memory, NotesMemory):
+                by_folder.setdefault(memory.folder().resolve(), memory)
+        return list(by_folder.values())
 
     def _confirm(self, prompt: str) -> bool:
         """Ask the user for yes/no confirmation."""
-        app = getattr(self, "_textual_app", None)
-        if app is not None and hasattr(app, "ask_user_question"):
-            answer = app.ask_user_question(prompt, ["Yes", "No"])
+        if self._textual_app is not None:
+            answer = self._textual_app.ask_user_question(prompt, ["Yes", "No"])
             return answer.strip().lower() in ("y", "yes")
         self.console.print(Text(f"  {prompt} [y/N] ", style="yellow"), end="")
         reply = self.read()
@@ -720,10 +696,9 @@ class CommandsMixin(ChatHost):
         for agent, dollars in sorted(s["agents"].items(), key=lambda x: -x[1]):
             share = dollars * 100 / s["cost"] if s["cost"] else 0
             out.print(Text(f"    {agent:<16} {money(dollars):>8}  {share:3.0f}%", style="dim"))
-        tasks_mgr = getattr(self, "tasks", None)
-        if tasks_mgr is not None and len(tasks_mgr.tasks) > 1:
+        if len(self.tasks.tasks) > 1:
             out.print(Text("  By task:", style="dim"))
-            for t in tasks_mgr.tasks.values():
+            for t in self.tasks.tasks.values():
                 ts = t.spent
                 req = ts["requests"]
                 label = f"#{t.id} {clip(t.title, 24)}"
@@ -771,23 +746,20 @@ class CommandsMixin(ChatHost):
                                 (f" from {info['step']}" if info.get("step") else "", "dim"), (": ", "dim"),
                                 (clip(info["text"], max(self.console.width - 40, 10)), "")))
         if record.data.get("session_id"):
-            if target is not None:
-                # The scope is the last request's: a run of another conversation, or of an earlier request, had its own
-                latest = next((r for r in self.deployment.run_store.list()
-                               if r.data.get("session_id") == record.data["session_id"]), None)
-                if target.session_id != record.data["session_id"] or latest is None or latest.id != record.id:
-                    target.scope = None
-                    target.said = []
-                addressing.take_up_brief(self, target, record.data["session_id"])
-                target.session_id = record.data["session_id"]
-            if target is None or target.id == 1:
+            # The scope is the last request's: a run of another conversation, or of an earlier request, had its own
+            latest = next((r for r in self.deployment.run_store.list()
+                           if r.data.get("session_id") == record.data["session_id"]), None)
+            if target.session_id != record.data["session_id"] or latest is None or latest.id != record.id:
+                target.scope = None
+                target.said = []
+            addressing.take_up_brief(self, target, record.data["session_id"])
+            target.session_id = record.data["session_id"]
+            if target.id == 1:
                 addressing.resumed(self, record.data["session_id"])
         deployment = self.deployment
         event = deployment.new_event(record.data["node"])
         if not self._limit(event):
             return None
-        if target is None:
-            return self._watch(event, lambda activity: deployment.resume(record.id, activity.on_event, event))
         with self._input_lock:
             target.started = time.monotonic()
             self._request_began(target, info["text"])
@@ -803,9 +775,7 @@ class CommandsMixin(ChatHost):
     def print_trace(self, task: Any = None) -> None:
         target = self._active_task(task)
         out = self._task_console(target)
-        last = target.last if target is not None else self.last
-        if last is None and (target is None or target.id == 1):
-            last = self.last
+        last = self._last_result(target)
         if last is None or not last.trace:
             out.print(Text("  Nothing to show yet: send a message first", style="dim"))
             return
@@ -813,6 +783,10 @@ class CommandsMixin(ChatHost):
             out.print(Rule(Text(f"flow {flow['flow']}", style="bold"), style="dim", align="left"))
             for entry in flow.get("steps") or []:
                 self._trace_step(entry, 0, console=out)
+
+    def _last_result(self, target: Any) -> Any:
+        """The result of a task's last request; for the first task without one, that of the task in focus."""
+        return self.last if target.last is None and target.id == 1 else target.last
 
     def _trace_step(self, st: dict[str, Any], depth: int, console: Any = None) -> None:
         out = console if console is not None else self.console

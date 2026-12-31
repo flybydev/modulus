@@ -238,18 +238,16 @@ class TaskManager:
 
     def next(self) -> Task:
         """Focus the next task in id order, wrapping around to the first."""
-        with self._lock:
-            ids = sorted(self.tasks)
-            idx = ids.index(self.focused)
-            self.focused = ids[(idx + 1) % len(ids)]
-            return self.tasks[self.focused]
+        return self._step(1)
 
     def previous(self) -> Task:
         """Focus the previous task in id order, wrapping around to the last."""
+        return self._step(-1)
+
+    def _step(self, by: int) -> Task:
         with self._lock:
             ids = sorted(self.tasks)
-            idx = ids.index(self.focused)
-            self.focused = ids[(idx - 1) % len(ids)]
+            self.focused = ids[(ids.index(self.focused) + by) % len(ids)]
             return self.tasks[self.focused]
 
     def stop(self, task_id: int) -> bool:
@@ -378,22 +376,6 @@ class _TaskConsole:
     def __init__(self, chat: Any, task: Task) -> None:
         self._chat = chat
         self._task = task
-
-    @property
-    def width(self) -> int:
-        return self._chat.console.width
-
-    @property
-    def height(self) -> int:
-        return self._chat.console.height
-
-    @property
-    def is_terminal(self) -> bool:
-        return self._chat.console.is_terminal
-
-    @property
-    def file(self) -> Any:
-        return self._chat.console.file
 
     def print(self, *objects: Any, sep: str = " ", end: str = "\n", style: str | None = None, **kwargs: Any) -> None:
         if self._add(_to_renderable(objects, sep=sep, style=style)):

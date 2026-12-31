@@ -20,6 +20,17 @@ from rich.text import Text
 from modulus.terminal.host import ChatHost
 
 
+def _print_diff(out: Any, path: str, patch: str, width: int, note: str = "") -> None:
+    """A file's changes as the chat shows a tool's edits: its name with the lines added and removed, then the lines."""
+    from modulus.terminal.screen.formatting import DONE, diff_lines
+
+    rows, added, removed = diff_lines(patch, width)
+    out.print(Text.assemble(("⏺ ", "bold"), (path, "bold"), f"  {note}", (f"+{added}", f"bold {DONE}"), " ",
+                            (f"-{removed}", "bold red")))
+    for row in rows:
+        out.print(Padding(row, (0, 0, 0, 2)))
+
+
 class ChangesMixin(ChatHost):
     def _changes_hook(self) -> Any:
         """The terminal node's `diff` function (what a request changed), or None when the deployment has none."""
@@ -31,20 +42,17 @@ class ChangesMixin(ChatHost):
         back go to the terminal node's `revert` function, which puts them back in the files.
         """
         from modulus.core.git import hunks
-        from modulus.terminal.screen.formatting import DONE, diff_lines
 
         target = self._active_task(task)
         out = self._task_console(target)
-        requests = target.requests if target is not None else []
+        requests = target.requests
         diff_fn, revert_fn = self._changes_hook(), self._hook("revert")
         if not requests or diff_fn is None or revert_fn is None:
             out.print(Text("  Nothing to review yet" if not requests else "  This deployment can't review changes",
                            style="dim"))
             return
-        sid = getattr(target, "session_id", None) or getattr(self, "session_id", None)
-        tid = target.id if target is not None else 1
-        with self._session_context(tid):
-            files = hunks.parse(str(diff_fn(float(requests[-1]["started"]), sid) or ""))
+        with self._session_context(target.id):
+            files = hunks.parse(str(diff_fn(float(requests[-1]["started"]), target.session_id) or ""))
         total = sum(len(f.hunks) for f in files)
         if not total:
             out.print(Text("  The last request changed no files that are still changed", style="dim"))
@@ -60,12 +68,8 @@ class ChangesMixin(ChatHost):
                 for hunk in f.hunks:
                     n += 1
                     if rest is None:
-                        rows, added, removed = diff_lines(hunks.patch([hunks.FileDiff(f.old_path, f.new_path,
-                                                                                      [hunk])]), width)
-                        out.print(Text.assemble(("⏺ ", "bold"), (f.path, "bold"), f"  hunk {n} of {total}  ",
-                                                (f"+{added}", f"bold {DONE}"), " ", (f"-{removed}", "bold red")))
-                        for row in rows:
-                            out.print(Padding(row, (0, 0, 0, 2)))
+                        _print_diff(out, f.path, hunks.patch([hunks.FileDiff(f.old_path, f.new_path, [hunk])]), width,
+                                    f"hunk {n} of {total}  ")
                         picked = self._pick(target, f"Hunk {n} of {total} in {f.path}:", choices)
                         if picked is None:
                             raise KeyboardInterrupt
@@ -83,17 +87,15 @@ class ChangesMixin(ChatHost):
         if not any(f.hunks for f in undo):
             out.print(Text(f"  Kept all {total} hunks", style="dim"))
             return
-        with self._session_context(tid):
+        with self._session_context(target.id):
             said = str(revert_fn(hunks.patch(undo)) or "")
         out.print(Text("  " + said.replace("\n", "\n  "), style="dim"))
 
     def show_diff(self, task: Any = None) -> None:
         """/diff: what the focused task's last request changed, file by file, as the chat shows a tool's edits."""
-        from modulus.terminal.screen.formatting import DONE, diff_lines
-
         target = self._active_task(task)
         out = self._task_console(target)
-        requests = target.requests if target is not None else []
+        requests = target.requests
         if not requests:
             out.print(Text("  No request yet", style="dim"))
             return
@@ -101,11 +103,9 @@ class ChangesMixin(ChatHost):
         if fn is None:
             out.print(Text("  This deployment can't show what a request changed", style="yellow"))
             return
-        sid = getattr(target, "session_id", None) or getattr(self, "session_id", None)
-        since = float(requests[-1]["started"])
         try:
-            with self._session_context(target.id if target is not None else 1):
-                shown = str(fn(since, sid) or "")
+            with self._session_context(target.id):
+                shown = str(fn(float(requests[-1]["started"]), target.session_id) or "")
         except Exception as e:
             out.print(Text(f"  Couldn't show the changes: {e}", style="yellow"))
             return
@@ -121,12 +121,7 @@ class ChangesMixin(ChatHost):
             lines = chunk.splitlines()
             name = next((line[6:] for line in lines[:2] if line.startswith("+++ b/")), "") or \
                 next((line[6:] for line in lines[:1] if line.startswith("--- a/")), "")
-            rows, added, removed = diff_lines(chunk, width)
-            header = Text.assemble(("⏺ ", "bold"), (name, "bold"), "  ", (f"+{added}", f"bold {DONE}"), " ",
-                                   (f"-{removed}", "bold red"))
-            out.print(header)
-            for row in rows:
-                out.print(Padding(row, (0, 0, 0, 2)))
+            _print_diff(out, name, chunk, width)
 
     def open_pr(self, task: Any = None) -> None:
         """/pr: push the branch the focused task's work is on, and open its pull request or update the open one."""
@@ -134,15 +129,14 @@ class ChangesMixin(ChatHost):
 
         target = self._active_task(task)
         out = self._task_console(target)
-        if not self.interactive and getattr(self, "_textual_app", None) is None:
+        if not self.interactive and self._textual_app is None:
             out.print(Text("  /pr asks before it pushes, and there's no one to ask here", style="yellow"))
             return
-        sid = getattr(target, "session_id", None) or getattr(self, "session_id", None)
         cwd = Path(os.environ.get("MODULUS_CWD") or os.getcwd())
         store = getattr(self.deployment, "run_store", None)
         run = github_pr.quiet_runner
         try:
-            work = github_pr.chat_work(store.list() if store is not None else [], sid, cwd, runner=run)
+            work = github_pr.chat_work(store.list() if store is not None else [], target.session_id, cwd, runner=run)
             plan = github_pr.plan_pr(work, cwd, runner=run)
             uncommitted = len(github_pr.git_status_porcelain(cwd, runner=run).splitlines())
             out.print(Text(f"  {plan.branch} ({work.where})"))
@@ -162,9 +156,9 @@ class ChangesMixin(ChatHost):
                     out.print(Text(f"    {line}", style="dim"))
             where = plan.target.remote if plan.target.branch == plan.branch else \
                 f"{plan.target.remote}/{plan.target.branch}"
-            was = target.status if target is not None else None
+            was = target.status
             answer = self._pick(target, f"Push {plan.branch} to {where} and {then}?", ["yes", "no"])
-            if target is not None and was not in ("running", "waiting"):
+            if was not in ("running", "waiting"):
                 # Asking marked the task as running, which would leave it so (see profile_command)
                 with self._input_lock:
                     target.status = was
@@ -179,11 +173,9 @@ class ChangesMixin(ChatHost):
     def undo(self, task: Any = None) -> None:
         """Take back the last request: its turns leave the memories and its file changes are put back."""
         target = self._active_task(task)
-        requests = target.requests if target is not None else []
+        requests = target.requests
         if not requests:
-            last = target.last if target is not None else self.last
-            if last is None and (target is None or target.id == 1):
-                last = self.last
+            last = self._last_result(target)
             if last is None:
                 self._task_console(target).print(Text("  Nothing to undo yet", style="dim"))
                 return
@@ -198,15 +190,14 @@ class ChangesMixin(ChatHost):
         """
         target = self._active_task(task)
         out = self._task_console(target)
-        requests = target.requests if target is not None else []
+        requests = target.requests
         if not 0 <= request_index < len(requests):
             out.print(Text("  Nothing to rewind to", style="dim"))
             return
-        sid = getattr(target, "session_id", None) or getattr(self, "session_id", None)
-        deployment = self.deployment
+        sid = target.session_id
         since = float(requests[request_index]["started"])
         if mode in ("both", "code"):
-            node = deployment.config.nodes.get(self.node)
+            node = self.deployment.config.nodes.get(self.node)
             hook = node.params.get("undo") if node is not None else None
             if hook:
                 from modulus.core.functions import load_function
@@ -215,7 +206,7 @@ class ChangesMixin(ChatHost):
                     import inspect
                     takes_session = len(inspect.signature(fn).parameters) >= 2
                     # The hook finds this task's snapshots by the session and task the request ran under
-                    with self._session_context(target.id if target is not None else 1):
+                    with self._session_context(target.id):
                         said = fn(since, sid) if takes_session else fn(since)
                     if said:
                         out.print(Text("  " + str(said).replace("\n", "\n  ")))
@@ -230,25 +221,16 @@ class ChangesMixin(ChatHost):
                 self._save_session_tasks()
                 return
         if mode in ("both", "conversation"):
-            forgotten = 0
-            seen = set()
-            for memories in deployment.memories.values():
-                for memory in memories.values():
-                    if id(memory) not in seen and hasattr(memory, "forget_since"):
-                        seen.add(id(memory))
-                        forgotten += memory.forget_since(sid, since)
+            forgotten = sum(memory.forget_since(sid, since) for memory in self._memories() if hasattr(memory, "forget_since"))
             n = len(requests) - request_index
-            if mode == "conversation":
-                pass
-            elif all(r.get("code_rewound") for r in requests[request_index:]):
+            if mode == "both" and all(r.get("code_rewound") for r in requests[request_index:]):
                 out.print(Text("  The files of these requests were already put back", style="dim"))
             what = "the last request" if n == 1 else f"{n} requests"
             out.print(Text(f"  Forgot {what} ({forgotten} saved turn{'s' if forgotten != 1 else ''})", style="dim"))
             del requests[request_index:]
-            if target is not None:
-                target.last = None
-                target.said = []    # what they took back asks for nothing any more
-            if target is None or target.id == 1:
+            target.last = None
+            target.said = []    # what they took back asks for nothing any more
+            if target.id == 1:
                 self.last = None
             self._save_session_tasks()
 
@@ -256,7 +238,7 @@ class ChangesMixin(ChatHost):
         """/rewind: choose an earlier request, then what to take back."""
         target = self._active_task(task)
         out = self._task_console(target)
-        requests = target.requests if target is not None else []
+        requests = target.requests
         if not requests:
             out.print(Text("  Nothing to rewind yet", style="dim"))
             return
