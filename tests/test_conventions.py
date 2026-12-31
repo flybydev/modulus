@@ -312,27 +312,28 @@ def _check_import_boundaries(rel: str, src: str) -> list[str]:
         if (rel, mod) in IMPORT_BOUNDARY_ALLOWLIST:
             continue
 
-        # 1. modulus/core/models/ cannot import resources, build, cli, or editor.
+        # 1. modulus/core/models/ cannot import resources, build, cli, editor, or terminal.
         if rel.startswith("modulus/core/models/"):
             for forbidden in (
                 "modulus.core.resources",
                 "modulus.core.build",
                 "modulus.cli",
                 "modulus.editor",
+                "modulus.terminal",
             ):
                 if _matches_prefix(mod, forbidden):
                     problems.append(
                         f"{rel}:{lineno} imports '{mod}': "
-                        "modulus/core/models/ must not import from resources, build, cli, or editor."
+                        "modulus/core/models/ must not import from resources, build, cli, editor, or terminal."
                     )
 
-        # 2. Nothing under modulus/core/ imports modulus.cli or modulus.editor.
+        # 2. Nothing under modulus/core/ imports modulus.cli, modulus.editor or modulus.terminal.
         if rel.startswith("modulus/core/"):
-            for forbidden in ("modulus.cli", "modulus.editor"):
+            for forbidden in ("modulus.cli", "modulus.editor", "modulus.terminal"):
                 if _matches_prefix(mod, forbidden):
                     problems.append(
                         f"{rel}:{lineno} imports '{mod}': "
-                        "modulus/core/ must not import from modulus.cli or modulus.editor."
+                        "modulus/core/ must not import from modulus.cli, modulus.editor or modulus.terminal."
                     )
 
         # 3. Nothing outside modulus/templates/ imports from modulus.templates.
