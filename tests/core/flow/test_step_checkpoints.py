@@ -9,7 +9,8 @@ import threading
 import pytest
 
 from modulus.core.models.flow import FlowConfig, StepConfig
-from modulus.core.resources.agent import Agent, current_request, loop
+from modulus.core.resources.agent import Agent, current_request
+from modulus.core.resources.agent import agent as agent_module
 from modulus.core.resources.flow import Flow
 from modulus.core.resources.human import steering
 from modulus.core.resources.llm.messages import (
@@ -174,7 +175,7 @@ def test_a_resumed_run_continues_the_step_and_charges_the_new_flow_once(monkeypa
     assert record.data["agent_steps"]
 
     # A new process has a new flow budget that the saved spending has to go back into
-    monkeypatch.setattr(loop, "_PROCESS", "another process")
+    monkeypatch.setattr(agent_module, "_PROCESS", "another process")
     ran = []
     resumed = Flow(one_step(), {"a": make(PricedLLM("finished"), ran)})
     assert resumed.run("go", checkpoint=Checkpoint(record, "f")).output == "finished"

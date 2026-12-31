@@ -78,8 +78,8 @@ TOML_WRITE_ALLOWLIST: dict[str, str] = {
 # Reviewed print/logging/warn calls whose argument names contain a sensitive substring
 # (such as `token`) but refer to non-secret values (such as LLM token counts).
 SECRETS_LOG_ALLOWLIST: dict[tuple[str, str], str] = {
-    ("modulus/core/resources/agent/loop.py", "tokens"): "LLM token count, not a secret",
-    ("modulus/core/resources/agent/loop.py", "input_tokens"): "LLM input token count, not a secret",
+    ("modulus/core/resources/agent/agent.py", "tokens"): "LLM token count, not a secret",
+    ("modulus/core/resources/agent/agent.py", "input_tokens"): "LLM input token count, not a secret",
 }
 
 SENSITIVE_SUBSTRINGS = ("api_key", "token", "secret", "password")
@@ -408,7 +408,7 @@ LINE_LIMIT = 1000
 # The files that had more when the limit came, with the most each may have. Lower one in any change; raise one only when
 # the request asks for it
 LINES_OVER_LIMIT: dict[str, int] = {
-    "modulus/core/resources/agent/loop.py": 1693,
+    "modulus/core/resources/agent/agent.py": 1693,
     "modulus/terminal/screen/activity.py": 1111,
     "modulus/terminal/chat.py": 1849,
     "modulus/terminal/commands/builtin.py": 1152,

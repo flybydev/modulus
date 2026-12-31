@@ -2,9 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-from modulus.core.resources.agent.budget import Budget
-from modulus.core.resources.agent.conversation import Conversation, _rebuild, _replay
-from modulus.core.resources.agent.loop import (
+from modulus.core.resources.agent.agent import (
     CLEARED,
     CONTEXT_WARNING,
     CUT_SHORT,
@@ -18,6 +16,8 @@ from modulus.core.resources.agent.loop import (
     Agent,
     _accepts,
 )
+from modulus.core.resources.agent.budget import Budget
+from modulus.core.resources.agent.conversation import Conversation, _rebuild, _replay
 from modulus.core.resources.agent.model_errors import RETRYABLE_NAMES, RETRYABLE_STATUS, worth_retrying
 from modulus.core.resources.agent.records import (
     DIFF_CHARS,

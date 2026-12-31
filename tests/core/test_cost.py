@@ -385,7 +385,8 @@ def test_a_retry_wait_honours_retry_after_and_stops_when_cancelled(monkeypatch):
 
 
 def test_an_agent_whose_tool_calls_keep_failing_is_told_it_may_be_stuck_unless_one_succeeds():
-    from modulus.core.resources.agent import Agent, loop
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.agent.agent import FAILURE_STREAK
     from modulus.core.resources.tool import Function
     from tests.support.fakes import tool_call
 
@@ -400,7 +401,7 @@ def test_an_agent_whose_tool_calls_keep_failing_is_told_it_may_be_stuck_unless_o
         agent.message("fix it")
         return agent
 
-    failing = [f"a{i}.py" for i in range(loop.FAILURE_STREAK)]
+    failing = [f"a{i}.py" for i in range(FAILURE_STREAK)]
     agent = edits(*failing)
     results = [c.result for c in agent.last_tool_calls]
     note = "tool calls all failed. Stop and rethink"

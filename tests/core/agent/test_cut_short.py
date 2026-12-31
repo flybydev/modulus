@@ -17,7 +17,7 @@ import pytest
 
 from modulus.core.models.agent import AgentConfig
 from modulus.core.resources.agent import Agent, AgentTool
-from modulus.core.resources.agent import loop as agent_loop
+from modulus.core.resources.agent import agent as agent_loop
 from modulus.core.resources.agent.budget import Budget
 from modulus.core.resources.flow import FlowError
 from modulus.core.resources.human import steering

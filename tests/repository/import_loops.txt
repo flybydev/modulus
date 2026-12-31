@@ -3,7 +3,7 @@ modulus.core.connections
 modulus.core.git.merge_queue
 modulus.core.git.worktree
 modulus.core.resources.agent
-modulus.core.resources.agent.loop
+modulus.core.resources.agent.agent
 modulus.core.resources.agent.subagent
 modulus.core.resources.flow
 modulus.core.resources.flow.engine

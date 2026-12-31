@@ -60,7 +60,7 @@ manage Rex terminal panes. The code agent's `deferred_tools` setting (`agents/co
 used tools out of every call; the agent loads them with `load_tools`, so a prompt that names one must say to load it first.
 `tests/conftest.py` clears `MODULUS_CWD` in an autouse fixture so tests started from inside
 `modulus` never create worktrees of the parent repository. Parallel tool execution in `Agent`
-(`core/resources/agent/loop.py`) must capture `contextvars.copy_context()` on the calling thread before
+(`core/resources/agent/agent.py`) must capture `contextvars.copy_context()` on the calling thread before
 submitting to `ThreadPoolExecutor` so worker threads inherit `WORKSPACE_OVERRIDE`, `Budget`, and
 `asking()`.
 

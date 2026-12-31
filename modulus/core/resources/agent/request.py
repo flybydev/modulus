@@ -16,7 +16,7 @@ from modulus.core.approvals.scope import persons_words
 from modulus.core.resources.llm.messages import Message
 
 if TYPE_CHECKING:
-    from modulus.core.resources.agent.loop import Agent
+    from modulus.core.resources.agent.agent import Agent
 
 # The agent whose tool is running, so a tool that runs models itself (Flow's try_flow) can spend
 # from that agent's budget and report under it
