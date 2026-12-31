@@ -9,7 +9,7 @@ behind the library sidebar.
 
 from modulus.cli.commands.init import create_example
 from modulus.editor.document import read_blocks, write_blocks
-from modulus.editor.server import Project
+from modulus.editor.project import Project
 from tests.support.paths import TESTS
 
 AGENT = """# The researcher

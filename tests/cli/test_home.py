@@ -139,7 +139,7 @@ def test_choose_a_flow_to_run(tmp_path, capsys):
 
 
 def test_the_editor_shows_one_flows_files(tmp_path):
-    from modulus.editor.server import Project as EditorProject
+    from modulus.editor.project import Project as EditorProject
 
     two_apps(tmp_path)
     (tmp_path / "agents/unused.toml").write_text(AGENT)
