@@ -1241,6 +1241,107 @@ def test_a_new_home_stopped_anywhere_has_no_files_that_look_edited(tmp_path, mon
     assert n > 6
 
 
+GONE = "functions/tools/old.py"
+
+
+def _home_with_a_departed_file(tmp_path, monkeypatch, mine=NEIGHBOURS):
+    """A home whose functions/tools/old.py came from a template that had it, is now `mine`, and has left the template."""
+    init, template = _small_template(tmp_path, monkeypatch)
+    (template / GONE).parent.mkdir(parents=True)
+    (template / GONE).write_text(NEIGHBOURS)
+    home = tmp_path / "home"
+    init.init_home(home, quiet=True)
+    (home / GONE).write_text(mine)
+    (template / GONE).unlink()
+    return init, template, home, home / GONE
+
+
+def _records(init, home):
+    """The records an update keeps, of files other than modulus.toml."""
+    return [path for folder in (init.TEMPLATE_BASE, init.TEMPLATE_OFFERED, init.TEMPLATE_UPDATING)
+            for path in (home / folder).rglob("*") if path.is_file() and path.name != "modulus.toml" and path.suffix != ".part"]
+
+
+def test_a_file_that_left_the_template_is_removed_with_its_records(tmp_path, monkeypatch):
+    init, _, home, file = _home_with_a_departed_file(tmp_path, monkeypatch)
+    own = home / "functions" / "mine.py"        # never installed by Modulus
+    own.write_text(NEIGHBOURS)
+    settings = (home / "modulus.toml").read_bytes()
+    assert init.refresh_home(home) == ["1 file removed that this version of Modulus no longer has"]
+    assert not file.parent.exists() and _records(init, home) == [] and not (home / init.REPLACED).exists()
+    assert own.read_text() == NEIGHBOURS and (home / "modulus.toml").read_bytes() == settings
+    assert (home / init.TEMPLATE_BASE / "modulus.toml").is_file()
+    assert init.refresh_home(home) == []
+    # The person's own file of that name, made later, isn't Modulus's
+    file.parent.mkdir()
+    file.write_text(NEIGHBOURS)
+    assert init.refresh_home(home) == [] and file.read_text() == NEIGHBOURS
+
+
+def test_an_edited_file_that_left_the_template_is_kept_aside_and_said(tmp_path, monkeypatch):
+    init, _, home, file = _home_with_a_departed_file(tmp_path, monkeypatch, "mine\n")
+    earlier = home / init.REPLACED / GONE       # another copy, of an earlier edit
+    earlier.parent.mkdir(parents=True)
+    earlier.write_text("earlier\n")
+    said, removed = init.refresh_home(home)
+    copy = home / init.REPLACED / (GONE + ".2")
+    assert copy.read_text() == "mine\n" and earlier.read_text() == "earlier\n"
+    assert str(file) in said and str(copy) in said and "edited" in said and "\n" not in said and "1 file" in removed
+    assert not file.exists() and _records(init, home) == []
+    assert init.home_notes(home) == [said] and init.home_notes(home) == [] == init.refresh_home(home)
+
+
+def test_a_file_that_left_the_template_stays_when_its_not_known_to_be_modulus_s_or_is_in_use(tmp_path, monkeypatch):
+    init, _, home, file = _home_with_a_departed_file(tmp_path, monkeypatch)
+    before = _records(init, home)
+    monkeypatch.setattr(init, "_live_sessions_on", lambda root: 1)
+    assert init.refresh_home(home) == [] and file.is_file() and _records(init, home) == before != []
+    # A home from before the records were kept
+    monkeypatch.setattr(init, "_live_sessions_on", lambda root: 0)
+    shutil.rmtree(home / init.TEMPLATE_BASE)
+    assert init.refresh_home(home) == [] and file.read_text() == NEIGHBOURS
+
+
+def test_a_file_that_left_the_template_while_its_new_version_waited(tmp_path, monkeypatch):
+    """The .new beside it goes too, except one the person wrote in; the version they took from it isn't an edit."""
+    for then, copies in (("waits", [MINE]), ("taken", []), ("worked in", [MINE, "notes\n"])):
+        init, template, home, file, new = _edited_home(_folder(tmp_path, then), monkeypatch, MINE, new=COLLIDES)
+        init.refresh_home(home)
+        if then == "taken":
+            new.replace(file)
+        elif then == "worked in":
+            new.write_text("notes\n")
+        (template / REL).unlink()
+        init.refresh_home(home)
+        assert not file.exists() and not new.exists() and _records(init, home) == [], then
+        assert [p.read_text() for p in sorted((home / init.REPLACED).rglob("*")) if p.is_file()] == copies, then
+
+
+def test_a_removal_stopped_anywhere_is_finished_and_loses_no_edit(tmp_path, monkeypatch):
+    for mine in (NEIGHBOURS, "mine\n"):
+        n, stopped = 0, True
+        while stopped:
+            n += 1
+            case = ("same" if mine == NEIGHBOURS else "edited", n)
+            with monkeypatch.context() as patch:
+                init, _, home, file = _home_with_a_departed_file(_folder(tmp_path, *case), patch, mine)
+                with patch.context() as stop:
+                    _stop_at(stop, n)
+                    try:
+                        init.refresh_home(home)
+                        stopped = False
+                    except Stopped:
+                        pass
+                copy = home / init.REPLACED / GONE
+                assert file.is_file() and file.read_text() == mine or mine == NEIGHBOURS or copy.read_text() == mine, case
+                init.refresh_home(home)
+                assert not file.parent.exists() and _records(init, home) == [], case
+                kept = [p for p in (home / init.REPLACED).rglob("*") if p.is_file()]
+                assert kept == ([] if mine == NEIGHBOURS else [copy]) and all(p.read_text() == mine for p in kept), case
+                assert [str(copy) in note for note in init.take_moved_notes(home)] == [True] * len(kept), case
+        assert n > (3 if mine == NEIGHBOURS else 8), mine
+
+
 def test_setting_up_a_home_again_keeps_the_line_on_a_copy_for_the_next_chat(tmp_path, monkeypatch):
     init, _, home, file, new = _edited_home(tmp_path, monkeypatch, CODING)
     new.write_text("notes\n")

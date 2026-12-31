@@ -2,6 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import contextlib
 import hashlib
 import os
 import shutil
@@ -446,7 +447,8 @@ def _record_base(root: Path, rel: str, data: bytes) -> None:
 # The new version of a file saved beside the person's as <file>.new, kept here too: once the .new is gone, that is
 # the version the person settled on, and the next update merges against it
 TEMPLATE_OFFERED = Path(".modulus") / "template-offered"
-# A <file>.new cleared away that isn't what this home was offered, such as one the person edited
+# What went from its place and may have the person's work in it: a <file>.new that isn't what this home was offered, and
+# a file they edited that is no longer part of the template
 REPLACED = Path(".modulus") / "replaced"
 # A file being updated, while its new contents and its record in TEMPLATE_BASE are written: the SHA-256 of the contents
 # on the first line, then the template version they include. The next start reads from it how far a stopped one got.
@@ -472,22 +474,28 @@ def _replace_file(path: Path, data: bytes) -> None:
     os.replace(part, path)
 
 
+def _copy_to_replaced(root: Path, rel: str, why: str, notes: list[str]) -> None:
+    """Copy a file of this home to REPLACED before it goes, and say why and where."""
+    data = (root / rel).read_bytes()
+    kept, n = root / REPLACED / rel, 1
+    while kept.exists() and kept.read_bytes() != data:
+        n += 1
+        kept = root / REPLACED / f"{rel}.{n}"
+    _replace_file(kept, data)
+    note = f"{root / rel} {why}, so a copy is in {kept}"
+    # For the next chat too, whose full screen covers what an update prints
+    _save_moved_record(root, _moved_record(root) | {f"replaced {kept.relative_to(root).as_posix()}": note})
+    notes.append(note)
+
+
 def _keep_copy(root: Path, rel: str, known: bytes, notes: list[str]) -> None:
-    """Copy <file>.new to REPLACED before it goes, when it isn't a template version known here, and say where."""
+    """Copy <file>.new to REPLACED before it goes, when it isn't a template version known here."""
     pending, offered = root / (rel + ".new"), root / TEMPLATE_OFFERED / rel
     data = pending.read_bytes() if pending.is_file() else known
     if data == known or offered.is_file() and offered.read_bytes() == data:
         return
-    kept, n = root / REPLACED / (rel + ".new"), 1
-    while kept.exists() and kept.read_bytes() != data:
-        n += 1
-        kept = root / REPLACED / f"{rel}.new.{n}"
-    _replace_file(kept, data)
-    note = (f"{pending} was replaced or removed, and isn't a version Modulus has a record of (an older one, or one you "
-            f"edited), so a copy is in {kept}")
-    # For the next chat too, whose full screen covers what an update prints
-    _save_moved_record(root, _moved_record(root) | {f"replaced {kept.relative_to(root).as_posix()}": note})
-    notes.append(note)
+    _copy_to_replaced(root, rel + ".new", "was replaced or removed, and isn't a version Modulus has a record of (an older "
+                                          "one, or one you edited)", notes)
 
 
 def _clear_new(root: Path, rel: str, known: bytes, notes: list[str]) -> None:
@@ -532,6 +540,44 @@ def _finish_update(root: Path, rel: str, notes: list[str]) -> None:
     elif pending.is_file() and pending.read_bytes() == version:
         _replace_file(root / TEMPLATE_OFFERED / rel, version)
     updating.unlink()
+
+
+def _catch_up(root: Path, rel: str, notes: list[str]) -> None:
+    """Record what happened to this file since the last update: one that was stopped, or a <file>.new the person settled."""
+    _finish_update(root, rel, notes)
+    target, pending, offered = root / rel, root / (rel + ".new"), root / TEMPLATE_OFFERED / rel
+    if offered.is_file() and (not pending.is_file() or target.is_file() and pending.read_bytes() == target.read_bytes()):
+        # The person took what they wanted from that version, or all of it
+        _settle(root, rel, offered.read_bytes(), notes)
+
+
+def _remove_departed(root: Path, notes: list[str]) -> None:
+    """
+    Take away the files Modulus installed here that this version's template doesn't have. TEMPLATE_BASE says which: what
+    isn't recorded there is the person's, and stays. A copy of one they edited goes to REPLACED first.
+    """
+    current = {rel for rel, _ in _template_files()} | {"modulus.toml"}
+    recorded = {path.relative_to(root / records).as_posix()
+                for records in (TEMPLATE_BASE, TEMPLATE_OFFERED, TEMPLATE_UPDATING)
+                for path in (root / records).rglob("*") if path.is_file() and path.suffix != ".part"}
+    removed = 0
+    for rel in sorted(recorded - current):
+        _catch_up(root, rel, notes)
+        target, base = root / rel, root / TEMPLATE_BASE / rel
+        was = base.read_bytes() if base.is_file() else None
+        if was is not None and target.is_file():
+            if target.read_bytes() != was:
+                _copy_to_replaced(root, rel, "was removed, because it's no longer part of Modulus, but you had edited it", notes)
+            target.unlink()
+            removed += 1
+        _clear_new(root, rel, was or b"", notes)
+        for folder in list(Path(rel).parents)[:-1]:
+            with contextlib.suppress(OSError):      # something is still in it
+                (root / folder).rmdir()
+        # Last: without it, a start after a stop would take the file for the person's
+        base.unlink(missing_ok=True)
+    if removed:
+        notes.append(f"{removed} file{'s' if removed > 1 else ''} removed that this version of Modulus no longer has")
 
 
 def _offer(root: Path, rel: str, data: bytes, notes: list[str]) -> None:
@@ -619,9 +665,9 @@ def refresh_home(root: Path) -> list[str]:
     haven't changed since it was installed is replaced; one they changed gets the new version's changes merged
     in (a three-way merge against the version it came from, TEMPLATE_BASE); when those collide, their file is kept
     and the new version is saved beside it as <file>.new, which every start says until it's resolved
-    (unresolved_notes). A file this version adds is added. Nothing changes while another live session uses this home,
-    whose running process would reload the new files against its old code. Returns notes for the person (empty
-    when there's nothing to say).
+    (unresolved_notes). A file this version adds is added, and one it no longer has is removed (_remove_departed).
+    Nothing changes while another live session uses this home, whose running process would reload the new files
+    against its old code. Returns notes for the person (empty when there's nothing to say).
 
     A home installed before bases were kept (0.30) can't tell the person's edits from an older version's: its
     Python tools (functions/), which have to match this version of Modulus, are replaced and the old file kept as
@@ -641,13 +687,9 @@ def refresh_home(root: Path) -> list[str]:
                 f"lists them) and start modulus again", *unresolved_notes(root)]
     notes = move_defaults(root)
     for rel, source in _template_files():
-        target, base, offered = root / rel, root / TEMPLATE_BASE / rel, root / TEMPLATE_OFFERED / rel
+        target, base = root / rel, root / TEMPLATE_BASE / rel
         new = source.read_bytes()
-        _finish_update(root, rel, notes)
-        pending = root / (rel + ".new")
-        if offered.is_file() and (not pending.is_file() or target.is_file() and pending.read_bytes() == target.read_bytes()):
-            # The person took what they wanted from that version, or all of it
-            _settle(root, rel, offered.read_bytes(), notes)
+        _catch_up(root, rel, notes)
         if not target.is_file():
             # Added in this version: nothing of the person's to keep
             _update_file(root, rel, new, new, notes)
@@ -678,6 +720,8 @@ def refresh_home(root: Path) -> list[str]:
         else:
             _update_file(root, rel, merged, new, notes)
             notes.append(f"{rel}: this version's changes merged into your edited copy")
+    # After the new files are there: a home stopped in between has both, and still loads
+    _remove_departed(root, notes)
     if version and installed != version:
         stamp.parent.mkdir(parents=True, exist_ok=True)
         stamp.write_text(version + "\n", encoding="utf-8")
