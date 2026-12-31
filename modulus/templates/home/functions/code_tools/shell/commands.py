@@ -2,6 +2,8 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+"""Running a shell command or a Python snippet for the agent, waited for or in the background, once it may run."""
+
 import itertools
 import os
 import re
@@ -10,55 +12,27 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Annotated, Any
 
-from code_tools.approvals.permissions import _matches  # noqa: F401  (code.py imports it from here)
 from code_tools.approvals.secret_files import _secrets_allowed
-from code_tools.checks.running_tests import TEST_TIMEOUT, _full_suite, _processes_of, _share, test_command
+from code_tools.checks.running_tests import TEST_TIMEOUT
 from code_tools.editing.diagnostics import tells_errors
 from code_tools.git import rewind
 from code_tools.git.coauthor import with_coauthor
 from code_tools.processes import StillRunning, project_env, run_process, sandbox_on, sandboxed
-from code_tools.shell.approval import (  # noqa: F401  (others import some of these from here)
+from code_tools.shell.approval import (
     PYTHON_BETWEEN,
-    SCRIPT_CHARS,
-    _approve,
     _refuse_denied,
     _sandbox_or_approve,
-    _scripts_outside,
     _secrets_in,
-    _unapproved,
     _without_attributes,
-    command_action,
 )
-from code_tools.shell.dangers import (  # noqa: F401  (others import some of these from here)
-    _EDIT_TOOLS,
-    _PYTHON_WRITES,
-    dangerous_reason,
-    destructive_reason,
-    trap_reason,
-    workaround_reason,
-)
-from code_tools.shell.git_calls import (  # noqa: F401  (others import some of these from here)
-    reaches_beyond,
-)
-from code_tools.shell.parsing import (
-    SEPARATORS,
-    SHELLS,
-    _folders,
-    _inner_commands,
-)
-from code_tools.shell.rules import (  # noqa: F401  (others import some of these from here)
-    REMOTE_READS,
-    _program,
-    _remote_segments,
-    _stood_in_for,
-    command_is_safe,
-    denied_by,
-    settings_changed,
-)
+from code_tools.shell.dangers import _EDIT_TOOLS, _PYTHON_WRITES, trap_reason, workaround_reason
+from code_tools.shell.parsing import SEPARATORS, _folders
+from code_tools.shell.rules import REMOTE_READS, _program, _remote_segments, _stood_in_for, command_is_safe
+from code_tools.shell.suite_turn import _turn
 from code_tools.state import _processes, _read, _resolve, output_file, workspace
 from code_tools.stopping import _stop_flag
 from modulus.core.git.worktree import in_read_only_checkout
@@ -92,91 +66,6 @@ def _only_reads(command: str) -> bool:
                                  or (args[0] == "reflog" and args[1:2] not in ([], ["show"]))):
             return False
     return bool(segments)
-
-
-# The script a repository runs all its checks with, the whole test suite included
-CHECK_SCRIPT = "check.sh"
-# pytest options that keep it from running the whole suite: they pick tests, or run none
-_PYTEST_PARTIAL = {"--lf", "--last-failed", "--sw", "--stepwise", "--co", "--collect-only", "--version", "-V", "--help",
-                   "-h", "--fixtures", "--markers"}
-# Those of them that run none
-_PYTEST_NO_TESTS = _PYTEST_PARTIAL - {"--lf", "--last-failed", "--sw", "--stepwise"}
-# pytest options whose value can be a path that isn't a test to run
-_PYTEST_PATH_OPTIONS = {"--ignore", "--deselect", "--rootdir", "--confcutdir", "--junitxml", "--junit-xml", "-c",
-                        "--basetemp"}
-
-
-def _whole_pytest(args: list[str]) -> bool:
-    """Whether pytest with these arguments runs the whole suite, rather than the tests a path, -k or -m names."""
-    root = workspace().resolve()
-    whole = {root, root / "tests", root / "test"}
-    before = ""
-    for arg in args:
-        option, before = before, arg
-        if option in _PYTEST_PATH_OPTIONS:
-            continue
-        if option == "-m":
-            if not arg.startswith("not "):    # `-m "not slow"` is still most of it
-                return False
-        elif arg in _PYTEST_PARTIAL or arg.startswith("-k"):
-            return False
-        elif not arg.startswith("-"):
-            path = (root / arg).resolve()
-            if "::" in arg or arg.endswith(".py") or (path.exists() and path not in whole):
-                return False
-    return True
-
-
-def _runs_full_suite(command: str) -> bool:
-    """Whether a command runs a whole test suite on this machine: check.sh, pytest over everything, or the test command."""
-    suite = test_command() or ""
-    if command.strip() == suite:
-        return True
-    try:
-        suite_words = [word for word in shlex.split(suite) if not word.startswith("-")]
-    except ValueError:
-        suite_words = []
-    for (program, *args), host in _inner_commands(command):
-        if host is not None:
-            continue
-        script = next((a for a in args if not a.startswith("-")), "") if program in SHELLS else program
-        if os.path.basename(script) == CHECK_SCRIPT:
-            return True
-        given = _pytest_arguments(program, args)
-        if given is not None:
-            if _whole_pytest(given):
-                return True
-        elif suite_words and [program, *(a for a in args if not a.startswith("-"))] == suite_words:
-            return True
-    return False
-
-
-def _pytest_arguments(program: str, args: list[str]) -> list[str] | None:
-    """What pytest gets from a command that runs it (`pytest`, `python -m pytest`, `uv run pytest`; not `grep pytest`)."""
-    if program == "pytest":
-        return args
-    at = next((i for i, a in enumerate(args, 1) if a == "pytest"), None)
-    if at is None or not (args[0] == "run" or (program.startswith("python") and args[at - 2:at - 1] == ["-m"])):
-        return None
-    return args[at:]
-
-
-def _processes_of_some_tests(command: str) -> int:
-    """How many processes the pytest runs in a command use at most, 0 when it runs none here."""
-    most = 0
-    for (program, *args), host in _inner_commands(command):
-        given = _pytest_arguments(program, args) if host is None else None
-        if given is not None and not _PYTEST_NO_TESTS & set(given):
-            most = max(most, _processes_of(shlex.join(["pytest", *given])))
-    return most
-
-
-def _turn(command: str) -> AbstractContextManager[MachineLock | None]:
-    """What a command waits for before it runs: the full test run's turn, cores for a run of some tests, or nothing."""
-    if _runs_full_suite(command):
-        return _full_suite()
-    processes = _processes_of_some_tests(command)
-    return _share(processes, fixed=True) if processes else nullcontext()
 
 
 @function("Run a shell command in the workspace (bash), e.g. `git diff`, `ruff check src`. For tests use run_tests if you "

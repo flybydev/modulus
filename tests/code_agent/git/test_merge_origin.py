@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from code_tools.approvals import permissions
-from code_tools.shell.commands import _matches as matches
+from code_tools.approvals.permissions import _matches as matches
 
 from modulus.core.evals.runner import function_runner, load_eval, run_eval
 from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE

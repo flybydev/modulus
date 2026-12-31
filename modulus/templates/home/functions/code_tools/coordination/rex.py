@@ -28,20 +28,10 @@ from code_tools.approvals.permissions import (
 )
 from code_tools.approvals.secret_files import _secrets_allowed
 from code_tools.git.coauthor import with_coauthor
-from code_tools.shell.approval import agent_says
-from code_tools.shell.commands import (
-    _refuse_denied,
-    _secrets_in,
-    _unapproved,
-    command_action,
-    command_is_safe,
-    dangerous_reason,
-    denied_by,
-    destructive_reason,
-    reaches_beyond,
-    settings_changed,
-)
-from code_tools.shell.git_calls import CONNECT, CONNECTS
+from code_tools.shell.approval import _refuse_denied, _secrets_in, _unapproved, agent_says, command_action
+from code_tools.shell.dangers import dangerous_reason, destructive_reason
+from code_tools.shell.git_calls import CONNECT, CONNECTS, reaches_beyond
+from code_tools.shell.rules import command_is_safe, denied_by, settings_changed
 from code_tools.state import _approved, _run, workspace
 from code_tools.stopping import _stop_flag
 from modulus.core.hooks import MAX_OUTPUT

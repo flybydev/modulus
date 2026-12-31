@@ -9,7 +9,7 @@ import threading
 
 import pytest
 from code_tools.approvals import permissions
-from code_tools.shell.commands import command_action
+from code_tools.shell.approval import command_action
 
 from modulus.core.insights import Report, error_cause, load_decisions
 from modulus.core.resources.agent import AgentTool

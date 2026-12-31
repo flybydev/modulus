@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 from code_tools.approvals.classifier_facts import facts, note_read
 from code_tools.approvals.permissions import PERMISSIONS, Action, classify, hard_limit, path_action, secrets_action
 from code_tools.coordination.rex import open_action, send_action
-from code_tools.shell.commands import _secrets_in, command_action
+from code_tools.shell.approval import _secrets_in, command_action
 from code_tools.state import session_folder, workspace
 from code_tools.web import fetch_action
 from modulus.core.approvals.scope import with_scope
