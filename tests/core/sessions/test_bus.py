@@ -677,7 +677,7 @@ def test_a_coordinator_gives_its_worker_requests_and_is_woken_when_they_finish(s
                     assert "Watching session wwww3333" in watch_session("wwww")
                     sent = send_to_session("wwww", "Task 3: add /permissions mode", fresh=True)
                     assert "as a request" in sent and "new conversation" in sent
-                assert await wait_for(lambda: worker_got and woken, tries=200)
+                assert await wait_for(lambda: worker_got and woken)
                 # The worker took it as its person's own request, not as data from another session
                 assert worker_got == ["Task 3: add /permissions mode"]
                 assert any("task #1 finished (done)" in w for w in woken), woken
@@ -720,9 +720,9 @@ def test_a_watch_goes_on_after_a_request_that_asked_questions(short_home, monkey
                 with with_session_context(chat_c.session_id, 1, str(short_home)), with_inbox(inbox):
                     watch_session("wwww")
                     send_to_session("wwww", "first task")
-                    assert await wait_for(lambda: finished() >= 1, tries=200), woken
+                    assert await wait_for(lambda: finished() >= 1), woken
                     send_to_session("wwww", "second task")
-                    assert await wait_for(lambda: finished() >= 2, tries=200), woken
+                    assert await wait_for(lambda: finished() >= 2), woken
                 assert worker_got == ["first task", "second task"]
                 assert not any("closed" in w for w in woken), woken
         inbox.cancel_all(close=True)

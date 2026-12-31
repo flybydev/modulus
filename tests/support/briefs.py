@@ -24,7 +24,7 @@ from tests.support.coding_flow import APPROVED
 from tests.support.deployments import parse_deployment
 from tests.support.git_repos import content_on_origin, git
 from tests.support.sessions import BOSS, WORKER, boss_chat
-from tests.support.waiting import soon
+from tests.support.waiting import wait_for
 
 OTHER = "oooo55556666"
 SWAPPED = "def add(a, b):\n    return b + a\n"
@@ -67,7 +67,7 @@ class BriefedWorker:
         return brief_of(self.chat)
 
     async def told(self, before):
-        assert await soon(lambda: len(self.got) > before and idle(self.chat)()), self.chat.console.file.getvalue()
+        assert await wait_for(lambda: len(self.got) > before and idle(self.chat)()), self.chat.console.file.getvalue()
         return "\n".join(self.got[before:])
 
     async def ask(self, text, answer="Stop here", **options):
@@ -76,7 +76,7 @@ class BriefedWorker:
         async with self.answering(answer):
             said = await session_tool("send_to_session", WORKER, text, **options)
             assert "Error" not in said, said
-            assert await soon(lambda: any("finished (done)" in one or "failed" in one for one in self.got[before:]))
+            assert await wait_for(lambda: any("finished (done)" in one or "failed" in one for one in self.got[before:]))
             return await self.told(before)
 
     @contextlib.asynccontextmanager

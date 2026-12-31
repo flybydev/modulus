@@ -10,7 +10,7 @@ from collections import Counter
 from modulus.core.sessions import reports
 from modulus.core.sessions.bus import list_live_sessions
 from tests.support.sessions import BOSS, MANAGER, send, worker_chat
-from tests.support.waiting import soon
+from tests.support.waiting import wait_for
 
 # How often each session has looked at its jobs
 LOOKS = Counter()
@@ -46,7 +46,7 @@ def manager_chat(turns, parts=(), left=lambda: ""):
 async def settled(got, count):
     """`got` has `count` messages, and the manager has nothing to add in several more looks at its jobs."""
     enough = LOOKS[MANAGER] + 5
-    assert await soon(lambda: LOOKS[MANAGER] >= enough and not reports.pending(BOSS))
+    assert await wait_for(lambda: LOOKS[MANAGER] >= enough and not reports.pending(BOSS))
     assert len(got) == count, got
 
 

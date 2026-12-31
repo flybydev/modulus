@@ -22,7 +22,7 @@ from tests.support.jobs import manager_chat, settled, worker_of_manager
 from tests.support.sessions import BOSS, MANAGER, WORKER, Gate, boss_chat, crash, report_of, running, send, worker_chat
 from tests.support.tool_parts import code as coding
 from tests.support.traces import RUN, nested, step
-from tests.support.waiting import soon
+from tests.support.waiting import wait_for
 
 pytestmark = pytest.mark.usefixtures("quick_jobs")
 
@@ -213,14 +213,14 @@ def test_a_problem_a_manager_only_states_goes_up_with_the_next_outcome_once(live
     async def _run():
         async with running(boss), running(manager), running(below):
             send("the job", MANAGER)
-            assert await soon(lambda: got)
+            assert await wait_for(lambda: got)
             gates["part 1"].go.set()
-            assert await soon(gates["part 2"].started.is_set)
+            assert await wait_for(gates["part 2"].started.is_set)
             await settled(got, 1)
             [note] = (reports.job_note(MANAGER, 1) or {})["notes"]
             assert note["answer"] == "Part 1 can't work: the API is gone, says <redacted>."
             gates["part 2"].go.set()
-            assert await soon(lambda: len(got) == 2)
+            assert await wait_for(lambda: len(got) == 2)
             await settled(got, 2)
     asyncio.run(_run())
     assert f"{SINCE}\n\nPart 1 can't work: the API is gone, says <redacted>.\n\nResult:\nall checked" in got[1]
@@ -236,9 +236,9 @@ def test_what_was_said_outlives_a_restart_and_is_a_field_of_the_closing(live):
         async with running(below):
             async with running(first):
                 send("the job", MANAGER)
-                assert await soon(lambda: len(reports.pending(BOSS)) == 1)
+                assert await wait_for(lambda: len(reports.pending(BOSS)) == 1)
                 gates["part 1"].go.set()
-                assert await soon(lambda: (reports.job_note(MANAGER, 1) or {}).get("notes"))
+                assert await wait_for(lambda: (reports.job_note(MANAGER, 1) or {}).get("notes"))
                 first.restart_argv = ["modulus", "--resume", MANAGER]
             assert len(reports.pending(BOSS)) == 1
             async with running(manager_chat([])):
@@ -259,11 +259,11 @@ def test_what_does_not_fit_with_the_rest_is_reported_at_once_and_nothing_is_lost
     async def _run():
         async with running(boss), running(manager), running(below):
             send("the job", MANAGER)
-            assert await soon(lambda: got)
+            assert await wait_for(lambda: got)
             gates["part 1"].go.set()
-            assert await soon(lambda: len(got) == 2)
+            assert await wait_for(lambda: len(got) == 2)
             gates["part 2"].go.set()
-            assert await soon(lambda: len(got) == 3)
+            assert await wait_for(lambda: len(got) == 3)
     asyncio.run(_run())
     assert "its job is still open" in got[1] and got[1].endswith(long.strip()) and SINCE not in got[2]
 

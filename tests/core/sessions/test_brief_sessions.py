@@ -28,7 +28,7 @@ from tests.support.coding_flow import merge_approval, write_in_worktree
 from tests.support.fakes import tool_call
 from tests.support.git_repos import content_on_origin, flow_branches, git
 from tests.support.sessions import BOSS, WORKER, Gate, boss_chat, running, worker_chat
-from tests.support.waiting import soon
+from tests.support.waiting import wait_for
 
 pytestmark = pytest.mark.usefixtures("quick_briefs")
 
@@ -64,7 +64,7 @@ def test_a_brief_holds_for_later_requests_until_a_new_one_or_a_new_conversation(
         before = len(seen)
         said = await session_tool("send_to_session", WORKER, text, **options)
         assert "Error" not in said, said
-        assert await soon(lambda: len(seen) > before and idle(chat)())
+        assert await wait_for(lambda: len(seen) > before and idle(chat)())
         return brief_of(chat)
 
     async def _run():
@@ -90,7 +90,7 @@ def test_a_brief_with_nothing_the_session_knows_takes_no_limits_away(live):
         async with running(worker_chat(spender(seen))):
             for text, brief in (("build it", {"max_cost": 3}), ("go on", {"rounds": 5})):
                 await asyncio.to_thread(deliver, text, brief)
-            assert await soon(lambda: len(seen) == 2)
+            assert await wait_for(lambda: len(seen) == 2)
     asyncio.run(_run())
     assert seen[1] == ("go on", {"max_cost": 3.0})
 
@@ -102,12 +102,12 @@ def test_a_brief_and_what_was_spent_are_there_after_a_restart(live):
         chat = worker_chat(spender(seen))
         async with running(chat):
             await asyncio.to_thread(deliver, "build it", {"max_cost": 3})
-            assert await soon(lambda: seen and idle(chat)())
+            assert await wait_for(lambda: seen and idle(chat)())
         again = worker_chat(spender(seen), reports_to="")
         async with running(again):
             assert brief_of(again).cost == pytest.approx(0.5)
             await asyncio.to_thread(deliver, "go on")
-            assert await soon(lambda: len(seen) == 2 and idle(again)())
+            assert await wait_for(lambda: len(seen) == 2 and idle(again)())
             assert brief_of(again).cost == pytest.approx(1.0)
     asyncio.run(_run())
     assert seen[1] == ("go on", {"max_cost": 3.0})
@@ -120,12 +120,12 @@ def test_a_brief_that_waited_with_its_message_comes_with_it_after_a_restart(live
         first = worker_chat(gate)
         async with running(first):
             await asyncio.to_thread(deliver, "slow one")
-            assert await soon(gate.started.is_set)
+            assert await wait_for(gate.started.is_set)
             await asyncio.to_thread(deliver, "build it", {"max_cost": 3})
         gate.go.set()
         again = worker_chat(spender(seen))
         async with running(again):
-            assert await soon(lambda: any(text == "build it" for text, _ in seen))
+            assert await wait_for(lambda: any(text == "build it" for text, _ in seen))
     asyncio.run(_run())
     assert ("build it", {"max_cost": 3.0}) in seen
 
@@ -177,10 +177,10 @@ def test_a_brief_grants_nothing_and_unknown_fields_are_named(live, tmp_path):
             reply = await asyncio.to_thread(deliver, "push it", {"max_cost": 3, "allow": ["git push*"], "scope": "/"})
             assert reply["brief"] == {"ignored": ["allow", "scope"]}
             # It's asked all the same
-            assert await soon(lambda: reports.pending(BOSS))
+            assert await wait_for(lambda: reports.pending(BOSS))
             [asked] = [r for r in reports.pending(BOSS) if r.kind == protocol.QUESTION]
             await session_tool("answer_session", WORKER, asked.id, "no")
-            assert await soon(idle(chat))
+            assert await wait_for(idle(chat))
             assert "allow" not in json.dumps(brief_of(chat).to_dict())
     asyncio.run(_run())
     assert granted == [(None, "no")]
@@ -198,12 +198,12 @@ def test_an_older_session_gets_the_limits_and_the_files_as_text_and_the_sender_i
         async with running(boss_chat()[0]), running(worker_chat(answer)):
             said = await session_tool("send_to_session", WORKER, "build it", max_cost=3)
             assert "nothing holds it to them" in said and "older Modulus" in said
-            assert await soon(lambda: seen)
+            assert await wait_for(lambda: seen)
             with pytest.raises(OSError, match="can't take a brief"):
                 await asyncio.to_thread(deliver, "build it", {"max_cost": 3})
             said = await session_tool("send_to_session", WORKER, "build it", files=["core/x.py"])
             assert "Its files are only in the text" in said and "nor asks other workers" in said and "older Modulus" in said
-            assert await soon(lambda: len(seen) == 2)
+            assert await wait_for(lambda: len(seen) == 2)
     asyncio.run(_run())
     limits, files = seen
     assert limits.startswith("build it\n\nLimits, over all requests of this brief: $3.00")
@@ -250,7 +250,7 @@ def test_files_go_along_as_text_and_secret_ones_only_with_a_yes(live, repo):
                 said = await session_tool("send_to_session", WORKER, "build it", brief_files=[".env"])
                 assert "Nothing was sent" in said and "secrets" in asked[0]
                 await session_tool("send_to_session", WORKER, "build it", brief_files=["design.md"])
-            assert await soon(lambda: seen)
+            assert await wait_for(lambda: seen)
     asyncio.run(_run())
     assert seen == [f"build it\n\n{FILES_HEAD}\n\n### design.md\n\nTwo parsers, one table."] and len(asked) == 1
 
@@ -346,7 +346,7 @@ def test_stopped_work_stays_on_its_branch_until_a_request_says_to_merge_it_and_t
             # Nothing is held back of what comes after it
             briefed_worker.replies(tool_call("write_file", path="pkg/last.py", content="y = 1\n"), "Added y")
             told = await briefed_worker.ask("@task add y", answer="merge")
-            assert await soon(lambda: content_on_origin(briefed_worker.repo, "pkg/last.py") == "y = 1\n"), told
+            assert await wait_for(lambda: content_on_origin(briefed_worker.repo, "pkg/last.py") == "y = 1\n"), told
             assert briefed_worker.work.hold() == ""
     asyncio.run(_run())
 
@@ -359,7 +359,7 @@ def test_a_raise_and_the_stopped_agents_finish_merge_the_work(briefed_worker):
             assert not briefed_worker.merged()
             briefed_worker.replies(tool_call("write_file", path="pkg/more.py", content="x = 1\n"), "All of it")
             told = await briefed_worker.ask("@task finish it", answer="Raise it by $1.00")
-            assert await soon(briefed_worker.merged), told
+            assert await wait_for(briefed_worker.merged), told
             assert briefed_worker.work.now.max_cost == pytest.approx(3) and briefed_worker.work.cut == {} and briefed_worker.work.hold() == ""
     asyncio.run(_run())
 
@@ -374,7 +374,7 @@ def test_a_request_that_stops_halfway_doesnt_merge_itself_and_a_plain_merge_it_d
             assert "this request had to stop too" in told and not briefed_worker.merged()
 
             told = await briefed_worker.ask("@task merge it")
-            assert await soon(briefed_worker.merged), told
+            assert await wait_for(briefed_worker.merged), told
     asyncio.run(_run())
 
 
@@ -405,7 +405,7 @@ def test_stopped_work_is_held_back_after_a_restart_and_only_the_requests_own_wor
                 # Nor do they take away from a request that says it
                 task.left_behind = "The tests have to pass first."
                 told = await briefed_worker.ask("@task merge it")
-                assert await soon(briefed_worker.merged), told
+                assert await wait_for(briefed_worker.merged), told
     asyncio.run(_run())
 
 
@@ -420,7 +420,7 @@ def test_resume_of_a_run_that_stopped_at_its_briefs_limit_keeps_the_brief_and_st
                 return "Half of it"
             briefed_worker.replies(spends(2), half)
             assert "Error" not in await session_tool("send_to_session", WORKER, "@task swap them", max_cost=1)
-            assert await soon(lambda: task.status == "stopped" and task.event is None)
+            assert await wait_for(lambda: task.status == "stopped" and task.event is None)
             [record] = briefed_worker.deployment.run_store.resumable()
             assert briefed_worker.work.stopped == "max_cost"
 
@@ -495,5 +495,5 @@ def test_a_brief_whose_branch_has_no_work_of_before_holds_nothing_back(briefed_w
             briefed_worker.chat.tasks.tasks[1].brief = Work(Brief(), held=["max_cost"])
             briefed_worker.replies(lambda: write_in_worktree({"pkg/calc.py": SWAPPED}))
             told = await briefed_worker.ask("@task swap them")
-            assert await soon(briefed_worker.merged), told
+            assert await wait_for(briefed_worker.merged), told
     asyncio.run(_run())

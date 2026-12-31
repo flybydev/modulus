@@ -5,14 +5,14 @@
 """
 Waiting in a test, with a deadline, for what a thread, a server or an app does.
 
-In an async test, `await wait_for(...)` or `await soon(...)`, which let the app run meanwhile and say whether it happened.
+In an async test, `await wait_for(...)`, which lets the app run meanwhile and says whether it happened.
 Elsewhere, `wait_until(...)`, which fails the test at its deadline, or `happened(...)`, which says whether it happened.
 """
 import asyncio
 import time
 
 
-def wait_for(pred, tries=100):
+def wait_for(pred, tries=200):
     async def _w():
         for _ in range(tries):
             if pred():
@@ -20,10 +20,6 @@ def wait_for(pred, tries=100):
             await asyncio.sleep(0.05)
         return False
     return _w()
-
-
-def soon(check):
-    return wait_for(check, tries=200)
 
 
 def wait_until(check, what="it to happen", timeout=60.0):

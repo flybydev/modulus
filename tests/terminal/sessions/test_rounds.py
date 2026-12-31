@@ -40,7 +40,7 @@ from tests.support.sessions import (
 )
 from tests.support.tool_parts import code as coding
 from tests.support.traces import RUN, hangs, nested, raises, step
-from tests.support.waiting import soon
+from tests.support.waiting import wait_for
 
 pytestmark = pytest.mark.usefixtures("quick_outcomes")
 
@@ -67,7 +67,7 @@ def report_of(chat):
     async def _run():
         async with running(chat):
             send("add a parser")
-            assert await soon(lambda: reports.pending(BOSS))
+            assert await wait_for(lambda: reports.pending(BOSS))
     asyncio.run(_run())
     [report] = reports.pending(BOSS)
     reports.close(BOSS, report.id)
@@ -129,7 +129,7 @@ def test_a_coordinator_reads_an_outcome_of_a_worker_that_does_not_know_rounds(li
 
     async def _run():
         async with running(boss):
-            assert await soon(lambda: got and reports.pending(BOSS) == [])
+            assert await wait_for(lambda: got and reports.pending(BOSS) == [])
     asyncio.run(_run())
     assert got[0].endswith("finished (done)")
 
@@ -159,9 +159,9 @@ def test_the_largest_rounds_arrive_and_never_cost_the_facts_or_the_result(live, 
             for session, connection in zip((WORKER, BOSS), watching, strict=True):
                 threading.Thread(target=lambda c=connection, s=session: seen[s].extend(c.messages()), daemon=True).start()
             send("add a parser")
-            assert await soon(lambda: got)
+            assert await wait_for(lambda: got)
             for session in (WORKER, BOSS):
-                assert await soon(lambda s=session: any(m["type"] == "task_done" for m in seen[s])), session
+                assert await wait_for(lambda s=session: any(m["type"] == "task_done" for m in seen[s])), session
             for connection in watching:
                 connection.close()
     with pytest.MonkeyPatch.context() as patch:

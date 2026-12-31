@@ -22,7 +22,7 @@ from modulus.core.sessions.bus import AttachConnection, list_live_sessions, live
 from modulus.terminal.sessions import jobs, reporting
 from tests.support.jobs import LOOKS, manager_chat, read, settled, worker_of_manager
 from tests.support.sessions import BOSS, MANAGER, WORKER, Gate, boss_chat, crash, entry_of, running, send, worker_chat
-from tests.support.waiting import soon
+from tests.support.waiting import wait_for
 
 pytestmark = pytest.mark.usefixtures("quick_jobs")
 
@@ -45,8 +45,8 @@ def test_a_job_is_open_while_a_worker_is_at_it_and_done_once(live):
     async def _run():
         async with running(boss), running(manager), running(worker_of_manager(answer)):
             send("the job", MANAGER)
-            assert await soon(lambda: got)
-            assert await soon(lambda: job_of(MANAGER))
+            assert await wait_for(lambda: got)
+            assert await wait_for(lambda: job_of(MANAGER))
             assert job_of(MANAGER) == {"state": "open", "running": 1, "merging": 0, "blocked": 0, "waits_for": []}
             assert entry_of(WORKER)["tasks"][0]["state"] == "running"
             connection = AttachConnection(MANAGER, interactive=False)
@@ -54,10 +54,10 @@ def test_a_job_is_open_while_a_worker_is_at_it_and_done_once(live):
             assert connection.snapshot["tasks"][0]["job"] == job_of(MANAGER)
             # The manager hands out the next part when it hears of the first: nothing the director would act on
             parts["part 1"].go.set()
-            assert await soon(parts["part 2"].started.is_set)
+            assert await wait_for(parts["part 2"].started.is_set)
             await settled(got, 1)
             parts["part 2"].go.set()
-            assert await soon(lambda: len(got) == 2)
+            assert await wait_for(lambda: len(got) == 2)
             await settled(got, 2)
             assert job_of(MANAGER) is None and reports.job_note(MANAGER, 1) is None
     asyncio.run(_run())
@@ -80,21 +80,21 @@ def test_the_fields_of_an_outcome_say_what_its_text_says(live):
     async def _run():
         async with running(manager_chat([], ["part 1"])), running(worker_of_manager(gate)):
             send("the job", MANAGER)
-            assert await soon(lambda: reports.pending(BOSS))
+            assert await wait_for(lambda: reports.pending(BOSS))
             [told] = reports.pending(BOSS)
             assert told.data.pop("result")["answer"] == "handed out"
             assert told.data == {"task": 1, "status": "done", "job": {
                 "state": "open", "running": 1, "merging": 0, "blocked": 0, "waits_for": []}}
             reports.close(BOSS, told.id)
             gate.go.set()
-            assert await soon(lambda: reports.pending(BOSS))
+            assert await wait_for(lambda: reports.pending(BOSS))
             [told] = reports.pending(BOSS)
             assert told.data["job"]["state"] == "done" and told.data["status"] == "done"
             reports.close(BOSS, told.id)
         # A session without workers has no job, and its merge is there as fields
         async with running(worker_chat(answer)):
             send("add g")
-            assert await soon(lambda: reports.pending(BOSS))
+            assert await wait_for(lambda: reports.pending(BOSS))
             [told] = reports.pending(BOSS)
             assert told.data.pop("result")["answer"] == "did add g"
             assert told.data == {"task": 1, "status": "done", "merge": merged}
@@ -120,14 +120,14 @@ def test_a_question_at_the_end_of_an_automatic_turn_goes_up_once_while_the_job_i
     async def _run():
         async with running(boss), running(manager), running(workers[0]), running(workers[1]), running(workers[2]):
             send("the job", MANAGER)
-            assert await soon(lambda: got)
+            assert await wait_for(lambda: got)
             gates[WORKER].go.set()
-            assert await soon(lambda: len(got) == 2)
+            assert await wait_for(lambda: len(got) == 2)
             gates[second].go.set()
-            assert await soon(lambda: len(turns) == 3)
+            assert await wait_for(lambda: len(turns) == 3)
             await settled(got, 2)
             gates[third].go.set()
-            assert await soon(lambda: len(got) == 3)
+            assert await wait_for(lambda: len(got) == 3)
             await settled(got, 3)
     asyncio.run(_run())
     assert "request finished (done) with a question, but its job is still open" in got[1]
@@ -151,9 +151,9 @@ def test_a_job_that_was_told_as_done_is_not_told_again_while_its_request_is_stil
     async def _run():
         async with running(boss), running(manager), running(worker_of_manager(gate)):
             send("the job", MANAGER)
-            assert await soon(lambda: got)
+            assert await wait_for(lambda: got)
             gate.go.set()
-            assert await soon(lambda: len(got) == 2)
+            assert await wait_for(lambda: len(got) == 2)
             await settled(got, 2)
             assert job_of(MANAGER) is None and reports.job_note(MANAGER, 1) is None
     asyncio.run(_run())
@@ -206,9 +206,9 @@ def test_a_look_that_began_before_a_job_was_told_as_done_doesnt_open_it_again(li
     async def _run():
         async with running(boss), running(manager_chat(turns, ["part 1"])), running(worker_of_manager(gate)):
             send("the job", MANAGER)
-            assert await soon(lambda: got)
+            assert await wait_for(lambda: got)
             gate.go.set()
-            assert await soon(over.is_set)
+            assert await wait_for(over.is_set)
             await settled(got, 2)
             assert job_of(MANAGER) is None and reports.job_note(MANAGER, 1) is None
     asyncio.run(_run())
@@ -255,14 +255,14 @@ def test_a_job_is_done_once_when_its_manager_restarts_in_between(live):
         async with running(boss), running(worker_of_manager(gate)):
             async with running(first):
                 send("the job", MANAGER)
-                assert await soon(lambda: got)
+                assert await wait_for(lambda: got)
                 first.restart_argv = ["modulus", "--resume", MANAGER]
             # Not live for a moment, and not gone: whoever looks at the director's job still counts it
             assert reports.restarting(BOSS) == {MANAGER}
             gate.go.set()
-            assert await soon(lambda: reports.pending(MANAGER))
+            assert await wait_for(lambda: reports.pending(MANAGER))
             async with running(manager_chat(turns)):
-                assert await soon(lambda: len(got) == 2)
+                assert await wait_for(lambda: len(got) == 2)
                 await settled(got, 2)
                 assert reports.restarting(BOSS) == set()
             async with running(manager_chat(turns)):
@@ -278,12 +278,12 @@ def test_a_manager_that_closes_with_its_job_open_says_so(live):
         async with running(boss), running(worker_of_manager(gate)):
             async with running(manager_chat([], ["part 1"])):
                 send("the job", MANAGER)
-                assert await soon(lambda: got)
-            assert await soon(lambda: len(got) == 2)
+                assert await wait_for(lambda: got)
+            assert await wait_for(lambda: len(got) == 2)
             gate.go.set()
             # Back, its worker's report opens the job again
             async with running(manager_chat([])):
-                assert await soon(lambda: len(got) == 3)
+                assert await wait_for(lambda: len(got) == 3)
                 await settled(got, 3)
     asyncio.run(_run())
     assert "while its job was open" in got[1] and "1 worker running" in got[1] and "Job done" in got[2]
@@ -314,14 +314,14 @@ def test_a_manager_that_closes_on_a_full_disk_tells_of_its_job_when_it_is_back(l
         async with running(boss), running(worker_of_manager(gate)):
             async with running(manager):
                 send("the job", MANAGER)
-                assert await soon(lambda: got)
+                assert await wait_for(lambda: got)
                 assert manager._keep_note(manager.tasks.tasks[1], "said meanwhile")
                 full.append(True)
             assert len(got) == 1 and noted()
             full.clear()
             gate.go.set()
             async with running(manager_chat([])):
-                assert await soon(lambda: "Job done" in got[-1])
+                assert await wait_for(lambda: "Job done" in got[-1])
                 assert reports.job_note(MANAGER, 1) is None
     asyncio.run(_run())
     assert "".join(got).count("said meanwhile") == 1
@@ -341,7 +341,7 @@ def test_an_outcome_whose_note_cant_be_written_is_told_once_and_holds_up_no_othe
             assert manager._push(task, "first") and manager._push(task, "second")
             assert noted()
             full.clear()
-            assert await soon(lambda: not noted())
+            assert await wait_for(lambda: not noted())
             told = [r.text for r in reports.pending(BOSS)]
             assert [text.splitlines()[-1] for text in told][1] == "second" and "first" in told[0]
             assert "".join(told).count("said meanwhile") == 1 and len(told) == 2
@@ -355,8 +355,8 @@ def test_a_worker_that_closes_while_it_works_does_not_make_the_job_done(live):
         async with running(boss), running(manager_chat(turns, ["part 1"], left=lambda: "1 item of its plan not done")):
             async with running(worker_of_manager(gate)):
                 send("the job", MANAGER)
-                assert await soon(lambda: got)
-            assert await soon(lambda: len(got) == 2)
+                assert await wait_for(lambda: got)
+            assert await wait_for(lambda: len(got) == 2)
             await settled(got, 2)
             gate.go.set()
     asyncio.run(_run())
@@ -374,7 +374,7 @@ def test_a_worker_that_crashes_is_told_to_its_coordinator_once(live, found_by):
             file = crash(WORKER, MANAGER, state="running")
             if found_by == "anyone":
                 list_live_sessions()
-            assert await soon(lambda: got)
+            assert await wait_for(lambda: got)
             await settled(got, 1)
             assert not file.exists() and len(turns) == 1
     asyncio.run(_run())
@@ -414,14 +414,14 @@ def test_a_job_that_is_stalled_is_told_and_done_once_nothing_is_left(live):
     async def _run():
         async with running(boss), running(manager_chat([], ["part 1"], left=lambda: left[0])), running(worker_of_manager(gate)):
             send("the job", MANAGER)
-            assert await soon(lambda: got)
+            assert await wait_for(lambda: got)
             gate.go.set()
-            assert await soon(lambda: len(got) == 2)
+            assert await wait_for(lambda: len(got) == 2)
             await settled(got, 2)
             assert job_of(MANAGER)["state"] == "stalled"
             # Without a request: the next look finds it
             left[0] = ""
-            assert await soon(lambda: len(got) == 3)
+            assert await wait_for(lambda: len(got) == 3)
             await settled(got, 3)
     asyncio.run(_run())
     assert "nothing is at work on it: 2 items of its plan not done" in got[1]
@@ -437,20 +437,20 @@ def test_a_worker_that_waits_for_an_answer_is_blocked_and_one_that_merges_holds_
         async with running(boss), running(manager):
             async with running(asking):
                 send("the job", MANAGER)
-                assert await soon(lambda: entry_of(WORKER)["tasks"][0]["state"] == "blocked")
-                assert await soon(lambda: (job_of(MANAGER) or {}).get("blocked") == 1)
+                assert await wait_for(lambda: entry_of(WORKER)["tasks"][0]["state"] == "blocked")
+                assert await wait_for(lambda: (job_of(MANAGER) or {}).get("blocked") == 1)
                 assert job_of(MANAGER)["running"] == 0
-                assert await soon(lambda: got) and "its job is still open" in got[0]
+                assert await wait_for(lambda: got) and "its job is still open" in got[0]
                 # Its merge goes on after the request
                 merges.append(object())
                 monkeypatch.setattr(merge_queue, "going", lambda: merges)
                 monkeypatch.setattr(merge_queue, "going_line", lambda _merges: "")
-                assert await soon(lambda: entry_of(WORKER)["merging"] == 1)
+                assert await wait_for(lambda: entry_of(WORKER)["merging"] == 1)
                 asking._textual_app._resolve_pending_question("blue")
-                assert await soon(lambda: (job_of(MANAGER) or {}).get("running") == 0 and job_of(MANAGER)["merging"])
+                assert await wait_for(lambda: (job_of(MANAGER) or {}).get("running") == 0 and job_of(MANAGER)["merging"])
                 assert not any("Job done" in text for text in got)
                 merges.clear()
-                assert await soon(lambda: "Job done" in got[-1])
+                assert await wait_for(lambda: "Job done" in got[-1])
                 assert sum("Job done" in text for text in got) == 1
     asyncio.run(_run())
 
@@ -462,7 +462,7 @@ def test_a_director_is_told_in_words(live):
     async def _run():
         async with running(manager_chat([], ["part 1"])), running(worker_of_manager(gate)):
             send("the job", MANAGER)
-            assert await soon(lambda: reports.pending(BOSS))
+            assert await wait_for(lambda: reports.pending(BOSS))
             file = next((reports.folder() / BOSS).glob("*.json"))
             known = {"id", "kind", "coordinator", "worker", "text", "summary", "standing", "left", "pane", "pid",
                      "created", "data"}
@@ -482,7 +482,7 @@ def test_a_pane_that_starts_a_worker_holds_the_job_open_and_any_other_pane_does_
             for pane, starts in (("block:shell", False), ("block:worker", True)):
                 reports.remember_pane(MANAGER, pane, 1, worker=starts)
                 send("open a pane", MANAGER)
-                assert await soon(lambda: reports.pending(BOSS))
+                assert await wait_for(lambda: reports.pending(BOSS))
                 [report] = reports.pending(BOSS)
                 told.append(report)
                 reports.close(BOSS, report.id)
@@ -499,8 +499,8 @@ def test_a_job_without_a_coordinator_above_is_shown_and_told_to_no_one(live):
     async def _run():
         async with running(alone), running(worker_of_manager(gate)):
             threading.Thread(target=send, args=("the job", MANAGER), daemon=True).start()
-            assert await soon(lambda: job_of(MANAGER))
+            assert await wait_for(lambda: job_of(MANAGER))
             gate.go.set()
-            assert await soon(lambda: job_of(MANAGER) is None and reports.job_note(MANAGER, 1) is None)
+            assert await wait_for(lambda: job_of(MANAGER) is None and reports.job_note(MANAGER, 1) is None)
             assert not (reports.folder() / BOSS).exists()
     asyncio.run(_run())

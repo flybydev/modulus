@@ -24,7 +24,7 @@ from modulus.core.sessions.bus import AttachConnection, list_live_sessions, live
 from modulus.terminal.chat import TerminalChat
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from modulus.terminal.sessions import reporting
-from tests.support.waiting import soon
+from tests.support.waiting import wait_for
 
 
 def attach_live(chat, home, monkeypatch, sid):
@@ -152,7 +152,7 @@ def report_of(answer, request="add g", hooks=None):
     async def _run():
         async with running(chat):
             send(request)
-            assert await soon(lambda: reports.pending(BOSS))
+            assert await wait_for(lambda: reports.pending(BOSS))
     asyncio.run(_run())
     [report] = reports.pending(BOSS)
     return report

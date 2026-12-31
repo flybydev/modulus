@@ -49,7 +49,7 @@ from tests.support.sessions import (
     message_state,
     running,
 )
-from tests.support.waiting import soon
+from tests.support.waiting import wait_for
 
 pytestmark = pytest.mark.usefixtures("quick_messages")
 
@@ -342,7 +342,7 @@ def test_a_conversation_of_an_older_version_keeps_its_id_as_its_address(live):
 
     async def _run():
         async with running(chat):
-            assert await soon(lambda: message_state("m1") == "done")
+            assert await wait_for(lambda: message_state("m1") == "done")
             entry = entry_of(WORKER)
             assert (entry["session_id"], entry["conversation"], entry["reports_to"]) == (WORKER, WORKER, BOSS)
     asyncio.run(_run())
@@ -389,8 +389,8 @@ def test_sessions_moves_the_messages_of_the_chosen_conversation_here_and_holds_t
             later.release()
             assert chat.reporting is not None
             assert entry_of(WORKER)["conversation"] == chat.reporting.jobs.conversation == "bbbbbbbbbbbb"
-            assert await soon(lambda: turns == ["sent to the other"])
-            assert await soon(lambda: message_state("m1", "s-bbbbbb") == "done")
+            assert await wait_for(lambda: turns == ["sent to the other"])
+            assert await wait_for(lambda: message_state("m1", "s-bbbbbb") == "done")
     asyncio.run(_run())
 
 
@@ -440,7 +440,7 @@ def test_messages_a_full_disk_left_at_the_old_address_run_once_when_it_has_room(
     async def _run():
         async with running(chat):
             chat.handle("/sessions bbbbbbbbbbbb")
-            assert await soon(lambda: turns == ["one"] and message_state("m1") == "done")
+            assert await wait_for(lambda: turns == ["one"] and message_state("m1") == "done")
             await asyncio.sleep(0.3)
             assert turns == ["one"] and message_state("m2", "s-bbbbbb") == "queued"
             assert first_task_transcript(chat).count("No space left") == 1
@@ -452,12 +452,12 @@ def test_messages_a_full_disk_left_at_the_old_address_run_once_when_it_has_room(
             assert chat.owns_address and first_task_transcript(chat).count("No space left") == 1
             if not closes:
                 full.clear()
-                assert await soon(lambda: message_state("m2") == "done")
+                assert await wait_for(lambda: message_state("m2") == "done")
         if closes:
             full.clear()
             async with running(again):
-                assert await soon(lambda: message_state("m2") == "done")
-        assert await soon(lambda: "left_at" not in session_store.saved_session("code", str(live), "bbbbbbbbbbbb"))
+                assert await wait_for(lambda: message_state("m2") == "done")
+        assert await wait_for(lambda: "left_at" not in session_store.saved_session("code", str(live), "bbbbbbbbbbbb"))
         later = addresses.claim("s-bbbbbb")
         assert later is not None
         later.release()
@@ -521,16 +521,16 @@ def test_a_workers_question_is_given_again_after_the_coordinators_new_and_answer
     async def _run():
         async with running(boss), running(worker):
             ask(worker)
-            assert await soon(lambda: len(turns) == 1)
+            assert await wait_for(lambda: len(turns) == 1)
             boss.handle("/new", task=boss.tasks.tasks[1])
             assert boss.session_id == BOSS != boss.conversation
             # The new conversation doesn't know of the question: it's asked again, and it's still the same one
-            assert await soon(lambda: len(turns) == 2)
+            assert await wait_for(lambda: len(turns) == 2)
             question = the_question(worker)["id"]
             assert all(question in turn[0] for turn in turns)
             answer_here(worker, "yes")
-            assert await soon(lambda: answers == ["yes"])
-            assert await soon(lambda: reports.pending(BOSS) == [] or all(r.kind != "question" for r in reports.pending(BOSS)))
+            assert await wait_for(lambda: answers == ["yes"])
+            assert await wait_for(lambda: reports.pending(BOSS) == [] or all(r.kind != "question" for r in reports.pending(BOSS)))
             await asyncio.sleep(0.4)
             assert sum(question in turn[0] for turn in turns) == 2 and answers == ["yes"]
     asyncio.run(_run())
@@ -550,7 +550,7 @@ def test_a_coordinators_new_conversation_is_told_of_its_workers_once(live):
                 assert f"worker-b {WORKER}" in str(line) and f"--resume {BOSS}" in str(line)
                 for text in ("go on", "and now?"):
                     boss._textual_app._dispatch_text(text)
-                    assert await soon(lambda text=text: any(text in turn[0] for turn in turns))
+                    assert await wait_for(lambda text=text: any(text in turn[0] for turn in turns))
     asyncio.run(_run())
     first, second = (next(t[0] for t in turns if text in t[0]) for text in ("go on", "and now?"))
     assert "worker-b" in first and "worker-b" not in second
@@ -595,11 +595,11 @@ def test_a_fresh_task_reaches_a_busy_worker_after_the_new_that_came_with_it(live
         async with running(chat_as(BOSS)), running(chat):
             with with_session_context(BOSS, 1, str(live)):
                 await asyncio.to_thread(send_to_session, WORKER, "slow one")
-                assert await soon(gate.started.is_set)
+                assert await wait_for(gate.started.is_set)
                 said = await asyncio.to_thread(send_to_session, WORKER, "the next job", None, True, "next")
                 assert f"Sent to session {WORKER[:8]}" in said and "in a new conversation" in said, said
             gate.go.set()
-            assert await soon(lambda: turns == ["slow one", "the next job"])
+            assert await wait_for(lambda: turns == ["slow one", "the next job"])
     asyncio.run(_run())
     assert [text for text, _ in held_in] == ["slow one", "the next job"]
     assert held_in[0][1] != held_in[1][1] == chat.conversation and chat.session_id == WORKER
@@ -654,14 +654,14 @@ def test_a_question_can_be_answered_by_the_workers_name(live):
     async def _run():
         async with running(coordinator(turns)), running(worker):
             ask(worker)
-            assert await soon(lambda: turns)
+            assert await wait_for(lambda: turns)
             question = the_question(worker)["id"]
             with with_session_context(BOSS, 1, str(live)):
                 assert f"- {WORKER[:8]} worker-b [" in list_sessions()
                 wrong = await asyncio.to_thread(answer_session, "worker-c", question, "yes")
                 assert wrong.startswith("Error") and answers == []
                 assert (await asyncio.to_thread(answer_session, "worker-b", question, "yes")).startswith("Answered")
-            assert await soon(lambda: answers == ["yes"])
+            assert await wait_for(lambda: answers == ["yes"])
     asyncio.run(_run())
 
 

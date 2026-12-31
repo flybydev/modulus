@@ -744,7 +744,7 @@ def test_a_merge_that_breaks_is_told_and_lets_the_next_one_go(repo):
 
 def test_a_worker_with_a_queued_merge_is_not_called_done_and_says_what_closing_does(short_home, live, repo, monkeypatch):
     from tests.support.sessions import boss_chat, both, send, worker_chat
-    from tests.support.waiting import soon
+    from tests.support.waiting import wait_for
 
     facts = {"merged": False, "queued": True, "why_not_merged": "it's queued to merge", "branch": "modulus/coding-1",
              "worktree": "/the/folder"}
@@ -757,13 +757,13 @@ def test_a_worker_with_a_queued_merge_is_not_called_done_and_says_what_closing_d
     async def _run():
         ahead = Ahead(repo)
         ahead.go.set()
-        await soon(lambda: not merge_queue.going())
+        await wait_for(lambda: not merge_queue.going())
         async with both(chat, boss):
             QueuedMerge(str(repo), "modulus/coding-1", "/the/folder", lambda _s: ({"merged": True}, ""),
                         lambda outcome: push_merge(BOSS, "modulus/coding-1", *outcome, session_id=WORKER, task_id=1)
                         ).start(threading.Event())
             send("add g")
-            assert await soon(lambda: got)
+            assert await wait_for(lambda: got)
             assert "Queued to merge: the work is on branch modulus/coding-1, in /the/folder." in got[0]
             assert "Idle, but 1 merge is still going (modulus/coding-1)." in got[0] and "nothing queued" not in got[0]
             app = chat._textual_app
@@ -773,7 +773,7 @@ def test_a_worker_with_a_queued_merge_is_not_called_done_and_says_what_closing_d
             assert chat.handle("/restart") is True and chat.restart_argv is None
             # Closing the worker tells the coordinator
             chat._tell_closing()
-            assert await soon(lambda: len(got) == 2)
+            assert await wait_for(lambda: len(got) == 2)
     asyncio.run(_run())
     assert "The queued merge of modulus/coding-1 ended." in got[1] and "session closed before its merge ended" in got[1]
 

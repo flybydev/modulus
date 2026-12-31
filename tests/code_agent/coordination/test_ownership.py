@@ -31,7 +31,7 @@ from tests.support.coding_flow import write_in_worktree
 from tests.support.fakes import tool_call
 from tests.support.git_repos import content_on_origin, git
 from tests.support.sessions import BOSS, WORKER, Gate, boss_chat, entry_of, running, worker_chat
-from tests.support.waiting import soon
+from tests.support.waiting import wait_for
 
 pytestmark = pytest.mark.usefixtures("quick_briefs")
 
@@ -74,7 +74,7 @@ class Editor:
         """Give the other worker files, in a request that goes on until the gate opens."""
         said = await session_tool("send_to_session", OTHER, "own them", files=list(files), **options)
         assert "Error" not in said, said
-        assert await soon(self.gate.started.is_set)
+        assert await wait_for(self.gate.started.is_set)
         return said
 
     async def edit(self, path, answer="no", **options):
@@ -92,7 +92,7 @@ class Editor:
                     with bus.with_session_context(BOSS, 1, "/w"):
                         answer_session(WORKER, one.id, answer)
             return self.said and idle(self.chat)()
-        assert await soon(over)
+        assert await wait_for(over)
         return asked
 
     def text(self, path):
@@ -222,7 +222,7 @@ def test_an_idle_owners_files_are_free(shared):
             await two.give("core/x.py")
             assert entry_of(OTHER)["tasks"][0]["files"] == ["core/x.py"]
             two.gate.go.set()
-            assert await soon(lambda: "files" not in entry_of(OTHER)["tasks"][0])
+            assert await wait_for(lambda: "files" not in entry_of(OTHER)["tasks"][0])
             assert await two.edit("core/x.py") == [] and two.text("core/x.py") == "new\n"
     asyncio.run(_run())
 
@@ -234,11 +234,11 @@ def test_a_merge_or_a_message_that_waits_keeps_the_files(shared, monkeypatch):
     async def _run():
         async with running(two.boss), running(two.owner), running(two.chat):
             await two.give("core/x.py")
-            assert await soon(idle(two.owner))
+            assert await wait_for(idle(two.owner))
             monkeypatch.setattr(merge_queue, "going", lambda: [SimpleNamespace(branch="modulus/coding-1")])
-            assert await soon(lambda: "files" in entry_of(OTHER)["tasks"][0])
+            assert await wait_for(lambda: "files" in entry_of(OTHER)["tasks"][0])
             monkeypatch.setattr(merge_queue, "going", list)
-            assert await soon(lambda: "files" not in entry_of(OTHER)["tasks"][0])
+            assert await wait_for(lambda: "files" not in entry_of(OTHER)["tasks"][0])
             task = two.owner.tasks.tasks[1]
             with two.owner._input_lock:
                 task.queued.append("go on")
@@ -275,7 +275,7 @@ def test_an_owner_is_the_same_one_after_new(shared):
         async with running(two.boss), running(two.owner), running(two.chat):
             two.gate.go.set()
             await two.give("core/x.py")
-            assert await soon(idle(two.owner))
+            assert await wait_for(idle(two.owner))
             before = two.owner.conversation
             two.gate.go.clear()
             two.gate.started.clear()
@@ -337,7 +337,7 @@ def test_files_changed_outside_the_brief_are_told_with_their_owner(briefed_worke
     async def _run():
         async with running(briefed_worker.boss), running(briefed_worker.chat), running(other):
             await session_tool("send_to_session", OTHER, "own it", files=["pkg/more.py"])
-            assert await soon(gate.started.is_set)
+            assert await wait_for(gate.started.is_set)
 
             def changes():
                 write_in_worktree({"pkg/calc.py": SWAPPED, "pkg/more.py": "x = 1\n", "pkg/also.py": "y = 1\n"})
@@ -353,7 +353,7 @@ def test_files_changed_outside_the_brief_are_told_with_their_owner(briefed_worke
             async with briefed_worker.answering("no"):
                 await session_tool("send_to_session", WORKER, "@task change it")
                 # The merge of the first one is told on its own, at any moment
-                assert await soon(lambda: any('finished (done): "@task change it"' in one for one in briefed_worker.got))
+                assert await wait_for(lambda: any('finished (done): "@task change it"' in one for one in briefed_worker.got))
             [told] = [one for one in briefed_worker.got if 'finished (done): "@task change it"' in one]
             assert "1 question asked" in told and "Changed outside" not in told
             assert any(f"pkg/more.py belongs to worker {OTHER}" in one.text for one in posted)

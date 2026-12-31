@@ -61,7 +61,9 @@ def collector():
     c.server.shutdown()
 
 
-class PricedLLM(ScriptedLLM):
+class SmallCallsLLM(ScriptedLLM):
+    """A scripted model with a name to look for in the trace, whose calls take 120 tokens in and 30 out."""
+
     def get_model(self):
         return "test-model"
 
@@ -74,7 +76,7 @@ class PricedLLM(ScriptedLLM):
 def test_a_run_becomes_a_trace_of_its_nodes_model_calls_and_tools(collector):
     config = telemetry.settings({"endpoint": collector.endpoint, "headers": {"x-api-key": "k1"}})
     assert config is not None
-    agent = Agent("helper", PricedLLM(tool_call("lookup", q="secret question"), "The answer"),
+    agent = Agent("helper", SmallCallsLLM(tool_call("lookup", q="secret question"), "The answer"),
                   tools={"lookup": Function("lookup", lambda q: "found")})
     flow = Flow(FlowConfig("f", steps={"ask": StepConfig("ask", "helper")}), {"helper": agent})
     trace = telemetry.RunTrace(config, "f", "run1", "what is private here?", "s1")

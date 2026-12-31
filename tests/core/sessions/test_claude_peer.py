@@ -25,6 +25,7 @@ from code_tools.coordination import claude_sessions
 
 from modulus.core.sessions import claude_peer as cp
 from tests.support.claude_code import FakeClaude
+from tests.support.waiting import happened
 
 # The frame Claude Code 2.1.345 wrote when one of its sessions messaged another (captured live).
 CAPTURED = (
@@ -65,15 +66,6 @@ def _bind(path: Path) -> socket.socket:
     os.chmod(path, 0o600)
     s.listen(1)
     return s
-
-
-def _wait(predicate, timeout: float = 5.0) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(0.02)
-    return predicate()
 
 
 # Frames
@@ -264,7 +256,7 @@ def test_listener_receives_what_claude_code_sends(listener):
     lst, got = listener
     assert oct(os.stat(lst.socket_path).st_mode & 0o777) == "0o600"
     _raw_send(lst.socket_path, CAPTURED.encode() + b"\n")
-    assert _wait(lambda: len(got) == 1)
+    assert happened(lambda: len(got) == 1)
     assert got[0].text == "hello" and got[0].sender_name == "Docs session"
 
 
@@ -274,7 +266,7 @@ def test_listener_reads_several_lines_and_a_final_unterminated_one(listener):
     b = cp.encode_frame({"type": "peer_message_status", "orig_msg_id": "x"})
     c = cp.encode_frame(cp.build_frame("three")).rstrip(b"\n")
     _raw_send(lst.socket_path, a + b"\n" + b + c)
-    assert _wait(lambda: len(got) == 2)
+    assert happened(lambda: len(got) == 2)
     assert [m.text for m in got] == ["one", "three"]
     assert lst.dropped == 0
 
@@ -282,19 +274,19 @@ def test_listener_reads_several_lines_and_a_final_unterminated_one(listener):
 def test_listener_drops_a_connection_after_a_malformed_line(listener):
     lst, got = listener
     _raw_send(lst.socket_path, b"garbage\n" + cp.encode_frame(cp.build_frame("after")))
-    assert _wait(lambda: lst.dropped == 1)
+    assert happened(lambda: lst.dropped == 1)
     time.sleep(0.1)
     assert got == []
     # The listener itself keeps serving.
     cp.send_frame(lst.socket_path, cp.build_frame("next"))
-    assert _wait(lambda: [m.text for m in got] == ["next"])
+    assert happened(lambda: [m.text for m in got] == ["next"])
 
 
 def test_listener_drops_an_oversized_line(listener, monkeypatch):
     lst, got = listener
     monkeypatch.setattr(cp, "MAX_LINE_BYTES", 1000)
     _raw_send(lst.socket_path, b'{"type":"user","message":{"content":"' + b"x" * 5000)
-    assert _wait(lambda: lst.dropped == 1)
+    assert happened(lambda: lst.dropped == 1)
     assert got == []
 
 
@@ -302,7 +294,7 @@ def test_listener_refuses_another_users_connection(listener, monkeypatch):
     lst, got = listener
     monkeypatch.setattr(cp, "_peer_uid", lambda conn: os.getuid() + 1)
     _raw_send(lst.socket_path, cp.encode_frame(cp.build_frame("from someone else")))
-    assert _wait(lambda: lst.dropped == 1)
+    assert happened(lambda: lst.dropped == 1)
     assert got == []
 
 
@@ -357,7 +349,7 @@ def test_tools_listen_wake_the_task_send_with_reply_address_and_stop(fake_claude
             # A Claude session sends to the address: the task wakes with a marked message.
             reply = cp.build_frame("tests pass", from_address=f"uds:{fake.path}", from_name="Docs session")
             cp.send_frame(address[len("uds:"):], reply)
-            assert _wait(lambda: len(woken) == 1)
+            assert happened(lambda: len(woken) == 1)
             assert woken[0].startswith('[automatic] message from Claude Code session "Docs session"')
             assert woken[0].endswith("\ntests pass")
 
@@ -402,7 +394,7 @@ def test_a_woken_task_replies_to_its_sender_with_no_one_to_ask(fake_claude_dirs)
         def nobody(q, choices=None):
             raise NoOneToAsk(q)
         with with_inbox(inbox), asking(nobody):
-            assert _wait(lambda: "Sent to Claude session" in claude_sessions.send_to_claude(f"uds:{fake.path}", "hi back"))
+            assert happened(lambda: "Sent to Claude session" in claude_sessions.send_to_claude(f"uds:{fake.path}", "hi back"))
             refused = claude_sessions.send_to_claude(f"uds:{other.path}", "hi stranger")
             assert refused.startswith("Error") and not other.got.is_set()
             claude_sessions.stop_listening_for_claude()
@@ -518,7 +510,7 @@ def test_a_chat_listens_for_claude_sessions_by_default_and_the_toggle_turns_it_o
             if address:
                 frame = cp.build_frame("hello modulus", from_address="uds:/tmp/cc-socks/4242.sock")
                 cp.send_frame(address[len("uds:"):], frame)
-                assert _wait(lambda: len(woken) == 1)
+                assert happened(lambda: len(woken) == 1)
                 assert woken[0].startswith("[automatic] message from Claude Code session") and "hello modulus" in woken[0]
             return address, listed
 

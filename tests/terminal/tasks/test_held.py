@@ -29,7 +29,7 @@ from tests.support.fakes import ScriptedLLM, tool_call
 from tests.support.sessions import BOSS, WORKER, Gate, chat_of, first_task_transcript, running
 from tests.support.tool_parts import git_and_checks
 from tests.support.tool_purposes import looker
-from tests.support.waiting import soon
+from tests.support.waiting import wait_for
 
 pytestmark = pytest.mark.usefixtures("quick_messages")
 
@@ -73,7 +73,7 @@ def test_wakeups_at_a_limit_wait_and_run_as_one_turn_when_it_allows(live):
             # They're no work of the task: its coordinator doesn't wait for it
             assert chat._session_bus_tasks()[0]["state"] == "idle"
             an_hour_later(inbox)
-            assert await soon(lambda: turns)
+            assert await wait_for(lambda: turns)
             await asyncio.sleep(0.3)
     asyncio.run(_run())
     [turn] = turns
@@ -92,9 +92,9 @@ def test_the_persons_request_brings_along_what_waits_and_stays_the_persons(live)
             inbox = paused(chat)
             inbox.deliver("[automatic] wake-up: look at CI")
             chat._textual_app._dispatch_text("how is it going?")
-            assert await soon(lambda: turns)
+            assert await wait_for(lambda: turns)
             chat._textual_app._dispatch_text("and now?")
-            assert await soon(lambda: len(turns) == 2)
+            assert await wait_for(lambda: len(turns) == 2)
             assert chat.tasks.tasks[1].said == ["how is it going?", "and now?"]
             assert len(inbox._auto_turn_times) == 1
     asyncio.run(_run())
@@ -110,16 +110,16 @@ def test_a_wakeup_queued_before_the_limit_was_reached_waits_too(live):
     async def _run():
         async with running(chat):
             chat._textual_app._dispatch_text("slow one")
-            assert await soon(gate.started.is_set)
+            assert await wait_for(gate.started.is_set)
             inbox = chat._ensure_task_inbox(chat.tasks.tasks[1])
             inbox.deliver("[automatic] wake-up: look at CI")
             assert chat.tasks.tasks[1].queued
             inbox.record_auto_turn()
             gate.go.set()
-            assert await soon(lambda: chat.tasks.tasks[1].held)
-            assert await soon(lambda: "they wait until" in first_task_transcript(chat))
+            assert await wait_for(lambda: chat.tasks.tasks[1].held)
+            assert await wait_for(lambda: "they wait until" in first_task_transcript(chat))
             an_hour_later(inbox)
-            assert await soon(lambda: len(turns) == 2)
+            assert await wait_for(lambda: len(turns) == 2)
     asyncio.run(_run())
     assert turns[1] == "[automatic] wake-up: look at CI"
 
@@ -136,12 +136,12 @@ def test_a_session_message_the_limit_holds_up_is_handled_once_and_can_be_withdra
     async def _run():
         async with running(chat):
             chat._textual_app._dispatch_text("slow one")
-            assert await soon(gate.started.is_set)
+            assert await wait_for(gate.started.is_set)
             await asyncio.to_thread(send_session_message, WORKER, "by the way", from_info={"session": BOSS}, id="m1")
             inbox = chat._ensure_task_inbox(chat.tasks.tasks[1])
             inbox.record_auto_turn()
             gate.go.set()
-            assert await soon(lambda: chat.tasks.tasks[1].held)
+            assert await wait_for(lambda: chat.tasks.tasks[1].held)
             assert state() == "queued"
             if how == "withdrawn":
                 await asyncio.to_thread(bus.withdraw_message, WORKER, "m1", BOSS)
@@ -153,7 +153,7 @@ def test_a_session_message_the_limit_holds_up_is_handled_once_and_can_be_withdra
                 an_hour_later(inbox)
             else:
                 chat._textual_app._dispatch_text("go on" if how == "person" else "/new")
-            assert await soon(lambda: state() == "done")
+            assert await wait_for(lambda: state() == "done")
             await asyncio.sleep(0.2)
     asyncio.run(_run())
     assert sum("by the way" in turn for turn in turns) == (0 if how == "withdrawn" else 1)
@@ -168,7 +168,7 @@ def test_new_ends_the_wakeups_that_waited(live):
         async with running(chat):
             paused(chat).deliver("[automatic] wake-up: look at CI")
             chat._textual_app._dispatch_text("/new")
-            assert await soon(lambda: chat.conversation != WORKER)
+            assert await wait_for(lambda: chat.conversation != WORKER)
             await asyncio.sleep(0.3)
     asyncio.run(_run())
     assert turns == [] and not chat.tasks.tasks[1].held
@@ -193,7 +193,7 @@ def test_new_ends_what_waits_in_every_task_before_it_lifts_the_limit(live, monke
                 inbox.deliver(f"[automatic] wake-up: look at CI, task {task.id}")
             assert all(task.held for task in tasks)
             chat._textual_app._dispatch_text("/new", task=tasks[0])
-            assert await soon(lambda: chat.conversation != WORKER)
+            assert await wait_for(lambda: chat.conversation != WORKER)
             await asyncio.sleep(0.3)
             assert not any(task.held or task.queued for task in tasks)
     asyncio.run(_run())
@@ -214,11 +214,11 @@ def test_what_waits_is_still_there_after_a_restart(live, tmp_path, monkeypatch):
         second = chat_of(turns)
         second.deployment.name = "code"
         async with running(second):
-            assert await soon(lambda: second.tasks.tasks[1].held)
+            assert await wait_for(lambda: second.tasks.tasks[1].held)
             await asyncio.sleep(0.2)
             assert turns == []
             an_hour_later(second.tasks.tasks[1].inbox)
-            assert await soon(lambda: turns)
+            assert await wait_for(lambda: turns)
     asyncio.run(_run())
     assert len(turns) == 1 and "look at CI\n(This came 2 times" in turns[0]
 
@@ -234,19 +234,19 @@ def test_of_two_held_messages_that_say_the_same_each_has_its_own_end(live, end):
     async def _run():
         async with running(chat):
             chat._textual_app._dispatch_text("slow one")
-            assert await soon(gate.started.is_set)
+            assert await wait_for(gate.started.is_set)
             for id in ("m1", "m2"):
                 await asyncio.to_thread(send_session_message, WORKER, "go on", from_info={"session": BOSS}, id=id)
             task = chat.tasks.tasks[1]
             inbox = chat._ensure_task_inbox(task)
             inbox.record_auto_turn()
             gate.go.set()
-            assert await soon(lambda: len(task.held.messages()) == 2)
+            assert await wait_for(lambda: len(task.held.messages()) == 2)
             if end == "withdraw":
                 await asyncio.to_thread(bus.withdraw_message, WORKER, "m2", BOSS)
                 assert states() == ["queued", "withdrawn"]
                 an_hour_later(inbox)
-                assert await soon(lambda: states() == ["done", "withdrawn"])
+                assert await wait_for(lambda: states() == ["done", "withdrawn"])
             elif end == "dismiss":
                 chat.sent.dismissed(task)
                 assert states() == ["dropped", "dropped"]
@@ -256,7 +256,7 @@ def test_of_two_held_messages_that_say_the_same_each_has_its_own_end(live, end):
             async with running(back):
                 # The limit is one turn an hour, so each needs an hour of its own
                 inbox = back._ensure_task_inbox(back.tasks.tasks[1])
-                assert await soon(lambda: an_hour_later(inbox) or states() == ["done", "done"])
+                assert await wait_for(lambda: an_hour_later(inbox) or states() == ["done", "done"])
     asyncio.run(_run())
     assert sum("go on" in turn for turn in turns) == {"withdraw": 1, "dismiss": 0, "restart": 2}[end]
 
@@ -465,7 +465,7 @@ def test_a_chat_marks_what_it_adds_and_keeps_its_own_lists_clean(live):
         async with running(chat):
             paused(chat).deliver("[automatic] wake-up: don't commit anything")
             chat._textual_app._dispatch_text(ASKED)
-            assert await soon(lambda: turns)
+            assert await wait_for(lambda: turns)
             task = chat.tasks.tasks[1]
             assert [r["text"] for r in task.requests] == [ASKED] and task.said == [ASKED]
     asyncio.run(_run())

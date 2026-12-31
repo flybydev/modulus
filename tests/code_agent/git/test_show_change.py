@@ -30,7 +30,7 @@ from tests.support.deployments import source_with
 from tests.support.fakes import ScriptedLLM
 from tests.support.git_repos import git
 from tests.support.sessions import running
-from tests.support.waiting import soon
+from tests.support.waiting import wait_for
 
 CHANGES = load_function(str(HOME_TEMPLATE / "functions/code.show_change")).__globals__
 LINES = "".join(f"line {n}\n" for n in range(1, 41))
@@ -260,7 +260,7 @@ def test_a_chats_runs_say_its_address_also_after_new(live):
         async with running(chat):
             for text in ("one", "/new", "two"):
                 chat._textual_app._dispatch_text(text)
-                assert await soon(lambda text=text: chat.conversation != FIRST if text == "/new" else any(
+                assert await wait_for(lambda text=text: chat.conversation != FIRST if text == "/new" else any(
                     r.data["text"] == text and r.status == "done" for r in dep.deployment.run_store.list()))
             runs.extend((r.data["address"], r.data["session_id"]) for r in dep.deployment.run_store.list())
     asyncio.run(_run())
