@@ -195,10 +195,11 @@ class TaskQuestions(BottomDock):
             except Exception:
                 pass
             return
+        typed = self._question_buf
         answer = self._type_answer(event, asked.get("choices") or [])
         if answer is not None:
             self._resolve_pending_question(answer, asked)
-        else:
+        elif self._question_buf != typed:
             self._refresh_bottom()
 
     def answer_question(self, question_id: str, text: str, sender: str = "") -> bool:

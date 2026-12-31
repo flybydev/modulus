@@ -114,7 +114,7 @@ class BottomDock(App[Any]):
         there's none yet: the key changed what's typed, at most.
         """
         def numbered(typed: str) -> str | None:
-            at = int(typed) - 1 if typed.isdigit() else -1
+            at = int(typed) - 1 if choices and typed.isdigit() else -1
             return choices[at] if 0 <= at < len(choices) else None
 
         char = event.character

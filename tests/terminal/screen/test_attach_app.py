@@ -11,6 +11,7 @@ import time
 from typing import Any
 
 import pytest
+from textual import events
 
 from modulus.terminal.screen.attach_app import AttachApp
 from tests.support.golden import SIZES, assert_golden
@@ -148,6 +149,21 @@ def test_a_question_withdrawn_as_it_was_answered_starts_the_pause(long_pause):
             await until(lambda: "Is it q2?" in screen_text(app), "the next question shows")
             await pilot.press("1")
             assert conn.answers == [("q1", "yes")]
+
+    asyncio.run(run())
+
+
+def test_a_digit_that_is_no_number_is_text_in_an_answer_without_choices():
+    """The key for a superscript two: Python calls it a digit, and can't read it as a number."""
+    conn = FakeConn(attach_snapshot([_question("q1")]))
+
+    async def run():
+        app = AttachApp(conn, read_only=False)
+        async with app.run_test(size=(100, 30)) as pilot:
+            app.post_message(events.Key("superscript_two", "²"))      # pilot.press has no name for it
+            await pilot.press("enter")
+            await until(lambda: conn.answers, "the answer is sent")
+            assert conn.answers == [("q1", "²")]
 
     asyncio.run(run())
 
