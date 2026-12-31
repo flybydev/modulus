@@ -13,14 +13,15 @@ import pytest
 from modulus.core.models import DeploymentConfig, FlowConfig, NodeConfig, RouteConfig, StepConfig
 from modulus.core.models.flow import EXIT
 from modulus.core.parser import TomlParser
-from modulus.core.resources.agent import Agent
-from modulus.core.resources.flow import Flow, FlowError, pick_route
+from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE, Agent
+from modulus.core.resources.flow import Flow, FlowError, merge_flow_branch, pick_route
 from modulus.core.resources.human import Waiting
 from modulus.core.resources.memory import LocalConversationMemory
 from modulus.core.resources.tool import Function
 from modulus.core.serving.deployment import Deployment
 from tests.support.deployments import parse_deployment
 from tests.support.fakes import ScriptedLLM, look
+from tests.support.git_repos import commit_texts, flow_branches, git, init_repo
 from tests.support.projects import AGENT, agents, last_input, node_functions, project_problems
 
 
@@ -258,6 +259,12 @@ def test_example_creates_a_valid_project(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("flow, message", [
+    ('[node.a]\nflow = "ghost"', "runs flow 'ghost', which doesn't exist"),
+    ('[node.a]\nflow = "f"', "leads back here (f → f)"),
+    ('[node.a]\nflow = "back"', "leads back here (f → back → f)"),
+    ('[node.a]\nflow = "g"\ninput = "{nope}"', "unknown placeholder {nope}"),
+    ('[node.a]\nflow = "g"\nurl = "x"', "has 'url', which a flow node doesn't take"),
+    ('[node.a]\nagent = "x"\nflow = "g"', "both 'agent' and 'flow'"),
     ('[node.a]\nagent = "ghost"', "uses agent 'ghost'"),
     ('[node.a]\nagent = "x"\nnext = ["b"]\n[node.b]\nagent = "x"\nnext = ["a"]', "set 'start'"),
     ('[node.a]\nagent = "x"\n[node.b]\nagent = "x"\nroutes = [{ label = "l", to = "a" }, { label = "m", to = "@exit" }]\n'
@@ -269,7 +276,8 @@ def test_example_creates_a_valid_project(tmp_path, monkeypatch):
      "invalid regex"),
 ])
 def test_verify_flow_problems(tmp_path, flow, message):
-    problems = project_problems(tmp_path, {"agents/x.toml": AGENT, "flows/f.toml": flow})
+    others = {"flows/g.toml": '[node.b]\nagent = "x"', "flows/back.toml": '[node.b]\nflow = "f"'}
+    problems = project_problems(tmp_path, {"agents/x.toml": AGENT, "flows/f.toml": flow, **others})
     assert any(message in p for p in problems), problems
 
 
@@ -601,240 +609,91 @@ def test_flow_isolation_worktree_parsing():
         parser.parse_flow_text("f", '[node.a]\nagent = "a"\nisolation = "worktree"')
 
 
-def test_flow_isolation_worktree_runs_in_separate_worktree(tmp_path, monkeypatch):
-    import subprocess
-    from pathlib import Path
-
-    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
-
-    subprocess.run(["git", "init", str(tmp_path)], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(tmp_path), "config", "user.email", "test@example.com"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(tmp_path), "config", "user.name", "Test"], check=True, capture_output=True)
-    (tmp_path / "README.md").write_text("init\n")
-    subprocess.run(["git", "-C", str(tmp_path), "add", "README.md"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(tmp_path), "commit", "-m", "init"], check=True, capture_output=True)
-    orig_branch = subprocess.run(
-        ["git", "-C", str(tmp_path), "rev-parse", "--abbrev-ref", "HEAD"],
-        check=True, capture_output=True, text=True,
-    ).stdout.strip()
-
-    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
-
-    observed = {}
-
-    class ObservingLLM(ScriptedLLM):
-        def chat(self, messages, system=None, tools=None, on_delta=None):
-            ws = WORKSPACE_OVERRIDE.get()
-            observed["ws"] = ws
-            observed["origin_ws"] = ORIGIN_WORKSPACE.get()
-            observed["origin_br"] = ORIGIN_BRANCH.get()
-            if ws:
-                observed["branch"] = subprocess.run(
-                    ["git", "-C", ws, "rev-parse", "--abbrev-ref", "HEAD"],
-                    check=True, capture_output=True, text=True,
-                ).stdout.strip()
-            return super().chat(messages, system=system, tools=tools, on_delta=on_delta)
-
-    parser = TomlParser()
-    cfg = parser.parse_flow_text("myflow", '[flow]\nisolation = "worktree"\n[node.a]\nagent = "a"')
-    flow = Flow(cfg, {"a": Agent("a", ObservingLLM("done"))})
-
-    assert WORKSPACE_OVERRIDE.get() is None
-    flow.run("hi")
-
-    assert observed["ws"] is not None
-    assert Path(observed["ws"]).resolve() != tmp_path.resolve()
-    assert observed["branch"].startswith("modulus/")
-    assert Path(observed["origin_ws"]).resolve() == tmp_path.resolve()
-    assert observed["origin_br"] == orig_branch
-    assert WORKSPACE_OVERRIDE.get() is None
-    assert not Path(observed["ws"]).exists()
-    branches = subprocess.run(
-        ["git", "-C", str(tmp_path), "branch", "--list", observed["branch"]],
-        check=True, capture_output=True, text=True,
-    ).stdout.strip()
-    assert branches == ""
+@pytest.fixture
+def checkout(tmp_path, monkeypatch):
+    """The person's checkout, on main with a commit of a.txt and b.txt, which flows start from."""
+    init_repo(tmp_path / "repo")
+    commit_texts(tmp_path / "repo", "two files", a="line1\n", b="b1\n")
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path / "repo"))
+    return tmp_path / "repo"
 
 
-def test_flow_isolation_worktree_deletes_merged_branch_and_detached_head(tmp_path, monkeypatch):
-    import subprocess
-    from pathlib import Path
+def run_isolated(work):
+    """Run a flow in a worktree, whose agent does `work` in it."""
+    config = TomlParser().parse_flow_text("myflow", '[flow]\nisolation = "worktree"\n[node.a]\nagent = "a"')
+    Flow(config, {"a": Agent("a", ScriptedLLM(lambda: work(Path(WORKSPACE_OVERRIDE.get() or "")) or "done"))}).run("hi")
 
-    from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 
-    subprocess.run(["git", "init", str(tmp_path)], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(tmp_path), "config", "user.email", "test@example.com"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(tmp_path), "config", "user.name", "Test"], check=True, capture_output=True)
-    (tmp_path / "README.md").write_text("init\n")
-    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(tmp_path), "commit", "-m", "init"], check=True, capture_output=True)
-    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+def test_flow_isolation_worktree_runs_in_separate_worktree(checkout):
+    seen = []
+    run_isolated(lambda folder: seen.append(
+        (folder, git(folder, "branch", "--show-current"), ORIGIN_WORKSPACE.get(), ORIGIN_BRANCH.get())))
+    [(folder, branch, origin, origin_branch)] = seen
+    assert folder.is_absolute() and folder.resolve() != checkout.resolve() and branch.startswith("modulus/")
+    assert Path(origin).resolve() == checkout.resolve() and origin_branch == "main"
+    # Nothing of it is left
+    assert WORKSPACE_OVERRIDE.get() is None and not folder.exists() and not flow_branches(checkout)
 
-    observed = {}
 
-    class MergingLLM(ScriptedLLM):
-        def chat(self, messages, system=None, tools=None, on_delta=None):
-            ws = WORKSPACE_OVERRIDE.get()
-            orig_ws = ORIGIN_WORKSPACE.get()
-            branch = subprocess.run(
-                ["git", "-C", ws, "rev-parse", "--abbrev-ref", "HEAD"],
-                check=True, capture_output=True, text=True,
-            ).stdout.strip()
-            observed["branch"] = branch
-            (Path(ws) / "feature.txt").write_text("hello\n")
-            subprocess.run(["git", "-C", ws, "add", "feature.txt"], check=True, capture_output=True)
-            subprocess.run(["git", "-C", ws, "commit", "-m", "add feature"], check=True, capture_output=True)
-            subprocess.run(["git", "-C", orig_ws, "merge", "--no-edit", branch], check=True, capture_output=True)
-            # Even if origin repo switches away from orig_br, merged branch should still be deleted
-            subprocess.run(["git", "-C", orig_ws, "checkout", "-b", "other"], check=True, capture_output=True)
-            return super().chat(messages, system=system, tools=tools, on_delta=on_delta)
-
-    parser = TomlParser()
-    cfg = parser.parse_flow_text("myflow", '[flow]\nisolation = "worktree"\n[node.a]\nagent = "a"')
-    Flow(cfg, {"a": Agent("a", MergingLLM("done"))}).run("hi")
-
-    remaining = subprocess.run(
-        ["git", "-C", str(tmp_path), "branch", "--list", observed["branch"]],
-        check=True, capture_output=True, text=True,
-    ).stdout.strip()
-    assert remaining == ""
+def test_flow_isolation_worktree_deletes_merged_branch_and_detached_head(checkout):
+    def merge_it(folder):
+        commit_texts(folder, "add feature", feature="hello\n")
+        git(checkout, "merge", "--no-edit", git(folder, "branch", "--show-current"))
+        # Even if origin repo switches away from its branch, merged branch should still be deleted
+        git(checkout, "checkout", "-b", "other")
+        seen.append(flow_branches(checkout))
+    seen = []
+    run_isolated(merge_it)
+    assert len(seen[0]) == 1 and not flow_branches(checkout)
 
     # Detached HEAD in origin repo should also clean up an empty flow branch
-    subprocess.run(["git", "-C", str(tmp_path), "checkout", "--detach"], check=True, capture_output=True)
-    detached_obs = {}
-
-    class DetachedLLM(ScriptedLLM):
-        def chat(self, messages, system=None, tools=None, on_delta=None):
-            ws = WORKSPACE_OVERRIDE.get()
-            detached_obs["branch"] = subprocess.run(
-                ["git", "-C", ws, "rev-parse", "--abbrev-ref", "HEAD"],
-                check=True, capture_output=True, text=True,
-            ).stdout.strip()
-            return super().chat(messages, system=system, tools=tools, on_delta=on_delta)
-
-    Flow(cfg, {"a": Agent("a", DetachedLLM("done"))}).run("hi")
-    remaining = subprocess.run(
-        ["git", "-C", str(tmp_path), "branch", "--list", detached_obs["branch"]],
-        check=True, capture_output=True, text=True,
-    ).stdout.strip()
-    assert remaining == ""
+    git(checkout, "checkout", "--detach")
+    run_isolated(lambda folder: seen.append(flow_branches(checkout)))
+    assert len(seen[1]) == 1 and not flow_branches(checkout)
 
 
-def _init_git_repo(repo: Path):
-    import subprocess
-    subprocess.run(["git", "-C", str(repo), "init"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@t"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.name", "t"], check=True, capture_output=True)
-    (repo / "a.txt").write_text("line1\n")
-    (repo / "b.txt").write_text("b1\n")
-    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True)
-    return subprocess.run(
-        ["git", "-C", str(repo), "rev-parse", "--abbrev-ref", "HEAD"],
-        check=True, capture_output=True, text=True,
-    ).stdout.strip()
+def branch_with(checkout, name, **files):
+    """A flow's branch with a commit of `files`, and its worktree."""
+    folder = checkout.parent / name
+    git(checkout, "worktree", "add", "-b", f"modulus/{name}", str(folder), "HEAD")
+    commit_texts(folder, "work", **files)
+    return f"modulus/{name}", str(folder)
 
 
-def test_merge_flow_branch_with_dirty_origin_preserves_edits(tmp_path):
-    import subprocess
-
-    from modulus.core.resources.flow import merge_flow_branch
-
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    orig_br = _init_git_repo(repo)
-
-    wt = tmp_path / "wt1"
-    branch = "modulus/code-dirty1"
-    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-b", branch, str(wt), "HEAD"],
-                   check=True, capture_output=True)
-    (wt / "a.txt").write_text("line1-from-branch\n")
-    subprocess.run(["git", "-C", str(wt), "add", "a.txt"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(wt), "commit", "-m", "update a"], check=True, capture_output=True)
-
+def test_merge_flow_branch_with_dirty_origin_preserves_edits(checkout):
+    branch, folder = branch_with(checkout, "dirty", a="line1-from-branch\n")
     # Dirty the origin checkout with both tracked and untracked edits
-    (repo / "b.txt").write_text("b1-uncommitted\n")
-    (repo / "notes.txt").write_text("wip\n")
+    (checkout / "b.txt").write_text("b1-uncommitted\n")
+    (checkout / "notes.txt").write_text("wip\n")
 
-    ok, msg = merge_flow_branch(str(repo), orig_br, branch, worktree=str(wt))
+    ok, msg = merge_flow_branch(str(checkout), "main", branch, worktree=folder)
     assert ok, msg
-    assert (repo / "a.txt").read_text() == "line1-from-branch\n"
-    assert (repo / "b.txt").read_text() == "b1-uncommitted\n"
-    assert (repo / "notes.txt").read_text() == "wip\n"
-    remaining = subprocess.run(
-        ["git", "-C", str(repo), "branch", "--list", branch],
-        check=True, capture_output=True, text=True,
-    ).stdout.strip()
-    assert remaining == ""
-    subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], capture_output=True)
+    assert (checkout / "a.txt").read_text() == "line1-from-branch\n"
+    assert (checkout / "b.txt").read_text() == "b1-uncommitted\n"
+    assert (checkout / "notes.txt").read_text() == "wip\n"
+    assert not flow_branches(checkout)
 
 
-def test_merge_flow_branch_dirty_origin_conflict_rolls_back(tmp_path):
-    import subprocess
-
-    from modulus.core.resources.flow import merge_flow_branch
-
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    orig_br = _init_git_repo(repo)
-
-    wt = tmp_path / "wt2"
-    branch = "modulus/code-conflict1"
-    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-b", branch, str(wt), "HEAD"],
-                   check=True, capture_output=True)
-    (wt / "a.txt").write_text("from-branch\n")
-    subprocess.run(["git", "-C", str(wt), "add", "a.txt"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(wt), "commit", "-m", "branch edit"], check=True, capture_output=True)
-
+def test_merge_flow_branch_dirty_origin_conflict_rolls_back(checkout):
+    branch, folder = branch_with(checkout, "conflict", a="from-branch\n")
     # Conflicting uncommitted edit on the same line in origin
-    (repo / "a.txt").write_text("from-user-uncommitted\n")
+    (checkout / "a.txt").write_text("from-user-uncommitted\n")
 
-    ok, msg = merge_flow_branch(str(repo), orig_br, branch, worktree=str(wt))
-    assert not ok
-    assert "conflict" in msg.lower()
-    assert (repo / "a.txt").read_text() == "from-user-uncommitted\n"
-    remaining = subprocess.run(
-        ["git", "-C", str(repo), "branch", "--list", branch],
-        check=True, capture_output=True, text=True,
-    ).stdout.strip()
-    assert branch in remaining
-    subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], capture_output=True)
+    ok, msg = merge_flow_branch(str(checkout), "main", branch, worktree=folder)
+    assert not ok and "conflict" in msg.lower()
+    assert (checkout / "a.txt").read_text() == "from-user-uncommitted\n"
+    assert flow_branches(checkout) == [branch]
 
 
-def test_merge_flow_branch_concurrent_merges_serialize(tmp_path):
-    import subprocess
+def test_merge_flow_branch_concurrent_merges_serialize(checkout):
     from concurrent.futures import ThreadPoolExecutor
 
-    from modulus.core.resources.flow import merge_flow_branch
-
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    orig_br = _init_git_repo(repo)
-
-    branches = []
-    for i in range(3):
-        wt = tmp_path / f"wt_{i}"
-        br = f"modulus/code-conc{i}"
-        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-b", br, str(wt), "HEAD"],
-                       check=True, capture_output=True)
-        (wt / f"f{i}.txt").write_text(f"content-{i}\n")
-        subprocess.run(["git", "-C", str(wt), "add", f"f{i}.txt"], check=True, capture_output=True)
-        subprocess.run(["git", "-C", str(wt), "commit", "-m", f"add f{i}"], check=True, capture_output=True)
-        branches.append((br, wt))
-
+    branches = [branch_with(checkout, f"conc{i}", **{f"f{i}": f"content-{i}\n"}) for i in range(3)]
     with ThreadPoolExecutor(max_workers=3) as pool:
-        results = list(pool.map(lambda bw: merge_flow_branch(str(repo), orig_br, bw[0], worktree=str(bw[1])), branches))
-
-    for ok, msg in results:
-        assert ok, msg
-    for i, (br, wt) in enumerate(branches):
-        assert (repo / f"f{i}.txt").read_text() == f"content-{i}\n"
-        remaining = subprocess.run(
-            ["git", "-C", str(repo), "branch", "--list", br],
-            check=True, capture_output=True, text=True,
-        ).stdout.strip()
-        assert remaining == ""
-        subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], capture_output=True)
+        results = list(pool.map(lambda b: merge_flow_branch(str(checkout), "main", b[0], worktree=b[1]), branches))
+    assert all(ok for ok, _ in results), results
+    assert [(checkout / f"f{i}.txt").read_text() for i in range(3)] == [f"content-{i}\n" for i in range(3)]
+    assert not flow_branches(checkout)
 
 
 def test_flow_token_totals():

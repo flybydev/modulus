@@ -219,19 +219,6 @@ def test_a_failed_locked_step_releases_the_lock(project):
     assert kinds == {"fail-1": "failed", "ok-2": "send"}
 
 
-def test_a_lock_left_by_a_dead_holder_is_taken_after_it_expires(project):
-    deployment, client = _serve(project)
-    store = LocalStateStore(project / ".modulus")
-    assert leases.acquire(store, "lock-release", "ghost", ttl=1) is not None
-    run_id = _start(client, "late")
-    wait_until(lambda: RunStore(project, "main").get(run_id).status == "waiting")
-    time.sleep(1.2)
-    # A sweep (what `modulus run` does on start and every sweep_every seconds) finds the expired lock
-    deployment.sweep()
-    sent = wait_until(lambda: [e for e in _lines(project, "outbox.jsonl") if e["kind"] == "send"])
-    assert sent[0]["message"] == "late released"
-
-
 def test_the_deployment_sweeps_by_itself_every_sweep_every_seconds(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     root = _project(tmp_path, sweep=0.2)
@@ -249,14 +236,15 @@ def test_the_deployment_sweeps_by_itself_every_sweep_every_seconds(tmp_path, mon
     assert sent[0]["message"] == "late released"
 
 
-def test_a_run_waiting_for_a_lock_survives_a_restart(project):
+def test_a_run_waiting_for_a_dead_holders_lock_takes_it_after_a_restart_once_it_expired(project):
     first, client = _serve(project)
     store = LocalStateStore(project / ".modulus")
-    leases.acquire(store, "lock-release", "ghost", ttl=1)
+    assert leases.acquire(store, "lock-release", "ghost", ttl=1) is not None
     run_id = _start(client, "late")
     wait_until(lambda: RunStore(project, "main").get(run_id).status == "waiting")
     time.sleep(1.2)
     second, _ = _serve(project)
+    # A sweep (what `modulus run` does on start and every sweep_every seconds) finds the expired lock
     second.sweep()
     sent = wait_until(lambda: [e for e in _lines(project, "outbox.jsonl") if e["kind"] == "send"])
     assert sent[0]["message"] == "late released"

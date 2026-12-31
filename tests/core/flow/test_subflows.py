@@ -165,20 +165,6 @@ def test_flows_that_run_each_other_stop_instead_of_recursing_forever():
         flows["a"].run("hi")
 
 
-@pytest.mark.parametrize("flows, message", [
-    ({"f": '[node.a]\nflow = "ghost"'}, "runs flow 'ghost', which doesn't exist"),
-    ({"f": '[node.a]\nflow = "g"', "g": '[node.b]\nflow = "f"'}, "leads back here (f → g → f)"),
-    ({"f": '[node.a]\nflow = "f"'}, "leads back here (f → f)"),
-    ({"f": '[node.a]\nflow = "g"\ninput = "{nope}"', "g": '[node.b]\nagent = "x"'}, "unknown placeholder {nope}"),
-    ({"f": '[node.a]\nflow = "g"\nurl = "x"', "g": '[node.b]\nagent = "x"'}, "has 'url', which a flow node doesn't take"),
-    ({"f": '[node.a]\nagent = "x"\nflow = "g"', "g": '[node.b]\nagent = "x"'}, "both 'agent' and 'flow'"),
-])
-def test_verify_flow_step_problems(tmp_path, flows, message):
-    files = {"agents/x.toml": AGENT, **{f"flows/{n}.toml": t for n, t in flows.items()}}
-    problems = project_problems(tmp_path, files)
-    assert any(message in p for p in problems), problems
-
-
 def test_a_served_flow_builds_the_flows_its_nodes_run(tmp_path, monkeypatch):
     from modulus.core.build import build_flows
     from modulus.core.project import load_project
