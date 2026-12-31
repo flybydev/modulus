@@ -12,7 +12,6 @@ in the question's message (`brief`), so the system prompt stays the same and mem
 
 import fcntl
 import json
-import os
 import re
 import time
 from collections.abc import Iterator
@@ -21,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from modulus.core.crash import scrub_secrets
+from modulus.core.state.files import write_atomic
 
 # In the home project, one file per conversation, until nothing has touched it for this long
 FOLDER = Path(".modulus") / "last-change"
@@ -72,9 +72,7 @@ def _read(file: Path) -> dict[str, Any]:
 def _write(file: Path, change: dict[str, Any]) -> None:
     """Write it, with the folder locked."""
     # Replaced whole: a question can read it meanwhile
-    new = file.with_suffix(".tmp")
-    new.write_text(json.dumps(change), encoding="utf-8")
-    os.replace(new, file)
+    write_atomic(file, json.dumps(change))
     for old in file.parent.glob("*.json"):
         if time.time() - old.stat().st_mtime > KEPT_SECONDS:
             old.unlink(missing_ok=True)

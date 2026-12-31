@@ -38,6 +38,7 @@ from typing import Any
 from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.llm.messages import Image
 from modulus.core.resources.memory.memory import ConversationMemory, Turn
+from modulus.core.state.files import write_atomic
 
 _EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
 
@@ -342,10 +343,7 @@ class LocalConversationMemory(ConversationMemory):
             file = self._file(key)
             if file is not None:
                 file.parent.mkdir(parents=True, exist_ok=True)
-                temporary = file.with_suffix(".tmp")
-                temporary.write_text(json.dumps({"session_id": session_id, "turns": [self._write_turn(t) for t in self._turns[key]]}),
-                                     encoding="utf-8")
-                temporary.replace(file)
+                write_atomic(file, json.dumps({"session_id": session_id, "turns": [self._write_turn(t) for t in self._turns[key]]}))
 
     def sessions(self) -> list[dict[str, Any]]:
         with self.lock:

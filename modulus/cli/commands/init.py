@@ -463,7 +463,10 @@ def _template_files() -> list[tuple[str, Path]]:
 
 
 def _replace_file(path: Path, data: bytes) -> None:
-    """Write a file whole or not at all: the person's edits may be nowhere else. A link stays one."""
+    """
+    Write a file whole or not at all: the person's edits may be nowhere else. A link stays one. Not write_atomic: what a
+    stopped write left has a name that the next update knows, so it isn't taken for a file of the home and doesn't stay.
+    """
     path = path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(path.name + ".part")

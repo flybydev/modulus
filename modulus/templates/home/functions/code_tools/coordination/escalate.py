@@ -13,7 +13,6 @@ crash never gets there, so it stays unfinished without anyone noting it, also af
 """
 
 import json
-import os
 import re
 import time
 from collections.abc import Collection
@@ -28,6 +27,7 @@ from code_tools.git.last_change import _clip
 from modulus.core.resources.human import ends_with_question
 from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.tool import function
+from modulus.core.state.files import write_atomic
 
 # The step of flows/working.toml whose tool calls decide the escalation
 FIRST_STEP = "modulus"
@@ -113,10 +113,8 @@ def _keep(ctx, kept: _Kept) -> None:
     try:
         file.parent.mkdir(parents=True, exist_ok=True)
         # Replaced whole: the status line reads it meanwhile
-        new = file.with_suffix(".tmp")
-        new.write_text(json.dumps({"escalated": sorted(kept.escalated), "unfinished": kept.unfinished,
-                                   **({"told": kept.told, "told_job": kept.told_job} if kept.told else {})}), encoding="utf-8")
-        os.replace(new, file)
+        write_atomic(file, json.dumps({"escalated": sorted(kept.escalated), "unfinished": kept.unfinished,
+                                       **({"told": kept.told, "told_job": kept.told_job} if kept.told else {})}))
         for old in file.parent.glob("*.json"):
             if time.time() - old.stat().st_mtime > KEPT_SECONDS:
                 old.unlink(missing_ok=True)

@@ -52,6 +52,7 @@ from modulus.core.resources.mcp import (
 from modulus.core.resources.mcp import clashes as shared_names
 from modulus.core.resources.tool import Tool, ToolSpec
 from modulus.core.setup_detect import SECRETS_DIR
+from modulus.core.state.files import write_atomic
 
 FILE = "connections.toml"
 TOOLS_DIR = Path(".modulus") / "connections"
@@ -171,9 +172,7 @@ def load() -> tuple[dict[str, Connection], dict[str, str]]:
 
 def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_name(f"{path.name}.{os.getpid()}.part")
-    part.write_text(text, encoding="utf-8")
-    os.replace(part, path)
+    write_atomic(path, text)
 
 
 def _document() -> Any:

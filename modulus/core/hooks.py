@@ -33,6 +33,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from modulus.core.state.files import write_atomic
+
 EVENTS = ("session_start", "user_prompt", "pre_tool", "post_tool", "stop")
 TOOL_EVENTS = ("pre_tool", "post_tool")
 DEFAULT_TIMEOUT = 30.0
@@ -189,9 +191,7 @@ def _write_approval(path: str, digest: str) -> None:
     approvals[path] = digest
     target = _approvals_path()
     target.parent.mkdir(parents=True, exist_ok=True)
-    temp = target.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
-    temp.write_text(json.dumps(approvals, indent=2))
-    os.replace(temp, target)
+    write_atomic(target, json.dumps(approvals, indent=2))
 
 
 def _kill_group(proc: subprocess.Popen) -> None:

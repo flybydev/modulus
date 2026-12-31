@@ -29,6 +29,7 @@ from code_tools.editing import files
 from code_tools.state import _clip_middle, in_session_folder, save_todos, workspace
 from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.tool import function
+from modulus.core.state.files import write_atomic
 
 # In the home project, kept as long as nothing touches it for this long
 JOBS = Path(".modulus") / "jobs"
@@ -69,9 +70,7 @@ def _read(file: Path | None) -> dict[str, Any]:
 
 def _write(file: Path, job: dict[str, Any]) -> None:
     file.parent.mkdir(parents=True, exist_ok=True)
-    temporary = file.with_suffix(".tmp")
-    temporary.write_text(json.dumps(job), encoding="utf-8")
-    temporary.replace(file)
+    write_atomic(file, json.dumps(job))
 
 
 def _current() -> Path | None:

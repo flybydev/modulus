@@ -42,6 +42,7 @@ from typing import Any, NamedTuple
 
 from modulus.core.process import started_at
 from modulus.core.sessions import protocol
+from modulus.core.state.files import write_atomic
 
 MAX_MESSAGE_BYTES = 32 * 1024
 _MAX_UNIX_PATH_BYTES = 100  # macOS sun_path limit is 104 bytes including NUL
@@ -356,15 +357,7 @@ class SessionBusServer:
         return entry
 
     def _write_registry(self) -> None:
-        tmp = self._dir / f".{self.session_id}.{os.getpid()}.tmp"
-        data = json.dumps(self._entry_dict(), indent=2) + "\n"
-        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            os.write(fd, data.encode("utf-8"))
-        finally:
-            os.close(fd)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, self.registry_path)
+        write_atomic(self.registry_path, json.dumps(self._entry_dict(), indent=2) + "\n", private=True)
 
     def update_tasks(self, tasks: list[dict[str, Any]], merging: int = 0) -> None:
         """Write what the session's tasks are doing, and how many merges it has queued or going, when that changed."""

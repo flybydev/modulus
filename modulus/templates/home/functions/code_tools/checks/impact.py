@@ -28,12 +28,13 @@ import hashlib
 import json
 import os
 import re
-import secrets
 import subprocess
 import sys
 import tomllib
 from collections import Counter, deque
 from pathlib import Path
+
+from modulus.core.state.files import write_atomic
 
 # A selection bigger than this isn't a quick run: the whole suite decides instead
 RELATED_MAX = 40
@@ -92,18 +93,13 @@ def _save(file: Path, entries: dict[str, Parsed]) -> None:
     Keep `entries` in place of what was there. The file is replaced whole, so that of two sessions writing at once one
     wins, and what the other had to say is parsed again. Not being able to write only costs time.
     """
-    scratch = file.with_name(f"{file.name}.{secrets.token_hex(4)}.tmp")
     body = json.dumps(entries).encode()
-    try:
+    with contextlib.suppress(OSError):
         file.parent.mkdir(parents=True, exist_ok=True)
-        scratch.write_bytes(hashlib.sha256(body).hexdigest().encode() + b"\n" + body)
-        os.replace(scratch, file)
+        write_atomic(file, hashlib.sha256(body).hexdigest().encode() + b"\n" + body)
         # Those of other checkouts, and what a crash left half written
         for old in sorted(file.parent.iterdir(), key=lambda f: f.stat().st_mtime, reverse=True)[KEEP_SAVED:]:
             old.unlink()
-    except OSError:
-        with contextlib.suppress(OSError):
-            scratch.unlink(missing_ok=True)
 
 
 def _key(path: str, data: bytes) -> str:

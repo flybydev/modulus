@@ -6,12 +6,13 @@
 
 import contextlib
 import json
-import os
 import secrets
 import sys
 from collections.abc import Iterator
 from datetime import UTC
 from pathlib import Path
+
+from modulus.core.state.files import write_atomic
 
 # The last conversation of each deployment in each folder, for --continue
 _DEFAULT_SESSIONS = Path(".modulus") / "sessions"
@@ -186,13 +187,7 @@ def find_session(entries: list, wanted: str) -> dict | None:
 def _save_sessions(deployment: str, sessions: dict) -> None:
     path = _sessions_dir() / f"{deployment}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    # In one go: who reads it meanwhile gets the whole file, the old or the new one
-    new = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-    try:
-        new.write_text(json.dumps(sessions, indent=1), encoding="utf-8")
-        os.replace(new, path)
-    finally:
-        new.unlink(missing_ok=True)
+    write_atomic(path, json.dumps(sessions, indent=1))
 
 
 def rename_session(deployment: str, workspace: str, session_id: str, name: str) -> bool:

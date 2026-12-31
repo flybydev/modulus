@@ -18,7 +18,6 @@ import hashlib
 import os
 import re
 import subprocess
-import tempfile
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -27,6 +26,7 @@ from typing import Any
 
 from modulus.core.crash import scrub_secrets
 from modulus.core.resources.memory.memory import Memory
+from modulus.core.state.files import write_atomic
 
 NOTE_TYPES = ("user", "feedback", "project", "reference")
 INDEX_FILENAME = "MEMORY.md"
@@ -72,21 +72,6 @@ def _locked_folder(folder: Path) -> Iterator[None]:
                 fcntl.flock(fd, fcntl.LOCK_UN)
         finally:
             os.close(fd)
-
-
-def _write_atomic(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".tmp-", suffix=".md", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_name, path)
-    except Exception:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp_name)
-        raise
 
 
 def _slugify(name: str) -> str:
@@ -211,6 +196,7 @@ class NotesMemory(Memory):
             return []
         notes: list[Note] = []
         for entry in sorted(folder.glob("*.md")):
+            # .tmp-: a note an earlier version was stopped in the middle of writing
             if entry.name == INDEX_FILENAME or entry.name.startswith(".tmp-"):
                 continue
             parsed = _parse_note(entry)
@@ -224,10 +210,10 @@ class NotesMemory(Memory):
         if not notes:
             index_path = folder / INDEX_FILENAME
             if index_path.exists():
-                _write_atomic(index_path, "# Memory\n")
+                write_atomic(index_path, "# Memory\n", private=True, durable=True)
             return
         lines = ["# Memory", ""] + [_index_line(n) for n in notes]
-        _write_atomic(folder / INDEX_FILENAME, "\n".join(lines) + "\n")
+        write_atomic(folder / INDEX_FILENAME, "\n".join(lines) + "\n", private=True, durable=True)
 
     def save(
         self,
@@ -264,7 +250,7 @@ class NotesMemory(Memory):
         )
         folder = self.folder(workspace)
         with _locked_folder(folder):
-            _write_atomic(folder / filename, _format_note(note))
+            write_atomic(folder / filename, _format_note(note), private=True, durable=True)
             self._rebuild_index(folder)
         return note
 

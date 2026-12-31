@@ -17,12 +17,13 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import os
-import tempfile
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
+
+from modulus.core.state.files import write_atomic
 
 
 class Conflict(Exception):
@@ -147,20 +148,7 @@ class LocalStateStore:
             current = self._read(path)
             _check(current.generation if current else None, if_generation, key)
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path: str | None = None
-            try:
-                with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp",
-                                                 delete=False) as tmp:
-                    tmp_path = tmp.name
-                    tmp.write(data)
-                os.replace(tmp_path, path)
-                tmp_path = None
-            finally:
-                if tmp_path is not None:
-                    try:
-                        os.unlink(tmp_path)
-                    except OSError:
-                        pass
+            write_atomic(path, data, private=True)
             written = self._read(path)
             return written.generation if written else ""
         finally:

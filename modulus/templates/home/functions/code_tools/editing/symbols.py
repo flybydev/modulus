@@ -315,7 +315,7 @@ def _share_cache(checkout: Path, read: dict[str, dict], names: Iterable[str]) ->
         known = _load_cache(cache_path)
         merged = {name: {**read[name], "mtime": -1} if name in read else known[name]
                   for name in names if name in read or name in known}
-        # Written in the git folder, where no `git status` sees it
+        # Written in the git folder, where no `git status` sees it (write_atomic writes beside the file)
         scratch = Path(git_dir.strip()) / f"modulus-repo-map.{secrets.token_hex(4)}"
         scratch.write_text(json.dumps({"version": CACHE_VERSION, "files": merged}), encoding="utf-8")
         os.replace(scratch, cache_path)

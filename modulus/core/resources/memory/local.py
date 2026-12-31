@@ -27,6 +27,7 @@ import numpy as np
 from modulus.core.documents import DocumentError, read_document
 from modulus.core.resources.embedding import EmbeddingModel
 from modulus.core.resources.memory.memory import MemoryItem, VectorMemory
+from modulus.core.state.files import write_atomic
 
 FORMAT_VERSION = 1
 CHUNK_CHARS = 1000
@@ -84,10 +85,11 @@ class LocalMemory(VectorMemory):
         self.path.mkdir(parents=True, exist_ok=True)
         meta = {"version": FORMAT_VERSION, "embedding": self.model,
                 "dim": int(self._vectors.shape[1]) if len(self._items) else None}
-        _write_atomic(self.path / "meta.json", json.dumps(meta, indent=2).encode("utf-8"))
+        write_atomic(self.path / "meta.json", json.dumps(meta, indent=2))
         lines = "".join(json.dumps({"id": i.id, "text": i.text, "metadata": i.metadata, "created": i.created}) + "\n"
                         for i in self._items)
-        _write_atomic(self.path / "items.jsonl", lines.encode("utf-8"))
+        write_atomic(self.path / "items.jsonl", lines)
+        # numpy writes these itself: write_atomic would need all of them in memory a second time
         tmp = self.path / "vectors.tmp.npy"
         np.save(tmp, self._vectors)
         os.replace(tmp, self.path / "vectors.npy")
@@ -273,9 +275,3 @@ def _chunk_paragraphs(text: str, size: int) -> list[str]:
     if current:
         chunks.append(current)
     return chunks
-
-
-def _write_atomic(path: Path, data: bytes) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)

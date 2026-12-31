@@ -16,7 +16,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
 from typing import IO, Any
@@ -33,6 +33,7 @@ from modulus.core.git.branches import (
     without_empty_commits,
     work_start,
 )
+from modulus.core.state.files import write_atomic
 
 # The message of the commit that carries the person's uncommitted files into a flow's worktree
 SNAPSHOT_MESSAGE = "modulus worktree snapshot"
@@ -1109,12 +1110,8 @@ class _Landed:
         """Remember what was asked about, and forget tips that are gone."""
         if self._asked == self._known:
             return
-        scratch = self._file.with_name(f"{_NOT_LANDED}.{secrets.token_hex(4)}")
-        try:
-            scratch.write_text(json.dumps(self._asked))
-            os.replace(scratch, self._file)
-        except OSError:
-            scratch.unlink(missing_ok=True)
+        with suppress(OSError):
+            write_atomic(self._file, json.dumps(self._asked))
 
 
 class _Runs:

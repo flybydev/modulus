@@ -5,4 +5,5 @@
 """
 What's kept between requests and shared between processes. Start with `store.py` (values with compare-and-swap), then
 `leases.py`, which `locks.py` (flow steps) and `machine_lock.py` (every session on the machine) are built on.
+`files.py` has what everything that shares plain files uses.
 """
