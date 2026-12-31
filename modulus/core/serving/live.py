@@ -278,12 +278,25 @@ class LiveDeployment:
             threading.Thread(target=load, name="modulus-sdks", daemon=True).start()
 
     def _swap_in(self, new: Deployment) -> None:
-        """Serve `new` from now on, moving the sweeper to it: it resumes queued runs and fires schedules as `new` says."""
+        """
+        Serve `new` from now on, on the host that is already listening. The sweeper moves to it: it resumes queued runs
+        and fires schedules as `new` says.
+        """
         old, self.deployment = self.deployment, new
-        if old is not None and old.sweeper.running:
+        assert old is not None
+        new.config.host = old.config.host
+        if old.sweeper.running:
             old.sweeper.stop()
             new.sweeper.start()
         self.load_sdks()
+        self.fingerprints = self._next_fingerprints
+        self.version += 1
+        self.updated = time.time()
+
+    def _refused(self, error: Exception) -> dict[str, Any]:
+        """The answer to a change that couldn't be built: the version before it keeps running."""
+        problems = error.problems if isinstance(error, ReloadError) else [f"{type(error).__name__}: {error}"]
+        return {"ok": False, "problems": problems, "version": self.version}
 
     def reload(self) -> dict[str, Any]:
         """Rebuild from the files on disk and swap the new version in."""
@@ -293,7 +306,7 @@ class LiveDeployment:
                 project = load_project(self.root, profile=self.profile)
                 paths = used_files(project, runnable(project, self.requested))
             except ValueError as e:
-                return {"ok": False, "problems": [str(e)], "version": self.version}
+                return self._refused(ReloadError([str(e)]))
             changed = sorted(path for path, digest in _fingerprint(self.root, paths).items()
                              if self.fingerprints.get(path) != digest)
             changed += sorted(set(self.fingerprints) - set(paths))
@@ -302,26 +315,18 @@ class LiveDeployment:
 
             try:
                 new = self._build()
-            except ReloadError as e:
-                return {"ok": False, "problems": e.problems, "version": self.version}
             except Exception as e:
-                return {"ok": False, "problems": [f"{type(e).__name__}: {e}"], "version": self.version}
+                return self._refused(e)
 
             notes = []
-            assert self.deployment is not None
-            old = self.deployment.config
-            if (new.config.port, new.config.host) != (old.port, old.host) or new.ports() != self.deployment.ports():
+            old = self.deployment
+            assert old is not None
+            if new.config.host != old.config.host or new.ports() != old.ports():
                 notes.append("The ports or host changed; they stay as they were until modulus run restarts")
-                new.config.port, new.config.host = old.port, old.host
-                if "ports" in old.params:
-                    new.config.params["ports"] = old.params["ports"]
-            had_server = self.deployment.serves_http
-            if not had_server and new.serves_http:
+                new.config.params["ports"] = old.config.params["ports"]
+            if not old.serves_http and new.serves_http:
                 notes.append("New api, web, or source nodes need a restart: this modulus run isn't serving HTTP")
             self._swap_in(new)
-            self.fingerprints = self._next_fingerprints
-            self.version += 1
-            self.updated = time.time()
             self.changed, self.notes = changed, notes
             print(f"[modulus] Reloaded {new.name} (version {self.version}): {', '.join(changed)}", flush=True)
             for note in notes:
@@ -342,24 +347,11 @@ class LiveDeployment:
             self.profile = profile
             try:
                 new = self._build()
-            except ReloadError as e:
-                self.profile = old_profile
-                return {"ok": False, "problems": e.problems, "version": self.version}
-            except ValueError as e:
-                self.profile = old_profile
-                return {"ok": False, "problems": [str(e)], "version": self.version}
             except Exception as e:
                 self.profile = old_profile
-                return {"ok": False, "problems": [f"{type(e).__name__}: {e}"], "version": self.version}
-
-            assert self.deployment is not None
-            old = self.deployment.config
-            if (new.config.port, new.config.host) != (old.port, old.host):
-                new.config.port, new.config.host = old.port, old.host
+                # A profile that isn't there is a ValueError whose message says all
+                return self._refused(ReloadError([str(e)]) if isinstance(e, ValueError) else e)
             self._swap_in(new)
-            self.fingerprints = self._next_fingerprints
-            self.version += 1
-            self.updated = time.time()
             return {"ok": True, "profile": self.profile, "version": self.version}
 
     def apply_settings(self) -> dict[str, Any]:
@@ -370,18 +362,9 @@ class LiveDeployment:
         with self.reload_lock:
             try:
                 new = self._build(pull=False)
-            except ReloadError as e:
-                return {"ok": False, "problems": e.problems, "version": self.version}
             except Exception as e:
-                return {"ok": False, "problems": [f"{type(e).__name__}: {e}"], "version": self.version}
-            assert self.deployment is not None
-            old = self.deployment.config
-            if (new.config.port, new.config.host) != (old.port, old.host):
-                new.config.port, new.config.host = old.port, old.host
+                return self._refused(e)
             self._swap_in(new)
-            self.fingerprints = self._next_fingerprints
-            self.version += 1
-            self.updated = time.time()
             return {"ok": True, "version": self.version}
 
     def ports(self) -> dict[int, list[str]]:
