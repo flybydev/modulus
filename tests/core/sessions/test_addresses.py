@@ -17,7 +17,8 @@ import time
 import pytest
 from code_tools import state
 from code_tools.coordination import rex
-from code_tools.coordination.sessions import answer_session, list_sessions, send_to_session
+from code_tools.coordination.sending import send_to_session
+from code_tools.coordination.sessions import answer_session, list_sessions
 from code_tools.git import rewind
 from hypothesis import given
 from hypothesis import strategies as st

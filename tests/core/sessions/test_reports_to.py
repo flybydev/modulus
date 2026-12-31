@@ -14,7 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 from code_tools.coordination import rex
-from code_tools.coordination.sessions import list_sessions, send_to_session
+from code_tools.coordination.sending import send_to_session
+from code_tools.coordination.sessions import list_sessions
 from typer.testing import CliRunner
 
 from modulus.cli.main import app

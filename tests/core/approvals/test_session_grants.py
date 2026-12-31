@@ -11,7 +11,7 @@ import subprocess
 import pytest
 from code_tools import state
 from code_tools.approvals import permissions
-from code_tools.coordination.sessions import message_action
+from code_tools.coordination.sending import message_action
 from code_tools.editing import files
 
 from modulus.core.approvals import session_grants

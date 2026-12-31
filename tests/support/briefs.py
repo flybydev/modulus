@@ -11,7 +11,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from code_tools.coordination import sessions
 from code_tools.coordination.sessions import answer_session
 from rich.console import Console
 
@@ -24,6 +23,7 @@ from tests.support.coding_flow import APPROVED
 from tests.support.deployments import parse_deployment
 from tests.support.git_repos import content_on_origin, git
 from tests.support.sessions import BOSS, WORKER, boss_chat
+from tests.support.tool_parts import code
 from tests.support.waiting import wait_for
 
 OTHER = "oooo55556666"
@@ -36,7 +36,7 @@ def idle(chat):
 
 async def session_tool(name, *args, sender=BOSS, **more):
     with with_session_context(sender, 1, "/w"):
-        return await asyncio.to_thread(getattr(sessions, name), *args, **more)
+        return await asyncio.to_thread(code(name), *args, **more)
 
 
 def brief_of(chat) -> Any:

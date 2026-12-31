@@ -12,7 +12,7 @@ import tomllib
 import pytest
 from code_tools import state, web
 from code_tools.approvals import permissions
-from code_tools.coordination import claude_sessions, ownership, rex, sessions
+from code_tools.coordination import claude_sessions, ownership, rex, sending
 from code_tools.editing import files
 
 from modulus.core.resources.human import ALL_SESSION, BatchedAnswer, asking, batch_answers, pick, unattended
@@ -301,7 +301,7 @@ def anothers_file(repo, monkeypatch):
 
 
 def message(kind, target, named, **more):
-    return sessions.message_action(kind, target, named, "/work", "please review", **more)
+    return sending.message_action(kind, target, named, "/work", "please review", **more)
 
 
 def page(repo, monkeypatch):

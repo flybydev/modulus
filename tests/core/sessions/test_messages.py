@@ -17,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from code_tools.coordination import sessions as tools
+from code_tools.coordination import sending as tools
 from hypothesis import given
 from hypothesis import strategies as st
 from typer.testing import CliRunner

@@ -18,7 +18,7 @@ from dataclasses import replace
 from typing import Annotated, Any
 
 from code_tools.approvals.permissions import Action, permit
-from code_tools.coordination.sessions import message_action
+from code_tools.coordination.sending import message_action
 from modulus.core.approvals.scope import current_scope
 
 # One listener per task inbox, keyed by id(inbox): the inbox is what a message wakes.

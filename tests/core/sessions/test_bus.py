@@ -21,7 +21,8 @@ from typing import Any
 
 import pytest
 from code_tools.coordination import rex
-from code_tools.coordination.sessions import list_sessions, message_action, send_to_session, watch_session
+from code_tools.coordination.sending import message_action, send_to_session
+from code_tools.coordination.sessions import list_sessions, watch_session
 from code_tools.routing import route_rules
 
 from modulus.core.resources.inbox import is_automatic

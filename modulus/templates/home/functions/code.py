@@ -40,13 +40,8 @@ from code_tools.coordination.rex import (
     send_terminal,
     watch_terminal,
 )
-from code_tools.coordination.sessions import (
-    answer_session,
-    list_sessions,
-    send_to_session,
-    watch_session,
-    withdraw_message,
-)
+from code_tools.coordination.sending import send_to_session, withdraw_message
+from code_tools.coordination.sessions import answer_session, list_sessions, watch_session
 from code_tools.editing.files import edit_file, list_files, multi_edit, outline, read_file, search, write_file
 from code_tools.editing.symbols import definition, references
 from code_tools.environment import environment, environment_brief, now, place
