@@ -8,19 +8,18 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import Any, Protocol
 
 from rich.cells import cell_len
-from rich.console import Console, Group
+from rich.console import Group
 from rich.markdown import Markdown
 from rich.padding import Padding
-from rich.panel import Panel
-from rich.rule import Rule
 from rich.spinner import Spinner
 from rich.table import Table
 from rich.text import Text
 
 from modulus.core.resources.llm.prices import money
+from modulus.terminal.screen.chrome import AnyConsole, InputBox, input_chrome
 from modulus.terminal.screen.formatting import (
     ACCENT,
     DONE,
@@ -28,7 +27,6 @@ from modulus.terminal.screen.formatting import (
     NODE,
     TOOL,
     _format_live_line,
-    _match_slash_commands,
     _segments_to_text,
     append_log,
     clip,
@@ -44,10 +42,6 @@ from modulus.terminal.screen.formatting import (
 from modulus.terminal.screen.running import Running, chain_name
 from modulus.terminal.screen.views import AgentView
 from modulus.terminal.sessions.rounds import Round, ask_flow
-
-if TYPE_CHECKING:
-    from modulus.terminal.screen.textual_app import _TextualConsoleProxy
-    from modulus.terminal.tasks.task import _TaskConsole
 
 # Words in a result's last line that say how it went
 VERDICT_BAD = re.compile(r"\b(failed|failures?|errors?|error:|exit code [1-9]|FAIL)\b", re.IGNORECASE)
@@ -68,16 +62,6 @@ class StatusReports(Protocol):
     """What Activity needs of its reports: TerminalReports, or the chat's per-task proxy in front of it."""
 
     def status(self, state: str, msg: str = "", /) -> None: ...
-
-
-# Supplies the input box drawn under a running reply: (draft, queued), optionally followed by the selected
-# queued message and a dict of the rest of the chrome's state (cursor, tasks, /btw ...)
-InputBox = Callable[[], "tuple[str, list[str], *tuple[Any, ...]]"]
-
-
-def hint_line(hint: str, mode: str | None) -> Text:
-    """The line under the input box: the chat's mode, when its flow declares one, then the keys that apply."""
-    return Text.assemble((mode, "bold"), (f" · {hint.strip()}", "dim")) if mode else Text(hint, style="dim")
 
 
 def background_text(shells: int | None, monitors: int | None) -> str:
@@ -120,9 +104,7 @@ class Activity:
     below them (it's the renderable of a rich Live). Events come from the thread running the request.
     """
 
-    # The console may be a stand-in that forwards to a rich Console: a task's (it keeps the task's transcript) or
-    # the Textual app's
-    def __init__(self, console: "Console | _TaskConsole | _TextualConsoleProxy", show_thinking: bool = True,
+    def __init__(self, console: AnyConsole, show_thinking: bool = True,
                  reports: StatusReports | None = None, input_box: InputBox | None = None):
         self.console = console
         self.show_thinking = show_thinking
@@ -130,6 +112,7 @@ class Activity:
         self.reports = reports
         # Optional (draft, queued) supplier so the input box stays visible while a reply is running
         self.input_box = input_box
+        # How much of the /btw box scrolls, for the app's wheel and keys (input_chrome)
         self.btw_layout: dict[str, int] | None = None
         # The task's live shells and monitors (Background.counts), for the bar
         self.background_counts: Callable[[], dict[str, int]] | None = None
@@ -910,177 +893,6 @@ class Activity:
         parts.append(self.spinner)
         return parts
 
-    def _render_input_chrome(self, box) -> list[Any]:
-        """Render the shared input box, queued messages, hints, task list, and btw panel."""
-        parts: list[Any] = []
-        draft, queued = box[0], box[1]
-        selected = box[2] if len(box) > 2 else None
-        meta = box[3] if len(box) > 3 and isinstance(box[3], dict) else {}
-        cursor = max(0, min(int(meta.get("cursor", len(draft))), len(draft)))
-        slash_idx = int(meta.get("slash_idx", 0))
-        slash_dismissed = bool(meta.get("slash_dismissed", False))
-        history_pos = meta.get("history_pos")
-        btw = meta.get("btw")
-        # Where the box sits and how much of it scrolls, for the app's wheel and key handling.
-        self.btw_layout = None
-        tasks = meta.get("tasks") or []
-        selected_task = meta.get("selected_task")
-        focused_task = meta.get("focused_task")
-        if selected is not None and not (0 <= selected < len(queued)):
-            selected = None
-        start = 0 if selected is None or len(queued) <= 3 else max(0, min(selected - 1, len(queued) - 3))
-        end = min(len(queued), start + 3)
-        if start > 0:
-            parts.append(Text(f"  … {start} earlier queued", style="dim"))
-        for idx in range(start, end):
-            msg = queued[idx]
-            clipped = clip(msg.replace("\n", " "), max(self.console.width - 12, 10))
-            if idx == selected:
-                parts.append(Text.assemble(("▸ queued: ", f"bold {ACCENT}"), (clipped, "")))
-            else:
-                parts.append(Text.assemble(("  queued: ", "dim bold"), (clipped, "dim")))
-        if end < len(queued):
-            parts.append(Text(f"  … and {len(queued) - end} more queued", style="dim"))
-        if history_pos is not None:
-            parts.append(Rule(title=f"History {history_pos[0]}/{history_pos[1]}", style="dim"))
-        else:
-            parts.append(Rule(style="dim"))
-        prompt_label = (f"edit [{selected + 1}/{len(queued)}]> ", f"bold {ACCENT}") if selected is not None else ("> ", "bold")
-        span = meta.get("selection")
-        if span:
-            # Shift-selected text shows highlighted; the cursor is at one end of it
-            start, end = max(0, span[0]), min(len(draft), span[1])
-            parts.append(Text.assemble(prompt_label, (draft[:start], ""), (draft[start:end], "reverse"),
-                                       (draft[end:], "")))
-        elif cursor < len(draft):
-            parts.append(Text.assemble(prompt_label, (draft[:cursor], ""), (draft[cursor], "reverse"), (draft[cursor + 1:], "")))
-        else:
-            parts.append(Text.assemble(prompt_label, (draft, ""), ("█", "dim")))
-        parts.append(Rule(style="dim"))
-        if history_pos is None and selected is None and not slash_dismissed and draft.startswith("/") and " " not in draft:
-            matches = _match_slash_commands(draft)
-            if matches:
-                sel_m = slash_idx % len(matches)
-                w_desc = max(self.console.width - 28, 10)
-                for m_idx, (cmd, desc, ms, me) in enumerate(matches[:6]):
-                    row = Text()
-                    if m_idx == sel_m:
-                        row.append("  ▸ ", style=f"bold {ACCENT}")
-                    else:
-                        row.append("    ", style="dim")
-                    if ms > 0:
-                        row.append(cmd[:ms], style="")
-                    if me > ms:
-                        row.append(cmd[ms:me], style="bold")
-                    if me < len(cmd):
-                        row.append(cmd[me:], style="")
-                    if desc:
-                        row.append("  " + clip(desc, w_desc), style="dim")
-                    parts.append(row)
-        if selected is not None:
-            hint = "  enter saves · ↑/↓ select · ctrl/alt+↑/↓ reorder · esc cancel"
-        elif selected_task is not None:
-            hint = "  ↑/↓ select task · enter focus · x stop · d dismiss · esc back"
-        elif queued:
-            hint = "  enter queues message · ↑/↓ edit queued · ctrl+o sends now · ctrl+c stops"
-        elif tasks:
-            hint = "  enter queues message · alt+←/→ switch task · ↓ tasks · ctrl+o sends now · ctrl+c stops"
-        else:
-            hint = "  enter queues message · ctrl+o sends now · ctrl+c stops reply"
-        mode = meta.get("mode")
-        room = max(self.console.width - (len(mode) + 3 if mode else 0), 10)
-        parts.append(hint_line(clip(hint, room), mode))
-        if tasks:
-            parts.append(Text("  tasks:", style="dim"))
-            sel_pos = next((i for i, t in enumerate(tasks) if t.get("id") == selected_task), None)
-            p_start = 0 if sel_pos is None or len(tasks) <= 5 else max(0, min(sel_pos - 2, len(tasks) - 5))
-            p_end = min(len(tasks), p_start + 5)
-            if p_start > 0:
-                parts.append(Text(f"    … {p_start} earlier", style="dim"))
-            w_p = max(self.console.width - 36, 10)
-            for t in tasks[p_start:p_end]:
-                tid = t.get("id")
-                t_status = t.get("status", "idle")
-                raw_elapsed = t.get("elapsed")
-                t_elapsed = duration(float(raw_elapsed)) if raw_elapsed is not None else ""
-                if t_status == "running":
-                    glyph, g_style = "●", "cyan"
-                elif t_status == "waiting":
-                    glyph, g_style = "?", "yellow"
-                elif t_status == "done":
-                    glyph, g_style = "✓", "green"
-                elif t_status == "idle":
-                    glyph, g_style = "○", "dim"
-                else:
-                    glyph, g_style = "✕", "red"
-                is_sel = tid == selected_task
-                is_focused = bool(t.get("focused")) or tid == focused_task
-                row = Text()
-                row.append("  ▸ " if is_sel else "    ", style=f"bold {ACCENT}" if is_sel else "dim")
-                row.append(f"{glyph} ", style=g_style)
-                row.append(f"#{tid} ", style=f"bold {ACCENT}" if is_sel else "bold")
-                t_doing = f" · {t['doing']}" if t_status == "running" and t.get("doing") else ""
-                if t_status == "idle":
-                    row.append("[idle] ", style=g_style)
-                elif t_status == "waiting":
-                    row.append("[needs approval] ", style=g_style)
-                else:
-                    time_part = f" {t_elapsed}" if t_elapsed else ""
-                    # What a finished task cost stays in its row, since its answer's footer scrolls away
-                    cost_part = f" · {money(float(t['cost']))}" if t_status != "running" and t.get("cost") else ""
-                    row.append(f"[{t_status}{time_part}{t_doing}{cost_part}] ", style=g_style)
-                label = (t.get("title") or t.get("prompt") or "").replace("\n", " ")
-                if label:
-                    row.append(clip(label, w_p), style="" if is_sel else "dim")
-                if is_focused:
-                    row.append(" [focused]", style=f"bold {ACCENT}")
-                parts.append(row)
-            if p_end < len(tasks):
-                parts.append(Text(f"    … and {len(tasks) - p_end} more", style="dim"))
-        if btw:
-            status = btw.get("status", "running")
-            border = "cyan" if status == "running" else ("green" if status == "done" else "red")
-            q_title = clip(btw.get("question", ""), max(self.console.width - 24, 10))
-            opts_full = self.console.options.update(width=self.console.width)
-            fixed_chrome_rows = len(self.console.render_lines(Group(*parts), opts_full, pad=False)) if parts else 0
-            min_body_rows = 3
-            # The dock is capped at 85% of the screen (#bottom-dock), so the box must fit in that
-            # or its bottom border and subtitle are clipped.
-            dock_rows = min(self.console.height - min_body_rows, int(self.console.height * 0.85))
-            max_lines = max(2, min(20, dock_rows - fixed_chrome_rows - 2))
-            subtitle = "esc to dismiss"
-            if status == "running":
-                title = f"[btw] {q_title} (running)"
-                panel_body: Any = Text("Thinking…", style="dim")
-            else:
-                elapsed_s = duration(float(btw.get("elapsed", 0.0)))
-                title = f"[btw] {q_title} ({elapsed_s})"
-                raw_ans = (btw.get("answer") or "").strip() or ("(no output)" if status == "done" else "failed")
-                w_body = max(self.console.width - 6, 20)
-                wrapped_lines = self.console.render_lines(
-                    Text(raw_ans),
-                    self.console.options.update(width=w_body),
-                    pad=False,
-                )
-                total = len(wrapped_lines)
-                if total > max_lines:
-                    top = max(0, min(int(btw.get("scroll", 0)), total - max_lines))
-                    shown = wrapped_lines[top:top + max_lines]
-                    subtitle = f"lines {top + 1}-{top + len(shown)} of {total} · wheel or shift+↑/↓ to scroll · esc to dismiss"
-                    self.btw_layout = {"total": total, "window": max_lines, "rows": max_lines + 2}
-                else:
-                    shown = wrapped_lines
-                body_renderables: list[Any] = [_segments_to_text(ln) for ln in shown]
-                panel_body = Group(*body_renderables) if body_renderables else Text("")
-            parts.append(Panel(
-                panel_body,
-                title=title,
-                subtitle=subtitle,
-                border_style=border,
-                padding=(0, 1),
-            ))
-        return parts
-
     def _fit_to_height(self, body_parts: list[Any], bottom_parts: list[Any]) -> Group:
         """Render body_parts above bottom_parts, hard-capped to console.height lines."""
         opts = self.console.options.update(width=self.console.width)
@@ -1105,7 +917,7 @@ class Activity:
         """Render the active view's content pane above the shared input chrome."""
         box = self.input_box() if self.input_box is not None else None
         body_parts = self._render_main_content()
-        chrome_parts = self._render_input_chrome(box) if box is not None else []
-        if not chrome_parts:
+        if box is None:
             return Group(*body_parts)
+        chrome_parts, self.btw_layout = input_chrome(self.console, box)
         return self._fit_to_height(body_parts, chrome_parts)

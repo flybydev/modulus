@@ -11,6 +11,7 @@ import pytest
 from rich.console import Console
 
 from modulus.terminal import Activity
+from modulus.terminal.screen.chrome import input_chrome
 from tests.support.tui import _chat, _render_activity_to_text
 
 run_cmd = importlib.import_module("modulus.cli.commands.run")
@@ -573,13 +574,10 @@ def test_double_ctrl_c_detaches_from_stuck_worker(monkeypatch):
 
 
 def test_narrow_terminal_clips_hints_without_wrapping():
-
     chat, _ = _chat()
     chat.console = Console(file=io.StringIO(), width=30, height=20, force_terminal=False)
 
-    # Activity._render_input_chrome should clip hint to console width
-    act = Activity(chat.console, input_box=lambda: ("", [], None, {}))
-    parts = act._render_input_chrome(("", [], None, {}))
+    parts, _ = input_chrome(chat.console, ("", [], None, {}))
     opts = chat.console.options.update(width=30)
     hint_part = parts[-1]
     rendered_hint_lines = chat.console.render_lines(hint_part, opts, pad=False)

@@ -40,8 +40,9 @@ from modulus.terminal.commands import settings_commands
 from modulus.terminal.dashboard.inspector import apply_dashboard_action
 from modulus.terminal.dashboard.textual_screen import DashboardScreen
 from modulus.terminal.screen import listening
-from modulus.terminal.screen.activity import Activity, background_bar, hint_line
+from modulus.terminal.screen.activity import Activity, background_bar
 from modulus.terminal.screen.background_pane import BackgroundView
+from modulus.terminal.screen.chrome import hint_line, input_chrome
 from modulus.terminal.screen.formatting import ACCENT, CODE_STYLE, _match_slash_commands, chat_theme, inline_markdown
 from modulus.terminal.screen.views import View, trim, whole
 from modulus.terminal.sessions import addressing
@@ -384,7 +385,6 @@ class ModulusTerminalApp(App[bool]):
         self._busy_tasks: set[int] = set()
         self._user_quit = False
         self._main_thread_id = threading.get_ident()
-        self._idle_activity = Activity(self._proxy_console, chat.show_thinking, chat.reports)
         self._last_reflow_width: int = 0
         self._transcript_gen: int = 0
         # What #transcript shows: an entry of the agents bar, or None for the whole request (see _sync_view)
@@ -1262,9 +1262,8 @@ class ModulusTerminalApp(App[bool]):
     def _render_idle_bottom(self) -> Any:
         box = self._snapshot_input()
         meta = box[3]
-        self._idle_activity.input_box = self._snapshot_input
-        # Render the exact same input chrome as Activity, with the idle hint line
-        chrome = self._idle_activity._render_input_chrome(box)
+        # The same input chrome as under a running reply, with the idle hint line
+        chrome, self._btw_layout = input_chrome(self.chat.console, box)
         # Replace the busy hint line ("enter queues message...") with the idle hint
         has_tasks = bool(meta.get("tasks"))
         idle_hint = getattr(self, "_idle_hint", None) or (
@@ -1356,7 +1355,6 @@ class ModulusTerminalApp(App[bool]):
             self._btw_layout = act.btw_layout
         else:
             live_area.update(self._render_idle_bottom())
-            self._btw_layout = self._idle_activity.btw_layout
 
     def _input_changed_since_select(self) -> bool:
         """Whether the draft or the mode changed since a selection in the input area began (then the selection goes)."""

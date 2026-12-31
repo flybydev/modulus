@@ -21,7 +21,7 @@ from modulus.core.resources.tool import Function
 from modulus.core.runs import RunStore
 from modulus.core.sessions.store import list_sessions, record_session, session_for
 from modulus.terminal.chat import TerminalChat
-from modulus.terminal.screen.activity import Activity
+from modulus.terminal.screen.chrome import input_chrome
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from modulus.terminal.tasks.task import Task, TaskManager, _TaskConsole
 from tests.support.deployments import source_with
@@ -660,7 +660,7 @@ def test_a_restored_finished_task_shows_how_long_it_took_and_what_it_cost_in_the
 
     buf = io.StringIO()
     con = Console(file=buf, width=100, force_terminal=False, color_system=None)
-    for part in Activity(con)._render_input_chrome(("", [], None, {"tasks": chat.tasks.snapshot(), "focused_task": 1})):
+    for part in input_chrome(con, ("", [], None, {"tasks": chat.tasks.snapshot(), "focused_task": 1}))[0]:
         con.print(part)
     rendered = buf.getvalue()
     assert "[done 10s · $2.25]" in rendered

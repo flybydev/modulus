@@ -32,7 +32,7 @@ from textual.widgets import Static
 
 from modulus.core.sessions.bus import AttachConnection
 from modulus.terminal.chat import TerminalChat
-from modulus.terminal.screen.activity import Activity, agents_bar, background_bar
+from modulus.terminal.screen.activity import agents_bar, background_bar
 from modulus.terminal.screen.background_pane import (
     STOP_KEY,
     BackgroundPane,
@@ -71,8 +71,8 @@ class AttachApp(App[None]):
         Binding("down", "next_agent", show=False, priority=True),
     ]
 
-    # The chat's own input rendering, reused as is (they read self.chat, self._idle_activity and
-    # the question fields below)
+    # The chat's own input rendering, reused as is (they read self.chat and the question fields
+    # below)
     _snapshot_input = ModulusTerminalApp._snapshot_input
     _wrapped_height = ModulusTerminalApp._wrapped_height
     _fit_question = ModulusTerminalApp._fit_question
@@ -81,6 +81,7 @@ class AttachApp(App[None]):
     _sync_question = ModulusTerminalApp._sync_question
     _too_early = ModulusTerminalApp._too_early
     _shown_question: dict[str, Any] | None = None
+    _btw_layout: dict[str, int] | None = None
     # Until when a kept question that shows is one the person expects: after an answer, or a switch to its task
     _expects_until = 0.0
     # Attach accepts only some commands and ctrl+d detaches, so the chat's hint would mislead
@@ -101,7 +102,6 @@ class AttachApp(App[None]):
         if not read_only:
             # Holds only the draft and cursor; nothing here runs a request
             self.chat = TerminalChat(None, "attach", Console(file=io.StringIO()))
-            self._idle_activity = Activity(Console(file=io.StringIO()), True, self.chat.reports)
         snap = conn.snapshot
         self.session_id = str(snap.get("session_id", ""))
         self.folder = str(snap.get("folder", ""))
