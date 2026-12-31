@@ -54,33 +54,15 @@ class _CombinedEvent:
         return True
 
 
-class ToolLimit:
+class ToolLimit(PausableClock):
     """How long tool calls may take, not counting the time a person is asked something (register it with `pause_on_ask`)."""
 
     def __init__(self, seconds: float):
+        super().__init__()
         self.seconds = seconds
-        self._ran = 0.0
-        self._looked = time.monotonic()
-        self._lock = threading.Lock()
-        self._count = 0
-
-    def pause(self) -> None:
-        with self._lock:
-            self._count += 1
-
-    def resume(self) -> None:
-        with self._lock:
-            if self._count > 0:
-                self._count -= 1
 
     def reached(self) -> bool:
-        """Whether the time is up. The time since the last look counts, unless a person is being asked now."""
-        now = time.monotonic()
-        with self._lock:
-            if self._count == 0:
-                self._ran += now - self._looked
-        self._looked = now
-        return self._ran >= self.seconds
+        return self.elapsed() >= self.seconds
 
 
 class ToolTimedOut(Exception):
@@ -165,9 +147,8 @@ class Guard:
     @property
     def stall(self) -> StallError | None:
         """The error to end a stalled request with, None while it isn't."""
-        if self.watchdog is None or not self.watchdog.stalled:
-            return None
-        return StallError(self.watchdog.stall_reason or f"stalled for {self._agent.stall_timeout:g}s")
+        reason = self.watchdog.stall_reason if self.watchdog is not None else None
+        return StallError(reason) if reason is not None else None
 
     def check(self) -> None:
         """End the request here when it was stopped or stalled."""

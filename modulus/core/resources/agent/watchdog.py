@@ -52,30 +52,15 @@ class StallWatchdog:
         self._last_progress = time.monotonic()
         self._phase = "starting"
         self._warned = False
-        self._stalled = False
         self._stall_reason: str | None = None
         self._pause_count = 0
         self._thread: threading.Thread | None = None
 
     @property
-    def stalled(self) -> bool:
-        with self._lock:
-            return self._stalled
-
-    @property
     def stall_reason(self) -> str | None:
+        """How long it was silent and where, once the run counts as stalled; None until then."""
         with self._lock:
             return self._stall_reason
-
-    @property
-    def phase(self) -> str:
-        with self._lock:
-            return self._phase
-
-    @property
-    def elapsed(self) -> float:
-        with self._lock:
-            return time.monotonic() - self._last_progress
 
     def touch(self, phase: str | None = None) -> None:
         """Record forward progress and optionally update the current phase."""
@@ -127,12 +112,11 @@ class StallWatchdog:
             warn_args = None
             abort_args = None
             with self._lock:
-                if self._pause_count > 0 or self._stalled:
+                if self._pause_count > 0:
                     continue
                 elapsed = time.monotonic() - self._last_progress
                 phase = self._phase
                 if elapsed >= self.stall_abort:
-                    self._stalled = True
                     self._stall_reason = f"stalled for {elapsed:.1f}s in {phase}"
                     abort_args = (phase, elapsed)
                 elif elapsed >= self.stall_timeout and not self._warned:

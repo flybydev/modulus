@@ -244,11 +244,12 @@ class _CountedWaits:
 
 
 def test_any_tool_calling_ask_user_pauses_watchdog_and_tool_timeout(monkeypatch):
-    from modulus.core.resources.agent import stopping, watchdog
+    from modulus.core.resources import human
+    from modulus.core.resources.agent import watchdog
     from modulus.core.resources.human import ask_user, asking
 
     clock, caller, seen, events = _HandClock(), threading.current_thread(), [], []
-    monkeypatch.setattr(stopping, "time", clock)
+    monkeypatch.setattr(human, "time", clock)
     monkeypatch.setattr(watchdog, "time", clock)
 
     def approve_cmd(cmd: str) -> str:
@@ -278,7 +279,7 @@ def test_any_tool_calling_ask_user_pauses_watchdog_and_tool_timeout(monkeypatch)
             A paused clock is read twice for one look.
             """
             waits, reads, deadline = looks.waits, clock.readers.count(caller), time.monotonic() + 30
-            while looks.waits < waits + 2 or clock.readers.count(caller) < reads + 2:
+            while looks.waits < waits + 2 or clock.readers.count(caller) < reads + 4:
                 assert time.monotonic() < deadline, "a limit stopped looking"
                 time.sleep(0.005)
         both_look()     # the tool's limit counts from its first look
