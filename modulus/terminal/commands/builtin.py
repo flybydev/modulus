@@ -289,20 +289,14 @@ class CommandsMixin(ChatHost):
                 tag = " (active)" if name == active else ""
                 options.append((name, f"{name}{tag}" + (f"  {summary}" if summary else "")))
             labels = [opt[1] for opt in options]
-            was = task.status if task is not None else None
-            picked = self._pick(task, "Switch to which profile?", labels)
-            if task is not None and was not in ("running", "waiting"):
-                # Asking marked the task as running: that's this command, not a request the switch would disturb
-                with self._input_lock:
-                    task.status = was
+            with connect.keeping_status(self, task):
+                picked = self._pick(task, "Switch to which profile?", labels)
             if picked is None or picked not in labels:
                 return
             target = options[labels.index(picked)][0]
         else:
             target = None if args[0].lower() in ("default", "none", "off", "reset") else args[0]
-        with self._input_lock:
-            running = any(t.status in ("running", "waiting") for t in self.tasks.tasks.values())
-        if running:
+        if settings_commands.running(self):
             self.console.print(Text(
                 "  Cannot switch profiles while a task is running; wait for running tasks to finish or stop them first.",
                 style="yellow",
@@ -310,10 +304,8 @@ class CommandsMixin(ChatHost):
             return
         result = set_profile(target)
         if result.get("ok"):
-            if target is None:
-                self.console.print(Text("  Switched to default profile ([vars] in modulus.toml)", style="dim"))
-            else:
-                self.console.print(Text(f"  Switched to profile '{target}'", style="dim"))
+            to = "default profile ([vars] in modulus.toml)" if target is None else f"profile '{target}'"
+            self.console.print(Text(f"  Switched to {to}", style="dim"))
             return
         for problem in result.get("problems", ["couldn't switch profile"]):
             self.console.print(Text(f"  {problem}", style="yellow"))
@@ -322,12 +314,8 @@ class CommandsMixin(ChatHost):
         """/context: roughly what fills each agent's context (system prompt, tool definitions, conversation)."""
         target = self._active_task(task)
         out = self._task_console(target)
-        agents: dict[str, Any] = {}
-        for flow in (getattr(self.deployment, "flows", None) or {}).values():
-            for name, agent in (getattr(flow, "agents", None) or {}).items():
-                agents.setdefault(name, agent)
         rows = []
-        for name, agent in agents.items():
+        for name, agent in settings_commands.agents_by_name(self).items():
             try:
                 rows.append((name, agent.context_report(target.session_id)))
             except Exception:

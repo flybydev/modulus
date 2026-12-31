@@ -23,11 +23,7 @@ class BtwMixin(ChatHost):
 
         expanded = self._pastes.expand(question)
         deployment = self.deployment
-        if hasattr(deployment, "new_event"):
-            event = deployment.new_event(self.node)
-        else:
-            from modulus.core.serving.deployment import Event
-            event = Event(origin=self.node, cancel=threading.Event())
+        event = self._new_event(deployment)
         if not self._limit(event):
             return
 
@@ -41,34 +37,29 @@ class BtwMixin(ChatHost):
         started = time.monotonic()
 
         def _worker():
+            status = "error"
             try:
                 with asking(None):
                     deployment.push(self.node, expanded, btw_session, None, event)
             except Exception as e:
-                elapsed = time.monotonic() - started
-                with self._input_lock:
-                    self._view.update_btw(bid, status="error", answer=str(e), elapsed=elapsed)
-                    watching = self._in_watch
-                if not watching:
-                    self.console.print(Text(f"\n✕ [btw] failed ({duration(elapsed)}): {clip(str(e), 120)}", style="red"))
-                return
-            elapsed = time.monotonic() - started
-            if event.error:
-                msg = event.error.get("message", "failed")
-                with self._input_lock:
-                    self._view.update_btw(bid, status="error", answer=msg, elapsed=elapsed)
-                    watching = self._in_watch
-                if not watching:
-                    self.console.print(Text(f"\n✕ [btw] failed ({duration(elapsed)}): {clip(msg, 120)}", style="red"))
+                answer = str(e)
             else:
-                reply = (event.response or "").strip()
-                with self._input_lock:
-                    self._view.update_btw(bid, status="done", answer=reply, elapsed=elapsed)
-                    watching = self._in_watch
-                if not watching:
-                    self.console.print(Text(f"\n⏺ [btw] {clip(question, 80)} ({duration(elapsed)})", style="green"))
-                    if reply:
-                        self.console.print(Markdown(reply))
+                if event.error:
+                    answer = event.error.get("message", "failed")
+                else:
+                    status, answer = "done", (event.response or "").strip()
+            elapsed = time.monotonic() - started
+            with self._input_lock:
+                self._view.update_btw(bid, status=status, answer=answer, elapsed=elapsed)
+                watching = self._in_watch
+            if watching:
+                return
+            if status == "error":
+                self.console.print(Text(f"\n✕ [btw] failed ({duration(elapsed)}): {clip(answer, 120)}", style="red"))
+                return
+            self.console.print(Text(f"\n⏺ [btw] {clip(question, 80)} ({duration(elapsed)})", style="green"))
+            if answer:
+                self.console.print(Markdown(answer))
 
         thread = threading.Thread(target=_worker, name=f"modulus-btw-{bid}", daemon=True)
         thread.start()

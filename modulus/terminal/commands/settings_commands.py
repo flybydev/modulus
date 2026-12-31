@@ -195,7 +195,8 @@ def _rebuild(chat: Any) -> bool:
     return False
 
 
-def _running(chat: Any) -> bool:
+def running(chat: Any) -> bool:
+    """Whether any task of the chat has a request going."""
     tasks = getattr(chat, "tasks", None)
     if tasks is None:
         return False
@@ -205,7 +206,7 @@ def _running(chat: Any) -> bool:
 
 def _done(chat: Any, what: str, live: bool) -> None:
     """Say what changed, and when it takes effect."""
-    when = "now" if live or not _running(chat) else "from the next request (the running one keeps its settings)"
+    when = "now" if live or not running(chat) else "from the next request (the running one keeps its settings)"
     chat.console.print(Text.assemble(("  ", ""), (what, "bold"), (f" for this chat, {when}", "dim")))
 
 
@@ -374,7 +375,7 @@ def _managed_limit(chat: Any, param: str, value: Any) -> str:
     """What a `compact_at` comes to for the agents whose model shortens its conversation itself, when that's another size."""
     if param != "compact_at" or not value:
         return ""
-    real = [getattr(getattr(agent, "llm", None), "compact_limit", None) for agent in _agents(chat).values()]
+    real = [getattr(getattr(agent, "llm", None), "compact_limit", None) for agent in agents_by_name(chat).values()]
     limits = {limit(value) for limit in real if callable(limit)} - {value}
     shown = " or ".join(sorted("its own limit" if n is None else _size(n) for n in limits))
     return f" (under Claude Code: {shown})" if shown else ""
@@ -431,7 +432,8 @@ def _var_value(chat: Any, name: str) -> str | None:
     return None if value in (None, "") else str(value)
 
 
-def _agents(chat: Any) -> dict[str, Any]:
+def agents_by_name(chat: Any) -> dict[str, Any]:
+    """The agents of the deployment's flows. Of two with the same name, the first flow's."""
     agents: dict[str, Any] = {}
     for flow in (getattr(chat.deployment, "flows", None) or {}).values():
         for name, agent in (getattr(flow, "agents", None) or {}).items():
@@ -443,7 +445,7 @@ def _agent_values(chat: Any, param: str, only: str | None = None) -> str:
     """What each agent has for `param` now: `code 60.0k · code_ask 60.0k`."""
     attribute = _ATTRIBUTES.get(param, param)
     rows = []
-    for name, agent in sorted(_agents(chat).items()):
+    for name, agent in sorted(agents_by_name(chat).items()):
         if only and name != only:
             continue
         limit = getattr(agent, "compact_limit", None) if param == "compact_at" else None

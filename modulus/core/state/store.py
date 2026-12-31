@@ -14,10 +14,11 @@ key in a project's .modulus folder; SQLiteStateStore keeps them all in one SQLit
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any, Protocol
@@ -213,6 +214,20 @@ class SQLiteStateStore:
         # isolation_level=None: transactions are begun here, explicitly, so a write can take the lock first
         return _Closing(sqlite3.connect(self.path, timeout=30, isolation_level=None))
 
+    @contextlib.contextmanager
+    def _writing(self, key: str, if_generation: Any) -> Iterator[Any]:
+        """The database, held for one write to a key that is at the generation the caller expects."""
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = db.execute("SELECT generation FROM state WHERE key = ?", (key,)).fetchone()
+                _check(row[0] if row else None, if_generation, key)
+                yield db
+                db.execute("COMMIT")
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+
     def get(self, key: str) -> Entry | None:
         with self._connect() as db:
             row = db.execute("SELECT data, generation FROM state WHERE key = ?", (check_key(key),)).fetchone()
@@ -223,31 +238,15 @@ class SQLiteStateStore:
 
         key = check_key(key)
         generation = uuid.uuid4().hex
-        with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                row = db.execute("SELECT generation FROM state WHERE key = ?", (key,)).fetchone()
-                _check(row[0] if row else None, if_generation, key)
-                db.execute("INSERT INTO state (key, data, generation) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE "
-                           "SET data = excluded.data, generation = excluded.generation", (key, data, generation))
-                db.execute("COMMIT")
-            except BaseException:
-                db.execute("ROLLBACK")
-                raise
+        with self._writing(key, if_generation) as db:
+            db.execute("INSERT INTO state (key, data, generation) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE "
+                       "SET data = excluded.data, generation = excluded.generation", (key, data, generation))
         return generation
 
     def delete(self, key: str, *, if_generation: Any = ANY) -> None:
         key = check_key(key)
-        with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                row = db.execute("SELECT generation FROM state WHERE key = ?", (key,)).fetchone()
-                _check(row[0] if row else None, if_generation, key)
-                db.execute("DELETE FROM state WHERE key = ?", (key,))
-                db.execute("COMMIT")
-            except BaseException:
-                db.execute("ROLLBACK")
-                raise
+        with self._writing(key, if_generation) as db:
+            db.execute("DELETE FROM state WHERE key = ?", (key,))
 
     def list(self, prefix: str) -> list[str]:
         with self._connect() as db:

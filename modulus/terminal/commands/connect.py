@@ -75,8 +75,8 @@ def _named(name: str) -> Any:
 # ---------------------------------------------------------------------------
 
 @contextlib.contextmanager
-def _asking(chat: Any, task: Any) -> Iterator[None]:
-    """Asking marks the task as running: it's this command, not a request, so its state is put back."""
+def keeping_status(chat: Any, task: Any) -> Iterator[None]:
+    """Around a command's question. Asking marks the task as running, which it isn't: its state is put back."""
     was = getattr(task, "status", None)
     try:
         yield
@@ -87,7 +87,7 @@ def _asking(chat: Any, task: Any) -> Iterator[None]:
 
 
 def _pick(chat: Any, task: Any, question: str, choices: list[str]) -> str | None:
-    with _asking(chat, task):
+    with keeping_status(chat, task):
         return chat._pick(task, question, choices)
 
 
@@ -95,7 +95,7 @@ def _line(chat: Any, task: Any, question: str) -> str:
     from modulus.core.resources.human import NoOneToAsk
     if getattr(chat, "_textual_app", None) is None:
         return input(f"  {question} ")
-    with _asking(chat, task), contextlib.suppress(NoOneToAsk):
+    with keeping_status(chat, task), contextlib.suppress(NoOneToAsk):
         return str(chat._make_task_asker(task)(question, None) or "")
     return ""
 

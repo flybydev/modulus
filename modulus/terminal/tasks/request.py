@@ -160,11 +160,7 @@ class RequestMixin(ChatHost):
         self._save_session_tasks(snippet=text if task.id == 1 else None)
         self._reload_files(console)
         deployment = self.deployment
-        if hasattr(deployment, "new_event"):
-            event = deployment.new_event(self.node)
-        else:
-            from modulus.core.serving.deployment import Event
-            event = Event(origin=self.node, cancel=threading.Event())
+        event = self._new_event(deployment)
         if not self._limit(event, console=console):
             self._end_over_budget(task, text)
             return event
@@ -201,6 +197,13 @@ class RequestMixin(ChatHost):
         activity = self._run_in_task(task, event, push, console)
         self._finish(task, event, activity, automatic, console)
         return event
+
+    def _new_event(self, deployment: Any) -> Any:
+        """The event of a request to this chat's node."""
+        if hasattr(deployment, "new_event"):
+            return deployment.new_event(self.node)
+        from modulus.core.serving.deployment import Event
+        return Event(origin=self.node, cancel=threading.Event())
 
     def _reload_files(self, console: _TaskConsole) -> None:
         """Every request, in any task, starts with the files as they are now."""
