@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from code_tools.processes import run_process
-from code_tools.state import _static_results, _tree_state, _var_raw, workspace
+from code_tools.state import _static_results, _tree_state, _var_raw, with_origin, workspace
 from code_tools.stopping import _progress, _stopping
 from modulus.core.text import clip_middle
 
@@ -46,15 +46,7 @@ _CHECK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 def _find_tool(name: str) -> str | None:
     """Find an executable in the workspace's virtualenv (or origin worktree's), then on PATH."""
-    from modulus.core.resources.agent import ORIGIN_WORKSPACE
-    root = workspace()
-    roots = [root]
-    origin = ORIGIN_WORKSPACE.get()
-    if origin:
-        origin_path = Path(origin)
-        if origin_path != root:
-            roots.append(origin_path)
-    for base in roots:
+    for base in with_origin(workspace()):
         for candidate in (base / ".venv/bin" / name, base / "venv/bin" / name):
             if candidate.is_file() and os.access(candidate, os.X_OK):
                 return shlex.quote(str(candidate))

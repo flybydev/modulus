@@ -93,9 +93,7 @@ def _pane_info(rex: str, block_id: str) -> tuple[str, str]:
           "foreground program, and working directory. Does not read screen contents, so no approval is needed.",
           read_only=True)
 def list_terminals() -> str:
-    rex = _rex_available()
-    if not rex:
-        raise ValueError("Rex terminal is not available in this session")
+    rex = _rex()
     code, output = _run([rex, "block", "list", "--json"], timeout=15)
     if code != 0:
         raise ValueError(f"rex block list failed (exit {code}): {output.strip() or 'no output'}")
@@ -122,11 +120,26 @@ def list_terminals() -> str:
         lines.append(f"{block_id}  label={label!r}  window={window_id}  program={program}{cwd_part}{marker}")
     return "\n".join(lines) if lines else "(no Rex panes found)"
 
+
 def _rex_available() -> str | None:
     """Path to the `rex` CLI when running inside a Rex terminal session, else None."""
     if not (os.environ.get("REX_BLOCK") or os.environ.get("REX_SERVER") or os.environ.get("TERM_PROGRAM") == "rex"):
         return None
     return shutil.which("rex")
+
+
+def _rex(needs: str = "") -> str:
+    if rex := _rex_available():
+        return rex
+    raise ValueError(f"Rex terminal is not available in this session{needs}")
+
+
+def _screen(rex: str, pane: str) -> str:
+    """What a pane shows, with its scrollback."""
+    code, output = _run([rex, "capture", "-b", pane, "--trim"], timeout=15)
+    if code != 0:
+        raise ValueError(f"rex capture failed (exit {code}): {output.strip() or 'no output'}")
+    return output.rstrip()
 
 
 def _pane_action(question: str, key: str, covers: str, doing: str, needs: str, command: str = "",
@@ -585,9 +598,7 @@ def open_terminal(command: Annotated[str, "Shell command to run in the new pane 
                   focus: Annotated[bool, "Move keyboard focus to the new pane (default false)"] = False,
                   anchor: Annotated[str, "Block ID or label of the pane to place it beside (empty: this session's "
                                          "pane, or automatic for a worker)"] = "") -> str:
-    rex = _rex_available()
-    if not rex:
-        raise ValueError("Rex terminal is not available in this session (requires running inside Rex with `rex` on PATH)")
+    rex = _rex(" (requires running inside Rex with `rex` on PATH)")
     direction, anchor, command = direction.strip(), anchor.strip(), command.strip()
     if direction and direction not in REX_DIRECTIONS:
         raise ValueError(f"direction must be one of {', '.join(REX_DIRECTIONS)}")
@@ -676,25 +687,18 @@ def _opened_pane(code: int, output: str, where: str, label: str, command: str, w
 @function("Read the screen and scrollback of a Rex terminal pane. Panes opened in this session read straight away; "
           "reading any other pane asks first.", read_only=True)
 def read_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]) -> str:
-    rex = _rex_available()
-    if not rex:
-        raise ValueError("Rex terminal is not available in this session")
+    rex = _rex()
     target = block.strip()
     if not target:
         raise ValueError("block is required")
     pane = _usable_pane(rex, target, "read", "Read", "read this Rex terminal pane", "reading another Rex terminal pane")
-    code, output = _run([rex, "capture", "-b", pane, "--trim"], timeout=15)
-    if code != 0:
-        raise ValueError(f"rex capture failed (exit {code}): {output.strip() or 'no output'}")
-    text = output.rstrip()
+    text = _screen(rex, pane)
     return clip_middle(text, MAX_OUTPUT) if text else "(no output)"
 
 
 @function("Close a Rex terminal pane. Panes opened in this session close straight away; closing any other pane asks first.")
 def close_terminal(block: Annotated[str, "The block ID or label of the Rex pane to close"]) -> str:
-    rex = _rex_available()
-    if not rex:
-        raise ValueError("Rex terminal is not available in this session")
+    rex = _rex()
     target = block.strip()
     if not target:
         raise ValueError("block is required")
@@ -717,9 +721,7 @@ def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
                   text: Annotated[str, "Text or command to type into the pane (leave empty when using `key`)"] = "",
                   key: Annotated[str, "Special key to send via `rex send-key`, e.g. ctrl-c, enter, esc, tab"] = "",
                   enter: Annotated[bool, "Press Enter after sending `text` (default true)"] = True) -> str:
-    rex = _rex_available()
-    if not rex:
-        raise ValueError("Rex terminal is not available in this session")
+    rex = _rex()
     target = block.strip()
     if not target:
         raise ValueError("block is required")
@@ -798,9 +800,7 @@ def watch_terminal(block: Annotated[str, "The block ID or label of the Rex pane"
                    timeout: Annotated[int, "Maximum seconds to wait (default 60, max 600)"] = 60) -> str:
     from modulus.core.resources.agent import Stopped
 
-    rex = _rex_available()
-    if not rex:
-        raise ValueError("Rex terminal is not available in this session")
+    rex = _rex()
     target = block.strip()
     if not target:
         raise ValueError("block is required")
@@ -824,10 +824,7 @@ def watch_terminal(block: Annotated[str, "The block ID or label of the Rex pane"
     while True:
         if stopped is not None and stopped():
             raise Stopped()
-        code, output = _run([rex, "capture", "-b", pane, "--trim"], timeout=15)
-        if code != 0:
-            raise ValueError(f"rex capture failed (exit {code}): {output.strip() or 'no output'}")
-        text = output.rstrip()
+        text = _screen(rex, pane)
         tail = clip_middle(text, MAX_OUTPUT) if text else "(no output)"
         if compiled is not None and compiled.search(text):
             return f"Rex pane {target} matched /{until_pattern}/\n\n{tail}"

@@ -48,6 +48,13 @@ def workspace() -> Path:
     return root
 
 
+def with_origin(folder: Path) -> list[Path]:
+    """`folder`, and the person's checkout when the agent works in a worktree of it: only that one has a virtualenv."""
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE
+    origin = ORIGIN_WORKSPACE.get()
+    return [folder, Path(origin)] if origin and Path(origin) != folder else [folder]
+
+
 def _resolve(path: str) -> Path:
     """A path inside the workspace (relative to it, or absolute). Raises for one outside it."""
     root = workspace()

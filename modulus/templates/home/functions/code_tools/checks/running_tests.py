@@ -33,6 +33,7 @@ from code_tools.state import (
     _targeted_results,
     _tree_state,
     _var,
+    with_origin,
     workspace,
 )
 from code_tools.stopping import _progress, _stopping
@@ -56,17 +57,10 @@ def test_command() -> str | None:
             or (root / "setup.py").is_file() or loose_tests:
         # The repository's own virtualenv (or its origin checkout's when running in a git worktree),
         # else pytest on the PATH, else the Python that runs Modulus
-        from modulus.core.resources.agent import ORIGIN_WORKSPACE
-        roots = [root]
-        origin = ORIGIN_WORKSPACE.get()
-        if origin:
-            origin_path = Path(origin)
-            if origin_path != root:
-                roots.append(origin_path)
         venv = next(
             (
                 str(p)
-                for base in roots
+                for base in with_origin(root)
                 for p in (base / ".venv/bin/python", base / "venv/bin/python")
                 if p.is_file() and (p.parent / "pytest").is_file()
             ),

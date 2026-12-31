@@ -34,7 +34,7 @@ from code_tools.shell.parsing import SEPARATORS, _folders
 from code_tools.shell.rules import REMOTE_READS, _program, _remote_segments, _stood_in_for, command_is_safe
 from code_tools.shell.suite_turn import _turn
 from code_tools.shell.watching import ExitWatch, PatternWatch
-from code_tools.state import _processes, _read, _resolve, output_file, workspace
+from code_tools.state import _processes, _read, _resolve, output_file, with_origin, workspace
 from code_tools.stopping import _stop_flag
 from modulus.core.git.worktree import in_read_only_checkout
 from modulus.core.hooks import MAX_OUTPUT
@@ -166,15 +166,7 @@ def _run_to_the_end(command: str, timeout: int, read_only: bool = False, suite: 
 
 def _project_python(folder: Path) -> str:
     """Return the project's virtualenv Python (checking ORIGIN_WORKSPACE for worktrees), or sys.executable."""
-    from modulus.core.resources.agent import ORIGIN_WORKSPACE
-
-    candidates: list[Path] = [folder]
-    origin = ORIGIN_WORKSPACE.get()
-    if origin:
-        origin_path = Path(origin)
-        if origin_path != folder:
-            candidates.append(origin_path)
-    for base in candidates:
+    for base in with_origin(folder):
         for name in (".venv", "venv"):
             py = base / name / "bin" / "python"
             if py.exists():

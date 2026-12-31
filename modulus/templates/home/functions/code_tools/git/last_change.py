@@ -11,17 +11,15 @@ in the question's message (`brief`), so the system prompt stays the same and mem
 """
 
 import json
-import re
-import time
 from pathlib import Path
 from typing import IO, Any
 
+from code_tools.conversation_files import conversation_file, drop_old, read_kept
 from modulus.core.crash import scrub_secrets
 from modulus.core.state.files import hold_file, write_atomic
 
-# In the home project, one file per conversation, until nothing has touched it for this long
+# In the home project
 FOLDER = Path(".modulus") / "last-change"
-KEPT_SECONDS = 30 * 24 * 3600
 # In characters: the last answer, the first one, and those between them all together (some 1,500 tokens in all)
 LAST_CHARS, FIRST_CHARS, BETWEEN_CHARS = 3000, 1500, 1500
 REQUEST_CHARS = 500
@@ -31,11 +29,8 @@ NOTE = ("What the agent that made the last change in this conversation said of i
 
 
 def file_of(ctx) -> Path | None:
-    session, root = getattr(ctx, "session_id", None), getattr(ctx, "root", None)
-    if not session or root is None:
-        return None
-    name = re.sub(r"[^\w.-]", "_", str(session))
-    return (Path(root) / FOLDER / f"{name}.json").absolute()
+    root = getattr(ctx, "root", None)
+    return conversation_file((Path(root) / FOLDER).absolute(), getattr(ctx, "session_id", None)) if root is not None else None
 
 
 def _clip(text: str, limit: int) -> str:
@@ -56,21 +51,11 @@ def _locked(folder: Path) -> IO[bytes]:
     return hold_file(folder / ".lock")
 
 
-def _read(file: Path) -> dict[str, Any]:
-    try:
-        found = json.loads(file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return found if isinstance(found, dict) else {}
-
-
 def _write(file: Path, change: dict[str, Any]) -> None:
     """Write it, with the folder locked."""
     # Replaced whole: a question can read it meanwhile
     write_atomic(file, json.dumps(change))
-    for old in file.parent.glob("*.json"):
-        if time.time() - old.stat().st_mtime > KEPT_SECONDS:
-            old.unlink(missing_ok=True)
+    drop_old(file.parent)
 
 
 def keep(ctx, rounds: list[dict[str, str]], work: dict[str, Any]) -> None:
@@ -99,7 +84,7 @@ def settled(file: Path | None, branch: str, work: dict[str, Any]) -> None:
         return
     try:
         with _locked(file.parent):
-            change = _read(file)
+            change = read_kept(file)
             if (change.get("work") or {}).get("branch") == branch:
                 _write(file, {**change, "work": _cleaned(work)})
     except OSError:
@@ -108,5 +93,4 @@ def settled(file: Path | None, branch: str, work: dict[str, Any]) -> None:
 
 def brief(ctx) -> dict[str, Any] | None:
     """The last change of this conversation, None when there is none."""
-    file = file_of(ctx)
-    return (_read(file) or None) if file is not None else None
+    return read_kept(file_of(ctx)) or None

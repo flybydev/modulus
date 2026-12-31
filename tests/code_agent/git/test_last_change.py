@@ -132,7 +132,7 @@ def test_the_reason_a_change_did_not_merge_is_kept_short_and_without_secrets(tmp
 def test_a_merge_that_ends_while_the_next_change_is_kept_does_not_put_the_old_one_back(tmp_path, gated, monkeypatch):
     ctx = SimpleNamespace(session_id="s", root=tmp_path, request="r")
     last_change.keep(ctx, [{"answer": "Old", "why": ""}], {"branch": "modulus/one"})
-    read = last_change._read
+    read = last_change.read_kept
     newer = threading.Thread(target=last_change.keep, daemon=True,
                              args=(ctx, [{"answer": "New", "why": ""}], {"branch": "modulus/two"}))
 
@@ -141,10 +141,10 @@ def test_a_merge_that_ends_while_the_next_change_is_kept_does_not_put_the_old_on
         newer.start()
         newer.join(0.5)     # done by now, unless it has to wait for the merge's note
         return found
-    monkeypatch.setattr(last_change, "_read", read_then_overtaken)
+    monkeypatch.setattr(last_change, "read_kept", read_then_overtaken)
     last_change.settled(last_change.file_of(ctx), "modulus/one", {"merged": True})
     newer.join(10)
-    monkeypatch.setattr(last_change, "_read", read)
+    monkeypatch.setattr(last_change, "read_kept", read)
     change = last_change.brief(ctx)
     assert not newer.is_alive() and change is not None
     assert change["answers"][0]["answer"] == "New" and change["work"] == {"branch": "modulus/two"}

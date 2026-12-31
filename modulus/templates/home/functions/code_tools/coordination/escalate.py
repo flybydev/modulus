@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
+from code_tools.conversation_files import conversation_file, drop_old, read_kept
 from code_tools.coordination import job
 from code_tools.git import rewind
 from code_tools.git.change_report import EARLIER_REQUEST, NOTHING_CHANGED
@@ -44,7 +45,6 @@ FOUND_CHARS = 8000
 CARRIED_CHARS = 3000
 # What's kept of each conversation (_Kept), in the home project: until nothing has touched it for this long
 ESCALATED = Path(".modulus") / "escalated"
-KEPT_SECONDS = 30 * 24 * 3600
 # Only the coder's lead agent starts background helpers
 _CODERS = "[automatic] helper "
 # Messages from and about other sessions, which only an agent with the session tools can act on
@@ -88,18 +88,11 @@ class _Kept:
 
 
 def _file(session_id: str | None, root: Path) -> Path | None:
-    session = re.sub(r"[^\w.-]", "_", str(session_id or ""))
-    return Path(root) / ESCALATED / f"{session}.json" if session else None
+    return conversation_file(Path(root) / ESCALATED, session_id)
 
 
 def _kept(session_id: str | None, root: Path) -> _Kept:
-    file = _file(session_id, root)
-    try:
-        found = json.loads(file.read_text(encoding="utf-8")) if file is not None else {}
-    except (OSError, ValueError):
-        return _Kept()
-    if not isinstance(found, dict):
-        return _Kept()
+    found = read_kept(_file(session_id, root))
     unfinished: Any = found.get("unfinished") or {}
     return _Kept({who for who in found.get("escalated") or [] if who in ESCALATIONS},
                  {who: entry for who, entry in unfinished.items() if who in ESCALATIONS and isinstance(entry, dict)},
@@ -115,9 +108,7 @@ def _keep(ctx, kept: _Kept) -> None:
         # Replaced whole: the status line reads it meanwhile
         write_atomic(file, json.dumps({"escalated": sorted(kept.escalated), "unfinished": kept.unfinished,
                                        **({"told": kept.told, "told_job": kept.told_job} if kept.told else {})}))
-        for old in file.parent.glob("*.json"):
-            if time.time() - old.stat().st_mtime > KEPT_SECONDS:
-                old.unlink(missing_ok=True)
+        drop_old(file.parent)
     except OSError:
         pass    # the request still goes on
 

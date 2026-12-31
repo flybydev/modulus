@@ -19,10 +19,10 @@ import json
 import os
 import re
 import threading
-import time
 from pathlib import Path
 from typing import Annotated, Any
 
+from code_tools.conversation_files import conversation_file, drop_old, read_kept
 from code_tools.coordination import minor_edits
 from code_tools.editing import files
 from code_tools.environment import environment, now
@@ -35,7 +35,6 @@ from modulus.core.text import clip_middle
 
 # In the home project, kept as long as nothing touches it for this long
 JOBS = Path(".modulus") / "jobs"
-KEPT_SECONDS = 30 * 24 * 3600
 # The most of each part the coordinator is sent again with every request, in characters: the first two hold for the
 # request that began the job and for the newest one, the third for all of those in between
 REQUEST_CHARS = 8000
@@ -51,8 +50,7 @@ _lock = threading.RLock()
 
 
 def _file(session: str | None, root: Path | str = ".") -> Path | None:
-    name = re.sub(r"[^\w.-]", "_", str(session or ""))
-    return Path(root) / JOBS / f"{name}.json" if name else None
+    return conversation_file(Path(root) / JOBS, session)
 
 
 def _read(file: Path | None) -> dict[str, Any]:
@@ -60,11 +58,7 @@ def _read(file: Path | None) -> dict[str, Any]:
     The job in a file: {"asked": [{"request", "task"}], "plan": [...], "decisions": [...], "last_decision": n}, empty
     without one. `last_decision` is the highest number a decision had, 0 when an older version wrote the file.
     """
-    try:
-        found = json.loads(file.read_text(encoding="utf-8")) if file is not None else {}
-    except (OSError, ValueError):
-        found = {}
-    found = found if isinstance(found, dict) else {}
+    found = read_kept(file)
     last = found.get("last_decision")
     return {**{key: found[key] if isinstance(found.get(key), list) else [] for key in ("asked", "plan", "decisions")},
             "last_decision": last if isinstance(last, int) else 0}
@@ -115,9 +109,7 @@ def begin(ctx, task: str = "", replace: bool = True) -> None:
             job = {"asked": [entry], "plan": [], "decisions": [], "last_decision": 0}
         try:
             _write(file, job)
-            for old in file.parent.glob("*.json"):
-                if time.time() - old.stat().st_mtime > KEPT_SECONDS:
-                    old.unlink(missing_ok=True)
+            drop_old(file.parent)
         except OSError:
             pass    # the coordinator still gets the task, as its message
 
