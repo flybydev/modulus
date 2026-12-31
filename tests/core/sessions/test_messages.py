@@ -64,6 +64,20 @@ def take_notes(chat):
     return text
 
 
+def new_run_event(_node):
+    return SimpleNamespace(
+        id="new", started=time.time(), cancel=threading.Event(), error=None, response="ok", responded=True, trace=[])
+
+
+def chat_with_runs(store, turns, resumed, reports_to=""):
+    """A chat whose runs are in `store`. A run it resumes is noted in `resumed` and left as it is."""
+    chat = chat_of(turns, reports_to=reports_to)
+    chat.deployment.run_store = store
+    chat.deployment.new_event = new_run_event
+    chat.deployment.resume = lambda run, _on_event, event: resumed.append(run)
+    return chat
+
+
 async def cut_off(chat, gate, *sent):
     """Run a chat that gets `sent` and ends while the first of them runs, as one that quits or crashes does."""
     async with running(chat):
@@ -308,8 +322,7 @@ def test_a_message_whose_run_is_resumed_isnt_given_again_unless_it_joined_that_r
     store = chat.deployment.run_store = RunStore(tmp_path, "code")
     record = store.create("run1", "chat", "one", chat.tasks.tasks[1].session_id)
     record.set(status="paused")
-    chat.deployment.new_event = lambda node: SimpleNamespace(
-        id="new", started=time.time(), cancel=threading.Event(), error=None, response=None, responded=True, trace=[])
+    chat.deployment.new_event = new_run_event
 
     def resume(run, _on_event, event):
         resumed.append((run, message_state("m1")))
@@ -335,16 +348,7 @@ def test_a_message_whose_run_is_resumed_isnt_given_again_unless_it_joined_that_r
     # Another process has it. Once that is gone, the run counts as interrupted
     ("running", "started")])
 def test_what_a_restart_does_with_a_started_message_for_each_status_of_its_run(live, tmp_path, status, after):
-    turns, resumed = [], []
-    store = RunStore(tmp_path, "code")
-
-    def back():
-        chat = chat_of(turns)
-        chat.deployment.run_store = store
-        chat.deployment.new_event = lambda node: SimpleNamespace(
-            id="new", started=time.time(), cancel=threading.Event(), error=None, response="ok", responded=True, trace=[])
-        chat.deployment.resume = lambda run, _on_event, event: resumed.append(run)
-        return chat
+    turns, resumed, store = [], [], RunStore(tmp_path, "code")
 
     async def restart(chat, stands):
         async with running(chat):
@@ -352,7 +356,7 @@ def test_what_a_restart_does_with_a_started_message_for_each_status_of_its_run(l
             await asyncio.sleep(0.2)
             assert message_state("m1") == stands
 
-    chat = back()
+    chat = chat_with_runs(store, turns, resumed)
     record = store.create("run1", "chat", "one", chat.tasks.tasks[1].session_id)
     if status != "running":
         record.set(status=status)
@@ -362,7 +366,7 @@ def test_what_a_restart_does_with_a_started_message_for_each_status_of_its_run(l
     assert turns == [] and resumed == (["run1"] if after == "resumed" else [])
     if after == "started":
         record.set(pid=0)
-        asyncio.run(restart(back(), "done"))
+        asyncio.run(restart(chat_with_runs(store, turns, resumed), "done"))
         assert turns == [] and resumed == ["run1"]
 
 
@@ -402,8 +406,7 @@ def test_a_message_whose_run_cant_be_resumed_yet_isnt_done_with_the_next_request
     chat = chat_of(turns)
     store = chat.deployment.run_store = RunStore(tmp_path, "code")
     store.create("run1", "chat", "one", chat.tasks.tasks[1].session_id).set(status="paused")
-    chat.deployment.new_event = lambda node: SimpleNamespace(
-        id="new", started=time.time(), cancel=threading.Event(), error=None, response="ok", responded=True, trace=[])
+    chat.deployment.new_event = new_run_event
     chat.session_limit = 0.0        # the chat's budget is used up
     messages.keep(WORKER, Message("m1", "input", 1, "one"))
     messages.start(WORKER, "m1", "run1")
@@ -1162,14 +1165,8 @@ def test_a_run_that_ends_the_session_each_time_isnt_resumed_for_ever(live, tmp_p
 
     resumed, store = [], RunStore(tmp_path, "code")
 
-    def back():
-        chat = chat_of([], reports_to=BOSS)
-        chat.deployment.run_store = store
-        chat.deployment.new_event = lambda node: SimpleNamespace(
-            id="new", started=time.time(), cancel=threading.Event(), error=None, response="ok", responded=True, trace=[])
-        # The run stays interrupted, as when the session dies again
-        chat.deployment.resume = lambda run, _on_event, event: resumed.append(run)
-        return chat
+    def back():     # the run stays interrupted, as when the session dies again
+        return chat_with_runs(store, [], resumed, reports_to=BOSS)
 
     async def start(chat):
         async with running(chat):

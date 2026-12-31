@@ -2,7 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Tests for Phase H: approval policy for unattended automatic turns."""
+"""Tests for approvals in automatic turns, with nobody watching: what is left for the person, and how it's answered."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ from tests.support.approvals import decisions
 from tests.support.fakes import ScriptedLLM, tool_call
 from tests.support.sessions import make_chat
 from tests.support.tool_parts import shell
+from tests.support.waiting import wait_for
 
 # The real one: tests find none (no_cheap_model in conftest.py)
 get_classifier_llm = classifier.get_classifier_llm
@@ -56,12 +57,7 @@ def test_auto_turn_run_command_waits_for_the_person_without_blocking(tmp_path, m
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(100, 30)):
             chat.run_request(chat.tasks.current, "[automatic] wake-up: check branch")
-            for _ in range(50):
-                if done.is_set():
-                    break
-                await asyncio.sleep(0.05)
-
-            assert done.is_set(), "automatic turn blocked instead of refusing"
+            assert await wait_for(done.is_set), "automatic turn blocked instead of refusing"
             assert approval_results and approval_results[0] is not None
             assert "not done" in approval_results[0] and "waiting" in approval_results[0]
             assert not chat.tasks.current.auto_refusals
@@ -149,12 +145,7 @@ def test_person_driven_turn_still_asks(tmp_path, monkeypatch):
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(100, 30)):
             chat.run_request(chat.tasks.current, "please run the migration")
-            for _ in range(50):
-                if done.is_set():
-                    break
-                await asyncio.sleep(0.05)
-
-            assert done.is_set()
+            assert await wait_for(done.is_set)
             assert observed["is_unattended"] is False
             assert observed["can_ask"] is True
             assert observed["answer"] == "yes"

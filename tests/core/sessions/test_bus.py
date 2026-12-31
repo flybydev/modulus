@@ -2,7 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Tests for the local Unix-socket session bus (Phase G1)."""
+"""Tests for the local Unix-socket session bus."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ from modulus.core.sessions.bus import (
 from modulus.core.sessions.server import SessionBusServer
 from modulus.terminal.chat import TerminalChat
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
-from tests.support.sessions import attach_live, make_chat
+from tests.support.sessions import BOSS, WORKER, attach_live, both, chat_as, make_chat
 from tests.support.tool_parts import code
 from tests.support.waiting import happened, wait_for
 
@@ -304,12 +304,7 @@ def test_textual_chat_delivers_session_message_to_right_task_and_cleans_up(
             )
             assert res == {"ok": True, "task": t2.id, "id": res["id"], "state": "queued"}
 
-            for _ in range(100):
-                if done.is_set():
-                    break
-                await asyncio.sleep(0.05)
-
-            assert done.is_set()
+            assert await wait_for(done.is_set)
             assert any("[from session peer-567 task #1]" in s and "hello task 2" in s for s in seen_inputs)
 
         # After unmount / quit, socket and registry entry are removed
@@ -353,11 +348,7 @@ def test_session_message_waits_while_question_is_open(
         async with app.run_test(size=(100, 30)) as pilot:
             # Start a turn that opens a question
             app._dispatch_text("ask me")
-            for _ in range(100):
-                if question_opened.is_set() and chat.tasks.current.questions:
-                    break
-                await asyncio.sleep(0.05)
-            assert chat.tasks.current.questions
+            assert await wait_for(lambda: question_opened.is_set() and chat.tasks.current.questions)
 
             # Send a session message while the question is open
             res = send_session_message(
@@ -377,13 +368,8 @@ def test_session_message_waits_while_question_is_open(
 
             # Answer the question via the UI
             await pilot.press("1", "enter")
-            for _ in range(100):
-                if bus_ran.is_set():
-                    break
-                await asyncio.sleep(0.05)
-
+            assert await wait_for(bus_ran.is_set)
             assert question_answer == ["yes"]
-            assert bus_ran.is_set()
 
     asyncio.run(_run())
 
@@ -635,76 +621,62 @@ def test_session_tools_end_to_end_and_approval_once_per_target(short_home, monke
                         assert "Sent message to session bbbb3333 task #1" in r2
                         assert len(questions_asked) == 1
 
-                for _ in range(100):
-                    if got_second.is_set():
-                        break
-                    await asyncio.sleep(0.05)
-
-                assert got_second.is_set()
+                assert await wait_for(got_second.is_set)
                 assert any("[from session aaaa1111 task #1] first ping" in m for m in received_b)
                 assert any("[from session aaaa1111 task #1] second ping" in m for m in received_b)
 
     asyncio.run(_run())
 
 
-def test_a_coordinator_gives_its_worker_requests_and_is_woken_when_they_finish(short_home, monkeypatch):
+@pytest.fixture
+def worker_pane(short_home, monkeypatch):
+    """Both chats run in this process: the worker's registry entry names this pane, which the coordinator opened."""
+    monkeypatch.setenv("MODULUS_HOME", str(short_home))
+    monkeypatch.setenv("MODULUS_CWD", str(short_home))
+    monkeypatch.delenv("MODULUS_DISABLE_SESSION_BUS", raising=False)
+    monkeypatch.setenv("REX_BLOCK", "block:0000-worker-pane")
+    monkeypatch.setattr(rex, "rex_panes", {"block:0000-worker-pane"})
+    return short_home
+
+
+def test_a_coordinator_gives_its_worker_requests_and_is_woken_when_they_finish(worker_pane):
     """A session in a pane the coordinator opened takes its messages as requests (fresh ones on asking), and
     watch_session wakes the coordinator when the worker finishes one."""
 
     from modulus.core.resources.inbox import TaskInbox, with_inbox
     from modulus.core.sessions.bus import with_session_context
 
-    monkeypatch.setenv("MODULUS_HOME", str(short_home))
-    monkeypatch.setenv("MODULUS_CWD", str(short_home))
-    monkeypatch.delenv("MODULUS_DISABLE_SESSION_BUS", raising=False)
-    # Both chats run in this process: the worker's registry entry names this pane, which the coordinator opened
-    monkeypatch.setenv("REX_BLOCK", "block:0000-worker-pane")
-    monkeypatch.setattr(rex, "rex_panes", {"block:0000-worker-pane"})
-
     worker_got: list[str] = []
-    chat_c = make_chat(lambda text, *a, **kw: "ok")
-    chat_c.session_id = "cccc11112222"
-    chat_w = make_chat(lambda text, *a, **kw: (worker_got.append(text), "task done")[1])
-    chat_w.session_id = "wwww33334444"
+    chat_c = chat_as(BOSS)
+    chat_w = chat_as(WORKER, responder=lambda text: (worker_got.append(text), "task done")[1])
     woken: list[str] = []
     inbox = TaskInbox(woken.append)
 
     async def _run():
-        app_c = ModulusTerminalApp(chat_c)
-        app_w = ModulusTerminalApp(chat_w)
-        async with app_c.run_test(size=(100, 30)):
-            async with app_w.run_test(size=(100, 30)):
-                with with_session_context(chat_c.session_id, 1, str(short_home)), with_inbox(inbox):
-                    assert "Watching session wwww3333" in watch_session("wwww")
-                    sent = send_to_session("wwww", "Task 3: add /permissions mode", fresh=True)
-                    assert "as a request" in sent and "new conversation" in sent
-                assert await wait_for(lambda: worker_got and woken)
-                # The worker took it as its person's own request, not as data from another session
-                assert worker_got == ["Task 3: add /permissions mode"]
-                assert any("task #1 finished (done)" in w for w in woken), woken
+        async with both(chat_w, chat_c):
+            with with_session_context(chat_c.session_id, 1, str(worker_pane)), with_inbox(inbox):
+                assert "Watching session wwww3333" in watch_session("wwww")
+                sent = send_to_session("wwww", "Task 3: add /permissions mode", fresh=True)
+                assert "as a request" in sent and "new conversation" in sent
+            assert await wait_for(lambda: worker_got and woken)
+            # The worker took it as its person's own request, not as data from another session
+            assert worker_got == ["Task 3: add /permissions mode"]
+            assert any("task #1 finished (done)" in w for w in woken), woken
         inbox.cancel_all(close=True)
 
     asyncio.run(_run())
 
 
-def test_a_watch_goes_on_after_a_request_that_asked_questions(short_home, monkeypatch):
+def test_a_watch_goes_on_after_a_request_that_asked_questions(worker_pane):
     """A finished request's event counts the questions it asked (a number, not a list): the watcher reads it
     without failing, and still wakes the coordinator for the worker's next request."""
 
     from modulus.core.resources.inbox import TaskInbox, with_inbox
     from modulus.core.sessions.bus import with_session_context
 
-    monkeypatch.setenv("MODULUS_HOME", str(short_home))
-    monkeypatch.setenv("MODULUS_CWD", str(short_home))
-    monkeypatch.delenv("MODULUS_DISABLE_SESSION_BUS", raising=False)
-    monkeypatch.setenv("REX_BLOCK", "block:0000-worker-pane")
-    monkeypatch.setattr(rex, "rex_panes", {"block:0000-worker-pane"})
-
     worker_got: list[str] = []
-    chat_c = make_chat(lambda text, *a, **kw: "ok")
-    chat_c.session_id = "cccc55556666"
-    chat_w = make_chat(lambda text, *a, **kw: (worker_got.append(text), "task done")[1])
-    chat_w.session_id = "wwww77778888"
+    chat_c = chat_as(BOSS)
+    chat_w = chat_as(WORKER, responder=lambda text: (worker_got.append(text), "task done")[1])
     publish = chat_w._publish_task_done
     chat_w._publish_task_done = lambda task, **kw: publish(task, **{**kw, "questions": 2})
     woken: list[str] = []
@@ -714,18 +686,15 @@ def test_a_watch_goes_on_after_a_request_that_asked_questions(short_home, monkey
         return sum("finished (done)" in w for w in woken)
 
     async def _run():
-        app_c = ModulusTerminalApp(chat_c)
-        app_w = ModulusTerminalApp(chat_w)
-        async with app_c.run_test(size=(100, 30)):
-            async with app_w.run_test(size=(100, 30)):
-                with with_session_context(chat_c.session_id, 1, str(short_home)), with_inbox(inbox):
-                    watch_session("wwww")
-                    send_to_session("wwww", "first task")
-                    assert await wait_for(lambda: finished() >= 1), woken
-                    send_to_session("wwww", "second task")
-                    assert await wait_for(lambda: finished() >= 2), woken
-                assert worker_got == ["first task", "second task"]
-                assert not any("closed" in w for w in woken), woken
+        async with both(chat_w, chat_c):
+            with with_session_context(chat_c.session_id, 1, str(worker_pane)), with_inbox(inbox):
+                watch_session("wwww")
+                send_to_session("wwww", "first task")
+                assert await wait_for(lambda: finished() >= 1), woken
+                send_to_session("wwww", "second task")
+                assert await wait_for(lambda: finished() >= 2), woken
+            assert worker_got == ["first task", "second task"]
+            assert not any("closed" in w for w in woken), woken
         inbox.cancel_all(close=True)
 
     asyncio.run(_run())

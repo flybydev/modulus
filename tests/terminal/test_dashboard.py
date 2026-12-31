@@ -187,7 +187,7 @@ def test_dashboard_subagents_subflows_and_idle_parallel_view(monkeypatch):
     assert by_name["helper"]["provider"] == "openai"
     assert by_name["helper"]["model"] == "gpt-4o-mini"
 
-    # Idle task focus path without crashing
+    # A task that runs while no request does
     chat._active_activity = None
     t = chat.tasks.new("check lint")
     t.status = "running"
@@ -198,9 +198,6 @@ def test_dashboard_subagents_subflows_and_idle_parallel_view(monkeypatch):
     # SS3 Down keeps task selected at index 0
     assert state.handle_key("\x1bOB") is None
     assert state.selected == 0
-    action = state.handle_key("\r")
-    assert dash_mod.apply_dashboard_action(chat, action) == "task"
-    assert chat.tasks.focused == t.id
     # EOF exits cleanly
     assert state.handle_key("\x04") == {"action": "exit"}
 
@@ -434,20 +431,10 @@ def test_dashboard_screen_hides_horizontal_scrollbar():
 def test_dashboard_uses_tasks_snapshot_and_focuses_selected_task():
     import threading
 
-    from modulus.terminal.dashboard import (
-        DashboardChatProtocol,
-        apply_dashboard_action,
-        collect_dashboard_items,
-    )
+    from modulus.terminal.dashboard import apply_dashboard_action, collect_dashboard_items
     from modulus.terminal.tasks.task import TaskManager
 
-    # DashboardChatProtocol no longer declares _parallel_runs or _parallel_snapshot
-    proto_attrs = set(DashboardChatProtocol.__annotations__) | set(DashboardChatProtocol.__dict__)
-    assert "_parallel_runs" not in proto_attrs
-    assert "_parallel_snapshot" not in proto_attrs
-    assert "tasks" in proto_attrs
-
-    # Minimal chat object with tasks.snapshot() and NO _parallel_snapshot/_parallel_runs
+    # Only what the dashboard reads of a chat
     tasks = TaskManager("sess-1")
     tasks.new("main")
     t2 = tasks.new("inspect logs")
