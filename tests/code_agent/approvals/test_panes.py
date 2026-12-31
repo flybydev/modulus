@@ -79,7 +79,7 @@ def test_a_question_about_typing_names_the_pane(repo, labeled, monkeypatch, open
     mode(monkeypatch, "ask")
     calls, named = labeled(label), named.format(whose)
     if opened:
-        state._rex_panes.add("block:9")
+        rex._rex_panes.add("block:9")
     seen, person = [], Person("yes")
     monkeypatch.setattr(permissions, "ask_person", lambda question, choices, **more: seen.append(more) or person(question, choices))
     rex.send_terminal("block:9", "1")
@@ -112,7 +112,7 @@ def test_naming_the_pane_leaves_rules_as_they_were(repo, labeled, monkeypatch):
     with asking(person):
         rex.send_terminal("block:9", "npm publish")
         rex.send_terminal("block:9", key="enter")
-        state._rex_panes.add("block:9")
+        rex._rex_panes.add("block:9")
         rex.send_terminal("block:9", "npm publish")
     # No question, so the label isn't looked up either
     assert person.asked == [] and [c for c in calls if c[1] == "block"] == []
@@ -131,7 +131,7 @@ def test_a_yes_for_later_counts_only_for_typing_into_the_pane_it_named(repo, pan
             return 0, ""
         return 0, json.dumps({"session_id": "s", "block": {"block_id": labels.get(args[-1], args[-1])}})
     monkeypatch.setattr(rex, "_run", run)
-    state._rex_panes.update({"block:8", "block:9"})
+    rex._rex_panes.update({"block:8", "block:9"})
     rex._rex_labels.add("chat")
     inbox = TaskInbox(lambda text: None)
 
@@ -184,7 +184,7 @@ def test_a_label_that_moves_while_its_question_is_open_doesnt_move_the_text(repo
         return 0, f"> {CONNECT_LINE}\n" if args[1] == "capture" and "key" in call else ""
     monkeypatch.setattr(rex, "_run", run)
     if opened:
-        state._rex_panes.add("block:9")
+        rex._rex_panes.add("block:9")
         rex._rex_labels.add("chat")
     asked = []
 
@@ -297,7 +297,7 @@ def test_a_pane_this_session_opened_is_used_by_its_label_and_its_id(opens, use):
             use("9")
         assert len(person.asked) == 1
         for name, looked_up in (("block:9", 0), ("chat", 1)):
-            state._rex_panes.add("block:9")       # closing it forgets it
+            rex._rex_panes.add("block:9")       # closing it forgets it
             pane.calls.clear()
             use(name)
             assert acted_on(pane.calls) == ({"block:9"}, looked_up), name
@@ -439,7 +439,7 @@ def test_a_connect_line_typed_into_a_pane_is_the_persons_to_decide(repo, chat_pa
     classifier(says("allow"))
     write_rules('allow = ["*", "/connect *", "rex:*"]\n')
     if opened:
-        state._rex_panes.add("block:9")
+        rex._rex_panes.add("block:9")
         rex._rex_labels.add("chat")
 
     def goes_in(last):
@@ -470,7 +470,7 @@ def test_a_connect_line_that_the_pane_already_shows_is_the_persons_too(repo, cha
     # Brought back with Up, completed in the chat, or the question about it: the tool typed none of it
     mode(monkeypatch, "allow")
     write_rules('allow = ["*", "rex:*"]\n')
-    state._rex_panes.add("block:9")
+    rex._rex_panes.add("block:9")
     chat_pane.screen = SHOWS_CONNECT
     person = Person("no", "yes")
     with asking(person):
@@ -485,13 +485,13 @@ def test_a_connect_line_that_the_pane_already_shows_is_the_persons_too(repo, cha
 def test_a_connect_line_on_the_screen_is_asked_about_once_for_each_call(repo, chat_pane, monkeypatch):
     mode(monkeypatch, "ask")
     chat_pane.screen = SHOWS_CONNECT
-    state._rex_panes.add("block:9")
+    rex._rex_panes.add("block:9")
     person = Person("yes")
     with asking(person):
         rex.send_terminal("block:9", "npm publish")
         assert [c for _, c in person.asked] == [["yes", "no"]] and "/connect" in person.asked[0][0]
         # The screen of a pane it didn't open is read only once that pane may be used at all
-        state._rex_panes.clear()
+        rex._rex_panes.clear()
         person.answers, looked = ["no"], []
         run = rex._run
         monkeypatch.setattr(rex, "_run", lambda args, timeout=30: looked.append(" ".join(args[1:3])) or run(args))
@@ -511,7 +511,7 @@ def test_a_connect_line_on_the_screen_is_asked_about_once_for_each_call(repo, ch
 
 def test_a_connect_question_that_waits_is_marked_as_only_the_persons(repo, chat_pane, monkeypatch):
     mode(monkeypatch, "allow")
-    state._rex_panes.add("block:9")
+    rex._rex_panes.add("block:9")
     inbox = TaskInbox(lambda text: None)
     with with_inbox(inbox), unattended():
         for ask in (lambda: rex.send_terminal("block:9", CONNECT_LINE), lambda: shell.run_command(f"rex send '{CONNECT_LINE}'"),
@@ -532,7 +532,7 @@ def test_a_rule_that_denies_a_pane_wins_over_asking_about_a_connect_line(repo, c
 def test_other_text_in_a_pane_is_no_question_for_the_person(repo, chat_pane, classifier, monkeypatch):
     mode(monkeypatch, "allow")
     model = classifier(says("allow"))
-    state._rex_panes.add("block:9")
+    rex._rex_panes.add("block:9")
     chat_pane.screen = "$ cat docs/connect.md\nhttps://example.com/connect\n"
     person = Person("no")
     with asking(person):

@@ -16,9 +16,11 @@ from typing import Annotated, Any
 
 from code_tools.approvals.permissions import _matches  # noqa: F401  (code.py imports it from here)
 from code_tools.approvals.secret_files import _secrets_allowed
-from code_tools.checks.running_tests import _full_suite, _processes_of, _share, test_command
+from code_tools.checks.running_tests import TEST_TIMEOUT, _full_suite, _processes_of, _share, test_command
 from code_tools.editing.diagnostics import tells_errors
 from code_tools.git import rewind
+from code_tools.git.coauthor import with_coauthor
+from code_tools.processes import StillRunning, project_env, run_process, sandbox_on, sandboxed
 from code_tools.shell.approval import (  # noqa: F401  (others import some of these from here)
     PYTHON_BETWEEN,
     SCRIPT_CHARS,
@@ -57,27 +59,15 @@ from code_tools.shell.rules import (  # noqa: F401  (others import some of these
     denied_by,
     settings_changed,
 )
-from code_tools.state import (
-    COMMAND_TIMEOUT,
-    MAX_OUTPUT,
-    TEST_TIMEOUT,
-    StillRunning,
-    _processes,
-    _read,
-    _resolve,
-    _stop_flag,
-    output_file,
-    project_env,
-    run_process,
-    sandbox_on,
-    sandboxed,
-    with_coauthor,
-    workspace,
-)
+from code_tools.state import _processes, _read, _resolve, output_file, workspace
+from code_tools.stopping import _stop_flag
 from modulus.core.git.worktree import in_read_only_checkout
+from modulus.core.hooks import MAX_OUTPUT
 from modulus.core.resources.tool import function
 from modulus.core.state.machine_lock import FULL_TEST_RUN, MachineLock
 from modulus.core.text import clip_middle, one_line
+
+COMMAND_TIMEOUT = 120
 
 
 def _only_reads(command: str) -> bool:

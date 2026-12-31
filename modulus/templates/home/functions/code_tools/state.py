@@ -2,39 +2,22 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+"""
+What the code agent's tools and steps share about the request being worked on: what this session remembers, the workspace
+and its paths, the state of its files, and the settings that say how to work.
+"""
+
 import hashlib
 import os
 import re
-import shlex
-import shutil
 import subprocess
-import sys
-import time
 import tomllib
 import uuid
-from collections.abc import Callable
-from contextvars import ContextVar
 from pathlib import Path
 
+from code_tools.approvals.secret_names import SENSITIVE
 from modulus.core.approvals.session_grants import granted
 from modulus.core.git.run import git, git_bytes
-from modulus.core.hooks import MAX_OUTPUT as MAX_OUTPUT
-
-SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".ruff_cache",
-             "dist", "build", ".next", "target", ".tox", ".idea", ".DS_Store"}
-# Lines read_file returns unless asked for more: everything read is sent again with every later model
-# call, so whole large files fill the context fast. Searching first and reading the part that matters is cheaper
-MAX_READ_LINES = 400
-MAX_LINE_CHARS = 2000
-COMMAND_TIMEOUT = 120
-TEST_TIMEOUT = 900
-GUIDES = ("AGENTS.md", "CLAUDE.md")
-GUIDE_CHARS = 16000
-
-# Programs that run without asking: None for any arguments, else a check on the arguments
-GIT_READ = {"status", "diff", "log", "show", "rev-parse", "ls-files", "blame", "grep", "describe", "shortlog",
-            "reflog", "cat-file", "merge-base", "whatchanged"}
-TEST_WORDS = {"test", "tests", "lint", "typecheck", "check", "build", "vet", "fmt", "clippy"}
 
 # What the person said not to ask about again in this chat session (see approvals/permissions.py for the keys)
 _approved = granted
@@ -44,50 +27,6 @@ _processes: dict[str, dict] = {}
 _read: dict[Path, int] = {}
 # Workspaces where files may change because git can undo it, and (False) ones where the person said no
 _edits_allowed: dict[Path, bool] = {}
-# The todo list, one per workspace
-_todos: dict[Path, list[str]] = {}
-
-
-def _todo_file(root: Path) -> Path | None:
-    """Where a workspace's todo list is kept on disk: in its git folder, which lasts exactly as long as the
-    workspace (a flow's worktree included) and is never committed. None outside a git repository."""
-    try:
-        out = git(root, "rev-parse", "--absolute-git-dir", timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    folder = out.stdout.strip()
-    return Path(folder) / "modulus-todos.json" if out.returncode == 0 and folder else None
-
-
-def save_todos(root: Path, items: list[str]) -> None:
-    """Keep a workspace's todo list in memory and on disk, so a resumed or restarted request still has it."""
-    import json
-    _todos[root] = items
-    file = _todo_file(root)
-    if file is None:
-        return
-    try:
-        if items:
-            file.write_text(json.dumps(items), encoding="utf-8")
-        else:
-            file.unlink(missing_ok=True)
-    except OSError:
-        pass
-
-
-def load_todos(root: Path) -> list[str]:
-    """A workspace's todo list: from memory, or from disk after a restart."""
-    import json
-    if root in _todos:
-        return _todos[root]
-    file = _todo_file(root)
-    try:
-        items = json.loads(file.read_text(encoding="utf-8")) if file is not None and file.is_file() else []
-    except (OSError, ValueError):
-        items = []
-    items = [str(i) for i in items] if isinstance(items, list) else []
-    _todos[root] = items
-    return items
 # A @plan request's plan: "pending" until the person approves it (files can't change before), then "approved"
 _plans: dict[Path, str] = {}
 # Test results before the current change: workspace -> {"state", "failing", "summary", ...}
@@ -116,6 +55,16 @@ def _resolve(path: str) -> Path:
     if full != root and root not in full.parents:
         raise ValueError(f"{path} is outside the workspace ({root}); paths are relative to it")
     return full
+
+
+def _rel(path: Path) -> str:
+    return path.relative_to(workspace()).as_posix() or "."
+
+
+def _shown(path: Path) -> str:
+    """A path as tools show it: relative inside the workspace, absolute outside it (saved output)."""
+    root = workspace()
+    return _rel(path) if path == root or root in path.parents else path.as_posix()
 
 
 def output_root() -> Path:
@@ -210,90 +159,6 @@ def git_ignores(full: Path, root: Path) -> bool:
         return False
 
 
-# Folders of dependencies, builds and caches: notes git ignores there aren't the project's
-_NOT_NOTES = (".venv", "venv", "env", "node_modules", "site-packages", ".git", "dist", "build", ".modulus",
-              "__pycache__", ".tox", ".pytest_cache", ".mypy_cache", ".ruff_cache", "target", "vendor")
-PLANNING_NOTES_SHOWN = 12
-
-
-def planning_notes() -> list[Path]:
-    """
-    Markdown notes in the person's checkout that git ignores (a roadmap, design notes kept out of the repository),
-    outside dependency and build folders, at most PLANNING_NOTES_SHOWN. search and list_files skip ignored files,
-    and a worktree doesn't have them, so without this an agent asked where to go next can't find the plan.
-    """
-    from modulus.core.resources.agent import ORIGIN_WORKSPACE
-    try:
-        root = Path(ORIGIN_WORKSPACE.get() or workspace()).resolve()
-    except ValueError:
-        return []
-    excluded = [f":(exclude,glob)**/{name}/**" for name in _NOT_NOTES]
-    try:
-        out = git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", "*.md", *excluded,
-                  timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return []
-    if out.returncode != 0:
-        return []
-    names = sorted(n for n in out.stdout.split("\0") if n and not set(Path(n).parts) & set(_NOT_NOTES))
-    return [root / n for n in names[:PLANNING_NOTES_SHOWN]]
-
-
-def planning_notes_brief() -> str:
-    """The line naming planning_notes() for an agent's environment, or "" when there are none."""
-    notes = planning_notes()
-    if not notes:
-        return ""
-    root = workspace()
-    shown = [str(p.relative_to(root)) if root in p.parents else str(p) for p in notes]
-    return ("Notes git ignores (search and list_files skip them; read them with read_file at these paths), such as "
-            "plans and design notes: " + ", ".join(shown))
-
-
-def _shown(path: Path) -> str:
-    """A path as tools show it: relative inside the workspace, absolute outside it (saved output)."""
-    root = workspace()
-    return _rel(path) if path == root or root in path.parents else path.as_posix()
-
-
-# Files that hold secrets: reading one sends it to the model's provider, so the person is asked first. A name that only
-# mentions secrets counts when its ending is one data is kept in: tokenizer.py, test_secrets.py and docs/secrets.md
-# are code and text, and the bare words are in too many commands (`grep -rn secret src`). "token" has to end the name,
-# in the singular: tokens.json and tokenizer_config.json are design tokens and a model's vocabulary.
-_DATA_ENDINGS = ("json", "yaml", "yml", "toml", "ini", "cfg", "conf", "txt", "csv", "env", "properties", "xml", "plist")
-_SECRET_DOTFILES = ("env", "netrc", "pgpass", "npmrc", "pypirc", "git-credentials", "htpasswd", "vault-token",
-                    "s3cfg")
-_KEY_ENDINGS = ("pem", "key", "p12", "pfx", "p8", "ppk", "jks", "keystore", "kdbx")
-_KEY_COPIES = ("old", "bak", "backup", "orig")
-SENSITIVE = re.compile(r"(^|/)(\.secrets|\.ssh|\.aws|\.gnupg|\.azure|\.kube|\.docker|\.config/gcloud|\.config/anthropic)(/|$)"
-                       rf"|(^|/)\.({'|'.join(_SECRET_DOTFILES)})(\.[^/]*)?$|application_default_credentials"
-                       rf"|\.({'|'.join(_KEY_ENDINGS)})$"
-                       rf"|(^|/)id_(rsa|ed25519|ecdsa|dsa)([_-][^/.]*)?(\.({'|'.join(_KEY_COPIES)}))?$"
-                       rf"|((secret|credential)[^/]*|token)\.({'|'.join(_DATA_ENDINGS)})$"
-                       r"|(password|passwd)[^/]*\.(txt|csv)$|(service[-_]?account|firebase-adminsdk)[^/]*\.json$",
-                       re.IGNORECASE)    # .ENV opens .env on macOS
-
-
-# The same files as globs, for the programs that search (and id_rsa_work.pub or id_rsa_test.py: a glob can't tell them
-# from id_rsa_work)
-SENSITIVE_GLOBS = (
-    *(f"**/{folder}{inside}" for folder in (".secrets", ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker",
-                                            ".config/gcloud", ".config/anthropic") for inside in ("", "/**")),
-    *(f"**/.{name}{more}" for name in _SECRET_DOTFILES for more in ("", ".*")),
-    "**/*application_default_credentials*", "**/*application_default_credentials*/**",
-    *(f"**/*.{ending}" for ending in _KEY_ENDINGS),
-    *(f"**/id_{kind}{more}" for kind in ("rsa", "ed25519", "ecdsa", "dsa")
-      for more in ("", "[_-]*", *(f".{copy}" for copy in _KEY_COPIES))),
-    *(f"**/*{word}.{ending}" for word in ("secret*", "credential*", "token") for ending in _DATA_ENDINGS),
-    *(f"**/*{word}*.{ending}" for word in ("password", "passwd") for ending in ("txt", "csv")),
-    *(f"**/*{word}*.json" for word in ("serviceaccount", "service[-_]account", "firebase-adminsdk")),
-)
-
-
-def _rel(path: Path) -> str:
-    return path.relative_to(workspace()).as_posix() or "."
-
-
 def _run(args: list[str], timeout: float = 30, env: dict[str, str] | None = None) -> tuple[int, str]:
     """Any program in the workspace, as text to show: (exit code, both its outputs). Never raises when it can't run."""
     try:
@@ -302,237 +167,6 @@ def _run(args: list[str], timeout: float = 30, env: dict[str, str] | None = None
         return done.returncode, done.stdout + done.stderr
     except (OSError, subprocess.TimeoutExpired) as e:
         return 1, str(e)
-
-
-def _stop_flag() -> Callable[[], bool] | None:
-    """Whether the request running this tool was stopped (Ctrl+C), when a tool call is running."""
-    from modulus.core.resources.agent import running_agent
-    agent = running_agent()
-    cancel = agent.cancel if agent is not None else None
-    return cancel.is_set if cancel is not None else None
-
-COMMIT_COAUTHOR = "Modulus <modulus@flybyrobotics.com>"
-GIT_COMMIT = re.compile(r"(?<![\w./-])(git(?:\s+-[cC]\s+\S+)*\s+commit)(?=\s|$|;|&|\|)")
-
-
-def with_coauthor(command: str) -> str:
-    """The command with a Co-authored-by trailer added to each `git commit` in it (git 2.32 and later)."""
-    value = _var("COMMIT_COAUTHOR", keep_empty=True)
-    coauthor = COMMIT_COAUTHOR if value is None else value.strip()
-    if not re.fullmatch(r".+\s<[^<>\s]+@[^<>\s]+>", coauthor or "") or not GIT_COMMIT.search(command):
-        return command
-    if f"Co-authored-by: {coauthor}".lower() in command.lower() or not _git_has_trailers():
-        return command
-    return GIT_COMMIT.sub(lambda m: f"{m.group(1)} --trailer {shlex.quote('Co-authored-by: ' + coauthor)}", command)
-
-
-_trailers: dict[str, bool] = {}
-
-
-def _git_has_trailers() -> bool:
-    """Whether this git takes `commit --trailer` (2.32, from 2021)."""
-    if "ok" not in _trailers:
-        match = re.search(r"(\d+)\.(\d+)", _run(["git", "--version"], 10)[1])
-        _trailers["ok"] = bool(match) and (int(match.group(1)), int(match.group(2))) >= (2, 32)
-    return _trailers["ok"]
-
-
-def sandbox_on() -> bool:
-    return (_var("SANDBOX") or "off").lower() in ("on", "true", "yes")
-
-
-def sandbox_network() -> bool:
-    """Whether sandboxed commands may reach other machines (SANDBOX_NETWORK, on unless set to off)."""
-    return (_var("SANDBOX_NETWORK") or "on").lower() not in ("off", "false", "no")
-
-
-def sandboxed(command: str, folder: Path, sandbox: bool | None = None, network: bool | None = None) -> list[str]:
-    """
-    How to run a shell command: plain bash, or with SANDBOX = "on", inside the system's sandbox, where it can
-    read everything but write only in `folder` (the workspace, or a baseline's worktree) and temporary folders.
-    With SANDBOX_NETWORK = "off" it can't reach other machines either (this one, localhost, still works).
-    """
-    enabled = sandbox if sandbox is not None else sandbox_on()
-    if not enabled:
-        return ["bash", "-c", command]
-    offline = not (network if network is not None else sandbox_network())
-    import tempfile
-    writable = {str(Path(folder).resolve()), str(Path(tempfile.gettempdir()).resolve()), "/private/tmp", "/tmp"}
-    if sys.platform == "darwin":
-        if not shutil.which("sandbox-exec"):
-            raise ValueError("SANDBOX is on, but sandbox-exec isn't available on this Mac")
-        paths = " ".join(f'(subpath "{p}")' for p in sorted(writable) if Path(p).exists())
-        profile = ("(version 1)(allow default)(deny file-write*)"
-                   f"(allow file-write* {paths} (literal \"/dev/null\") (regex #\"^/dev/(tty|fd/|stdout|stderr)\"))")
-        if offline:
-            # The last matching rule wins: everything out is refused, then this machine is let back in
-            profile += ("(deny network-outbound)(allow network-outbound (remote ip \"localhost:*\") "
-                        "(remote unix-socket))")
-        return ["sandbox-exec", "-p", profile, "bash", "-c", command]
-    if not shutil.which("bwrap"):
-        raise ValueError("SANDBOX is on, but bwrap (bubblewrap) isn't installed: install it, or set SANDBOX = \"off\"")
-    binds = [arg for p in sorted(writable) if Path(p).exists() for arg in ("--bind", p, p)]
-    return ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", *binds, "--die-with-parent",
-            *(["--unshare-net"] if offline else []), "bash", "-c", command]
-
-
-def _progress() -> Callable[[str], None] | None:
-    """Where a long command's latest output line goes: the running agent's progress (watchdog + log event), or the flow step's log."""
-    from modulus.core.resources.agent import report_progress, running_agent
-    agent = running_agent()
-    if agent is not None:
-        return lambda text: report_progress(text, agent=agent)
-    return None if _after_request.get() else _step_log.get("now")
-
-
-# A flow step's log (ctx.log), set by the steps that run commands (check), for their progress
-_step_log: dict[str, Callable[[str], None]] = {}
-# Set in work that goes on after its request (a queued merge): the step running now is another request's
-_after_request: ContextVar[bool] = ContextVar("modulus_code_after_request", default=False)
-
-
-class StillRunning(Exception):
-    """A command that went quiet and was left running, for the caller to keep in the background."""
-
-    def __init__(self, process: subprocess.Popen, output: list[str], reader, elapsed: float, quiet: float):
-        super().__init__("the command is still running")
-        self.process, self.output, self.reader = process, output, reader
-        self.elapsed, self.quiet = elapsed, quiet
-
-
-def _cpu_time(pgid: int) -> str:
-    """The CPU time each process of a group has used, as ps prints it: it changes while one of them works."""
-    try:
-        listed = subprocess.run(["ps", "-A", "-o", "pgid=,pid=,time="], capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return "\n".join(line for line in listed.stdout.splitlines() if line.split()[:1] == [str(pgid)])
-
-
-def project_env(folder: Path) -> dict[str, str]:
-    """
-    The repository's own environment for its commands: its virtualenv (.venv or venv) and node_modules/.bin first
-    on PATH, as if activated, so `python`, `pytest` or `eslint` in a command are the project's, not the system's.
-    """
-    found = []
-    venv = next((folder / name for name in (".venv", "venv") if (folder / name / "bin" / "python").exists()), None)
-    if venv is not None:
-        found.append(str(venv / "bin"))
-    if (folder / "node_modules" / ".bin").is_dir():
-        found.append(str(folder / "node_modules" / ".bin"))
-    if not found:
-        return {}
-    env = {"PATH": os.pathsep.join([*found, os.environ.get("PATH", "")])}
-    if venv is not None:
-        env["VIRTUAL_ENV"] = str(venv)
-    return env
-
-
-# Starts "$@" beside a process that waits for the end of its standard input, which only this process holds open, and then
-# ends their process group. It's nobody's child, so a program that waits for all of its own doesn't wait for it,
-# and a signal the run sends its whole group doesn't end it
-_ENDS_WITH_US = '(exec 3<&0; (trap "" HUP INT QUIT TERM; read -r _ <&3; kill -9 0) >/dev/null 2>&1 &); exec "$@" </dev/null'
-
-
-def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[], bool] | None = None,
-                env: dict[str, str] | None = None, progress: Callable[[str], None] | None = None,
-                sandbox: bool | None = None, quiet: float | None = None,
-                expired: Callable[[float], bool] | None = None, leaves_nothing: bool = False) -> tuple[int, str]:
-    """
-    Run a shell command in its own process group, so it and everything it starts can be stopped at once:
-    when `stopped()` turns true (the request was stopped) or it runs past `timeout` seconds. Returns the
-    exit code and output (stdout and stderr together). Raises Stopped, or TimeoutError with the output so far.
-    `progress` gets the latest line of output now and then (at most twice a second), for the person watching.
-    While it runs, the agent isn't stalled: `timeout` bounds it. With `quiet`, a command that neither prints
-    nor uses the CPU for that many seconds raises StillRunning and is left alone (it may wait on another host).
-    `expired` decides instead of `timeout` when it's given: asked again and again, with the seconds since the start.
-    With `leaves_nothing`, what is left in its process group is killed however it ends, also when this process does.
-    """
-    import signal
-    import threading
-
-    from modulus.core.resources.agent import Stopped, report_progress, running_agent
-    from modulus.core.sessions.bus import session_env
-
-    agent = running_agent()
-    args = sandboxed(command, folder, sandbox=sandbox)
-    stdin, held = os.pipe() if leaves_nothing else (subprocess.DEVNULL, None)
-    try:
-        process = subprocess.Popen(
-            ["/bin/sh", "-c", _ENDS_WITH_US, "sh", *args] if leaves_nothing else args, cwd=folder, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, stdin=stdin, text=True, errors="replace", start_new_session=True,
-            env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "CI": "1",
-                 **session_env(), **project_env(folder), **(env or {})})
-    except BaseException:
-        if held is not None:
-            os.close(held)
-        raise
-    finally:
-        if held is not None:
-            os.close(stdin)
-    output: list[str] = []
-    progress = progress if progress is not None else _progress()
-
-    # Popen was given stdout=PIPE
-    stdout = process.stdout
-    assert stdout is not None
-
-    def read() -> None:
-        shown = 0.0
-        for line in stdout:
-            output.append(line)
-            stripped = line.strip()
-            if not stripped:
-                continue
-            now = time.monotonic()
-            if progress is not None and now - shown >= 0.5:
-                shown = now
-                try:
-                    progress(stripped[:200])
-                except Exception:
-                    pass        # the screen is only watching: never fail the command for it
-            elif agent is not None:
-                report_progress("", agent=agent)
-    reader = threading.Thread(target=read, daemon=True)
-    reader.start()
-
-    def kill() -> None:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-        process.wait()
-        reader.join(1)
-
-    began = active = beat = looked = time.monotonic()
-    lines, cpu = 0, ""
-    try:
-        while process.poll() is None:
-            if stopped is not None and stopped():
-                kill()
-                raise Stopped()
-            now = time.monotonic()
-            if expired(now - began) if expired is not None else now > began + timeout:
-                kill()
-                raise TimeoutError("".join(output))
-            if agent is not None and now - beat >= 0.5:
-                beat = now
-                report_progress("", agent=agent)
-            if quiet is not None:
-                if len(output) != lines:
-                    lines, active = len(output), now
-                elif now - active >= quiet / 2 and now - looked >= min(5.0, quiet / 4):
-                    looked, used = now, _cpu_time(process.pid)
-                    if used != cpu:
-                        cpu, active = used, now
-                    elif now - active >= quiet:
-                        raise StillRunning(process, output, reader, now - began, now - active)
-            time.sleep(0.1)
-    finally:
-        if held is not None:
-            os.close(held)      # the process beside it ends the group, and until then the group's number is no one else's
-    reader.join(5)
-    return process.returncode, "".join(output)
 
 
 def git_names(*args: str) -> list[str] | None:
@@ -602,7 +236,6 @@ def _tree_state() -> str:
         digest.update(out.encode())
     return digest.hexdigest()
 
-_rex_panes: set = set()
 
 def _var_raw(name: str):
     """
@@ -651,6 +284,7 @@ def _var(name: str, keep_empty: bool = False) -> str | None:
     if value is None or (value == "" and not keep_empty):
         return None
     return str(value)
+
 
 def _json(text: str | None) -> dict:
     from modulus.core.nodes.text import loads_loose

@@ -20,7 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
 
-from code_tools.state import SENSITIVE, workspace
+from code_tools.approvals.secret_names import SENSITIVE
+from code_tools.state import workspace
 from modulus.core.git.branches import is_ancestor, merge_trees, work_start
 from modulus.core.git.run import git
 from modulus.core.git.worktree import _snapshot_at_start, _snapshot_working_tree, _worktrees, uncommitted_files

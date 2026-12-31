@@ -3,18 +3,39 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-Whether the work under way was stopped: the step a person stops, and a merge that ends before its limit does.
+Whether the work under way was stopped (the step a person stops, and a merge that ends before its limit does), and where its
+progress is shown.
 """
 
 import contextvars
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 
-from code_tools.state import _step_log, _stop_flag
 from modulus.core.resources.human import PausableClock, clocks_paused, pause_on_ask
 
 # What tells the tests a flow step's request was stopped (check, baseline and merge set it from their ctx)
 _step_stopped: dict[str, Callable[[], bool]] = {}
+# A flow step's log (ctx.log), set by the steps that run commands (check), for their progress
+_step_log: dict[str, Callable[[str], None]] = {}
+# Set in work that goes on after its request (a queued merge): the step running now is another request's
+_after_request: contextvars.ContextVar[bool] = contextvars.ContextVar("modulus_code_after_request", default=False)
+
+
+def _stop_flag() -> Callable[[], bool] | None:
+    """Whether the request running this tool was stopped (Ctrl+C), when a tool call is running."""
+    from modulus.core.resources.agent import running_agent
+    agent = running_agent()
+    cancel = agent.cancel if agent is not None else None
+    return cancel.is_set if cancel is not None else None
+
+
+def _progress() -> Callable[[str], None] | None:
+    """Where a long command's latest output line goes: the running agent's progress (watchdog + log event), or the flow step's log."""
+    from modulus.core.resources.agent import report_progress, running_agent
+    agent = running_agent()
+    if agent is not None:
+        return lambda text: report_progress(text, agent=agent)
+    return None if _after_request.get() else _step_log.get("now")
 
 
 def _watch_step(ctx) -> None:

@@ -19,8 +19,8 @@ from types import SimpleNamespace
 import pytest
 from code_tools.coordination import rex
 from code_tools.coordination.sessions import answer_session, list_sessions
-from code_tools.shell.commands import SCRIPT_CHARS, _approve, _scripts_outside, command_action
-from code_tools.state import run_process
+from code_tools.processes import run_process
+from code_tools.shell.approval import SCRIPT_CHARS, _approve, _scripts_outside, command_action
 from rich.console import Console
 
 from modulus.core.resources.agent import Agent, current_request

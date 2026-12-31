@@ -12,9 +12,10 @@ import threading
 from types import SimpleNamespace
 
 import pytest
-from code_tools import state, web
+from code_tools import processes, state, web
 from code_tools.approvals import permissions
 from code_tools.coordination import minor_edits, rex
+from code_tools.git import coauthor
 
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core import settings
@@ -182,8 +183,8 @@ def test_the_home_templates_commented_out_defaults_are_the_ones_the_code_uses(tm
     assert said.pop("RULE_TESTS") == [] and git_and_checks._rule_tests() == ([], "")
     used = {"CODE_APPROVALS": permissions.approval_mode(),
             "UNATTENDED_APPROVAL_POLICY": permissions._unattended_approval_policy(),
-            "SANDBOX": "on" if state.sandbox_on() else "off",
-            "COMMIT_COAUTHOR": state.COMMIT_COAUTHOR,
+            "SANDBOX": "on" if processes.sandbox_on() else "off",
+            "COMMIT_COAUTHOR": coauthor.COMMIT_COAUTHOR,
             "COORDINATOR_EDITS": ", ".join(minor_edits.allowed_kinds()),
             "NOTIFY_PERSON": "on" if parse_enabled(None) else "off",
             "NOTIFY_PERSON_MAX_PER_HOUR": str(parse_max_per_hour(None))}

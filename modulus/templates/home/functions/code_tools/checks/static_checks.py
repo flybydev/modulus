@@ -16,8 +16,9 @@ import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from code_tools.state import _progress, _static_results, _tree_state, _var_raw, run_process, workspace
-from code_tools.stopping import _stopping
+from code_tools.processes import run_process
+from code_tools.state import _static_results, _tree_state, _var_raw, workspace
+from code_tools.stopping import _progress, _stopping
 from modulus.core.text import clip_middle
 
 ESLINT_CONFIGS = (

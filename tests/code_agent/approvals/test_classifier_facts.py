@@ -13,7 +13,7 @@ from email.message import Message
 from pathlib import Path
 
 import pytest
-from code_tools import state, web
+from code_tools import web
 from code_tools.approvals import classifier_facts, permissions
 from code_tools.coordination import rex
 from code_tools.shell import approval
@@ -115,7 +115,7 @@ def test_a_pane_that_opens_starts_in_the_workspace_and_typed_text_may_go_anywher
     model = classifier(says("allow"))
     with asking(lambda question, choices: pytest.fail(question)):
         rex.open_terminal("npm run dev")
-        assert model.asked == [] and state._rex_panes == {"block:1"}
+        assert model.asked == [] and rex._rex_panes == {"block:1"}
         rex.open_terminal("cp a ~/.zshrc")
         rex.send_terminal("block:1", "npm run dev")
         assert len(model.asked) == 1

@@ -3,66 +3,19 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-An agent's own session: what it's told of where it works (`environment`, `place`, `now`), and the tools for its todo list,
-its checkpoints, asking or notifying the person, reading a crash log and adding a skill.
+The tools for an agent's own session: asking the person or getting their attention, handing the request over, coming back to a
+checkpoint, and reading the crash log of an earlier run.
 """
 
-import os
-import re
-from datetime import UTC
 from typing import Annotated
 
-from code_tools.checks.running_tests import test_command
-from code_tools.coordination.rex import _rex_available
-from code_tools.editing.diagnostics import tells_errors
 from code_tools.git import rewind
-from code_tools.git.stopped_work import on_hold
 from code_tools.routing import APPROVALS
-from code_tools.state import (
-    GUIDE_CHARS,
-    GUIDES,
-    _is_git,
-    _plans,
-    _run,
-    _todos,
-    _var,
-    load_todos,
-    planning_notes_brief,
-    save_todos,
-    session_folder,
-    workspace,
-)
-from modulus.core.approvals.scope import current_scope
+from code_tools.state import _is_git, _plans, _var, workspace
 from modulus.core.resources.human import NoOneToAsk, QuestionWithdrawn, ask_later, can_ask_now, question_summary
 from modulus.core.resources.human import ask_user as ask_person
 from modulus.core.resources.inbox import KeptQuestion, current_inbox
 from modulus.core.resources.tool import function
-from modulus.core.sessions.brief import current_brief
-
-TODO_LINE = re.compile(r"^\s*\[( |>|x|X)\]\s*(.+)$")
-
-
-@function("Write your todo list for this task: the whole list each time. Mark each item \"[ ] \" to do, "
-          "\"[>] \" in progress (one at a time), or \"[x] \" done. Use it for work with 3 or more steps, and "
-          "keep it current as you go.")
-@tells_errors
-def todo_write(items: Annotated[list[str], "Every item, like \"[x] Read the parser\", \"[>] Add the check\", \"[ ] Run the tests\""]) -> str:
-    from modulus.core.resources.agent import report_current_step
-
-    parsed = []
-    for item in items:
-        match = TODO_LINE.match(item)
-        if not match:
-            raise ValueError(f"start each item with [ ], [>] or [x]: {item!r}")
-        parsed.append((match.group(1).lower(), match.group(2).strip()))
-    if sum(1 for mark, _ in parsed if mark == ">") > 1:
-        raise ValueError("mark one item in progress ([>]) at a time")
-    save_todos(workspace(), [f"[{mark}] {text}" for mark, text in parsed])
-    done = sum(1 for mark, _ in parsed if mark == "x")
-    now = next((text for mark, text in parsed if mark == ">"), None)
-    report_current_step(now)
-    head = f"{done}/{len(parsed)} done" + (f" · now: {now}" if now else "")
-    return head + "\n" + "\n".join(_todos[workspace()])
 
 
 @function("Mark a checkpoint you can come back to with undo_to_checkpoint, before trying something you may want "
@@ -188,71 +141,6 @@ def _hand_over_later(what: str, yes: str):
     return answered
 
 
-def environment() -> str:
-    """
-    What the coding agents should know about where they work that rarely changes, for their system prompt: the
-    repository's guide and notes. It has to be the same for every worktree of a repository: a provider's prompt
-    cache holds a system prompt only whole, so one path in it makes each new worktree pay for all of it again. Where they
-    are is in place(), and what changes from one request to the next in now(), which go with the request.
-    """
-    root = workspace()
-    parts = ["## The repository you're working in",
-             "A git repository: where it is and the state of its files come with each request."
-             if _is_git() else "Not a git repository: changes can't be undone with git."]
-    for name in GUIDES:
-        guide = root / name
-        if guide.is_file():
-            text = guide.read_text(encoding="utf-8", errors="replace")
-            if text.strip().startswith("@") and len(text.strip().splitlines()) == 1:
-                continue   # CLAUDE.md that only imports AGENTS.md
-            cut = f"\n[... cut at {GUIDE_CHARS} characters: read {name} for the rest]" if len(text) > GUIDE_CHARS else ""
-            parts.append(f"## The repository's guide ({name}): follow it\n\n{text[:GUIDE_CHARS]}{cut}")
-            break
-    notes = planning_notes_brief()
-    if notes:
-        parts.append(notes)
-    return "\n\n".join(parts + _brief())
-
-
-def environment_brief() -> str:
-    """
-    The environment for agents that answer questions and search rather than change code: the workspace and a
-    pointer to the repository's guide, without the guide itself (about 4,000 tokens for a typical AGENTS.md,
-    resent with every model call). They read it when a question needs it.
-    """
-    root = workspace()
-    parts = ["## The repository you're working in",
-             "A git repository." if _is_git() else "Not a git repository."]
-    guide = next((name for name in GUIDES if (root / name).is_file()), None)
-    if guide:
-        parts.append(f"The repository's guide is {guide}: read it (or the part you need, with search) when a question "
-                     f"is about how the code is organized or how changes are made here.")
-    notes = planning_notes_brief()
-    if notes:
-        parts.append(notes)
-    return "\n\n".join(parts + _brief())
-
-
-def place() -> str:
-    """
-    Where an agent works: its workspace, the test command, its terminal. For the `turn_context` of agents that don't have
-    now(), which begins with it: it differs between worktrees, so it isn't in the system prompt (see environment()).
-    """
-    command = test_command()
-    parts = ["## Where you're working", f"Workspace: {workspace()}",
-             f"Test command: {command}" if command else "No test command found (TEST_COMMAND isn't set)."]
-    if _rex_available():
-        block = os.environ.get("REX_BLOCK", "").strip()
-        parts.append(f"Terminal: Rex{f' (this pane: {block})' if block else ''}.")
-    return "\n".join(parts)
-
-
-def _brief() -> list[str]:
-    """The brief of the job this runs in, for the system prompt: it stays there when the conversation is shortened."""
-    work = current_brief()
-    return [work.now.prompt()] if work is not None else []
-
-
 def read_crash_log(crash_id: str = "latest", list_recent: bool = False) -> str:
     """Inspect crash logs saved by previous Modulus runs.
 
@@ -300,178 +188,6 @@ def read_crash_log(crash_id: str = "latest", list_recent: bool = False) -> str:
     return "\n".join(header) + "\n\n" + tb
 
 
-def now(with_todos: bool = True) -> str:
-    """The workspace right now, added to each request the coding agents get: branch, uncommitted changes, recent commits, the todo list."""
-    from modulus.core.crash import latest_crash
-    from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE
-
-    root = workspace()
-    parts = []
-    orig_br = ORIGIN_BRANCH.get()
-    orig_ws = ORIGIN_WORKSPACE.get()
-    if _is_git():
-        branch = _run(["git", "branch", "--show-current"], 10)[1].strip() or "(detached HEAD)"
-        status = _run(["git", "status", "--short"], 30)[1].splitlines()
-        parts.append(f"Branch {branch}. "
-                     + (f"{len(status)} changed or new file(s) not committed:" if status else "No uncommitted changes."))
-        if orig_br and orig_ws and orig_br != branch:
-            parts.append(f"Origin branch: {orig_br} (in {orig_ws}). "
-                         f"Leave your changes on {branch}: the flow merges {branch} into {orig_br} once the checks and review pass.")
-            base = ORIGIN_BASE.get()
-            if base:
-                parts.append("This worktree started from the person's checkout as it was, uncommitted files included "
-                             f"(commit {base[:10]}): work on those files as they are. A change that needs them is "
-                             "applied to the person's working tree uncommitted, and one that doesn't is committed "
-                             "without them.")
-            ahead = _run(["git", "rev-list", "--count", "HEAD", f"^{orig_br}", *([f"^{base}"] if base else [])], 10)[1].strip()
-            if ahead.isdigit() and int(ahead):
-                parts.append(f"{branch} has {ahead} commit(s) that {orig_br} doesn't, left by earlier work in this "
-                             f"conversation: " + (f"{why}. They and what you add stay on the branch, until a request "
-                                                  "says to merge it or the agent that stopped has finished. Say so "
-                                                  "in your answer."
-                                                  if (why := on_hold()) else
-                                                  "they are merged with yours, so carry on from them."))
-        if status:
-            parts.append("\n".join(status[:30]) + (f"\n[... {len(status) - 30} more]" if len(status) > 30 else ""))
-        # Without the commits Modulus's own worktrees make (a snapshot of the person's uncommitted files, a stopped
-        # run's leftovers): they aren't anyone's work, and an agent took one for the latest change
-        from modulus.core.git.worktree import LEFTOVER_MESSAGE, SNAPSHOT_MESSAGE
-        lines = _run(["git", "log", "--oneline", "-12"], 10)[1].strip().splitlines()
-        log = "\n".join([line for line in lines
-                          if not line.split(" ", 1)[-1].startswith((SNAPSHOT_MESSAGE, LEFTOVER_MESSAGE))][:8])
-        if log:
-            parts.append("Recent commits:\n" + log)
-    crash = latest_crash(cwd=str(orig_ws or root))
-    if crash:
-        ts = crash.get("timestamp") or ""
-        recent = False
-        try:
-            from datetime import datetime
-            age = (datetime.now(UTC) - datetime.fromisoformat(ts)).total_seconds()
-            recent = age <= 24 * 3600
-        except (ValueError, TypeError):
-            recent = False
-        if recent:
-            msg = (crash.get("exception_message") or "").splitlines()[0][:160]
-            parts.append(
-                f"Recent crash log: {crash.get('id')} ({ts}) - "
-                f"{crash.get('exception_type')}: {msg}. "
-                f"Use read_crash_log to inspect the full traceback if asked about it."
-            )
-    folder = session_folder()
-    if folder is not None:
-        parts.append(f"Your session folder: {folder}. It's yours to read and write without asking, and it's kept from "
-                     "one request to the next (the worktree isn't): keep briefs, logs and notes there.")
-    scope = current_scope()
-    if scope is not None:
-        parts.append(f"The person's scope for this job, which you may do without asking: {scope}. Changing files there, "
-                     "and reading ones that may hold secrets, still asks.")
-    todos = load_todos(root) if with_todos else []
-    if todos:
-        parts.append("Your todo list so far:\n" + "\n".join(todos))
-    return "\n\n".join([place(), *(["## The workspace now", *parts] if parts else [])])
-
-
-@function(
-    "Install a skill from GitHub (owner/repo[/path]), a git URL, or a local folder. "
-    "Always previews the skill and asks the user for approval before installing. "
-    "Once installed, call load_skill(name) to use it immediately; it will also be remembered in future sessions.",
-    params={
-        "source": "GitHub shorthand (owner/repo[/path]), git URL, or local path",
-        "skill": "Skill name to install when the source contains several skills (optional)",
-        "project": "Install into this workspace's .modulus/skills/ instead of ~/.modulus/skills/ (default false)",
-    },
-)
-def add_skill(source: str, skill: str = "", project: bool = False) -> str:
-    from modulus.core.project import home
-    from modulus.core.skills import fetch_skills, install_skill
-
-    dest = (workspace() / ".modulus" / "skills") if project else (home() / "skills")
-    try:
-        with fetch_skills(source) as res:
-            if not res.skills:
-                if res.problems:
-                    first_path, first_err = next(iter(res.problems.items()))
-                    return f"No valid skills found in {source} (invalid {first_path.parent.name}: {first_err})."
-                return f"No valid skills found in {source}."
-
-            if skill:
-                chosen = [f for f in res.skills if f.skill.name == skill.strip()]
-                if not chosen:
-                    names = ", ".join(f.skill.name for f in res.skills)
-                    return f"Skill '{skill}' not found in {source}. Available: {names}"
-            elif len(res.skills) == 1:
-                chosen = res.skills
-            else:
-                listing = "\n".join(f"- {f.skill.name}: {f.skill.description}" for f in res.skills)
-                return f"Found {len(res.skills)} skills in {source}. Call add_skill again with skill=<name>:\n{listing}"
-
-            item = chosen[0]
-            sk = item.skill
-            target = dest / sk.name
-            rev = f" ({res.commit[:8]})" if res.commit else ""
-            loc = f"{res.source} [{item.rel_path}]" if item.rel_path != "." else res.source
-            files = sk.files()
-            file_lines = ""
-            if files:
-                entries = [f"  - {f}" + (" [script]" if f in item.scripts else "") for f in files[:20]]
-                file_lines = "\nFiles:\n" + "\n".join(entries)
-            script_warn = (
-                f"\nWarning: contains {len(item.scripts)} script file(s): {', '.join(item.scripts)}"
-                if item.scripts else ""
-            )
-            if item.audit.ok:
-                security_section = "\nSecurity check: passed (no issues found)"
-                header = f"Install skill '{sk.name}' into {dest}?"
-            else:
-                security_section = (
-                    f"\nSECURITY WARNING ({item.audit.summary()}):\n"
-                    + item.audit.format_report(indent="  ")
-                )
-                header = (
-                    f"SECURITY WARNING: Skill '{sk.name}' has high-risk findings. Install into {dest} anyway?"
-                    if item.audit.has_high
-                    else f"Install skill '{sk.name}' into {dest}?"
-                )
-            skipped_note = ("\nNotes:\n" + "\n".join(f"  - {n}" for n in res.skipped_plugins)) if res.skipped_plugins else ""
-            overwrite_note = f"\nNote: this will overwrite the existing skill at {target}." if target.exists() else ""
-            preview = sk.body if len(sk.body) <= 1500 else sk.body[:1500] + "\n... (truncated)"
-
-            question = (
-                f"{header}\n"
-                f"Description: {sk.description}\n"
-                f"Source: {loc}{rev}"
-                f"{file_lines}{script_warn}{security_section}{skipped_note}{overwrite_note}\n\n"
-                f"--- SKILL.md ---\n{preview}\n--- end SKILL.md ---"
-            )
-            try:
-                answer = ask_person(question, ["yes", "no"]).strip().lower()
-            except QuestionWithdrawn as e:
-                return f"Skill '{sk.name}' wasn't installed: {e}."
-            except NoOneToAsk:
-                return (
-                    f"Can't install skill '{sk.name}' without asking the user for approval. "
-                    f"Ask the user to run `modulus skill add {source}` interactively."
-                )
-            if answer not in APPROVALS:
-                return f"Cancelled: user declined to install skill '{sk.name}'."
-
-            source_info = {
-                "source": res.source,
-                "url": res.url,
-                "commit": res.commit,
-                "is_local": res.is_local,
-            }
-            installed = install_skill(item, dest, source_info, overwrite=True)
-            notes = (" Notes: " + "; ".join(res.skipped_plugins)) if res.skipped_plugins else ""
-            return (
-                f"Installed skill '{sk.name}' to {installed}.{notes} "
-                f"You can now call load_skill({sk.name!r}) to use it immediately."
-            )
-    except Exception as e:
-        return f"Failed to add skill from {source}: {e}"
-
-
 _fallback_notifier = None
 
 
@@ -484,8 +200,6 @@ def _get_fallback_notifier():
         parse_max_per_hour,
     )
 
-    # _var's second argument is keep_empty, not a default. Harmless here: parse_enabled and parse_max_per_hour
-    # give these same defaults for None and for an empty value.
     # Unset gives the defaults ("on", 10)
     enabled = parse_enabled(_var("NOTIFY_PERSON"))
     max_per_hour = parse_max_per_hour(_var("NOTIFY_PERSON_MAX_PER_HOUR"))

@@ -18,7 +18,7 @@ from functools import cache
 from pathlib import Path
 
 import pytest
-from code_tools.state import GUIDE_CHARS
+from code_tools.environment import GUIDE_CHARS
 
 from tests.support.paths import ROOT, TESTS
 

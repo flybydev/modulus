@@ -7,6 +7,7 @@ The coding agents' tools, and the steps of their flow that run without a model.
 
 What the agents and flows name as `functions/code.<name>`: only that is here, and the code is in `code_tools`.
 """
+from code_tools.adding_skills import add_skill
 from code_tools.approvals.approval_eval import judge_approval
 from code_tools.approvals.broad_rules import set_aside_rules
 from code_tools.approvals.connections import permit_connection
@@ -48,6 +49,7 @@ from code_tools.coordination.sessions import (
 )
 from code_tools.editing.files import edit_file, list_files, multi_edit, outline, read_file, search, write_file
 from code_tools.editing.symbols import definition, references
+from code_tools.environment import environment, environment_brief, now, place
 from code_tools.git.change_report import rounds
 from code_tools.git.change_since import changes, revert, undo
 from code_tools.git.commit_intent import judge_commit
@@ -58,17 +60,11 @@ from code_tools.git.show_change import show_change
 from code_tools.git.update_branch import update_branch
 from code_tools.routing import baseline, route, route_rules
 from code_tools.session_tools import (
-    add_skill,
     ask_user,
     checkpoint,
-    environment,
-    environment_brief,
     hand_over,
     notify_person,
-    now,
-    place,
     read_crash_log,
-    todo_write,
     undo_to_checkpoint,
     withdraw_question,
 )
@@ -80,4 +76,5 @@ from code_tools.shell.commands import (
     schedule_wakeup,
     stop_process,
 )
+from code_tools.todos import todo_write
 from code_tools.web import web_fetch, web_search

@@ -18,8 +18,9 @@ from code_tools.checks.static_checks import _run_static_checks, check_commands
 from code_tools.git import last_change, rewind
 from code_tools.git.change_since import _snapshot, _untracked
 from code_tools.git.stopped_work import no_work_left, on_hold
-from code_tools.state import _baseline, _is_git, _json, _plans, _results, _run, _tree_state, _var, save_todos, workspace
+from code_tools.state import _baseline, _is_git, _json, _plans, _results, _run, _tree_state, _var, workspace
 from code_tools.stopping import _watch_step
+from code_tools.todos import save_todos
 from modulus.core.approvals.scope import persons_words
 from modulus.core.git.branches import work_start
 

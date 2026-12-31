@@ -69,13 +69,18 @@ from code_tools.shell.parsing import (
     _strip_heredocs,
     _unwrapped,
 )
-from code_tools.state import GIT_READ, TEST_WORDS, _approved
+from code_tools.state import _approved
 
 
 def _sure_options(args: list[str]) -> bool:
     """Whether every option is there to see: no argument before a -- holds text that could turn out to be one."""
     before = args[:args.index("--")] if "--" in args else args
     return not any(_ANY_TEXT.search(a) or _HIDES_OPTION.search(a) for a in before)
+
+
+# What git may do without asking, since it only reads
+GIT_READ = {"status", "diff", "log", "show", "rev-parse", "ls-files", "blame", "grep", "describe", "shortlog",
+            "reflog", "cat-file", "merge-base", "whatchanged"}
 
 
 def _git_safe(args: list[str]) -> bool:
@@ -254,6 +259,9 @@ def _python_safe(args: list[str]) -> bool:
                         ["-m", "mypy"]) or args[:1] == ["--version"]
 
 
+# The npm scripts that run without asking (`npm run lint`): they check or build
+TEST_WORDS = {"test", "tests", "lint", "typecheck", "check", "build", "vet", "fmt", "clippy"}
+# Programs that run without asking: None for any arguments, else a check on the arguments
 SAFE_COMMANDS = {
     **{name: None for name in ("ls", "cat", "head", "tail", "wc", "pwd", "echo", "grep", "diff",
                                "cut", "tr", "which", "file", "stat", "du", "true", "basename", "dirname",

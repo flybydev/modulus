@@ -49,11 +49,12 @@ from code_tools.shell.rules import (
     _LEAVES_FILES,
     _PLAIN_READERS,
     _PROGRAM_FOLDERS,
+    GIT_READ,
     SAFE_COMMANDS,
     _git_safe,
     _sed_reads,
 )
-from code_tools.state import GIT_READ, session_folder, workspace
+from code_tools.state import session_folder, workspace
 
 # The most characters of scripts the model is sent for one action, all of them together
 SCRIPTS_CHARS = 20_000

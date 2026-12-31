@@ -31,8 +31,9 @@ from code_tools.git.change_report import (
     _tell_merge,
 )
 from code_tools.git.change_since import changed_files_since_baseline
+from code_tools.git.coauthor import _coauthor_trailer_args
 from code_tools.git.commit_intent import _full_run_at_merge, _hold_branch, _stays_uncommitted
-from code_tools.git.commit_step import _choose_message, _coauthor_trailer_args, _unfold_leftovers
+from code_tools.git.commit_step import _choose_message, _unfold_leftovers
 from code_tools.git.held_back import _gate_new_files
 from code_tools.git.land import (
     PERSON_SIDE,
@@ -47,8 +48,8 @@ from code_tools.git.land import (
 )
 from code_tools.git.stopped_work import held_back, on_hold
 from code_tools.routing import APPROVALS
-from code_tools.state import _after_request, _baseline, _is_git, _run, _tree_state, _var, git_names, workspace
-from code_tools.stopping import _merge_in_time, _watch_step
+from code_tools.state import _baseline, _is_git, _run, _tree_state, _var, git_names, workspace
+from code_tools.stopping import _after_request, _merge_in_time, _watch_step
 from modulus.core.git.branches import already_on, is_ancestor, landed_by_hand, merge_trees, work_start
 from modulus.core.git.run import git
 from modulus.core.resources.human import ask_user

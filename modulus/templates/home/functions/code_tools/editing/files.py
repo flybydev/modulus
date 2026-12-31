@@ -20,16 +20,12 @@ from code_tools.approvals.permissions import (
     settings_action,
 )
 from code_tools.approvals.secret_files import _secrets_allowed
+from code_tools.approvals.secret_names import SENSITIVE, SENSITIVE_GLOBS
 from code_tools.coordination import ownership
 from code_tools.editing import diagnostics
 from code_tools.editing.line_matcher import LineMatcher, TooSlow
 from code_tools.git import rewind
 from code_tools.state import (
-    MAX_LINE_CHARS,
-    MAX_READ_LINES,
-    SENSITIVE,
-    SENSITIVE_GLOBS,
-    SKIP_DIRS,
     _edits_allowed,
     _is_git,
     _plans,
@@ -49,6 +45,12 @@ if TYPE_CHECKING:
 
     Definition = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
 
+SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".ruff_cache",
+             "dist", "build", ".next", "target", ".tox", ".idea", ".DS_Store"}
+# Lines read_file returns unless asked for more: everything read is sent again with every later model
+# call, so whole large files fill the context fast. Searching first and reading the part that matters is cheaper
+MAX_READ_LINES = 400
+MAX_LINE_CHARS = 2000
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
                ".webp": "image/webp"}
 MAX_IMAGE_BYTES = 5_000_000

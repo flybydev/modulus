@@ -23,25 +23,25 @@ from code_tools.checks.choosing_tests import _files_of, related_tests
 from code_tools.checks.suite_watch import NO_PROGRESS
 from code_tools.editing.diagnostics import tells_errors
 from code_tools.git.change_since import changed_files_since_baseline, is_test_file
+from code_tools.processes import run_process
 from code_tools.state import (
-    TEST_TIMEOUT,
     _baseline,
     _processes,
-    _progress,
     _resolve,
     _results,
     _run,
     _targeted_results,
     _tree_state,
     _var,
-    run_process,
     workspace,
 )
-from code_tools.stopping import _stopping
+from code_tools.stopping import _progress, _stopping
 from modulus.core.resources.human import clocks_paused
 from modulus.core.resources.tool import function
 from modulus.core.state import machine_lock
 from modulus.core.text import clip_middle
+
+TEST_TIMEOUT = 900
 
 
 def test_command() -> str | None:

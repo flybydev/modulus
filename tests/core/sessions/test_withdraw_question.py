@@ -17,7 +17,7 @@ import pytest
 from code_tools.coordination.sessions import answer_session
 from code_tools.editing.files import write_file
 from code_tools.session_tools import withdraw_question
-from code_tools.shell.commands import _approve
+from code_tools.shell.approval import _approve
 from code_tools.state import _edits_allowed
 
 from modulus.core.resources.human import BatchItem, NoOneToAsk, QuestionWithdrawn, ask_user, asking, asking_together

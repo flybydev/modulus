@@ -43,8 +43,8 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from code_tools import state
 from code_tools.approvals import auto_settings
 from code_tools.approvals.decision_log import _log, decisions_file
+from code_tools.approvals.secret_names import SENSITIVE
 from code_tools.state import (
-    SENSITIVE,
     _approved,
     _checkout,
     _plans,

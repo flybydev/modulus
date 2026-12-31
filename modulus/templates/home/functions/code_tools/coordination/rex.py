@@ -27,6 +27,7 @@ from code_tools.approvals.permissions import (
     secrets_action,
 )
 from code_tools.approvals.secret_files import _secrets_allowed
+from code_tools.git.coauthor import with_coauthor
 from code_tools.shell.approval import agent_says
 from code_tools.shell.commands import (
     _refuse_denied,
@@ -41,15 +42,9 @@ from code_tools.shell.commands import (
     settings_changed,
 )
 from code_tools.shell.git_calls import CONNECT, CONNECTS
-from code_tools.state import (
-    MAX_OUTPUT,
-    _approved,
-    _rex_panes,
-    _run,
-    _stop_flag,
-    with_coauthor,
-    workspace,
-)
+from code_tools.state import _approved, _run, workspace
+from code_tools.stopping import _stop_flag
+from modulus.core.hooks import MAX_OUTPUT
 from modulus.core.resources.tool import function
 from modulus.core.text import clip_middle, one_line
 
@@ -60,6 +55,8 @@ _WATCH_POLL_INTERVAL = 0.5
 _worker_panes: list[str] = []
 # What send_terminal typed in each pane since the last Enter, and whether a key or code in it may have changed that text
 _typed: dict[str, tuple[str, bool]] = {}
+# The panes this session opened, by their block IDs
+_rex_panes: set = set()
 # The labels open_terminal gave. _rex_panes has the IDs, which decide: a label can be another pane's by now, and one can
 # read like an ID
 _rex_labels: set[str] = set()

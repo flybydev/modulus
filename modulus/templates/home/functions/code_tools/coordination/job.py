@@ -23,10 +23,11 @@ import time
 from pathlib import Path
 from typing import Annotated, Any
 
-from code_tools import session_tools
 from code_tools.coordination import minor_edits
 from code_tools.editing import files
-from code_tools.state import in_session_folder, save_todos, workspace
+from code_tools.environment import environment, now
+from code_tools.state import in_session_folder, workspace
+from code_tools.todos import TODO_LINE, save_todos
 from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.tool import function
 from modulus.core.state.files import write_atomic
@@ -126,7 +127,7 @@ def _plan_item(item: str, before: str = "") -> str:
     item = re.sub(r"^\s*\d+\.\s+(?=\[)", "", item)      # its number in the view, copied along
     if before and (mark := re.fullmatch(r"\s*\[( |>|x|X)\]\s*", item)):
         return f"[{mark.group(1).lower()}] {before[4:]}"
-    match = session_tools.TODO_LINE.match(item)
+    match = TODO_LINE.match(item)
     if not match:
         raise ValueError(f"start each item with [ ], [>] or [x]: {item!r}")
     return f"[{match.group(1).lower()}] {match.group(2).strip()}"
@@ -266,7 +267,7 @@ def _asked(entry: dict[str, str], request_chars: int, task_chars: int) -> str:
 
 def job_environment() -> str:
     """The coordinator's `context`: where it works, then the job it's on."""
-    parts = [session_tools.environment()]
+    parts = [environment()]
     asked = _read(_current())["asked"]
     if asked:
         parts.append("## Your job\n\nKept here until the job is replaced, however long the conversation gets.\n\n"
@@ -284,9 +285,9 @@ def job_now() -> str:
     """The coordinator's `turn_context`: the workspace right now, then the job's plan and decisions."""
     file = _current()
     if file is None:
-        return session_tools.now()
+        return now()
     # Its own plan instead of the workspace's todo list, which another chat in this checkout may have written
-    parts = [session_tools.now(with_todos=False)]
+    parts = [now(with_todos=False)]
     job = _read(file)
     items = [str(item) for item in job["plan"]]
     plan = _numbered_plan(items)

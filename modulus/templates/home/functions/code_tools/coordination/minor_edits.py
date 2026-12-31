@@ -20,12 +20,16 @@ from contextlib import ExitStack
 from difflib import SequenceMatcher
 from pathlib import Path
 
+from code_tools.approvals.secret_names import SENSITIVE
 from code_tools.editing import files
+from code_tools.environment import _NOT_NOTES
 from code_tools.git import rewind
 from code_tools.git.change_since import is_test_file
-from code_tools.git.commit_step import _coauthor_trailer_args, _commit_rules, _recent_subjects, _usable_commit_message
+from code_tools.git.coauthor import _coauthor_trailer_args
+from code_tools.git.commit_step import _commit_rules, _recent_subjects, _usable_commit_message
 from code_tools.git.held_back import _secret_line
-from code_tools.state import _NOT_NOTES, SENSITIVE, _is_git, _read, _run, _stop_flag, _var, git_ignores, workspace
+from code_tools.state import _is_git, _read, _run, _var, git_ignores, workspace
+from code_tools.stopping import _stop_flag
 from modulus.core.git.run import git
 from modulus.core.git.worktree import _git_merge_lock, _git_until_stopped
 from modulus.core.resources.agent import Stopped

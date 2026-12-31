@@ -28,6 +28,8 @@ from code_tools.approvals.permissions import (
     _tilde,
     permit,
 )
+from code_tools.approvals.secret_names import SENSITIVE
+from code_tools.processes import sandbox_network, sandbox_on
 from code_tools.shell.dangers import dangerous_reason, destructive_reason
 from code_tools.shell.git_calls import CONNECTS, _changes_stash, _in_flow_worktree, reaches_beyond
 from code_tools.shell.parsing import (
@@ -55,7 +57,7 @@ from code_tools.shell.rules import (
     denied_by,
     settings_changed,
 )
-from code_tools.state import SENSITIVE, sandbox_network, sandbox_on, workspace
+from code_tools.state import workspace
 from modulus.core.resources.human import AGENT_SAYS
 from modulus.core.resources.tool import call_purpose
 

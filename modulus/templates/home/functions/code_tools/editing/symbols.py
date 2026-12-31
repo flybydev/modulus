@@ -25,20 +25,12 @@ from typing import Annotated
 
 from code_tools.approvals.permissions import reach
 from code_tools.approvals.secret_files import _secrets_allowed
+from code_tools.approvals.secret_names import SENSITIVE
 from code_tools.editing import language_server
 from code_tools.editing.diagnostics import tells_errors
-from code_tools.editing.files import _outside, python_definitions
-from code_tools.state import (
-    MAX_LINE_CHARS,
-    SENSITIVE,
-    SKIP_DIRS,
-    _is_git,
-    _run,
-    _shown,
-    _stop_flag,
-    readable_outside,
-    workspace,
-)
+from code_tools.editing.files import MAX_LINE_CHARS, SKIP_DIRS, _outside, python_definitions
+from code_tools.state import _is_git, _run, _shown, readable_outside, workspace
+from code_tools.stopping import _stop_flag
 from modulus.core.resources.tool import function
 from modulus.core.text import start_of
 

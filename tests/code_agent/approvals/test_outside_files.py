@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from code_tools import state
 from code_tools.approvals import permissions
+from code_tools.approvals.secret_names import SENSITIVE
 from code_tools.git import rewind
 
 from modulus.core import settings
@@ -214,7 +215,7 @@ def test_the_backup_of_a_secret_file_still_counts_as_one(outside, request_runnin
     with asking(Person("yes")):
         code("edit_file")(str(config), "a", "b")
     [(_, backup)] = request_running.outside_changes()
-    assert state.SENSITIVE.search(backup.as_posix()) and backup.read_text() == "a\n"
+    assert SENSITIVE.search(backup.as_posix()) and backup.read_text() == "a\n"
 
 
 def test_undo_puts_back_files_outside_the_workspace(outside, request_running):

@@ -9,8 +9,9 @@ binaries.
 
 import re
 
+from code_tools.approvals.secret_names import SENSITIVE
 from code_tools.git.change_since import CACHE_FILES, _untracked
-from code_tools.state import SENSITIVE, workspace
+from code_tools.state import workspace
 from modulus.core.resources.human import ask_user
 
 # Dotfiles that are ordinary project configuration

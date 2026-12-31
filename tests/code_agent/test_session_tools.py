@@ -6,7 +6,7 @@
 import json
 
 import pytest
-from code_tools import state
+from code_tools import todos
 
 from modulus.core.resources.human import asking
 from tests.support.fakes import ScriptedLLM, tool_call
@@ -105,10 +105,10 @@ def test_hooks_gate_and_follow_the_coders_real_tools(repo, tmp_path):
 
 def test_the_todo_list_survives_a_restart(repo):
     code("todo_write")(["[x] Read the parser", "[>] Add the check", "[ ] Run the tests"])
-    state._todos.clear()      # a new process: nothing in memory
+    todos._todos.clear()      # a new process: nothing in memory
     shown = code("now")()
     assert "[>] Add the check" in shown and "[ ] Run the tests" in shown
     # A new task starts with no list
     code("todo_write")([])
-    state._todos.clear()
+    todos._todos.clear()
     assert "todo list" not in code("now")()

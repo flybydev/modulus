@@ -10,8 +10,8 @@ import time
 from pathlib import Path
 
 import pytest
-from code_tools import state
-from code_tools.state import StillRunning, project_env
+from code_tools import processes
+from code_tools.processes import StillRunning, project_env
 
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.resources.human import asking
@@ -58,7 +58,7 @@ def test_with_the_sandbox_on_commands_write_only_in_the_workspace(repo, tmp_path
     run = code("run_command")
     sandbox = lambda name, **kw: "on" if name == "SANDBOX" else None  # noqa: E731
     monkeypatch.setitem(run.__globals__, "_var", sandbox)
-    monkeypatch.setattr(state, "_var", sandbox)
+    monkeypatch.setattr(processes, "_var", sandbox)
     outside = Path.home() / f".modulus-sandbox-test-{os.getpid()}"
     try:
         with asking(lambda question, choices: "yes"):
@@ -237,7 +237,7 @@ def test_starting_a_background_job_on_a_busy_machine_says_so(repo, monkeypatch):
 ])
 def test_with_the_sandbox_on_only_commands_it_cant_contain_ask(repo, monkeypatch, command, network, asks):
     settings = {"SANDBOX": "on", "SANDBOX_NETWORK": network}
-    monkeypatch.setattr(state, "_var", lambda name: settings.get(name))
+    monkeypatch.setattr(processes, "_var", lambda name: settings.get(name))
     asked = []
     with asking(lambda q, c: asked.append(q) or "no"):
         shell._sandbox_or_approve(command)
@@ -245,14 +245,14 @@ def test_with_the_sandbox_on_only_commands_it_cant_contain_ask(repo, monkeypatch
 
 
 def test_the_sandbox_can_cut_the_network_but_keeps_localhost(repo, monkeypatch):
-    monkeypatch.setattr(state.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(processes.shutil, "which", lambda name: "/usr/bin/" + name)
     for platform, needle in (("darwin", "(deny network-outbound"), ("linux", "--unshare-net")):
-        monkeypatch.setattr(state.sys, "platform", platform)
-        cut = " ".join(state.sandboxed("ls", repo, sandbox=True, network=False))
+        monkeypatch.setattr(processes.sys, "platform", platform)
+        cut = " ".join(processes.sandboxed("ls", repo, sandbox=True, network=False))
         assert needle in cut
-        assert needle not in " ".join(state.sandboxed("ls", repo, sandbox=True, network=True))
-    monkeypatch.setattr(state.sys, "platform", "darwin")
-    assert 'localhost' in " ".join(state.sandboxed("ls", repo, sandbox=True, network=False))
+        assert needle not in " ".join(processes.sandboxed("ls", repo, sandbox=True, network=True))
+    monkeypatch.setattr(processes.sys, "platform", "darwin")
+    assert 'localhost' in " ".join(processes.sandboxed("ls", repo, sandbox=True, network=False))
 
 
 def test_commands_run_with_the_repositorys_own_virtualenv(repo):

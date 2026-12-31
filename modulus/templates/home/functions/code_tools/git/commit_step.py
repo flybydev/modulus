@@ -17,7 +17,7 @@ from code_tools.git import commit_message
 from code_tools.git.change_since import is_doc_file, is_test_file
 from code_tools.git.held_back import _held_back
 from code_tools.routing import PREFIXES
-from code_tools.state import _is_git, _json, _run, _var, workspace
+from code_tools.state import _is_git, _json, _run, workspace
 from modulus.core.text import clip_middle
 
 # What the commit agent sees of the diff (some 8,000 tokens): every changed file gets a share
@@ -322,18 +322,6 @@ def _choose_message(text: str, ctx, quick: bool, request: str, rejected: dict) -
         return message, (f"Commit message: the commit agent's was rejected ({why}), so this one is written from the "
                          f"change.") if why else ""
     return message, f"Commit message: {note}, so it was taken off." if note else ""
-
-
-def _coauthor_trailer_args(message: str) -> list[str]:
-    """Return `git commit --trailer ...` args for COMMIT_COAUTHOR when configured and supported."""
-    from code_tools.state import COMMIT_COAUTHOR, _git_has_trailers
-    value = _var("COMMIT_COAUTHOR", keep_empty=True)
-    coauthor = COMMIT_COAUTHOR if value is None else value.strip()
-    if not re.fullmatch(r".+\s<[^<>\s]+@[^<>\s]+>", coauthor or ""):
-        return []
-    if f"Co-authored-by: {coauthor}".lower() in message.lower() or not _git_has_trailers():
-        return []
-    return ["--trailer", f"Co-authored-by: {coauthor}"]
 
 
 def prepare_commit(text: str, ctx) -> str:

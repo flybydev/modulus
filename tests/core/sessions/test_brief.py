@@ -8,7 +8,7 @@ from itertools import count
 from typing import Any
 
 import pytest
-from code_tools import session_tools
+from code_tools import environment as told
 
 from modulus.core.resources.agent import Agent, Budget
 from modulus.core.resources.agent.budget import TimeBudget
@@ -95,7 +95,7 @@ def test_the_prompt_has_the_text_and_the_fields_but_never_what_was_spent():
 
 def test_both_environments_have_the_brief_only_inside_its_job(repo):
     work = Work(read({"files": ["pkg/a.py"]}, "Build the parser")[0])
-    for environment in (session_tools.environment, session_tools.environment_brief):
+    for environment in (told.environment, told.environment_brief):
         without = environment()
         with with_brief(work):
             assert environment() == f"{without}\n\n{work.now.prompt()}"

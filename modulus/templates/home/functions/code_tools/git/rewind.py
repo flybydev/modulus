@@ -28,7 +28,8 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
-from code_tools.state import SENSITIVE, _is_git, _run, workspace
+from code_tools.approvals.secret_names import SENSITIVE
+from code_tools.state import _is_git, _run, workspace
 from modulus.core.git.run import git, git_bytes
 from modulus.core.resources.human import NoOneToAsk
 from modulus.core.resources.human import ask_user as ask_person

@@ -21,8 +21,9 @@ from types import SimpleNamespace
 
 import pytest
 from code_tools.approvals import permissions
+from code_tools.approvals.secret_names import SENSITIVE, SENSITIVE_GLOBS
 from code_tools.editing import files
-from code_tools.state import SENSITIVE, SENSITIVE_GLOBS, git_ignores
+from code_tools.state import git_ignores
 
 from modulus.cli import headless
 from modulus.core.approvals import scope

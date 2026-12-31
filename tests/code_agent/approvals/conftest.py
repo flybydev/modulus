@@ -31,9 +31,9 @@ def panes(monkeypatch):
     monkeypatch.setattr(rex, "_run", lambda args, timeout=30: calls.append(args) or (0, '{"block_ids": ["block:1"]}'))
     monkeypatch.setattr(rex, "_typed", {})
     monkeypatch.setattr(rex, "_allowed_in", set())
-    state._rex_panes.clear()
+    rex._rex_panes.clear()
     yield calls
-    state._rex_panes.clear()
+    rex._rex_panes.clear()
 
 
 @pytest.fixture

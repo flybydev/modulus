@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from code_tools.state import project_env, sandboxed
+from code_tools.processes import project_env, sandboxed
 from modulus.core.text import one_line, start_of
 
 

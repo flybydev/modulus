@@ -47,9 +47,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from code_tools.approvals.secret_names import SENSITIVE
 from code_tools.editing import language_server
 from code_tools.editing.language_server import Problem, ServerError
-from code_tools.state import SENSITIVE, _is_git, _run, _var, workspace
+from code_tools.state import _is_git, _run, _var, workspace
 
 RUFF_LINE = re.compile(r"^.+?:(\d+):\d+: (\S+)(?: \[\*\])? (.*)$")
 PYTHON = {".py", ".pyi"}
