@@ -361,7 +361,7 @@ def test_parallel_read_only_tools_inherit_workspace_override(tmp_path):
     assert all(ws == str(tmp_path) for _, ws in seen)
 
 
-# ---- Phase F: background helper agents ----
+# ---- background helper agents ----
 
 
 def test_background_helper_returns_at_once_and_helper_result_collects():

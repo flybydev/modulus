@@ -16,7 +16,7 @@ import pytest
 from modulus.core.resources.agent import Agent, Request, answering, current_request
 from modulus.core.resources.human import Waiting, steering
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
-from modulus.core.resources.tool import Function, Tool, function
+from modulus.core.resources.tool import Function, function
 from tests.support.fakes import ScriptedLLM
 
 
@@ -117,53 +117,41 @@ def test_a_retry_inside_a_helper_waits_on_its_combined_stop_signal():
     assert _wait_to_retry(5, combined) is True                        # the caller stopped: it ends early
 
 
+class Person:
+    """Who interrupts the agent at work, with what is queued then."""
+
+    def __init__(self):
+        self.queued, self.interrupts = [], threading.Event()
+
+    def says(self, *texts):
+        self.queued.extend(texts)
+        self.interrupts.set()
+
+    def steering(self):
+        return steering(self._taken, self.interrupts)
+
+    def _taken(self):
+        texts, self.queued = self.queued, []
+        self.interrupts.clear()
+        return texts
+
+
+class Streaming(ScriptedLLM):
+    def chat(self, messages, system=None, tools=None, on_delta=None):
+        reply = super().chat(messages)
+        on_delta("text", reply.text or "part")
+        return reply
+
+
 @pytest.mark.parametrize("said", [["actually say done"], []])     # nothing when the queued message is being edited
 def test_steer_now_handled_on_final_forced_answer_turn(said):
-    class _SteerOnFinalLLM:
-        def __init__(self, interjections: list, steer_event: threading.Event):
-            self.interjections = interjections
-            self.steer_event = steer_event
-            self.calls = 0
-
-        def chat(self, messages, system=None, tools=None, on_delta=None, timeout=None):
-            self.calls += 1
-            if self.calls == 1:
-                return LLMResponse(text="", tool_calls=[ToolCall(id="c1", name="noop", arguments={})])
-            if self.calls == 2:
-                self.interjections.extend(said)
-                self.steer_event.set()
-                if on_delta:
-                    on_delta("text", "partial")
-                return LLMResponse(text="partial")
-            return LLMResponse(text="done")
-
-    class _NoopTool(Tool):
-        def __init__(self):
-            super().__init__("noop")
-
-        def spec(self):
-            from modulus.core.resources.tool import ToolSpec
-            return ToolSpec(name="noop", description="noop", parameters={"type": "object", "properties": {}})
-
-        def run(self, **kwargs):
-            return "ok"
-
-    pending = []
-    steer_event = threading.Event()
-    llm = _SteerOnFinalLLM(pending, steer_event)
-    agent = Agent("a", llm, tools={"noop": _NoopTool()}, max_iter=1)
-    agent.on_event = lambda e: None
-
-    def drain():
-        out = list(pending)
-        pending.clear()
-        steer_event.clear()
-        return out
-
-    with steering(drain, steer_event):
-        reply = agent.message("start")
-    assert reply == "done"
-    assert llm.calls == 3
+    person = Person()
+    agent = Agent("a", Streaming(calls("slow_write", "a"), lambda: person.says(*said) or "partial", "done"),
+                  tools={"slow_write": Function("slow_write", slow_write)}, max_iter=1)
+    agent.on_event = lambda event: None
+    with person.steering():
+        assert agent.message("start") == "done"
+    assert len(agent.llm.messages) == 3
 
 
 @pytest.mark.parametrize("depth, latest", [(0, "and the docs"), (1, "fix it")], ids=["the person's agent", "a helper"])
@@ -184,25 +172,12 @@ def test_only_what_the_person_adds_counts_as_their_latest_message(depth, latest)
 
 def test_the_request_given_again_moves_to_the_words_that_interrupt_the_reply_to_it():
     """A provider that starts over gets long tool results cut, so the request can't stay with those."""
-    queued, steer = [], threading.Event()
-
-    class Shortened(ScriptedLLM):
-        def chat(self, messages, system=None, tools=None, on_delta=None):
-            if len(self.messages) == 1:
-                queued.append("faster")
-                steer.set()
-            reply = super().chat(messages)
-            on_delta("text", "part")
-            return reply
-
-    def drain():
-        steer.clear()
-        return [queued.pop()] if queued else []
-    first = calls("slow_write", "a")
+    person, first = Person(), calls("slow_write", "a")
     first.compacted = 1000
-    agent = Agent("a", Shortened(first, "cut off", "done"), tools={"slow_write": Function("slow_write", slow_write)})
+    agent = Agent("a", Streaming(first, lambda: person.says("faster") or "cut off", "done"),
+                  tools={"slow_write": Function("slow_write", slow_write)})
     agent.on_event = lambda event: None
-    with steering(drain, steer):
+    with person.steering():
         assert agent.message("code word heron") == "done"
     result, said = agent.llm.messages[-1][-2:]
     assert result.tool_results[0].content == "wrote a"
@@ -212,12 +187,6 @@ def test_the_request_given_again_moves_to_the_words_that_interrupt_the_reply_to_
 def test_a_request_to_interrupt_that_stays_without_words_cuts_off_only_one_reply():
     steer = threading.Event()
     steer.set()
-
-    class Streaming(ScriptedLLM):
-        def chat(self, messages, system=None, tools=None, on_delta=None):
-            reply = super().chat(messages)
-            on_delta("text", reply.text)
-            return reply
     agent = Agent("a", Streaming("cut off", "whole", "too many"))
     agent.on_event = lambda event: None
     with steering(lambda: [], steer):
@@ -225,21 +194,10 @@ def test_a_request_to_interrupt_that_stays_without_words_cuts_off_only_one_reply
 
 
 def test_a_message_that_comes_before_the_first_tool_call_skips_it():
-    queued, steer = [], threading.Event()
-
-    class Interrupted(ScriptedLLM):
-        def chat(self, messages, system=None, tools=None):
-            reply = super().chat(messages)
-            if len(self.messages) == 1:
-                queued.append("leave it")
-                steer.set()
-            return reply
-
-    def drain():
-        steer.clear()
-        return [queued.pop()] if queued else []
-    agent = Agent("a", Interrupted(calls("slow_write", "a"), "done"), tools={"slow_write": Function("slow_write", slow_write)})
-    with steering(drain, steer):
+    person = Person()
+    agent = Agent("a", ScriptedLLM(lambda: person.says("leave it") or calls("slow_write", "a"), "done"),
+                  tools={"slow_write": Function("slow_write", slow_write)})
+    with person.steering():
         assert agent.message("go") == "done"
     assert "interjected" in agent.last_tool_calls[0].result
     assert agent.llm.messages[-1][-1].content == "leave it"
@@ -248,26 +206,17 @@ def test_a_message_that_comes_before_the_first_tool_call_skips_it():
 @pytest.mark.parametrize("said", [["stop, do something else"], []])     # nothing when the queued message is being edited
 def test_interjecting_while_tools_run_one_at_a_time_skips_the_rest(said):
     """The skipped calls' results used to leave out the tool's name, which raised TypeError."""
-    pending: list[str] = []
-    steer_event = threading.Event()
+    person = Person()
 
     def write(text: str) -> str:
-        pending.extend(said)
-        steer_event.set()
+        person.says(*said)
         return f"wrote {text}"
 
     two = LLMResponse(text="", tool_calls=[ToolCall(id="1", name="write", arguments={"text": "a"}),
                                            ToolCall(id="2", name="write", arguments={"text": "b"})])
     llm = ScriptedLLM(two, "changed course")
     agent = Agent("a", llm, tools={"write": Function("write", write)})
-
-    def drain():
-        out = list(pending)
-        pending.clear()
-        steer_event.clear()
-        return out
-
-    with steering(drain, steer_event):
+    with person.steering():
         assert agent.message("go") == "changed course"
     first, second = agent.last_tool_calls[:2]
     assert first.result == "wrote a"

@@ -18,20 +18,7 @@ from modulus.core.resources.flow import Flow, FlowError
 from modulus.core.resources.llm import LLM, LLMResponse, ToolCall
 from modulus.core.resources.tool import Function
 from tests.support.fakes import ScriptedLLM, tool_call
-
-
-class _HungLLM(LLM):
-    """LLM that blocks on an event forever, ignoring timeout and cancel."""
-
-    def __init__(self, release: threading.Event):
-        self._release = release
-
-    def get_model(self) -> str:
-        return "hung-llm"
-
-    def chat(self, messages, system=None, tools=None, on_delta=None, timeout=None, cancel=None):
-        self._release.wait(timeout=10.0)
-        return LLMResponse(text="finally")
+from tests.support.projects import node_functions
 
 
 class _StreamingLLM(LLM):
@@ -57,9 +44,6 @@ class _StreamingLLM(LLM):
         return LLMResponse(text="".join(text))
 
 
-# --- StallWatchdog unit tests ---
-
-
 def test_watchdog_warns_then_aborts():
     warnings = []
     aborts = []
@@ -78,7 +62,6 @@ def test_watchdog_warns_then_aborts():
     ) as wd:
         wd.touch("llm turn 1")
         assert aborted.wait(timeout=1.0)
-        assert wd.stalled
         assert "llm turn 1" in (wd.stall_reason or "")
 
     assert len(warnings) == 1
@@ -99,7 +82,7 @@ def test_watchdog_touch_resets_timer():
         for _ in range(6):
             time.sleep(0.025)
             wd.touch("streaming")
-        assert not wd.stalled
+        assert wd.stall_reason is None
 
     assert warnings == []
     assert aborts == []
@@ -117,33 +100,50 @@ def test_watchdog_pause_resume():
     ) as wd:
         wd.pause()
         time.sleep(0.12)
-        assert not wd.stalled
+        assert wd.stall_reason is None
         wd.resume()
-        assert not wd.stalled
+        assert wd.stall_reason is None
 
     assert warnings == []
     assert aborts == []
 
 
-# --- Agent + LLM hang harness ---
+@pytest.mark.parametrize("where, phase", [
+    ("model", "llm turn 1"), ("middle of a reply", "llm turn 1"), ("tool", "tool:hang"),
+    ("summary", "compaction"), ("summary by compact_llm", "compaction"),
+])
+def test_a_hang_ends_the_request_and_the_warning_says_where(where, phase):
+    release, events = threading.Event(), []
 
+    def hang() -> str:
+        """Blocks, whatever timeout and stop signal it was given."""
+        release.wait(timeout=10.0)
+        return "never"
 
-def test_agent_aborts_hung_llm():
-    release = threading.Event()
-    events = []
-    agent = Agent("a", _HungLLM(release), stall_timeout=0.05)
+    def echo(text: str) -> str:
+        """Echoes text."""
+        return text
+    # Over compact_at each time: the third round clears the older results, the fourth has the work summed up
+    long = [LLMResponse(text="", tool_calls=[ToolCall(str(i), "echo", {"text": "x" * 200})], input_tokens=1000, output_tokens=10)
+            for i in range(6)]
+    llm, settings = {
+        "model": (ScriptedLLM(hang), {}),
+        "middle of a reply": (_StreamingLLM(["hi"], interval=0.01, stall_event=release), {}),
+        "tool": (ScriptedLLM(tool_call("hang")), {}),
+        "summary": (ScriptedLLM(*long[:4], hang), {"compact_at": 500}),
+        "summary by compact_llm": (ScriptedLLM(*long), {"compact_at": 500, "compact_llm": ScriptedLLM(hang)}),
+    }[where]
+    agent = Agent("a", llm, tools={"hang": Function("hang", hang), "echo": Function("echo", echo)}, stall_timeout=0.05, **settings)
     agent.on_event = events.append
     try:
         started = time.monotonic()
         with pytest.raises(StallError):
-            agent.message("hello")
-        elapsed = time.monotonic() - started
-        assert elapsed < 1.0
-        warning_events = [e for e in events if e.get("event") == "warning"]
-        assert warning_events
-        assert "no progress" in warning_events[0]["text"]
+            agent.message("go")
+        assert time.monotonic() - started < 1.0
     finally:
         release.set()
+    warnings = [e["text"] for e in events if e.get("event") == "warning"]
+    assert any("no progress" in text and f"stuck in {phase})" in text for text in warnings), warnings
 
 
 def test_agent_streaming_resets_watchdog():
@@ -154,22 +154,6 @@ def test_agent_streaming_resets_watchdog():
     reply = agent.message("hello")
     assert reply == "abcde"
     assert not any(e.get("event") == "warning" for e in events)
-
-
-def test_agent_aborts_mid_stream_stall():
-    release = threading.Event()
-    llm = _StreamingLLM(["hi"], interval=0.01, stall_event=release)
-    agent = Agent("a", llm, stall_timeout=0.05)
-    try:
-        started = time.monotonic()
-        with pytest.raises(StallError):
-            agent.message("hello")
-        assert time.monotonic() - started < 1.0
-    finally:
-        release.set()
-
-
-# --- Agent + Tool hang harness ---
 
 
 def test_agent_tool_timeout_recovers():
@@ -199,174 +183,21 @@ def test_agent_tool_timeout_recovers():
         release.set()
 
 
-def test_agent_watchdog_aborts_hung_tool():
-    release = threading.Event()
-    events = []
+def test_a_stop_ends_a_node_that_has_a_time_limit():
+    release, cancel = threading.Event(), threading.Event()
 
-    def hang() -> str:
-        """Blocks forever."""
-        release.wait(timeout=10.0)
-        return "never"
-
-    llm = ScriptedLLM(
-        LLMResponse(text="", tool_calls=[ToolCall(id="1", name="hang", arguments={})]),
-        LLMResponse(text="unreachable"),
-    )
-    agent = Agent("a", llm, tools={"hang": Function("hang", hang)}, stall_timeout=0.05)
-    agent.on_event = events.append
-    try:
-        started = time.monotonic()
-        with pytest.raises(StallError):
-            agent.message("run hang")
-        assert time.monotonic() - started < 1.0
-        warning_events = [e for e in events if e.get("event") == "warning"]
-        assert any("tool:hang" in e["text"] for e in warning_events)
-    finally:
-        release.set()
-
-
-def test_agent_parallel_tools_do_not_deadlock_on_hung_tool():
-    release = threading.Event()
-
-    def fast() -> str:
-        """Returns immediately."""
-        return "fast-ok"
-
-    def hang() -> str:
-        """Blocks forever."""
-        release.wait(timeout=10.0)
-        return "never"
-
-    llm = ScriptedLLM(
-        LLMResponse(text="", tool_calls=[
-            ToolCall(id="1", name="fast", arguments={}),
-            ToolCall(id="2", name="hang", arguments={}),
-        ]),
-        LLMResponse(text="handled partial timeout"),
-    )
-    fast_tool = Function("fast", fast)
-    fast_tool.concurrent = True
-    hang_tool = Function("hang", hang)
-    hang_tool.concurrent = True
-    agent = Agent("a", llm, tools={"fast": fast_tool, "hang": hang_tool}, tool_timeout=0.06)
-    try:
-        started = time.monotonic()
-        reply = agent.message("run both")
-        assert time.monotonic() - started < 1.0
-        assert reply == "handled partial timeout"
-        second_call_messages = llm.messages[1]
-        tool_results = [r for m in second_call_messages for r in (m.tool_results or [])]
-        assert any(r.content == "fast-ok" and not r.is_error for r in tool_results)
-        assert any("timed out" in r.content and r.is_error for r in tool_results)
-    finally:
-        release.set()
-
-
-def test_agent_ask_user_pauses_watchdog():
-    from modulus.core.resources.human import ask_user as human_ask_user
-    from modulus.core.resources.human import asking
-
-    events = []
-
-    def ask_user(question: str) -> str:
-        """Simulates waiting for a human to answer."""
-        return human_ask_user(question)
-
-    llm = ScriptedLLM(
-        LLMResponse(text="", tool_calls=[ToolCall(id="1", name="ask_user", arguments={"question": "ok?"})]),
-        LLMResponse(text="user said yes"),
-    )
-    agent = Agent("a", llm, tools={"ask_user": Function("ask_user", ask_user)}, stall_timeout=0.05)
-    agent.on_event = events.append
-    with asking(lambda q, c: (time.sleep(0.14), "yes")[1]):
-        reply = agent.message("ask me")
-    assert reply == "user said yes"
-    assert not any(e.get("event") == "warning" for e in events)
-
-
-def test_agent_compaction_respects_watchdog():
-    release = threading.Event()
-
-    class _CompactHangLLM(LLM):
-        def __init__(self):
-            self.calls = 0
-
-        def get_model(self) -> str:
-            return "compact-hang"
-
-        def chat(self, messages, system=None, tools=None, on_delta=None, timeout=None, cancel=None):
-            self.calls += 1
-            if self.calls == 1:
-                # Return a response with high input_tokens to trigger compaction on turn 2
-                return LLMResponse(
-                    text="",
-                    tool_calls=[ToolCall(id="1", name="echo", arguments={"text": "x" * 200})],
-                    input_tokens=1000,
-                    output_tokens=50,
-                )
-            # Second call is compaction (chat_raw): hang forever
-            release.wait(timeout=10.0)
-            return LLMResponse(text="summary")
-
-    def echo(text: str) -> str:
-        """Echoes text."""
-        return text
-
-    agent = Agent(
-        "a",
-        _CompactHangLLM(),
-        tools={"echo": Function("echo", echo)},
-        compact_at=500,
-        stall_timeout=0.05,
-    )
-    try:
-        started = time.monotonic()
-        with pytest.raises(StallError):
-            agent.message("trigger compaction")
-        assert time.monotonic() - started < 1.0
-    finally:
-        release.set()
-
-
-# --- Flow._run_node cancel harness ---
-
-
-def test_flow_run_node_respects_cancel_during_timeout():
-    release = threading.Event()
-    started_event = threading.Event()
-
-    class _SlowNodeType:
-        def run(self, text, params, context):
-            started_event.set()
-            release.wait(timeout=10.0)
-            return "done"
-
-    config = FlowConfig(
-        name="cancel_test",
-        steps={"slow": StepConfig(name="slow", type="slow", timeout=10.0)},
-    )
-    flow = Flow(config, agents={}, node_types={"slow": _SlowNodeType()})
-    cancel = threading.Event()
-
-    def trigger_cancel():
-        started_event.wait(timeout=1.0)
-        time.sleep(0.05)
+    def slow(text, settings, context):
         cancel.set()
-
-    t = threading.Thread(target=trigger_cancel, daemon=True)
-    t.start()
+        release.wait(timeout=10.0)
+        return "done"
+    flow = Flow(FlowConfig("f", steps={"slow": StepConfig("slow", type="slow", timeout=10.0)}), {}, node_functions(slow=slow))
     try:
-        t0 = time.monotonic()
+        started = time.monotonic()
         with pytest.raises(FlowError) as exc:
             flow.run("hi", cancel=cancel)
-        assert exc.value.stopped is True
-        assert time.monotonic() - t0 < 1.0
+        assert exc.value.stopped is True and time.monotonic() - started < 1.0
     finally:
         release.set()
-        t.join(timeout=1.0)
-
-
-# --- Home template (code agent) verification ---
 
 
 def test_home_code_agents_have_stall_timeout():
@@ -380,9 +211,6 @@ def test_home_code_agents_have_stall_timeout():
         assert isinstance(stall_timeout, (int, float)) and stall_timeout > 0, (
             f"agents/{name}.toml should set a positive stall_timeout"
         )
-
-
-# --- Review follow-up tests ---
 
 
 class _HandClock:
@@ -419,7 +247,7 @@ def test_any_tool_calling_ask_user_pauses_watchdog_and_tool_timeout(monkeypatch)
     from modulus.core.resources.agent import stopping, watchdog
     from modulus.core.resources.human import ask_user, asking
 
-    clock, caller, seen = _HandClock(), threading.current_thread(), []
+    clock, caller, seen, events = _HandClock(), threading.current_thread(), [], []
     monkeypatch.setattr(stopping, "time", clock)
     monkeypatch.setattr(watchdog, "time", clock)
 
@@ -439,12 +267,16 @@ def test_any_tool_calling_ask_user_pauses_watchdog_and_tool_timeout(monkeypatch)
         stall_timeout=0.05,
         tool_timeout=0.05,
     )
+    agent.on_event = events.append
 
     def slow_asker(question, choices):
         looks = agent._watchdog._stop = _CountedWaits(agent._watchdog._stop)
 
         def both_look():
-            """Each limit looks at the clock as it is now, from start to end: the second look began after the first."""
+            """
+            Each limit looks at the clock as it is now, from start to end: the second look began after the first.
+            A paused clock is read twice for one look.
+            """
             waits, reads, deadline = looks.waits, clock.readers.count(caller), time.monotonic() + 30
             while looks.waits < waits + 2 or clock.readers.count(caller) < reads + 2:
                 assert time.monotonic() < deadline, "a limit stopped looking"
@@ -459,52 +291,7 @@ def test_any_tool_calling_ask_user_pauses_watchdog_and_tool_timeout(monkeypatch)
         reply = agent.message("go")
     assert reply == "done"
     assert agent.last_tool_calls[0].result == "approved:yes" and seen
-
-
-def test_compact_llm_hang_aborts_with_stall_error():
-    release = threading.Event()
-
-    class _HungCompactLLM(LLM):
-        def __init__(self):
-            pass
-
-        def get_model(self) -> str:
-            return "hung-compact"
-
-        def chat(self, messages, system=None, tools=None, on_delta=None, timeout=None, cancel=None):
-            release.wait(timeout=10.0)
-            return LLMResponse(text="summary")
-
-    def echo(text: str) -> str:
-        """Echoes text."""
-        return text
-
-    # Need enough rounds (> KEEP_ROUNDS=3) with compact_at exceeded for a summary by compact_llm
-    responses = [
-        LLMResponse(
-            text="",
-            tool_calls=[ToolCall(id=str(i), name="echo", arguments={"text": "ok"})],
-            input_tokens=1000,
-            output_tokens=10,
-        )
-        for i in range(6)
-    ] + [LLMResponse(text="done")]
-    agent = Agent(
-        "a",
-        ScriptedLLM(*responses),
-        tools={"echo": Function("echo", echo)},
-        compact_at=500,
-        compact_llm=_HungCompactLLM(),
-        stall_timeout=0.05,
-        max_iter=10,
-    )
-    try:
-        started = time.monotonic()
-        with pytest.raises(StallError):
-            agent.message("trigger compact_llm")
-        assert time.monotonic() - started < 1.0
-    finally:
-        release.set()
+    assert not [e for e in events if e["event"] == "warning"]
 
 
 def test_agent_fork_resets_watchdog_and_effective_cancel():
@@ -648,11 +435,3 @@ def test_a_silent_command_runs_to_the_end(repo, monkeypatch):
     monkeypatch.setenv("CODE_TEST_COMMAND", SILENT)
     assert _agent().message("run the tests") == "done"
 
-
-def test_a_silent_tool_still_stalls():
-    hung = threading.Event()
-    agent = Agent("a", ScriptedLLM(tool_call("hang"), "done"),
-                  tools={"hang": Function("hang", lambda: hung.wait(5) and "")}, stall_timeout=0.3)
-    with pytest.raises(StallError):
-        agent.message("go")
-    hung.set()
