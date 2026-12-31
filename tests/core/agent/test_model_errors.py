@@ -3,9 +3,11 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """A model call that fails: tried again, handed to the model's fallback, or waiting for someone to sign in, and when it ends."""
+import threading
+
 import pytest
 
-from modulus.core.resources.agent import Agent, model_errors
+from modulus.core.resources.agent import Agent, Stopped, model_errors
 from modulus.core.resources.agent.model_errors import SignInExpired
 from modulus.core.resources.human import unattended
 from modulus.core.resources.tool import Function
@@ -67,6 +69,20 @@ def test_waiting_for_a_retry_isnt_a_stall(monkeypatch):
     agent = Agent("a", ScriptedLLM(fails(Overloaded("overloaded")), "done"), stall_timeout=0.1)
     assert agent.message("go") == "done"
     assert not any("no progress" in w for w in agent.last_warnings)
+
+
+def test_a_stop_that_closes_the_connection_is_a_stop_and_keeps_what_was_written():
+    class Cut(ScriptedLLM):
+        def chat(self, messages, system=None, tools=None, on_delta=None):
+            on_delta("text", "The cause is ")
+            agent.cancel.set()
+            raise ConnectionError("closed")
+
+    agent = Agent("a", Cut())
+    agent.cancel = threading.Event()
+    with pytest.raises(Stopped):
+        agent.message("go")
+    assert agent.last_turns[-1]["text"] == "The cause is"
 
 
 def test_an_unattended_helper_waits_for_a_sign_in_only_so_long(monkeypatch, waits):

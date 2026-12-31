@@ -84,6 +84,19 @@ def test_a_crashed_request_resumes_at_its_turn_and_is_not_charged_twice():
     assert checkpoint.load() == {"done": True}
 
 
+def test_only_the_provider_that_returned_a_turn_gets_it_back_as_it_was_after_a_resume():
+    """Another provider can't take a thinking block or its signature."""
+    first = tool_call("look")
+    first.raw = {"content": "a signed thought"}
+    # An LLM's provider is the module its class is in: PricedLLM is from another one
+    for llm, raw in ((CrashingLLM("finished", crash_after=1), first.raw), (PricedLLM("finished"), None)):
+        checkpoint = Checkpoint(Record(), "flow/a")
+        with pytest.raises(Crash):
+            make(CrashingLLM(first, crash_after=1), []).message("go", checkpoint=checkpoint)
+        assert make(llm, []).message("go", checkpoint=checkpoint) == "finished"
+        assert llm.messages[0][1].raw == raw, type(llm).__name__
+
+
 def _looks(llm, seen):
     def look() -> str:
         """Look"""
