@@ -142,13 +142,11 @@ def test_the_person_can_keep_a_request_with_the_first_agent(working_flow):
 
 def test_what_the_coordinator_waits_for_reaches_the_coordinator(working_flow, tmp_path):
     script, agents = working_flow
-    script(modulus=[tool_call("escalate", to="coordinator", task="Two parts"), "Big"],
-           coordinator=["Started two workers"]).run("migrate it all", session_id="s")
+    _coordinated(script)
     # A question in between is the first agent's, and doesn't take the job from the coordinator
     assert script(modulus=["Two"]).run("how many workers?", session_id="s").output == "Two"
     # Nor does a change that went to the coder, nor a restart (--resume)
-    script(modulus=[tool_call("escalate", to="coder", task="Fix add"), "One bug"],
-           code=["Nothing to change"]).run("fix add", session_id="s")
+    script(modulus=escalated("Fix add", "coder"), code=["Nothing to change"]).run("fix add", session_id="s")
     script, agents = scripted_working_flow(tmp_path / "home")
     for message in ("[automatic] wake-up: check the build", REPORT, "[automatic] session b1b1b1b1 finished a request",
                     "[from session b1b1b1b1] the parser is done"):
@@ -162,8 +160,7 @@ def test_what_the_coordinator_waits_for_reaches_the_coordinator(working_flow, tm
 
 def test_what_the_coder_waits_for_reaches_the_coder(working_flow):
     script, agents = working_flow
-    script(modulus=[tool_call("escalate", to="coder", task="Fix add"), "One bug"],
-           code=["Nothing to change"]).run("fix add", session_id="s")
+    script(modulus=escalated("Fix add", "coder"), code=["Nothing to change"]).run("fix add", session_id="s")
     flow = script(code=["The build passed"])
     assert flow.run("[automatic] wake-up: check the build", session_id="s").output == "The build passed"
     # As it came: marked as from a program, so it doesn't count as the person's permission
@@ -214,8 +211,7 @@ def test_waiting_for_sends_the_persons_message_to_who_has_the_job(waiting_for):
 
 
 def _coordinated(script, session="s"):
-    script(modulus=[tool_call("escalate", to="coordinator", task="Two parts"), "Big"],
-           coordinator=["Started a worker"]).run("migrate it all", session_id=session)
+    script(modulus=escalated("Two parts"), coordinator=["Started a worker"]).run("migrate it all", session_id=session)
 
 
 def test_a_follow_up_during_an_open_job_goes_to_the_coordinator(working_flow, tmp_path):
@@ -319,8 +315,7 @@ def test_a_coordinator_that_asks_before_it_has_workers_gets_the_answer(working_f
     script, _ = working_flow
     for last, listens in (("Two parts: the parser, then the CLI. Shall I start?", "coordinator"),
                           ("One worker was enough: done", "modulus")):
-        script(modulus=[tool_call("escalate", to="coordinator", task="Two parts"), "Big"],
-               coordinator=[last]).run("migrate it all", session_id=listens)
+        script(modulus=escalated("Two parts"), coordinator=[last]).run("migrate it all", session_id=listens)
         assert script(**{listens: ["Right"]}).run("yes", session_id=listens).output == "Right", last
         assert script(modulus=["Hello"]).run("hi", session_id=listens).output == "Hello", last
 
@@ -339,8 +334,8 @@ def in_worktrees(working_flow, repo, tmp_path, monkeypatch):
             return "reader"
 
         def chat(self, messages, **_):
-            asked = json.loads(messages[0].content)
-            merges = not asked["earlier_work"] or "merge" in asked["request"]
+            shown = json.loads(messages[0].content)
+            merges = not shown["earlier_work"] or "merge" in shown["request"]
             return LLMResponse(text=json.dumps({"change": "merge" if merges else "hold", "leave_out": []}))
     monkeypatch.setattr("code_tools.approvals.classifier._get_classifier_llm", Reader)
     monkeypatch.setenv("MODULUS_CWD", str(repo))
@@ -363,10 +358,6 @@ def in_worktrees(working_flow, repo, tmp_path, monkeypatch):
     return request, agents
 
 
-def _to_coder(task="Add a test"):
-    return [tool_call("escalate", to="coder", task=task), "Found the place"]
-
-
 WRITE = tool_call("write_file", path="NOTES.md", content="# Notes\n")
 
 
@@ -378,7 +369,7 @@ def _stopped(request, where):
         where.append(_place())
         stop.set()
         return tool_call("read_file", path="NOTES.md")
-    assert request("add notes", stop, modulus=_to_coder("Add notes on merge rules"), code=[WRITE, stop_now]) is None
+    assert request("add notes", stop, modulus=escalated("Add notes on merge rules", "coder"), code=[WRITE, stop_now]) is None
 
 
 def _place():
@@ -472,7 +463,7 @@ def test_a_question_about_stopped_work_is_answered_in_its_worktree_and_doesnt_me
 def test_after_it_gave_up_the_next_message_goes_to_the_coder_on_the_same_branch(in_worktrees, repo):
     request, agents = in_worktrees
     with asking(lambda q, c: "stop here"):
-        assert "checks still fail" in request("add a test", modulus=_to_coder(), code=FAILING_ROUNDS)
+        assert "checks still fail" in request("add a test", modulus=escalated("Add a test", "coder"), code=FAILING_ROUNDS)
     [branch] = [b for b in _branches(repo) if b.startswith("modulus/")]
     where = []
 
@@ -509,7 +500,7 @@ def _refused_merge(request, repo):
     def finish_as_the_person_switches_branch():
         git(repo, "checkout", "-qb", "elsewhere")
         return "Added the notes"
-    said = request("add notes", modulus=_to_coder("Add notes on merge rules"),
+    said = request("add notes", modulus=escalated("Add notes on merge rules", "coder"),
                    code=[WRITE, finish_as_the_person_switches_branch])
     assert "Not merged yet" in said
     git(repo, "checkout", "-q", main)
@@ -522,21 +513,21 @@ def _refused_merge(request, repo):
 ])
 def test_the_answer_to_the_coders_question_goes_to_the_coder(in_worktrees, answer, listens):
     request, _ = in_worktrees
-    request("fix add", modulus=_to_coder("Fix add"), code=[answer])
+    request("fix add", modulus=escalated("Fix add", "coder"), code=[answer])
     assert request("the first", **{listens: ["Right"]}) == "Right"
     assert request("thanks", modulus=["Sure"]) == "Sure"
 
 
 def test_a_finished_coder_request_changes_nothing(in_worktrees, repo):
     request, _ = in_worktrees
-    request("add notes", modulus=_to_coder("Add notes"), code=[WRITE, "Added. Want an index too?"])
+    request("add notes", modulus=escalated("Add notes", "coder"), code=[WRITE, "Added. Want an index too?"])
     assert (repo / "NOTES.md").is_file()
     assert request("where?", modulus=["In NOTES.md"]) == "In NOTES.md"
 
 
 def test_an_automatic_message_doesnt_use_up_the_persons(in_worktrees):
     request, _ = in_worktrees
-    request("fix add", modulus=_to_coder("Fix add"), code=["Should it add?"])
+    request("fix add", modulus=escalated("Fix add", "coder"), code=["Should it add?"])
     for _ in range(2):
         assert request("[automatic] background p1 (make) exited 0", code=["It ended"]) == "It ended"
     assert request("yes", code=["Right"]) == "Right"
@@ -659,14 +650,14 @@ def test_drawing_the_status_line_doesnt_ask_who_listens(chat_app, monkeypatch):
     monkeypatch.setattr(listening, "POLL_SECONDS", 60.0)
 
     async def _run():
-        app, asked = chat_app(), []
-        app.chat._hook = lambda name: lambda session, running: asked.append((name, session, running)) or "someone"
+        app, calls = chat_app(), []
+        app.chat._hook = lambda name: lambda session, running: calls.append((name, session, running)) or "someone"
         async with app.run_test(size=(100, 30)):
             assert await wait_for(lambda: _line(app).startswith("someone · "))
-            before = list(asked)
+            before = list(calls)
             for _ in range(20):
                 app._refresh_bottom()
-            assert asked == before and before[0] == ("listening", "s", False)
+            assert calls == before and before[0] == ("listening", "s", False)
     asyncio.run(_run())
 
 
