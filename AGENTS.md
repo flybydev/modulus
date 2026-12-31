@@ -113,6 +113,9 @@ Those marked (tested) are enforced by `tests/test_conventions.py`.
   before writing a new one, and mirror it.
 - **File size.** A Python file under `modulus/` has at most 1,000 lines, and the larger ones don't grow (tested,
   `LINES_OVER_LIMIT`): put new code in a module of its own.
+- **Total size.** All the code together, and all the tests, stay under a limit (tested, `TOTAL_LINES`). Over it, remove or merge
+  something with the `modulus-trim` skill: the limit is raised only when the request asks for that.
+- **No new import loops.** Imports inside functions count (tested; the old loops are in `tests/import_loops.txt`).
 - **Secrets.** Never logged (tested): record where a key is with `@env:` or `@file:`, and scrub error messages.
 - **Errors users can act on.** Config problems are reported by `core/verify/` as one sentence naming the file, the block and the
   fix ("LLM 'x' references non-existent provider 'y': add a [provider.y] block"). Runtime warnings print as

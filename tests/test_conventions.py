@@ -421,6 +421,112 @@ def test_python_files_stay_within_their_size():
         "split.py: has 1000 lines now", "gone.py: is gone"]
 
 
+# The most lines all the Python files of a folder may have together. A change that needs more removes something first: the
+# limit is raised only when the request asks for that
+TOTAL_LINES: dict[str, int] = {"modulus/": 81_500, "tests/": 76_500}
+# How far under its limit a folder may get before the limit has to come down too, so what a trim removed stays removed
+TOTAL_LINES_SPARE = 1500
+
+
+def _check_total_lines(lines: dict[str, int], limits: dict[str, int]) -> list[str]:
+    problems = []
+    for folder, limit in limits.items():
+        count = lines[folder]
+        if count > limit:
+            problems.append(
+                f"{folder}: its Python files have {count} lines together, and the limit is {limit}. Remove or merge what "
+                "isn't needed (the modulus-trim skill says how). Raise TOTAL_LINES only when the request asks for that")
+        elif count < limit - TOTAL_LINES_SPARE:
+            problems.append(f"{folder}: its Python files have only {count} lines together now. Lower its limit in TOTAL_LINES "
+                            f"in tests/test_conventions.py from {limit} to {count + TOTAL_LINES_SPARE // 3}")
+    return problems
+
+
+def test_the_code_and_the_tests_stay_within_their_total_size():
+    lines = {folder: sum(len((ROOT / rel).read_bytes().splitlines()) for rel in _tracked_files()
+                         if rel.startswith(folder) and rel.endswith(".py")) for folder in TOTAL_LINES}
+    problems = _check_total_lines(lines, TOTAL_LINES)
+    assert not problems, "\n".join(problems)
+    problems = _check_total_lines({"grew/": 9001, "full/": 9000, "near/": 7500, "shrank/": 7499},
+                                  dict.fromkeys(("grew/", "full/", "near/", "shrank/"), 9000))
+    assert [problem.split(":")[0] for problem in problems] == ["grew/", "shrank/"]
+
+
+# The modules that import each other in a loop, one per line: none of them can be read, tested or moved without the others.
+# The list may only get shorter
+IMPORT_LOOPS = ROOT / "tests" / "import_loops.txt"
+# Files in this folder are also imported by their bare names (`from code_tools.state import ...`)
+FUNCTIONS_PACKAGE = "modulus.templates.home.functions"
+
+
+def _module_imports(sources: dict[str, str]) -> dict[str, set[str]]:
+    """
+    Which of these modules each one imports, inside functions too: an import put there to get around a loop is still part of
+    it. Imports for type checkers alone aren't counted.
+    """
+    names = {rel: rel.removesuffix(".py").removesuffix("/__init__").replace("/", ".") for rel in sources}
+    known = set(names.values())
+    graph: dict[str, set[str]] = {}
+    for rel, src in sources.items():
+        found = graph[names[rel]] = set()
+        package = rel.split("/")[:-1]
+        nodes: list[ast.AST] = [ast.parse(src, filename=rel)]
+        while nodes:
+            node = nodes.pop()
+            if isinstance(node, ast.If) and ast.unparse(node.test).endswith("TYPE_CHECKING"):
+                nodes.extend(node.orelse)
+                continue
+            nodes.extend(ast.iter_child_nodes(node))
+            if isinstance(node, ast.Import):
+                wanted = [(alias.name, "") for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                above = package[:len(package) - node.level + 1] if node.level else []
+                base = ".".join([*above, *filter(None, [node.module])])
+                wanted = [(base, alias.name) for alias in node.names]
+            else:
+                continue
+            for base, name in wanted:
+                options = (f"{base}.{name}", base, f"{FUNCTIONS_PACKAGE}.{base}.{name}", f"{FUNCTIONS_PACKAGE}.{base}")
+                found.update([option for option in options if option in known][:1])
+        found.discard(names[rel])
+    return graph
+
+
+def _loop_through(start: str, graph: dict[str, set[str]]) -> list[str]:
+    """The shortest way from a module through its imports back to itself, or nothing."""
+    paths, seen = [[start]], set()
+    for path in paths:
+        for module in sorted(graph[path[-1]]):
+            if module == start:
+                return [*path, start]
+            if module not in seen:
+                seen.add(module)
+                paths.append([*path, module])
+    return []
+
+
+def _check_import_loops(graph: dict[str, set[str]], known: set[str]) -> list[str]:
+    loops = {module: _loop_through(module, graph) for module in graph}
+    problems = [f"{module}: is in a new import loop ({' -> '.join(loop)}). Move what both sides need into a module that imports "
+                "neither, or pass it in as an argument" for module, loop in loops.items() if loop and module not in known]
+    problems += [f"{module}: is in no import loop now. Remove its line from tests/import_loops.txt"
+                 for module in sorted(known) if not loops.get(module)]
+    return problems
+
+
+def test_no_new_import_loops():
+    problems = _check_import_loops(_module_imports(_package_sources()), set(IMPORT_LOOPS.read_text().split()))
+    assert not problems, "\n".join(problems)
+    graph = _module_imports({
+        "app/__init__.py": "", "app/one.py": "from app import two", "app/two.py": "def later():\n    from .one import thing",
+        "app/typed.py": "if TYPE_CHECKING:\n    from app.user import User", "app/user.py": "import app.typed",
+        "app/old.py": "import app.user"})
+    problems = _check_import_loops(graph, {"app.two", "app.old", "app.gone"})
+    assert [problem.split(". ")[0] for problem in problems] == [
+        "app.one: is in a new import loop (app.one -> app.two -> app.one)", "app.gone: is in no import loop now",
+        "app.old: is in no import loop now"]
+
+
 def test_the_guide_reaches_agents_whole():
     load_function(f"{HOME_TEMPLATE}/functions/code.environment")    # puts the code agent's functions folder on sys.path
     from code_tools.state import GUIDE_CHARS
