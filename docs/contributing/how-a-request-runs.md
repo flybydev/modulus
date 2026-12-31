@@ -23,10 +23,13 @@ What happens between a project's files and an answer, for people and coding agen
    `core/serving/fastapi_runtime.py` serves HTTP triggers on their ports, and `terminal/` is the
    terminal chat. Reply nodes run inside the flow like any node (`core/reply.py`).
 5. **Run a flow.** `core/resources/flow/` schedules nodes: joins, conditions, routes, loops capped
-   by `max_rounds`, retries, `on_error`, and subflows. `core/runs.py` checkpoints after every node so
-   a stopped run can resume.
+   by `max_rounds`, retries, `on_error`, and subflows. `Flow.run` (`engine.py`) goes from batch to batch
+   of ready steps: `batch.py` runs one, `steps.py` runs a step, and `delivery.py` passes on its answer.
+   `FlowRun` (`run.py`) is what one run has done so far; it's checkpointed (`core/runs.py`) after every
+   node, so a stopped run can resume.
 6. **Run an agent.** `core/resources/agent/` runs the tool loop: recall memories, call the LLM,
-   run tools, save the exchange, emit progress events. It charges each call's cost to a `Budget`
+   run tools, save the exchange, emit progress events. `Agent.message` (`agent.py`) prepares the request
+   and saves the exchange, and `loop.py` has the steps in between in order, each in a module of its own. It charges each call's cost to a `Budget`
    chain (agent inside the flow, sub-agent inside its caller) and stops at `max_cost`, shortens long
    requests at `compact_at`, and runs agent tools (`AgentTool`: another agent as a tool, its events
    nested under the caller's). LLM adapters only translate the neutral types in
