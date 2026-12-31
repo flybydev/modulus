@@ -13,20 +13,22 @@ from pathlib import Path
 from colorama import Fore, Style
 
 from modulus.cli.output import print_error
+from modulus.core.evals.results import (
+    compare,
+    cost_text,
+    finished_cases,
+    last_results,
+    save_results,
+    total_cost_text,
+)
 from modulus.core.evals.runner import (
     MIN_ALLOWED,
     EvalError,
     EvalInterrupted,
-    compare,
-    cost_text,
     deployment_runner,
-    finished_cases,
     function_runner,
-    last_results,
     load_eval,
     run_eval,
-    save_results,
-    total_cost_text,
 )
 from modulus.core.resources.llm.prices import money
 from modulus.terminal import duration
@@ -192,7 +194,7 @@ def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_c
 
 def eval_scoreboard(file: str) -> bool:
     """Print each profile's newest saved results for an eval, as a Markdown table."""
-    from modulus.core.evals.runner import format_scoreboard, scoreboard
+    from modulus.core.evals.results import format_scoreboard, scoreboard
 
     try:
         spec = load_eval(_find_eval(file))

@@ -14,15 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from modulus.core.evals.runner import (
-    EvalError,
-    compare,
-    deployment_runner,
-    last_results,
-    load_eval,
-    run_eval,
-    save_results,
-)
+from modulus.core.evals.results import compare, last_results, save_results
+from modulus.core.evals.runner import EvalError, deployment_runner, load_eval, run_eval
 from tests.support.paths import ROOT
 
 
@@ -531,7 +524,7 @@ def test_a_case_that_takes_too_long_fails(tmp_path):
 def test_the_scoreboard_compares_the_newest_runs_of_each_profile(tmp_path):
     import json
 
-    from modulus.core.evals.runner import RESULTS_DIR, format_scoreboard, scoreboard
+    from modulus.core.evals.results import RESULTS_DIR, format_scoreboard, scoreboard
 
     folder = tmp_path / RESULTS_DIR / "behaviour"
     folder.mkdir(parents=True)
