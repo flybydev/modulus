@@ -14,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from code_tools.checks.check_step import _evidence, _with_checks
+from code_tools.checks.evidence import _evidence, _with_checks
 from code_tools.checks.running_tests import _known
 from code_tools.checks.verify_merged import _flaky_note, _verify_merged, _verify_rest
 from code_tools.coordination.ownership import note_outside

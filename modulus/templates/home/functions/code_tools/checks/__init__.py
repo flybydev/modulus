@@ -4,5 +4,5 @@
 
 """
 How a change is checked: tests, linters and the review. Start with `check_step.py`, the flow's check of a change, then
-`running_tests.py`. `verify_merged.py` is the check of a merge.
+`related_run.py` and `running_tests.py`. `verify_merged.py` is the check of a merge.
 """

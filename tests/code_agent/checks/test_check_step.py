@@ -305,12 +305,12 @@ def test_check_does_not_flag_test_weakening_when_related_files_are_skipped(repo,
     # Simulate a baseline that collected 2 tests (test_calc + test_other)
     code("_baseline")[repo]["test_count"] = 2
 
-    # Make a non-small code change so _quick_check passes but is not trusted, falling back to _test_run(skip_files=...)
+    # Make a non-small code change so _run_related passes but is not trusted, falling back to _test_run(skip_files=...)
     monkeypatch.setattr(git_and_checks, "SMALL_CHANGE_LINES", 1)
     monkeypatch.setattr(git_and_checks, "REVIEW_LINES", 1000)
     (repo / "pkg/calc.py").write_text("def add(a, b):\n    # fix bug\n    return a + b\n")
 
-    report = json.loads(git_and_checks._check("", ctx))
+    report = json.loads(git_and_checks._check(ctx))
     assert report["passed"] is True
     assert "test_changes" not in report
     assert report["verdict"] == "done"
