@@ -13,10 +13,10 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from colorama import Fore, Style
-
+from modulus.cli.output import print_error
 from modulus.core.git.github_pr import (
     PRError,
+    PRInfo,
     build_fix_prompt,
     commits_ahead_of_upstream,
     current_git_branch,
@@ -67,61 +67,58 @@ def pr_command(
 ) -> bool:
     """Inspect a GitHub PR, optionally run the code agent to fix failing checks, and push only if explicitly confirmed."""
     text = output_format != "json"
-    err_stream = sys.stderr if not text else sys.stdout
     cwd = _repo_cwd()
-
-    if push and not fix:
-        print(f"{Fore.RED}--push requires --fix (review local changes before pushing){Style.RESET_ALL}",
-              file=err_stream)
-        return False
-    if push and not text:
-        print(f"{Fore.RED}--push requires interactive text mode for explicit confirmation{Style.RESET_ALL}",
-              file=err_stream)
-        return False
-
     try:
+        if push and not fix:
+            raise PRError("--push requires --fix (review local changes before pushing)")
+        if push and not text:
+            raise PRError("--push requires interactive text mode for explicit confirmation")
         info = inspect_pr(pr, repo=repo, cwd=cwd, log_lines=log_lines)
-    except PRError as exc:
-        print(f"{Fore.RED}{_lines(str(exc))}{Style.RESET_ALL}", file=err_stream)
-        return False
+        if not fix or not info.failing_checks:
+            if text:
+                _describe(info)
+            else:
+                print(json.dumps({**info.to_dict(), "fixed": False, "pushed": False}))
+            return True
 
-    if not info.failing_checks:
-        if text:
-            print(f"PR #{info.number} ({_line(info.title)}): no failing checks.")
-        else:
-            print(json.dumps({**info.to_dict(), "fixed": False, "pushed": False}))
-        return True
-
-    if not fix:
-        if text:
-            print(f"PR #{info.number}: {_line(info.title)} ({_line(info.head_branch)} -> {_line(info.base_branch)})")
-            print(f"URL: {_line(info.url)}")
-            print(f"Failing checks ({len(info.failing_checks)}):")
-            for check in info.failing_checks:
-                print(f"  - {_line(check.name)} [{_line(check.state)}]"
-                      + (f" ({_line(check.link)})" if check.link else ""))
-                if check.log:
-                    for line in _lines(check.log).splitlines()[:40]:
-                        print(f"      {line}")
-            print(f"\nRun `modulus pr {info.number} --fix` to have the code agent fix these locally (never merges).")
-        else:
-            print(json.dumps({**info.to_dict(), "fixed": False, "pushed": False}))
-        return True
-
-    try:
         branch = current_git_branch(cwd)
+        if info.head_branch and branch != info.head_branch:
+            raise PRError(f"Current branch is {branch!r}, but PR #{info.number} is on {info.head_branch!r}. "
+                          f"Run `gh pr checkout {info.number}` first.")
+        if not _fix(info, project, output_format, max_cost, profile):
+            return False
+        status = git_status_summary(cwd)
+        if text and status:
+            print("\nLocal changes after fix:")
+            print(_lines(status))
+        if push:
+            _push(info, cwd, confirm_fn)
+        elif text:
+            print(f"\nNot pushed (review your changes, commit, and push {info.head_branch!r} when ready; never merges).")
+        return True
     except PRError as exc:
-        print(f"{Fore.RED}{_lines(str(exc))}{Style.RESET_ALL}", file=err_stream)
+        print_error(_lines(str(exc)), sys.stdout if text else sys.stderr)
         return False
 
-    if info.head_branch and branch != info.head_branch:
-        print(
-            f"{Fore.RED}Current branch is {branch!r}, but PR #{info.number} is on {info.head_branch!r}. "
-            f"Run `gh pr checkout {info.number}` first.{Style.RESET_ALL}",
-            file=err_stream,
-        )
-        return False
 
+def _describe(info: PRInfo) -> None:
+    """The PR and its failing checks, each with the start of its log."""
+    if not info.failing_checks:
+        print(f"PR #{info.number} ({_line(info.title)}): no failing checks.")
+        return
+    print(f"PR #{info.number}: {_line(info.title)} ({_line(info.head_branch)} -> {_line(info.base_branch)})")
+    print(f"URL: {_line(info.url)}")
+    print(f"Failing checks ({len(info.failing_checks)}):")
+    for check in info.failing_checks:
+        print(f"  - {_line(check.name)} [{_line(check.state)}]" + (f" ({_line(check.link)})" if check.link else ""))
+        if check.log:
+            for line in _lines(check.log).splitlines()[:40]:
+                print(f"      {line}")
+    print(f"\nRun `modulus pr {info.number} --fix` to have the code agent fix these locally (never merges).")
+
+
+def _fix(info: PRInfo, project: str | None, output_format: str, max_cost: float | None, profile: str | None) -> bool:
+    """Have the code agent of `project` (the home project by default) fix the failing checks here. False when it failed."""
     from modulus.cli.commands.code import CODING_CHAT, code
 
     prompt = build_fix_prompt(info)
@@ -130,77 +127,37 @@ def pr_command(
     prev_cwd = Path.cwd()
     os.chdir(target_project)
     try:
-        ok = code(prompt=prompt, output_format=output_format, max_cost=max_cost, profile=profile, flow=CODING_CHAT)
+        return code(prompt=prompt, output_format=output_format, max_cost=max_cost, profile=profile, flow=CODING_CHAT)
     finally:
         os.chdir(prev_cwd)
-    if not ok:
-        return False
 
-    status = git_status_summary(cwd)
-    if text and status:
-        print("\nLocal changes after fix:")
-        print(_lines(status))
 
-    if not push:
-        if text:
-            print(f"\nNot pushed (review your changes, commit, and push {info.head_branch!r} when ready; never merges).")
-        return True
-
-    try:
-        dirty = git_status_porcelain(cwd)
-    except PRError as exc:
-        print(f"{Fore.RED}{_lines(str(exc))}{Style.RESET_ALL}", file=err_stream)
-        return False
-    if dirty:
-        print(
-            f"{Fore.RED}Refusing to push: working tree has uncommitted changes. "
-            f"Review and commit your changes first.{Style.RESET_ALL}",
-            file=err_stream,
-        )
-        return False
-
-    try:
-        upstream = upstream_ref(cwd)
-        ahead_count, ahead_log = commits_ahead_of_upstream(cwd)
-    except PRError as exc:
-        print(f"{Fore.RED}{_lines(str(exc))}{Style.RESET_ALL}", file=err_stream)
-        return False
+def _push(info: PRInfo, cwd: Path, confirm_fn: Callable[[str], bool] | None) -> None:
+    """Push the PR's branch once the person has seen its commits and said yes. PRError when it can't be."""
+    if git_status_porcelain(cwd):
+        raise PRError("Refusing to push: working tree has uncommitted changes. Review and commit your changes first.")
+    upstream = upstream_ref(cwd)
+    ahead_count, ahead_log = commits_ahead_of_upstream(cwd)
     head, upstream = _line(info.head_branch), _line(upstream)
     if ahead_count <= 0:
-        print(
-            f"{Fore.RED}Refusing to push: 0 commits ahead of {upstream}.{Style.RESET_ALL}",
-            file=err_stream,
-        )
-        return False
-
-    if confirm_fn is None:
-        if not sys.stdin.isatty():
-            print(f"{Fore.RED}Refusing to push in non-interactive mode: explicit go-ahead required.{Style.RESET_ALL}",
-                  file=err_stream)
-            return False
-
-        def _ask(question: str) -> bool:
-            try:
-                answer = input(question).strip().lower()
-            except EOFError:
-                return False
-            return answer in ("y", "yes")
-
-        confirm_fn = _ask
+        raise PRError(f"Refusing to push: 0 commits ahead of {upstream}.")
+    if confirm_fn is None and not sys.stdin.isatty():
+        raise PRError("Refusing to push in non-interactive mode: explicit go-ahead required.")
 
     print(f"\nCommits to push to {upstream} ({ahead_count}):")
     if ahead_log:
         for commit in ahead_log.split("\n"):
             print(_line(commit))
-
-    if not confirm_fn(f"Push branch '{head}' to '{upstream}' (will NOT merge PR #{info.number})? [y/N]: "):
+    question = f"Push branch '{head}' to '{upstream}' (will NOT merge PR #{info.number})? [y/N]: "
+    if not (confirm_fn or _said_yes)(question):
         print("Push cancelled.")
-        return True
-
-    try:
-        out = push_branch(info.head_branch, base_branch=info.base_branch, cwd=cwd, confirmed=True)
-    except PRError as exc:
-        print(f"{Fore.RED}{_lines(str(exc))}{Style.RESET_ALL}", file=err_stream)
-        return False
+        return
+    out = push_branch(info.head_branch, base_branch=info.base_branch, cwd=cwd, confirmed=True)
     print(f"Pushed '{head}' to '{upstream}'." + (f"\n{_lines(out)}" if out else ""))
-    return True
+
+
+def _said_yes(question: str) -> bool:
+    try:
+        return input(question).strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
