@@ -13,6 +13,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -239,6 +240,16 @@ def test_a_snapshot_with_no_work_on_it_goes_once_idle_and_not_before(origin, flo
     assert _tidy(origin) == ["modulus/coding-0000000a"] and _branches(origin) == {"modulus/coding-0000000b"}
 
 
+def test_an_idle_snapshot_is_kept_while_no_branch_is_checked_out(origin, flow, monkeypatch):
+    (origin / "ideas.txt").write_text("the person's\n")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", f"{int(time.time()) - IDLE_WORKTREE_SECONDS - 60} +0000")
+    _drop_folder(origin, flow("0000000a", snapshot=True))
+    main = _main(origin)
+    git(origin, "checkout", "-q", "--detach")
+    assert tidy_flow_branches(str(origin), "HEAD") == []
+    assert tidy_flow_branches(str(origin), main) == ["modulus/coding-0000000a"]
+
+
 def test_a_snapshot_an_agent_amended_is_work(origin, flow, monkeypatch):
     (origin / "ideas.txt").write_text("the person's\n")
     monkeypatch.setenv("GIT_COMMITTER_DATE", f"{int(time.time()) - IDLE_WORKTREE_SECONDS - 60} +0000")
@@ -320,6 +331,29 @@ def test_a_commit_made_on_a_branch_while_it_is_looked_at_is_kept(origin, monkeyp
     assert _tidy(origin) == [] and git(origin, "rev-parse", "modulus/coding-0000000a") == work
 
 
+def test_a_landed_branch_is_kept_while_a_run_is_at_work_on_it_or_its_runs_cant_be_read(origin, flow, tmp_path):
+    name = _landed_branch(origin, flow, "0000000a")
+    runs = RunStore(tmp_path / "project", "code")
+    record = runs.create("r1", "n", "do it", "s")
+    record.set(status="waiting", worktree={"branch": name})
+    assert _tidy(origin, runs.store) == []
+    record.set(status="failed")
+
+    def unreadable(prefix):
+        raise OSError("no such disk")
+    assert _tidy(origin, SimpleNamespace(root="gone", list=unreadable)) == []
+    assert _tidy(origin, runs.store) == [name]
+
+
+def test_no_branch_is_deleted_without_the_lock_that_keeps_new_worktrees_out(origin, flow):
+    name = _landed_branch(origin, flow, "0000000a")
+    lock = origin / ".git" / worktree._BRANCHES_LOCK
+    lock.mkdir()        # so it can't be opened
+    assert _tidy(origin) == []
+    lock.rmdir()
+    assert _tidy(origin) == [name]
+
+
 def test_branches_that_are_not_modulus_own_are_kept_though_they_landed(origin, flow):
     for name in ("feature/mine", "modulus/my-idea"):
         git(origin, "checkout", "-q", "-b", name)
@@ -395,12 +429,43 @@ def test_worktrees_that_are_not_modulus_own_are_kept(origin, tmp_path):
     assert all((tmp_path / name).is_dir() for name in kept)
 
 
-def test_a_worktree_whose_merge_is_queued_stays_though_its_work_landed(origin, flow):
+def test_a_flow_branch_in_a_folder_modulus_did_not_make_keeps_it_though_its_work_landed(origin, flow, tmp_path, monkeypatch):
+    named, elsewhere = tmp_path / "my-folder", flow("0000000b")
+    git(origin, "worktree", "add", "-q", "-b", "modulus/coding-0000000a", str(named))
+    for path in (named, elsewhere):
+        _squash(origin, commit_texts(path, "work", **{path.name: "1\n"}))
+        _mark(path)
+    with monkeypatch.context() as moved:
+        moved.setattr(worktree.tempfile, "tempdir", str(tmp_path / "another-temporary-folder"))
+        assert _tidy(origin) == [] and elsewhere.is_dir()
+    assert _tidy(origin) == ["modulus/coding-0000000b"] and named.is_dir() and not elsewhere.exists()
+
+
+def test_a_commit_made_in_a_detached_worktree_while_it_is_looked_at_is_kept(origin, flow, monkeypatch):
+    path = flow("0000000a")
+    _squash(origin, commit_texts(path, "work", new="1\n"))
+    git(path, "checkout", "-q", "--detach")
+    _mark(path)
+    real = worktree.git
+
+    def commits_meanwhile(folder, *args, **options):
+        done = real(folder, *args, **options)
+        if "status" in args:
+            commit_texts(path, "just now", more="1\n")
+        return done
+    monkeypatch.setattr(worktree, "git", commits_meanwhile)
+    _tidy(origin)
+    assert (path / "more.txt").is_file()
+
+
+@pytest.mark.parametrize("queued", ["modulus/coding-0000000a", "modulus/another-name"])
+def test_a_worktree_whose_merge_is_queued_stays_though_its_work_landed(origin, flow, queued):
+    """By its branch, or by its folder alone."""
     path = flow("0000000a")
     _squash(origin, commit_texts(path, "work", new="1\n"))
     _mark(path)
     _age(path)
-    merge = QueuedMerge(str(origin), "modulus/coding-0000000a", str(path), lambda stopped: ({}, ""), lambda outcome: None)
+    merge = QueuedMerge(str(origin), queued, str(path), lambda stopped: ({}, ""), lambda outcome: None)
     try:
         assert _tidy(origin) == [] and path.is_dir()
     finally:
