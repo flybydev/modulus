@@ -27,7 +27,7 @@ sys.path.append(str(FUNCTIONS))
 # The modules of tests/support with fixtures that tests in several folders ask for. One that a single folder uses is in
 # that folder's conftest.py
 pytest_plugins = [f"tests.support.{module}" for module in (
-    "approvals", "briefs", "claude_code", "coding_flow", "language_server", "merge_queue", "sessions")]
+    "approvals", "background", "briefs", "claude_code", "coding_flow", "language_server", "merge_queue", "sessions")]
 
 # Without a time limit per example in every profile: a loaded machine goes past one, whatever the code does
 settings.register_profile("default", deadline=None)
