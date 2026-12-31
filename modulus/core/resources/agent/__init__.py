@@ -3,7 +3,6 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 from modulus.core.resources.agent.agent import (
-    CLEARED,
     CUT_SHORT,
     DEFAULT_MAX_ITER,
     HISTORY_NOTE,
@@ -15,6 +14,7 @@ from modulus.core.resources.agent.agent import (
     Agent,
 )
 from modulus.core.resources.agent.budget import Budget
+from modulus.core.resources.agent.compaction import CLEARED
 from modulus.core.resources.agent.conversation import Conversation, _rebuild, _replay
 from modulus.core.resources.agent.model_call import CONTEXT_WARNING
 from modulus.core.resources.agent.model_errors import RETRYABLE_NAMES, RETRYABLE_STATUS, worth_retrying

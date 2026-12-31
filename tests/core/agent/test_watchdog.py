@@ -479,7 +479,7 @@ def test_compact_llm_hang_aborts_with_stall_error():
         """Echoes text."""
         return text
 
-    # Need enough rounds (> KEEP_ROUNDS=3) with compact_at exceeded so _summarize runs
+    # Need enough rounds (> KEEP_ROUNDS=3) with compact_at exceeded for a summary by compact_llm
     responses = [
         LLMResponse(
             text="",

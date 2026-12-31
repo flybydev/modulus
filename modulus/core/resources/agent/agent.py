@@ -18,9 +18,10 @@ from modulus.core.hooks import MAX_STOP_CONTINUES
 from modulus.core.resources.agent import structured
 from modulus.core.resources.agent.budget import Budget, used_up
 from modulus.core.resources.agent.checkpoint import restore, save_checkpoint
-from modulus.core.resources.agent.conversation import Conversation, _rebuild, _replay
+from modulus.core.resources.agent.compaction import Compaction
+from modulus.core.resources.agent.conversation import Conversation, _replay
 from modulus.core.resources.agent.deferred import CALL_SPEC
-from modulus.core.resources.agent.model_call import reply_to, supported, system_for
+from modulus.core.resources.agent.model_call import reply_to
 from modulus.core.resources.agent.records import (
     DIFF_CHARS,
     EVENT_CHARS,
@@ -33,7 +34,7 @@ from modulus.core.resources.agent.records import (
 from modulus.core.resources.agent.request import Request, _request, _running, _said
 from modulus.core.resources.agent.rounds import Rounds
 from modulus.core.resources.agent.run import AgentRun
-from modulus.core.resources.agent.stopping import Guard, Stopped, ToolLimit, ToolTimedOut
+from modulus.core.resources.agent.stopping import Stopped, ToolLimit, ToolTimedOut
 from modulus.core.resources.agent.watchdog import StallWatchdog
 from modulus.core.resources.agent.with_results import give_again
 from modulus.core.resources.attachments import take_images
@@ -49,7 +50,6 @@ from modulus.core.resources.llm.llm import LLM
 from modulus.core.resources.llm.messages import (
     SYSTEM_BOUNDARY,
     Image,
-    LLMResponse,
     Message,
     ToolCall,
     ToolResult,
@@ -97,28 +97,6 @@ CUT_SHORT = {"rounds": "it reached its limit of rounds of tool calls", "budget":
              "repeats": "it kept making the same tool call with the same result"}
 # How deep agents may hand tasks to agents (lead -> worker -> helper ...)
 MAX_AGENT_DEPTH = 4
-# Compacting a long request (compact_at): tool results older than the last few rounds are cleared first,
-# and if that isn't enough, the work so far is summarized, keeping the last few rounds as they were
-KEEP_ROUNDS = 3
-# For estimating a message's tokens without a tokenizer
-CHARS_PER_TOKEN = 4
-
-
-def _message_chars(message: Message) -> int:
-    """About how much of the prompt a message takes, in characters."""
-    size = len(message.content or "")
-    size += sum(len(call.raw_arguments or "") or len(str(call.arguments or "")) for call in message.tool_calls)
-    size += sum(len(result.content or "") for result in message.tool_results)
-    return size
-# How much of each tool result the summary model is shown
-SUMMARY_RESULT_CHARS = 4000
-CLEARED = "[cleared to keep the conversation short: call the tool again if you need this]"
-SUMMARY_REQUEST = (
-    "The conversation is getting long, so it will be shortened. Write a summary of the work so far that "
-    "lets you carry on without it: the task, what you found out (files, functions, line numbers and facts "
-    "that matter), every change made so far and where, commands and tests run and their results, decisions "
-    "and why, and what's left to do. Be specific and complete; leave out what no longer matters. Don't call "
-    "any tools: answer with the summary only.")
 
 
 class Agent:
@@ -708,97 +686,6 @@ class Agent:
                                                  continuing=True)
         return reply
 
-    def _compact(self, messages: list[Message], start: int, cleared: bool, chat_raw, warn, tokens: int | None,
-                 guard: Guard) -> tuple[bool, str]:
-        """
-        Shorten this request's work in `messages` (everything after index `start`, the request) in place.
-        The first time, clear the results of tool calls older than the last KEEP_ROUNDS rounds; if the
-        prompt is still too long after that (cleared=True), summarize everything but those last rounds
-        into the request. Returns whether results were cleared since the last summary, and what it did:
-        "summarized" (there's nothing more it can do if the request is still too long after that), "empty" (the
-        model gave no summary), "cleared", or "" (nothing is old enough to shorten).
-        """
-        rounds = [i for i in range(start + 1, len(messages)) if messages[i].role == "assistant"]
-        keep_from = self._keep_from(messages, rounds)
-        if keep_from is None:
-            return cleared, ""
-        if not cleared:
-            count = 0
-            for message in messages[start + 1:keep_from]:
-                for result in message.tool_results:
-                    if result.content != CLEARED and (len(result.content) > len(CLEARED) or result.images):
-                        result.content = CLEARED
-                        result.images = []
-                        count += 1
-            if count:
-                _rebuild(messages)
-                warn(f"the request reached {tokens} tokens (compact_at = {self.compact_at}): cleared {count} older tool results")
-                return True, "cleared"
-        if self.compact_llm is not None:
-            summary = self._summarize(messages[:keep_from], guard)
-        else:
-            summary = chat_raw(messages[:keep_from] + [Message(role="user", content=SUMMARY_REQUEST)]).text.strip()
-        if not summary:
-            return cleared, "empty"
-        request = messages[start]
-        messages[start] = Message(role="user", images=request.images, content=(
-            f"{request.content}\n\n## Your work on this so far (summarized to keep the conversation short)\n\n{summary}"))
-        del messages[start + 1:keep_from]
-        _rebuild(messages)
-        warn(f"the request reached {tokens} tokens (compact_at = {self.compact_at}): summarized the work so far")
-        return False, "summarized"
-
-    def _keep_from(self, messages: list[Message], rounds: list[int]) -> int | None:
-        """
-        Where the rounds kept as they are begin: the last KEEP_ROUNDS, or fewer when they alone would take more
-        than half of compact_at (an agent that reads a dozen files a round fills it in three rounds, and keeping
-        them whole would leave nothing to shorten). The last round is always kept. None when nothing is older.
-        """
-        if len(rounds) < 2:
-            return None
-        budget = (self.compact_at or 0) * CHARS_PER_TOKEN // 2
-        keep = rounds[-1]
-        size = sum(_message_chars(m) for m in messages[keep:])
-        for begin in reversed(rounds[-KEEP_ROUNDS:-1]):
-            more = sum(_message_chars(m) for m in messages[begin:keep])
-            if budget and size + more > budget:
-                break
-            size, keep = size + more, begin
-        return keep if keep > rounds[0] else None
-
-    def _summarize(self, messages: list[Message], guard: Guard) -> str:
-        """The work so far, summarized by compact_llm from a plain-text transcript (any model can read it)."""
-        lines = []
-        for message in messages:
-            if message.role == "user":
-                lines.append(f"### Request or feedback\n{message.content}")
-            elif message.role == "assistant":
-                calls = "".join(f"\n[called {c.name}({_clip(json.dumps(c.arguments), 400)})]" for c in message.tool_calls)
-                lines.append(f"### You\n{message.content}{calls}")
-            else:
-                lines += [f"### Result of {r.name}\n{_clip(r.content, SUMMARY_RESULT_CHARS)}" for r in message.tool_results]
-        compact_llm = self.compact_llm
-        # Only called when the agent has a compact_llm (see _compact)
-        assert compact_llm is not None
-        guard.touch("compaction")
-        call = supported(compact_llm.chat, timeout=guard.time_left(), cancel=guard.cancel)
-
-        def invoke():
-            return compact_llm.chat(
-                [Message(role="user", content=SUMMARY_REQUEST + "\n\n" + "\n\n".join(lines))], **call
-            )
-        try:
-            response = guard.run(invoke)
-        finally:
-            guard.touch("processing")
-        dollars = self._record_call_cost(compact_llm, response)
-        if dollars:
-            if self.on_event:
-                self.on_event({"event": "turn_done", "turn": len(self.last_turns), "max": 0, "elapsed": 0,
-                               "input_tokens": response.input_tokens, "output_tokens": response.output_tokens,
-                               "cost": dollars, "text": None, "tools": []})
-        return response.text.strip()
-
     def _record_call_cost(self, llm: Any, response: Any) -> float | None:
         price = getattr(llm, "price", None)
         if price is None and (self.budget.has_limit() or has_active_budget()):
@@ -873,7 +760,7 @@ class Agent:
         return answered
 
     def _loop_body(self, run: AgentRun) -> tuple[str, bool]:
-        messages, system, start, tool_specs = run.messages, run.system, run.start, run.tool_specs
+        messages, system, start = run.messages, run.system, run.start
         emit, warn, guard, questions = run.emit, run.warn, run.guard, run.questions
         repeats: dict[str, int] = {}
 
@@ -883,18 +770,6 @@ class Agent:
         def timed_out(call: ToolCall) -> ToolResult:
             return ToolResult(call.id, call.name, f"Error: tool '{call.name}' timed out after {self.tool_timeout:g}s",
                               is_error=True)
-
-        def chat_raw(history: list[Message]) -> LLMResponse:
-            guard.check()
-            guard.touch("compaction")
-            call = supported(self.llm.chat, timeout=guard.time_left(), cancel=guard.cancel)
-            response = guard.run(lambda: self.llm.chat(history, system=system_for(self.llm, system), tools=tool_specs or None, **call))
-            guard.touch("processing")
-            dollars = self._record_call_cost(self.llm, response)
-            emit({"event": "turn_done", "turn": len(self.last_turns), "max": run.max_turns, "elapsed": 0,
-                  "input_tokens": None, "output_tokens": response.output_tokens, "context": run.context,
-                  "cost": dollars, "text": None, "tools": []})
-            return response
 
         # Nothing left to spend before it starts (the flow, or the agent that handed it this task, used it up)
         spent = used_up(self)
@@ -907,10 +782,7 @@ class Agent:
 
         stuck = None
         broke = None
-        cleared = False
-        compacted = ""              # what the last compaction did (see _compact)
-        exhausted = False           # it went as far as it can: the next call shows if that was enough
-        compact_again_at = 0        # after one that wasn't enough, the size at which it's worth trying again
+        compaction = Compaction(run)
         stop_continues = 0
         corrections = 0
         # Rounds of tool use while there are any left, then one final turn without tools to force an answer
@@ -1117,24 +989,7 @@ class Agent:
                 warn(f"stopped calling tools: spent {broke.amount(broke.spent)} of its {broke.amount(broke.limit)} "
                      f"{broke.what} ({broke.setting})")
                 break
-            # Between rounds (never inside one: a tool call and its result stay together)
-            size = response.input_tokens or 0
-            if self.compact_at and size and not run.manages_context:
-                if size < self.compact_at:
-                    compact_again_at = 0
-                elif exhausted:
-                    # What's left (the system prompt, the tools, the newest rounds) is too long by itself
-                    if not any("shortening it didn't" in w for w in self.last_warnings):
-                        warn(f"the request still has {size} tokens: shortening it didn't bring it under compact_at = "
-                             f"{self.compact_at}, so it's tried again only once the request has grown a good deal")
-                    compact_again_at = size + self.compact_at // 2
-                exhausted = False
-                if size >= max(self.compact_at, compact_again_at):
-                    before = compacted
-                    cleared, compacted = self._compact(
-                        messages, start, cleared, chat_raw, warn, size, guard)
-                    # An empty summary is asked for once more
-                    exhausted = compacted == "summarized" or compacted == before == "empty"
+            compaction.after(response)
             save_checkpoint(self, messages, start, system)
 
         questions.take_back()
