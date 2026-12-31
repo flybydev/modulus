@@ -70,6 +70,17 @@ def test_a_grant_that_names_the_worktree_holds_in_a_retrys_worktree(repo, worktr
     assert len(asked) == 3
 
 
+def test_a_grant_given_in_the_persons_own_checkout_doesnt_cover_a_worktree_nor_the_other_way(tmp_path):
+    checkout, worktree = tmp_path / "repo", tmp_path / "wt-one"
+    for given_in, used_in in ((checkout, worktree), (worktree, checkout)):
+        grants = session_grants.SessionGrants()
+        with request_in(given_in, checkout):
+            grants.add(f"rm -rf {given_in}/build")
+            assert f"rm -rf {given_in}/build" in grants
+        with request_in(used_in, checkout):
+            assert f"rm -rf {used_in}/build" not in grants
+
+
 def test_a_grant_from_one_flow_worktree_is_used_in_the_next(repo, monkeypatch):
     """The same with the worktrees a flow makes itself."""
     monkeypatch.setenv("MODULUS_CWD", str(repo))
