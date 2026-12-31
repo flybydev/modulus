@@ -41,8 +41,9 @@ from dataclasses import MISSING, asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
+from modulus.core.process import is_pid_alive
 from modulus.core.sessions import protocol
-from modulus.core.sessions.bus import _pid_alive, _registry_entry, live_dir, owner_gone, session_alive
+from modulus.core.sessions.bus import _registry_entry, live_dir, owner_gone, session_alive
 from modulus.core.state.files import is_held
 from modulus.core.state.store import Conflict, LocalStateStore
 
@@ -194,7 +195,7 @@ def pending(coordinator: str, home: Path | None = None,
             if skipped is not None:
                 skipped(key, str(exc))
             continue
-        if report.standing and (not _pid_alive(report.pid) or _settled_below(store, report)):
+        if report.standing and (not is_pid_alive(report.pid) or _settled_below(store, report)):
             close(coordinator, report.id, home)
             continue
         found.append(report)

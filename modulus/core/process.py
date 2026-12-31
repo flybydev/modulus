@@ -11,8 +11,9 @@ import time
 from pathlib import Path
 
 
-def is_pid_alive(pid: int) -> bool:
-    if pid <= 0:
+def is_pid_alive(pid: object) -> bool:
+    """Whether a process runs, someone else's too. What a file has in place of a pid may be anything: then it's False."""
+    if not isinstance(pid, int) or pid <= 0:
         return False
     try:
         os.kill(pid, 0)

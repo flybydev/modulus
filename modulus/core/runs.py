@@ -31,7 +31,7 @@ from typing import Any
 
 from modulus.core.approvals.scope import persons_words
 from modulus.core.invariants import invariant
-from modulus.core.process import is_pid_alive as _alive
+from modulus.core.process import is_pid_alive
 from modulus.core.state.store import ANY, Conflict, LocalStateStore, StateStore
 
 RUNS_DIR = Path(".modulus") / "runs"
@@ -86,7 +86,7 @@ class RunRecord:
     def status(self) -> str:
         """The saved status, or "interrupted" for a run whose process is gone without saying so."""
         status = self.data.get("status", "running")
-        if status == "running" and not _alive(int(self.data.get("pid", 0) or 0)):
+        if status == "running" and not is_pid_alive(int(self.data.get("pid", 0) or 0)):
             return "interrupted"
         return status
 

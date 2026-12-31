@@ -115,16 +115,12 @@ def registry_dir() -> Path:
     return Path(base) / "sessions"
 
 
-def _pid_alive(pid: int) -> bool:
+def _own_process_alive(pid: int) -> bool:
+    """Not is_pid_alive, which counts someone else's process too: that's no session this user can talk to."""
     if pid <= 0:
         return False
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        # Someone else's process: not a session this user can talk to.
-        return False
     except OSError:
         return False
     return True
@@ -198,7 +194,7 @@ def list_claude_sessions(*, check_start: bool = True) -> list[ClaudeSession]:
             candidates.append((Path(sock), pid))
     for path, pid in candidates:
         key = str(path)
-        if key in found or not _own_socket(path) or not _pid_alive(pid):
+        if key in found or not _own_socket(path) or not _own_process_alive(pid):
             continue
         data = registry.get(key, {})
         recorded = data.get("procStart")

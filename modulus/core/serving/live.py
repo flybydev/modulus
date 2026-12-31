@@ -29,7 +29,7 @@ from typing import Any
 
 from modulus.core.build import build_flows
 from modulus.core.nodes import PROJECT_NODES_DIR
-from modulus.core.process import is_pid_alive as _alive
+from modulus.core.process import is_pid_alive
 from modulus.core.project import load_project, relative_path
 from modulus.core.resources.registry import MissingSDK, sdks_later
 from modulus.core.serving.deployment import Deployment, SessionLocks
@@ -442,7 +442,7 @@ def running_deployments(root: Path = Path(".")) -> list[dict[str, Any]]:
             info = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
-        if _alive(int(info.get("pid", 0))):
+        if is_pid_alive(int(info.get("pid", 0))):
             found.append(info)
         else:
             path.unlink(missing_ok=True)   # left behind by a run that was killed

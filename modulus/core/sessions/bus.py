@@ -40,7 +40,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from modulus.core.process import started_at
+from modulus.core.process import is_pid_alive, started_at
 from modulus.core.sessions import protocol
 from modulus.core.state.files import write_atomic
 
@@ -155,27 +155,13 @@ def format_session_message(from_info: dict[str, Any] | None, text: str) -> str:
     return f"{prefix} {text}"
 
 
-def _pid_alive(pid: int) -> bool:
-    if not isinstance(pid, int) or pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-
-
 def owner_gone(entry: dict[str, Any]) -> bool:
     """
     Whether the process that wrote a registry entry has ended, also when another one has its pid by now: that one started
     after the entry's session did.
     """
     pid, began = entry.get("pid"), entry.get("started_at")
-    if not isinstance(pid, int) or not _pid_alive(pid):
+    if not isinstance(pid, int) or not is_pid_alive(pid):
         return True
     if not isinstance(began, int | float) or not began:
         return False
@@ -188,7 +174,7 @@ def session_alive(entry: dict[str, Any], sock_path: Path | None = None) -> bool:
     Whether the session of a registry entry is running. One that's too busy to take connections counts: macOS refuses
     those as if nobody listened, so then its process decides. Without a socket file, it closed.
     """
-    if not _pid_alive(entry.get("pid") or 0):
+    if not is_pid_alive(entry.get("pid")):
         return False
     answers = _connects(sock_path or Path(str(entry.get("socket") or "")))
     if answers is None:

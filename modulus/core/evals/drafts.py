@@ -159,7 +159,7 @@ def _load_failed_runs(project_root: Path, deployment: str | None = None, limit: 
                 continue
             status = str(data.get("status") or "")
             pid = data.get("pid")
-            if status == "running" and (not isinstance(pid, int) or not is_pid_alive(pid)):
+            if status == "running" and not is_pid_alive(pid):
                 status = "interrupted"
             if status == "failed" or (status == "interrupted" and _error_text(data.get("error"))):
                 merged = {**data, "status": status}
