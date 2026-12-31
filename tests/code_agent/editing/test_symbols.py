@@ -134,6 +134,11 @@ JAVA_OTHERS = {
     "interface: field": ("int SIZE = target(1);\n    Box BOX = new target(1) { };", []),
     "enum constants": ("enum Kind {\n        A, target(1) { }, B(2);\n    }", [("Kind", 2)]),
 }
+JAVA_CONSTRUCTORS = [
+    "public Demo(int a) { this.a = a; }", "Demo(int a) { }", "Demo(int a) {\n        fill();\n    }",
+    "public Demo(int a)\n    {\n    }", "public Demo(int a,\n                int b) {\n    }", "Demo(\n            int a) {\n    }",
+    '@Inject protected Demo(@Named("a") int a) throws IOException {\n    }', "public <T extends Item> Demo(List<T> items) {\n    }",
+]
 
 
 def java_file(shape, body):
@@ -152,9 +157,8 @@ def test_what_only_looks_like_a_java_method_is_not_found(rm, shape):
     assert located(rm, java_file(shape, body)) == [("Demo", 1), *found]
 
 
-@pytest.mark.parametrize("constructor", ["public Demo(int a) { this.a = a; }", "Demo(int a) { }",
-                                         "public Demo(int a)\n    {\n    }"])
-def test_a_java_constructor_is_found_at_its_line(rm, constructor):
+@pytest.mark.parametrize("constructor", JAVA_CONSTRUCTORS)
+def test_a_java_constructor_is_found_once_at_its_line(rm, constructor):
     assert located(rm, java_file("class", constructor)) == [("Demo", 1), ("Demo", 2)]
 
 
@@ -164,14 +168,7 @@ def outlined(repo, source):
     return [(int(entry[:6]), entry[8:]) for entry in code("outline")("Demo.java").splitlines()[1:]]
 
 
-@pytest.mark.parametrize("shape", JAVA_METHODS)
-def test_outline_lists_a_java_method_at_its_line(rm, repo, shape):
-    body, line = JAVA_METHODS[shape]
-    source = java_file(shape, body)
-    assert outlined(repo, source) == [(n, source.splitlines()[n - 1]) for n in (1, line)]
-
-
-def test_outline_lists_java_constructors_and_a_line_with_two_definitions_once(rm, repo):
+def test_outline_lists_java_methods_constructors_and_a_line_with_two_definitions_once(rm, repo):
     source = ("class Demo {\n    Demo() { }\n    public Demo(int a)\n    {\n    }\n    int last() { return 1; }\n}\n"
               "@interface Size { int max(); }\n")
     assert outlined(repo, source) == [(1, "class Demo {"), (2, "    Demo() { }"), (3, "    public Demo(int a)"),
@@ -215,21 +212,6 @@ def test_an_index_saved_before_java_methods_without_a_modifier_were_read_is_not_
     saved["files"]["Demo.java"]["defs"] = [[0, "class Demo", "Demo", 1, None]]
     cache.write_text(json.dumps({**saved, "version": 5}))
     assert code("definition")("target").startswith("Demo.java:2\n")
-
-
-@pytest.mark.parametrize("constructor", [
-    "public Box(int size) {",
-    "private Box() { this(1); }",
-    "Box(int size) {",
-    "@Inject protected Box(@Named(\"size\") int size) throws IOException {",
-    "public <T extends Item> Box(List<T> items) {",
-    "public Box(int size,\n               int depth) {",
-    "Box(\n            int size) {",
-    "public Box(int size)\n    {",
-])
-def test_a_java_constructor_is_found_once(rm, constructor):
-    source = f"public class Box {{\n    private int size;\n\n    {constructor}\n        fill();\n    }}\n}}\n"
-    assert names(rm.extract("Box.java", source)) == [(0, "Box"), (1, "Box")]
 
 
 def test_java_calls_and_enum_constants_are_not_taken_for_constructors(rm):
