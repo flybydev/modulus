@@ -704,6 +704,7 @@ def test_a_change_lands_on_a_main_that_moved_without_the_persons_untracked_file(
     assert git(repo, "status", "--porcelain") == "?? ideas.txt"
 
 
+@pytest.mark.usefixtures("repo")
 def test_where_a_change_stays_goes_by_the_model_and_a_plain_order(reader):
     yes, no, hold, silent = ("uncommitted", []), ("merge", []), ("hold", []), "I can't say"
     lock = "merge", ["uv.lock"]
@@ -775,6 +776,7 @@ def test_work_that_waits_for_merge_it_is_not_merged_with_the_next_change(repo, t
     assert "modulusheld" not in git(repo, "config", "--list")
 
 
+@pytest.mark.usefixtures("repo")
 def test_the_model_is_asked_again_about_a_file_added_after_the_check(reader):
     request = "Fix it. Don't commit the lockfile"
     reader.says = lambda: ("merge", ["uv.lock" if "uv.lock" in reader.asked[-1]["changed_files"] else "the lockfile"])
@@ -799,6 +801,7 @@ def test_a_request_does_not_wait_long_for_a_model_that_does_not_answer(repo, tmp
     assert git(repo, "show", "--name-only", "--format=", "HEAD") == "IDEAS.md"
 
 
+@pytest.mark.usefixtures("repo")
 def test_the_eval_runs_and_a_model_that_reads_every_request_right_passes_it(reader, monkeypatch):
     root = ROOT
     spec = load_eval(root / "evals" / "uncommitted.toml")
