@@ -3,8 +3,8 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 from modulus.core.git.worktree import _flow_worktree, _git_merge_lock, merge_flow_branch
-from modulus.core.resources.flow.arrivals import INPUT, Arrival
-from modulus.core.resources.flow.engine import Flow, plain_text
+from modulus.core.resources.flow.arrivals import INPUT, Arrival, plain_text
+from modulus.core.resources.flow.engine import Flow
 from modulus.core.resources.flow.graph import (
     back_edges,
     condition_holds,

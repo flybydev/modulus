@@ -4,7 +4,9 @@
 
 """What a step receives (the flow's input, other steps' outputs and errors), and how a node or an agent is told it."""
 
+import json
 from dataclasses import dataclass
+from typing import Any
 
 INPUT = "@input"
 
@@ -15,6 +17,15 @@ class Arrival:
     source: str
     text: str
     error: bool = False
+
+
+def plain_text(body: Any) -> str:
+    """A request in plain words: a lone field's value rather than its JSON."""
+    if isinstance(body, str):
+        return body
+    if isinstance(body, dict) and len(body) == 1 and isinstance(next(iter(body.values())), str):
+        return next(iter(body.values()))
+    return json.dumps(body)
 
 
 def node_input(inbox: list[Arrival]) -> str:

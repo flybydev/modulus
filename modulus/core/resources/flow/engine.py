@@ -24,14 +24,13 @@ in topological order, so the result doesn't depend on which finished first.
 
 A `flow` step runs another flow of the project on what it receives, and its output is that flow's.
 With an agent step whose routes lead to flow steps, an agent can choose which flow handles a request.
+
+Flow.run() below goes from batch to batch of ready steps. What one run has done so far is a FlowRun
+(run.py); batch.py runs a batch, steps.py one step, and delivery.py passes on what a step answered.
 """
-import contextvars
-import json
-import sys
 import threading
-import time
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -39,19 +38,14 @@ from modulus.core.git.worktree import _flow_worktree, _read_only_checkout, in_fl
 from modulus.core.invariants import invariant
 from modulus.core.models.flow import FlowConfig, StepConfig
 from modulus.core.nodes import NodeTypes
-from modulus.core.resources.agent import Agent, Budget, Stopped
+from modulus.core.resources.agent import WORKSPACE_OVERRIDE, Agent, Budget
 from modulus.core.resources.flow.arrivals import Arrival
-from modulus.core.resources.flow.delivery import finish_step
+from modulus.core.resources.flow.batch import finish_batch, run_batch
 from modulus.core.resources.flow.graph import back_edges, edge_targets, forward_reach, starts_of
 from modulus.core.resources.flow.outcome import FlowError, FlowResult
 from modulus.core.resources.flow.run import FlowRun
-from modulus.core.resources.flow.steps import run_step
 
 MAX_STEP_RUNS = 200
-# Steps that may run at the same time in one flow
-MAX_PARALLEL_STEPS = 8
-# Bounded grace period to wait for running parallel steps to finish on cancel before abandoning them
-CANCEL_GRACE_SECONDS = 2.0
 # How deep flow steps may nest (a flow running a flow running a flow ...)
 MAX_FLOW_DEPTH = 8
 
@@ -140,26 +134,25 @@ class Flow:
         argument replaces it for this run); `budget` is the budget of whatever runs this flow (a flow
         step, or the chat's session limit), which this run spends from too.
         """
-        def _execute() -> FlowResult:
+        with _working_in(workspace), ExitStack() as workspaces:
+            isolate = None
             # A flow run as a node gets a worktree too, unless the flow running it already works in one
             if self.config.isolation == "worktree" and (depth == 0 or workspace is not None or not in_flow_worktree()):
-                with ExitStack() as workspaces:
-                    isolate = self._isolation(workspaces, checkpoint, on_event)
-                    return self._run_impl(input_text, session_id=session_id, query=query,
-                                          on_event=on_event, cancel=cancel, depth=depth,
-                                          checkpoint=checkpoint, budget=budget, max_cost=max_cost, isolate=isolate)
-            return self._run_impl(input_text, session_id=session_id, query=query,
-                                  on_event=on_event, cancel=cancel, depth=depth,
-                                  checkpoint=checkpoint, budget=budget, max_cost=max_cost)
-
-        if workspace is not None:
-            from modulus.core.resources.agent import WORKSPACE_OVERRIDE
-            tok = WORKSPACE_OVERRIDE.set(workspace)
-            try:
-                return _execute()
-            finally:
-                WORKSPACE_OVERRIDE.reset(tok)
-        return _execute()
+                isolate = self._isolation(workspaces, checkpoint, on_event)
+            limit = self.config.params.get("max_cost") if max_cost is None else max_cost
+            self.last_budget = Budget(limit, budget, owner=f"the flow {self.name}")
+            self._check_can_run(depth)
+            run = FlowRun(self, input_text, query=query if query is not None else input_text, session_id=session_id,
+                          on_event=on_event, cancel=cancel, depth=depth, checkpoint=checkpoint, budget=self.last_budget)
+            over = ""
+            if checkpoint is not None and (saved := checkpoint.load()):
+                over = checkpoint.carry(saved, run.budget, outermost=depth == 0)
+                if saved.get("done"):
+                    # It finished before the run stopped: its answer, without running it again
+                    return FlowResult(saved.get("output", ""), saved.get("trace", []))
+                run.carry_on_from(saved)
+                run.emit({"event": "resumed", "flow": self.name, "done": len(run.trace), "pending": list(run.pending)})
+            return self._run_steps(run, over, isolate)
 
     def _isolation(self, workspaces: ExitStack, checkpoint, on_event) -> Callable[[], None] | None:
         """
@@ -179,193 +172,45 @@ class Flow:
         workspaces.enter_context(_read_only_checkout(checkpoint))
         return enter
 
-    def _run_impl(self, input_text: str, session_id: str | None = None, query: str | None = None,
-                  on_event: Callable[[dict[str, Any]], None] | None = None,
-                  cancel: threading.Event | None = None, depth: int = 0, checkpoint=None,
-                  budget: Budget | None = None, max_cost: float | None = None,
-                  isolate: Callable[[], None] | None = None) -> FlowResult:
-        query = query if query is not None else input_text
-        limit = self.config.params.get("max_cost") if max_cost is None else max_cost
-        budget = Budget(limit, budget, owner=f"the flow {self.name}")
-        self.last_budget = budget
+    def _check_can_run(self, depth: int) -> None:
         if not self.starts:
             what = "has no steps: add an agent to it" if not self.config.steps else "has no start step"
             raise FlowError(f"Flow '{self.name}' {what} (flows/{self.name}.toml)", self.name, None, [])
         if depth > MAX_FLOW_DEPTH:
             raise FlowError(f"Flow '{self.name}' is nested more than {MAX_FLOW_DEPTH} flows deep: "
                             f"do its flow steps run each other in a circle?", self.name, None, [])
-        run = FlowRun(self, input_text, query=query, session_id=session_id, on_event=on_event, cancel=cancel,
-                      depth=depth, checkpoint=checkpoint, budget=budget)
-        trace = run.trace
-        # The agents at work when the request was stopped or failed (FlowRun.remember)
-        halted: dict[str, Any] = {}
-        over = ""
-        if checkpoint is not None:
-            saved = checkpoint.load()
-            over = checkpoint.carry(saved, budget, outermost=depth == 0) if saved else ""
-            if saved and saved.get("done"):
-                # It finished before the run stopped: its answer, without running it again
-                return FlowResult(saved.get("output", ""), saved.get("trace", []))
-            if saved:
-                run.carry_on_from(saved)
-                trace = run.trace
-                run.emit({"event": "resumed", "flow": self.name, "done": len(trace), "pending": list(run.pending)})
 
-        # Steps that are ready together (none waits on another) run at the same time, unless parallel = false
-        parallel = self.config.params.get("parallel", True) is not False
+    def _run_steps(self, run: FlowRun, over: str, isolate: Callable[[], None] | None) -> FlowResult:
+        """
+        Run what is pending, batch by batch, until nothing is. `over` says that the budget was used up before the run
+        was resumed (or is empty): no step that calls a model runs then. `isolate` makes the worktree (_isolation).
+        """
         steps_run = 0
         while run.pending and steps_run < MAX_STEP_RUNS:
             run.save_progress()
+            batch = self._ready(run.pending)
             if run.stopped:
                 run.remember(stopped=True)
-                raise FlowError(f"Stopped before step '{self._next_ready(run.pending)}' of flow '{self.name}'",
-                                self.name, None, trace, stopped=True)
-            batch = self._ready(run.pending) if parallel else [self._next_ready(run.pending)]
+                raise FlowError(f"Stopped before step '{batch[0]}' of flow '{self.name}'", self.name, None, run.trace, stopped=True)
+            if self.config.params.get("parallel", True) is False:
+                batch = batch[:1]
             batch = batch[:MAX_STEP_RUNS - steps_run]
-            if over and any(self.config.steps[name].is_agent or self.config.steps[name].is_flow for name in batch):
-                raise FlowError(over, self.name, None, trace)
-            if isolate is not None and any(self.config.steps[name].isolation != "none" for name in batch):
+            steps = [self.config.steps[name] for name in batch]
+            if over and any(step.is_agent or step.is_flow for step in steps):
+                raise FlowError(over, self.name, None, run.trace)
+            if isolate is not None and any(step.isolation != "none" for step in steps):
                 isolate()
                 isolate = None
-            active = set(run.pending) | set(batch)
-            inboxes = [(name, run.pending.pop(name)) for name in batch]
-            for name, inbox in inboxes:
-                invariant(
-                    bool(inbox),
-                    "flow step ran with no inputs",
-                    lambda name=name: f"step '{name}' of flow '{self.name}'",
-                )
-                invariant(
-                    not any(name in self.reach.get(other, ()) for other in active if other != name),
-                    "join step ran with upstream step still pending",
-                    lambda name=name: f"step '{name}' of flow '{self.name}'",
-                )
-            steps_run += len(inboxes)
-            if len(inboxes) == 1:
-                outcomes = [run_step(run, *inboxes[0])]
-            else:
-                # Run parallel steps on daemon threads bounded by a semaphore so a stuck step
-                # cannot block cancel or hang interpreter exit (concurrent.futures._python_exit).
-                sem = threading.Semaphore(min(MAX_PARALLEL_STEPS, len(inboxes)))
-                slot_outcomes: list[Any] = [None] * len(inboxes)
-                slot_errors: list[BaseException | None] = [None] * len(inboxes)
-                done_events = [threading.Event() for _ in inboxes]
-
-                def _run_parallel_step(idx: int, step_name: str, step_inbox: list[Arrival], ctx: contextvars.Context) -> None:
-                    with sem:
-                        try:
-                            if cancel is not None and cancel.is_set():
-                                return
-                            slot_outcomes[idx] = ctx.run(run_step, run, step_name, step_inbox)
-                        except BaseException as exc:  # pragma: no cover - run_step catches normal errors
-                            slot_errors[idx] = exc
-                        finally:
-                            done_events[idx].set()
-
-                for idx, (name, inbox) in enumerate(inboxes):
-                    ctx = contextvars.copy_context()
-                    t = threading.Thread(
-                        target=_run_parallel_step,
-                        args=(idx, name, inbox, ctx),
-                        daemon=True,
-                        name=f"flow-{self.name}-{name}",
-                    )
-                    t.start()
-
-                cancelled = False
-                for ev_done in done_events:
-                    while not ev_done.wait(timeout=0.05):
-                        if cancel is not None and cancel.is_set():
-                            cancelled = True
-                            break
-                    if cancelled:
-                        break
-                if not cancelled and cancel is not None and cancel.is_set():
-                    cancelled = True
-
-                if cancelled:
-                    # Give running siblings a bounded grace period to finish so their outcomes
-                    # can be checkpointed instead of dropped and re-run on resume.
-                    grace_deadline = time.monotonic() + CANCEL_GRACE_SECONDS
-                    for ev_done in done_events:
-                        remaining = grace_deadline - time.monotonic()
-                        if remaining <= 0:
-                            break
-                        if not ev_done.is_set():
-                            ev_done.wait(timeout=remaining)
-
-                    abandoned: list[str] = []
-                    for idx, (name, inbox) in enumerate(inboxes):
-                        outcome = slot_outcomes[idx]
-                        if done_events[idx].is_set() and slot_errors[idx] is None and outcome is not None:
-                            failure = outcome.failure
-                            if isinstance(failure, Stopped) or (isinstance(failure, FlowError) and failure.stopped):
-                                if isinstance(failure, Stopped) and outcome.agent is not None:
-                                    halted[name] = (outcome.agent, outcome.entry)
-                                run.pending[name] = inbox
-                                continue
-                            try:
-                                finish_step(run, outcome)
-                            except FlowError:
-                                if outcome.agent is not None:
-                                    halted[name] = (outcome.agent, outcome.entry)
-                        else:
-                            run.pending[name] = inbox
-                            if not done_events[idx].is_set():
-                                abandoned.append(name)
-
-                    run.save_progress()
-                    run.remember(halted, stopped=True)
-                    if abandoned:
-                        names_str = ", ".join(abandoned)
-                        print(
-                            f"[modulus] warning: stopped flow '{self.name}' while parallel step(s) {names_str} "
-                            f"were still running after {CANCEL_GRACE_SECONDS:.1f}s grace period; "
-                            "they may run again on resume",
-                            file=sys.stderr,
-                        )
-                        raise FlowError(
-                            f"Stopped during parallel steps of flow '{self.name}' (abandoned: {names_str})",
-                            self.name,
-                            abandoned[0],
-                            trace,
-                            stopped=True,
-                        )
-                    raise FlowError(
-                        f"Stopped after parallel steps of flow '{self.name}'",
-                        self.name,
-                        None,
-                        trace,
-                        stopped=True,
-                    )
-
-                for idx in range(len(inboxes)):
-                    if slot_errors[idx] is not None:
-                        raise slot_errors[idx]  # type: ignore[misc]
-                outcomes = slot_outcomes
-            run.in_batch = {done.name for done in outcomes}
-            first_error: FlowError | None = None
-            for done in outcomes:
-                try:
-                    result = finish_step(run, done)
-                except FlowError as exc:
-                    if done.agent is not None:
-                        halted[done.name] = (done.agent, done.entry)
-                    if first_error is None:
-                        first_error = exc
-                    continue
-                if result is not None and first_error is None:
-                    return result
-            run.in_batch.clear()
-            if first_error is not None:
-                run.remember(halted, first_error.stopped)
-                raise first_error
+            steps_run += len(batch)
+            result = finish_batch(run, run_batch(run, self._take(run, batch)))
+            if result is not None:
+                return result
         if run.pending:
-            trace.append({"step": None, "error": f"stopped after {MAX_STEP_RUNS} steps"})
+            run.trace.append({"step": None, "error": f"stopped after {MAX_STEP_RUNS} steps"})
 
         run.remember()
         if not run.results:
-            return run.finished(trace[-1].get("output", "") if trace else "")
+            return run.finished(run.trace[-1].get("output", "") if run.trace else "")
         if len(run.results) == 1:
             return run.finished(run.results[0][1])
         return run.finished("\n\n".join(f"## {name}\n\n{text}" for name, text in run.results))
@@ -377,19 +222,27 @@ class Flow:
                  if not any(name in self.reach.get(other, ()) for other in pending if other != name)]
         return ready or candidates[:1]
 
-    def _next_ready(self, pending: dict[str, list[Arrival]]) -> str:
-        """The first pending step (in topological order) that no other pending step can still reach."""
-        candidates = sorted(pending, key=lambda n: self.rank.get(n, 0))
-        for name in candidates:
-            if not any(name in self.reach.get(other, ()) for other in pending if other != name):
-                return name
-        return candidates[0]
+    def _take(self, run: FlowRun, batch: list[str]) -> list[tuple[str, list[Arrival]]]:
+        """Each step of the batch with what it received, which is no longer pending."""
+        active = set(run.pending) | set(batch)
+        inboxes = [(name, run.pending.pop(name)) for name in batch]
+        for name, inbox in inboxes:
+            invariant(bool(inbox), "flow step ran with no inputs",
+                      lambda name=name: f"step '{name}' of flow '{self.name}'")
+            invariant(not any(name in self.reach.get(other, ()) for other in active if other != name),
+                      "join step ran with upstream step still pending",
+                      lambda name=name: f"step '{name}' of flow '{self.name}'")
+        return inboxes
 
 
-def plain_text(body: Any) -> str:
-    """A request in plain words: a lone field's value rather than its JSON."""
-    if isinstance(body, str):
-        return body
-    if isinstance(body, dict) and len(body) == 1 and isinstance(next(iter(body.values())), str):
-        return next(iter(body.values()))
-    return json.dumps(body)
+@contextmanager
+def _working_in(folder: str | None) -> Iterator[None]:
+    """Work in `folder` meanwhile, when there is one."""
+    if folder is None:
+        yield
+        return
+    token = WORKSPACE_OVERRIDE.set(folder)
+    try:
+        yield
+    finally:
+        WORKSPACE_OVERRIDE.reset(token)

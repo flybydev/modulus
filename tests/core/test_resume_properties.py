@@ -761,9 +761,7 @@ tag = "join"
 
 def test_parallel_cancel_abandons_step_past_grace_period_and_warns(tmp_path, monkeypatch, capsys):
     """Steps still running after CANCEL_GRACE_SECONDS are abandoned, named in FlowError and warning, while finished siblings are saved."""
-    import modulus.core.resources.flow.engine as engine_mod
-
-    monkeypatch.setattr(engine_mod, "CANCEL_GRACE_SECONDS", 0.05)
+    monkeypatch.setattr("modulus.core.resources.flow.batch.CANCEL_GRACE_SECONDS", 0.05)
 
     fast_started = threading.Event()
     stuck_started = threading.Event()

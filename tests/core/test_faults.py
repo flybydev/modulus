@@ -308,10 +308,10 @@ import threading
 from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.flow import Flow, FlowError
-from modulus.core.resources.flow import engine as engine_mod
+from modulus.core.resources.flow import batch
 from tests.support.faults import FaultyLLM
 
-engine_mod.CANCEL_GRACE_SECONDS = 0.05
+batch.CANCEL_GRACE_SECONDS = 0.05
 
 stuck = threading.Event()
 hang_llm = FaultyLLM(hang=stuck)
