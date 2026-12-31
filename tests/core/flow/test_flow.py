@@ -7,13 +7,11 @@ Flow and deployment tests. Each agent gets a scripted LLM, so these run without 
 """
 import threading
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from modulus.core.models import DeploymentConfig, FlowConfig, NodeConfig, RouteConfig, StepConfig
 from modulus.core.models.flow import EXIT
-from modulus.core.nodes import NodeType, NodeTypes
 from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.flow import Flow, FlowError, pick_route
@@ -23,15 +21,7 @@ from modulus.core.resources.tool import Function
 from modulus.core.serving.deployment import Deployment
 from tests.support.deployments import parse_deployment
 from tests.support.fakes import ScriptedLLM, look
-from tests.support.projects import AGENT, agents, last_input, project_problems
-
-
-def node_functions(**functions):
-    """Node types that each run a function of the text, the settings and the context."""
-    types = NodeTypes()
-    for name, run in functions.items():
-        types.types[name] = NodeType(name=name, folder=Path("."), _module=SimpleNamespace(run=run))
-    return types
+from tests.support.projects import AGENT, agents, last_input, node_functions, project_problems
 
 
 def research_loop(max_rounds=3, verifier_routes=None):
@@ -848,7 +838,7 @@ def test_merge_flow_branch_concurrent_merges_serialize(tmp_path):
 
 
 def test_flow_token_totals():
-    from modulus.core.resources.flow.engine import token_totals
+    from modulus.core.resources.flow.steps import token_totals
 
     class FakeLLM:
         def context_window(self):

@@ -11,19 +11,18 @@ import shutil
 import subprocess
 import threading
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from modulus.cli.commands.runs import resume as cli_resume
 from modulus.core.git.worktree import _flow_worktree, merge_flow_branch
-from modulus.core.nodes import NodeType, NodeTypes
 from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE
 from modulus.core.resources.flow import Flow, FlowError
 from modulus.core.runs import Checkpoint, RunStore
 from modulus.core.serving.live import LiveDeployment
 from tests.support.git_repos import init_repo
+from tests.support.projects import node_functions
 
 
 def _cleanup_worktrees(repo: Path) -> None:
@@ -45,13 +44,6 @@ def _cleanup_worktrees(repo: Path) -> None:
                 )
                 shutil.rmtree(wt, ignore_errors=True)
     subprocess.run(["git", "-C", str(repo), "worktree", "prune"], capture_output=True)
-
-
-def _make_node_types(handlers: dict) -> NodeTypes:
-    types = NodeTypes()
-    for name, fn in handlers.items():
-        types.types[name] = NodeType(name=name, folder=Path("."), _module=SimpleNamespace(run=fn))
-    return types
 
 
 def test_worktree_stop_and_resume_preserves_uncommitted_work(tmp_path, monkeypatch):
@@ -80,7 +72,7 @@ next = ["reader"]
 [node.reader]
 type = "reader"
 """
-    node_types = _make_node_types({"writer": write_file, "reader": read_file})
+    node_types = node_functions(**{"writer": write_file, "reader": read_file})
     flow = Flow(TomlParser().parse_flow_text("wt_flow", flow_toml), {}, node_types=node_types)
     record = RunStore(tmp_path, "d").create("run-wt", "chat", "go", None)
     cancel = threading.Event()
@@ -620,7 +612,7 @@ isolation = "worktree"
 [node.do_merge]
 type = "merge_dirty"
 """
-    node_types = _make_node_types({"merge_clean": merge_clean, "merge_dirty": merge_then_dirty})
+    node_types = node_functions(**{"merge_clean": merge_clean, "merge_dirty": merge_then_dirty})
 
     try:
         # (a) Clean exit after merge_flow_branch deleted the branch: no warning, worktree popped on disk.
@@ -681,7 +673,7 @@ next = ["reader"]
 [node.reader]
 type = "reader"
 """
-    node_types = _make_node_types({"writer": write_file, "reader": read_file})
+    node_types = node_functions(**{"writer": write_file, "reader": read_file})
     flow = Flow(TomlParser().parse_flow_text("wt_prune", flow_toml), {}, node_types=node_types)
     record = RunStore(tmp_path, "d").create("run-prune", "chat", "go", None)
     cancel = threading.Event()
@@ -801,7 +793,7 @@ next = ["join"]
 [node.join]
 type = "fast"
 """
-    node_types = _make_node_types({"fast": fast_node, "stuck": stuck_node})
+    node_types = node_functions(**{"fast": fast_node, "stuck": stuck_node})
     flow = Flow(TomlParser().parse_flow_text("par_grace", flow_toml), {}, node_types=node_types)
     record = RunStore(tmp_path, "d").create("run-grace", "chat", "go", None)
     cancel = threading.Event()
@@ -867,7 +859,7 @@ next = ["join"]
 [node.join]
 type = "join"
 """
-    node_types = _make_node_types({"fast": fast_node, "coop": coop_node, "join": join_node})
+    node_types = node_functions(**{"fast": fast_node, "coop": coop_node, "join": join_node})
     flow = Flow(TomlParser().parse_flow_text("par_coop", flow_toml), {}, node_types=node_types)
     record = RunStore(tmp_path, "d").create("run-coop", "chat", "go", None)
 

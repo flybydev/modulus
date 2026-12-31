@@ -7,6 +7,7 @@ from modulus.core.resources.agent import CLEARED, Agent
 from modulus.core.resources.memory import LocalConversationMemory
 from modulus.core.resources.tool import Function
 from tests.support.fakes import PRICE, ScriptedLLM, look
+from tests.support.projects import node_functions
 
 
 class Growing(ScriptedLLM):
@@ -171,12 +172,11 @@ def test_a_step_sent_back_round_a_loop_carries_on_its_conversation_and_moves_to_
     checks = iter(['{"passed": false, "why": "test_x fails"}', '{"passed": false}', '{"passed": false}', '{"passed": true}'])
     config = FlowConfig("f", start=["lead"], max_rounds=5, steps={
         "lead": StepConfig("lead", agent="lead", next=["check"], params={"keep_context": True, "escalate_after": 2}),
-        "check": StepConfig("check", type="function", params={"function": "x"},
+        "check": StepConfig("check", type="check",
                             next=[EdgeConfig("lead", condition=ConditionConfig(json="passed", value=False)),
                                   EdgeConfig("@exit", condition=ConditionConfig(json="passed", value=True))]),
     })
-    flow = Flow(config, {"lead": lead})
-    flow._run_node = lambda step, *a, **k: next(checks)   # the check, without a function file
+    flow = Flow(config, {"lead": lead}, node_types=node_functions(check=lambda *_: next(checks)))
     events = []
     flow.run("fix the bug", on_event=events.append)
     told = [e for e in events if e["event"] == "warning"]
