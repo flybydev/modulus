@@ -71,6 +71,20 @@ def test_waiting_for_a_retry_isnt_a_stall(monkeypatch):
     assert not any("no progress" in w for w in agent.last_warnings)
 
 
+def test_a_reply_still_streaming_at_the_time_limit_is_cut_off():
+    class Slow(ScriptedLLM):
+        def chat(self, messages, system=None, tools=None, on_delta=None, timeout=None):
+            for _ in range(200):
+                on_delta("text", "word ")
+                threading.Event().wait(0.01)
+            return super().chat(messages, system, tools)
+
+    agent = Agent("a", Slow("late"))
+    agent.on_event = lambda event: None
+    with pytest.raises(TimeoutError, match="timed out after 0.05s"):
+        agent.message("go", timeout=0.05)
+
+
 def test_a_stop_that_closes_the_connection_is_a_stop_and_keeps_what_was_written():
     class Cut(ScriptedLLM):
         def chat(self, messages, system=None, tools=None, on_delta=None):
