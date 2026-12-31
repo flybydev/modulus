@@ -19,6 +19,11 @@ def escalated(task, to="coordinator"):
     return [tool_call("escalate", to=to, task=task), "Found it"]
 
 
+def asked(agents):
+    """The agents whose model was called."""
+    return {name for name, agent in agents.items() if agent.llm.messages}
+
+
 def scripted_working_flow(home):
     """The home project's working flow as a new process builds it, and a function that scripts its agents' models."""
     build._shared_conversations.clear()    # a new process has only what's on disk
