@@ -15,8 +15,10 @@ can be added without changing the index or lockfile format.
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import importlib.metadata
+import operator
 import os
 import re
 import shutil
@@ -41,12 +43,14 @@ _SEMVER_RE = re.compile(
     r"(?:-(?P<pre>[0-9A-Za-z.-]+))?(?:\+(?P<build>[0-9A-Za-z.-]+))?$"
 )
 _COMPARATOR_RE = re.compile(r"^(?P<op>>=|<=|==|!=|>|<|=|\^|~)?\s*(?P<ver>.+)$")
+_COMPARISONS = {"!=": operator.ne, ">": operator.gt, ">=": operator.ge, "<": operator.lt, "<=": operator.le}
 
 
 class PackError(Exception):
     """A user-facing error while resolving, installing, removing or checking packs."""
 
 
+@functools.total_ordering
 @dataclass(frozen=True)
 class Version:
     major: int
@@ -75,39 +79,29 @@ class Version:
             return NotImplemented
         return self._key() < other._key()
 
-    def __le__(self, other: object) -> bool:
-        if not isinstance(other, Version):
-            return NotImplemented
-        return self._key() <= other._key()
-
-    def __gt__(self, other: object) -> bool:
-        if not isinstance(other, Version):
-            return NotImplemented
-        return self._key() > other._key()
-
-    def __ge__(self, other: object) -> bool:
-        if not isinstance(other, Version):
-            return NotImplemented
-        return self._key() >= other._key()
-
     def __str__(self) -> str:
         base = f"{self.major}.{self.minor}.{self.patch}"
         return f"{base}-{self.pre}" if self.pre else base
 
 
-def _parse_version_parts(text: str) -> tuple[Version, int]:
-    """Parse a version and also return how many numeric components (1, 2 or 3) were given."""
-    m = _SEMVER_RE.match(text.strip())
-    if not m:
-        raise PackError(f"'{text}' is not a valid version")
-    parts = 1 + (1 if m.group("minor") is not None else 0) + (1 if m.group("patch") is not None else 0)
-    ver = Version(
-        major=int(m.group("major")),
-        minor=int(m.group("minor") or 0),
-        patch=int(m.group("patch") or 0),
-        pre=m.group("pre") or "",
-    )
-    return ver, parts
+def _meets(ver: Version, op: str, wanted: str) -> bool:
+    """Whether `ver` satisfies one clause of a range. How many numbers `wanted` gives (1, 1.2 or 1.2.3) counts."""
+    target = Version.parse(wanted)
+    parts = re.split(r"[-+]", wanted.strip())[0].count(".") + 1
+    if op in _COMPARISONS:
+        return _COMPARISONS[op](ver, target)
+    if op in ("=", "=="):
+        return ver == target if parts == 3 else (ver.major, ver.minor)[:parts] == (target.major, target.minor)[:parts]
+    if op == "~":
+        upper = Version(target.major + 1) if parts == 1 else Version(target.major, target.minor + 1)
+    # ^ keeps the first number that isn't 0, or the last one given
+    elif target.major > 0 or parts == 1:
+        upper = Version(target.major + 1)
+    elif target.minor > 0 or parts == 2:
+        upper = Version(0, target.minor + 1)
+    else:
+        upper = Version(0, 0, target.patch + 1)
+    return target <= ver < upper
 
 
 def matches_range(version: Version | str, spec: str) -> bool:
@@ -116,60 +110,12 @@ def matches_range(version: Version | str, spec: str) -> bool:
     raw = spec.strip()
     if not raw or raw == "*":
         return True
-    clauses = [c.strip() for c in re.split(r",", raw) if c.strip()]
-    for clause in clauses:
+    for clause in filter(None, map(str.strip, raw.split(","))):
         m = _COMPARATOR_RE.match(clause)
         if not m:
             raise PackError(f"Invalid version range '{spec}'")
-        op = m.group("op") or "="
-        target, parts = _parse_version_parts(m.group("ver"))
-        if op in ("=", "=="):
-            if parts == 1:
-                if ver.major != target.major:
-                    return False
-            elif parts == 2:
-                if (ver.major, ver.minor) != (target.major, target.minor):
-                    return False
-            elif ver != target:
-                return False
-        elif op == "!=":
-            if ver == target:
-                return False
-        elif op == ">":
-            if not (ver > target):
-                return False
-        elif op == ">=":
-            if not (ver >= target):
-                return False
-        elif op == "<":
-            if not (ver < target):
-                return False
-        elif op == "<=":
-            if not (ver <= target):
-                return False
-        elif op == "^":
-            if ver < target:
-                return False
-            if target.major > 0:
-                upper = Version(target.major + 1, 0, 0)
-            elif parts >= 2 and target.minor > 0:
-                upper = Version(0, target.minor + 1, 0)
-            elif parts == 1:
-                upper = Version(1, 0, 0)
-            elif parts == 2:
-                upper = Version(0, 1, 0)
-            else:
-                upper = Version(0, 0, target.patch + 1)
-            if not (ver < upper):
-                return False
-        elif op == "~":
-            if ver < target:
-                return False
-            upper = Version(target.major + 1, 0, 0) if parts == 1 else Version(target.major, target.minor + 1, 0)
-            if not (ver < upper):
-                return False
-        else:
-            raise PackError(f"Unsupported operator '{op}' in version range '{spec}'")
+        if not _meets(ver, m.group("op") or "=", m.group("ver")):
+            return False
     return True
 
 
@@ -210,6 +156,12 @@ class PackManifest:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
+def _table(data: dict[str, Any], key: str) -> dict[str, Any]:
+    """A table of pack.toml, or {} when it isn't there or isn't one."""
+    table = data.get(key)
+    return {str(k): v for k, v in table.items()} if isinstance(table, dict) else {}
+
+
 def read_pack_manifest(folder: Path) -> PackManifest:
     """Read pack.toml from `folder`. Unknown keys are kept and ignored."""
     path = folder / PACK_MANIFEST
@@ -229,19 +181,11 @@ def read_pack_manifest(folder: Path) -> PackManifest:
     if not isinstance(version, str) or not version.strip():
         raise PackError(f"{path}: [pack] needs a 'version'")
     Version.parse(version)
-    raw_deps = data.get("dependencies")
-    deps: dict[str, Any] = raw_deps if isinstance(raw_deps, dict) else {}
-    raw_python = deps.get("python", [])
-    if not isinstance(raw_python, list):
+    python = _table(data, "dependencies").get("python", [])
+    if not isinstance(python, list):
         raise PackError(f"{path}: [dependencies] python must be a list")
-    raw_env = data.get("env")
-    env: dict[str, Any] = raw_env if isinstance(raw_env, dict) else {}
-    raw_permissions = data.get("permissions")
-    permissions: dict[str, Any] = raw_permissions if isinstance(raw_permissions, dict) else {}
-    raw_vars = data.get("vars")
-    if raw_vars is not None and not isinstance(raw_vars, dict):
+    if not isinstance(data.get("vars", {}), dict):
         raise PackError(f"{path}: [vars] must be a table")
-    pack_vars: dict[str, Any] = {str(k): v for k, v in raw_vars.items()} if isinstance(raw_vars, dict) else {}
     known_top = {"pack", "dependencies", "env", "permissions", "vars"}
     extra = {k: v for k, v in data.items() if k not in known_top}
     return PackManifest(
@@ -249,10 +193,10 @@ def read_pack_manifest(folder: Path) -> PackManifest:
         version=version.strip(),
         description=str(pack.get("description", "")),
         modulus=str(pack.get("modulus", "")),
-        python=[str(r) for r in raw_python],
-        env={str(k): str(v) for k, v in env.items()},
-        permissions={str(k): v for k, v in permissions.items()},
-        vars=pack_vars,
+        python=[str(r) for r in python],
+        env={k: str(v) for k, v in _table(data, "env").items()},
+        permissions=_table(data, "permissions"),
+        vars=_table(data, "vars"),
         extra=extra,
     )
 
@@ -493,6 +437,36 @@ def _check_modulus_compat(manifest: PackManifest) -> None:
         )
 
 
+def _put_in_place(project_root: Path, registry: Registry, entry: IndexEntry, locked_hash: str | None = None) -> str:
+    """
+    Fetch a pack, check it (against `locked_hash` too, when it's pinned) and install its Python dependencies, and only
+    then put it in packs/<name>/, in place of what was there. Returns its hash.
+    """
+    packs_dir = project_root / PACKS_DIR
+    packs_dir.mkdir(parents=True, exist_ok=True)
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f".{entry.name}-", dir=packs_dir))
+    staged = tmp_dir / entry.name
+    try:
+        registry.fetch(entry, staged)
+        pack_hash = hash_pack(staged)
+        if locked_hash not in (None, pack_hash):
+            raise PackError(
+                f"Pack '{entry.name}' {entry.version} from the registry has hash {pack_hash}, "
+                f"which does not match modulus.lock ({locked_hash})"
+            )
+        manifest = read_pack_manifest(staged)
+        _check_modulus_compat(manifest)
+        _install_python_deps(manifest.python)
+
+        dest = packs_dir / entry.name
+        if dest.exists():
+            shutil.rmtree(dest)
+        staged.rename(dest)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    return pack_hash
+
+
 def install_pack(
     project_root: Path,
     spec: str,
@@ -507,26 +481,8 @@ def install_pack(
     name, version_spec = parse_pack_spec(spec)
     reg = registry or open_registry(registry_location(project_root))
     entry = resolve_entry(reg, name, version_spec)
+    pack_hash = _put_in_place(project_root, reg, entry)
 
-    packs_dir = project_root / PACKS_DIR
-    packs_dir.mkdir(parents=True, exist_ok=True)
-    tmp_dir = Path(tempfile.mkdtemp(prefix=f".{name}-", dir=packs_dir))
-    staged = tmp_dir / name
-    try:
-        reg.fetch(entry, staged)
-        manifest = read_pack_manifest(staged)
-        _check_modulus_compat(manifest)
-        pack_hash = hash_pack(staged)
-        _install_python_deps(manifest.python)
-
-        dest = packs_dir / name
-        if dest.exists():
-            shutil.rmtree(dest)
-        staged.rename(dest)
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-
-    # Update [packs] in modulus.toml and modulus.lock
     current_packs = read_project_packs(project_root)
     current_packs[name] = version_spec if version_spec is not None else default_range(entry.version)
     write_packs(project_root, current_packs)
@@ -544,34 +500,9 @@ def install_from_lock(project_root: Path, *, registry: Registry | None = None) -
     if not locked:
         return []
     reg = registry or open_registry(registry_location(project_root))
-    installed: list[LockEntry] = []
-    packs_dir = project_root / PACKS_DIR
-    packs_dir.mkdir(parents=True, exist_ok=True)
-
     for item in locked:
-        entry = resolve_entry(reg, item.name, item.version)
-        tmp_dir = Path(tempfile.mkdtemp(prefix=f".{item.name}-", dir=packs_dir))
-        staged = tmp_dir / item.name
-        try:
-            reg.fetch(entry, staged)
-            actual_hash = hash_pack(staged)
-            if actual_hash != item.hash:
-                raise PackError(
-                    f"Pack '{item.name}' {item.version} from the registry has hash {actual_hash}, "
-                    f"which does not match modulus.lock ({item.hash})"
-                )
-            manifest = read_pack_manifest(staged)
-            _check_modulus_compat(manifest)
-            _install_python_deps(manifest.python)
-
-            dest = packs_dir / item.name
-            if dest.exists():
-                shutil.rmtree(dest)
-            staged.rename(dest)
-            installed.append(item)
-        finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-    return installed
+        _put_in_place(project_root, reg, resolve_entry(reg, item.name, item.version), locked_hash=item.hash)
+    return locked
 
 
 def remove_pack(project_root: Path, name: str, *, write_packs: Any) -> bool:

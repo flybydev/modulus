@@ -16,6 +16,7 @@ import pytest
 from typer.testing import CliRunner
 
 from modulus.cli.main import app
+from modulus.core.packs.installer import PackError, matches_range
 from tests.support.paths import ROOT
 from tests.support.projects import write_files
 
@@ -90,6 +91,23 @@ def _cli(*args):
 
 def _lock(root: Path) -> dict:
     return tomllib.loads((root / "modulus.lock").read_text())
+
+
+def test_a_range_takes_the_versions_semver_says(registry):
+    wrong = []
+    for spec, taken, refused in (
+            ("^1.2.3", "1.2.3 1.9.0", "1.2.2 2.0.0 1.2.3-rc1"), ("^0.2.3", "0.2.3 0.2.9", "0.2.2 0.3.0"),
+            ("^0.0.3", "0.0.3", "0.0.2 0.0.4"), ("^0", "0.0.1 0.9.0", "1.0.0"), ("^0.0", "0.0.9", "0.1.0"),
+            ("~1", "1.0.0 1.9.9", "0.9.0 2.0.0"), ("~1.2", "1.2.0 1.2.9", "1.1.9 1.3.0"), ("~1.2.3", "1.2.9", "1.2.2 1.3.0"),
+            ("=1", "1.0.0 1.9.0", "2.0.0"), ("1.2", "1.2.5", "1.3.0"), ("==1.2.3", "1.2.3", "1.2.4 1.2.3-rc1"),
+            ("!=1.2.3", "1.2.4", "1.2.3"), (">1.2.3", "1.2.4", "1.2.3"), ("<=1.2.3", "1.2.3", "1.2.4"),
+            (">=0.1, <1.0", "0.1.0 0.9.9", "0.0.9 1.0.0"), (">=1.0.0-rc1", "1.0.0-rc2 1.0.0", "1.0.0-beta"), ("*", "0.0.1", "")):
+        for versions, expected in ((taken, True), (refused, False)):
+            wrong += [(spec, version) for version in versions.split() if matches_range(version, spec) is not expected]
+    assert not wrong, wrong
+    for spec in ("=>1", ">=x", "^1.2.3.4"):
+        with pytest.raises(PackError, match="is not a valid version"):
+            matches_range("1.0.0", spec)
 
 
 @pytest.mark.parametrize("wanted, version", [("greet", "0.2.0"), ("greet@0.1.0", "0.1.0")], ids=["newest", "given"])
