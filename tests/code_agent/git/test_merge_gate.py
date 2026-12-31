@@ -5,10 +5,10 @@
 """
 The code flow merges a change into the origin branch only after it passed the checks and (when it needs one) the review, in
 its own step, never from inside an agent. Whatever lands on the origin branch was checked in exactly that tree, and on the
-merged result when the origin branch moved.
+merged result when the origin branch moved. The person's uncommitted files come along and stay uncommitted.
 
 The flow runs with worktree isolation against a real git repository, with scripted models, here and in the files beside this
-one for the commit step, time limits and work that waits. checks/test_full_run_at_merge.py has when the whole suite runs.
+one for the commit step and work that stopped or waits. checks/test_choosing_tests.py has when the whole suite runs.
 """
 import json
 from pathlib import Path
@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from modulus.cli.commands.init import HOME_TEMPLATE
+from modulus.core.git.worktree import _snapshot_working_tree
 from modulus.core.insights import Report, load_runs
 from modulus.core.project import load_project
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE
@@ -240,3 +241,105 @@ def test_the_checked_line_is_only_a_result_about_the_merged_files(gated, monkeyp
     # The files changed after that check and the checks that followed didn't record a result: it isn't this change's
     git_and_checks._baseline[tmp_path]["checked_state"] = "b"
     assert git_and_checks._evidence("main") == ""
+
+
+# The person's uncommitted files: the worktree has them, and a change to them comes back uncommitted.
+
+def test_uncommitted_files_are_in_the_worktree_and_announced_and_arent_this_requests_change(gated, repo):
+    script, agents = gated
+    (repo / "wip.py").write_text("x = 1\n")
+    seen = []
+    events = []
+    look = tool_call("read_file", path="wip.py")
+    result = script(
+        code=[look, lambda: seen.append((Path(WORKSPACE_OVERRIDE.get() or "") / "wip.py").read_text()) or "x is 1"]
+    ).run("@task look", session_id="s", on_event=events.append)
+    warnings = [e["text"] for e in events if e["event"] == "warning"]
+    assert any("1 uncommitted file" in w and "wip.py" in w and "includes" in w for w in warnings), warnings
+    # The agent sees the person's working tree as it is, and the person's file is left alone
+    assert seen == ["x = 1\n"]
+    assert (repo / "wip.py").read_text() == "x = 1\n"
+    assert flow_branches(repo) == []
+    # Nothing changed in this request: no tests run, and the person's own file isn't checked as the agent's work
+    check = next(s for s in result.trace if s["step"] == "check")
+    assert "no files changed" in check["output"], check["output"]
+
+
+def test_the_snapshot_keeps_tracked_files_git_ignores_but_not_untracked_ones(repo):
+    skill, edited, removed = (f".modulus/skills/{name}/SKILL.md" for name in ("x", "edited", "removed"))
+    for name in (skill, edited, removed):
+        commit_on_origin(repo, name, "as committed\n", f"Add {name}")
+    # As rewind.py does, to keep the runtime state out of `git status`: it covers the tracked skills too
+    exclude = repo / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(exist_ok=True)
+    exclude.write_text(".modulus/\n")
+    (repo / ".modulus/runs").mkdir()
+    (repo / ".modulus/runs/r.json").write_text("{}")
+    (repo / edited).write_text("edited, not committed\n")
+    (repo / removed).unlink()
+    (repo / "wip.py").write_text("x = 1\n")
+    # Tracked since `git add -f`, though no commit has it yet
+    (repo / ".modulus/staged.md").write_text("staged\n")
+    git(repo, "add", "-f", ".modulus/staged.md")
+    before = git(repo, "status", "--porcelain")
+
+    snapshot = _snapshot_working_tree(str(repo))
+
+    files = git(repo, "ls-tree", "-r", "--name-only", snapshot).splitlines()
+    assert [f for f in files if f.startswith(".modulus/")] == [edited, skill, ".modulus/staged.md"]
+    assert "wip.py" in files
+    assert git(repo, "show", f"{snapshot}:{skill}") == "as committed"
+    assert git(repo, "show", f"{snapshot}:{edited}") == "edited, not committed"
+    # The person's own index is as it was
+    assert git(repo, "status", "--porcelain") == before
+
+
+def test_a_change_to_uncommitted_files_lands_in_the_working_tree_uncommitted(gated, repo):
+    script, _ = gated
+    (repo / "ledger").mkdir()
+    (repo / "ledger" / "core.py").write_text("def compute_total(a):\n    return sum(a)\n")
+    before = git(repo, "rev-parse", "HEAD")
+    events = []
+    renamed = "def sum_amounts(a):\n    return sum(a)\n"
+    result = script(code=[tool_call("read_file", path="ledger/core.py"),
+                          tool_call("write_file", path="ledger/core.py", content=renamed), "Renamed it"],
+                    code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}']
+                    ).run("@task rename compute_total", session_id="s", on_event=events.append)
+    # It builds on a file no commit has: applied to the working tree, for the person to commit with their own work
+    assert (repo / "ledger" / "core.py").read_text() == renamed, result.output
+    assert git(repo, "rev-parse", "HEAD") == before
+    assert "ledger/" in git(repo, "status", "--porcelain")
+    assert "working tree" in result.output and "uncommitted" in result.output
+    assert flow_branches(repo) == []
+
+
+def test_a_change_that_doesnt_need_uncommitted_files_is_committed_without_them(gated, repo):
+    script, _ = gated
+    (repo / "notes.txt").write_text("my own notes\n")
+    (repo / "pkg" / "__init__.py").write_text("# edited, not committed\n")
+    script(code=[tool_call("write_file", path="pkg/more.py", content="def g():\n    return 2\n"), "Added g"],
+           ).run("@task add g", session_id="s")
+    assert content_on_origin(repo, "pkg/more.py") == "def g():\n    return 2\n"
+    # The person's uncommitted work isn't in the commit, and is still there, as it was
+    assert content_on_origin(repo, "notes.txt") is None
+    assert (repo / "notes.txt").read_text() == "my own notes\n"
+    assert (repo / "pkg" / "__init__.py").read_text() == "# edited, not committed\n"
+    assert "pkg/__init__.py" not in git(repo, "show", "--name-only", "--format=", "HEAD")
+    assert flow_branches(repo) == []
+
+
+def test_a_change_that_only_works_with_uncommitted_files_is_not_committed_without_them(gated, repo):
+    script, _ = gated
+    events = []
+    (repo / "pkg" / "helper.py").write_text("def five():\n    return 5\n")
+    before = git(repo, "rev-parse", "HEAD")
+    test = "from pkg.helper import five\n\n\ndef test_five():\n    assert five() == 5\n"
+    result = script(code=[tool_call("write_file", path="tests/test_five.py", content=test), "Added a test"],
+                    ).run("@task test five()", session_id="s", on_event=events.append)
+    # Committed alone, the new test would fail: pkg/helper.py is only in the person's working tree
+    assert git(repo, "rev-parse", "HEAD") == before, result.output
+    assert (repo / "tests" / "test_five.py").read_text() == test
+    assert "uncommitted" in result.output
+    assert flow_branches(repo) == []
+    facts = facts_in(events)
+    assert facts["merged"] is False and "applied uncommitted" in facts["why_not_merged"], facts

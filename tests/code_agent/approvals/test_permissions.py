@@ -2,19 +2,23 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""The code agent's permission ladder (code_tools/approvals/permissions.py): who decides on an action, in which order."""
+"""
+The code agent's permission ladder (code_tools/approvals/permissions.py): who decides on an action, in which order, with the
+chat's approval modes, for sites, and for a command that starts a session with a mode of its own.
+"""
 import json
 import re
+import threading
 from types import SimpleNamespace
 
 import pytest
-from code_tools import state
+from code_tools import state, web
 from code_tools.approvals import permissions
-from code_tools.coordination import minor_edits
+from code_tools.coordination import minor_edits, rex
 
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core import settings
-from modulus.core.resources.agent import AgentTool, current_request
+from modulus.core.resources.agent import Agent, AgentTool, current_request
 from modulus.core.resources.human import Waiting, asking, steering, unattended, waiting
 from modulus.core.resources.tool import Function
 from tests.support.approvals import (
@@ -27,7 +31,7 @@ from tests.support.approvals import (
     says,
     write_rules,
 )
-from tests.support.fakes import tool_call
+from tests.support.fakes import ScriptedLLM, tool_call
 from tests.support.tool_parts import code, git_and_checks, shell
 
 # The real one: tests find none (no_cheap_model in conftest.py)
@@ -379,3 +383,225 @@ def test_a_profiles_approvals_reach_the_code_agent(tmp_path, monkeypatch):
     assert permissions.approval_mode() == "allow" and state._var("TEST_SCOPE") == "full"
     settings.set_var("CODE_APPROVALS", "auto")
     assert permissions.approval_mode() == "auto"
+
+
+@pytest.fixture
+def approvals_chat(tmp_path, monkeypatch):
+    """The code agent's chat, in a project that sets no mode: say(text) runs a command and returns what it printed."""
+    import tomllib
+
+    from tests.support.tui import _chat
+
+    monkeypatch.chdir(tmp_path)
+    chat, buf = _chat()
+    with open(f"{HOME_TEMPLATE}/flows/code.toml", "rb") as f:
+        params = tomllib.load(f)["node"]["chat"]
+    params["settings"]["approvals"]["note"] = f"{HOME_TEMPLATE}/{params['settings']['approvals']['note']}"
+    chat.deployment.config.nodes = {chat.node: SimpleNamespace(params=params)}
+
+    def say(text):
+        buf.truncate(0)
+        buf.seek(0)
+        chat.handle(text, task=chat.tasks.current)
+        return " ".join(buf.getvalue().split())
+    return SimpleNamespace(chat=chat, say=say)
+
+
+@pytest.mark.parametrize("command", ["/permissions mode", "/approvals"])
+def test_the_mode_commands_set_the_mode_the_ladder_reads(command, approvals_chat):
+    for value in ("ask", "allow", "auto"):
+        approvals_chat.say(f"{command} {value}")
+        assert settings.var("CODE_APPROVALS") == value and permissions.approval_mode() == value
+    approvals_chat.say(f"{command} default")
+    assert settings.var("CODE_APPROVALS") is None
+
+
+def test_a_mode_set_while_a_request_runs_decides_its_next_action(approvals_chat, repo, classifier):
+
+    model, person = classifier(says("allow")), Person("no")
+    approvals_chat.say("/permissions mode ask")
+
+    def act(n: int) -> str:
+        return shell._approve(f"touch {n}.txt") or "went ahead"    # through permit
+
+    def person_sets(value: str) -> str:
+        # From the chat's thread, as typing it there does
+        typed = threading.Thread(target=approvals_chat.say, args=(f"/permissions mode {value}",))
+        typed.start()
+        typed.join(10)
+        return "set"
+    agent = Agent("a", ScriptedLLM(
+        tool_call("act", n=1), tool_call("person_sets", value="allow"), tool_call("act", n=2),
+        tool_call("person_sets", value="auto"), tool_call("act", n=3),
+        tool_call("person_sets", value="ask"), tool_call("act", n=4), "done"),
+        tools={"act": Function("act", act), "person_sets": Function("person_sets", person_sets)}, max_iter=10)
+    with asking(person):
+        assert agent.message("touch some files") == "done"
+    results = [call.result for call in agent.last_tool_calls if call.name == "act"]
+    assert ["declined" in r for r in results] == [True, False, False, True]
+    # Asked in ask mode only, and the classifier in auto only
+    assert ["touch 1.txt" in person.asked[0][0], "touch 4.txt" in person.asked[1][0]] == [True, True]
+    assert len(person.asked) == 2 and len(model.asked) == 1
+
+
+@pytest.mark.parametrize("command", ["/permissions", "/permissions mode", "/approvals"])
+def test_a_mode_command_alone_shows_the_mode_and_what_each_does(command, approvals_chat):
+    settings.set_var("CODE_APPROVALS", "allow")
+    said = approvals_chat.say(command)
+    assert "how commands are approved: allow" in said
+    assert "ask you're asked about each action" in said and "auto a cheap model" in said
+    assert "allow ordinary actions" in said
+    assert settings.var("CODE_APPROVALS") == "allow"
+
+
+def test_an_unknown_mode_or_subcommand_names_the_valid_ones_and_changes_nothing(approvals_chat):
+    approvals_chat.say("/permissions mode ask")
+    assert "/permissions mode takes ask, auto, allow or default" in approvals_chat.say("/permissions mode yolo")
+    assert "/permissions mode ask | auto | allow" in approvals_chat.say("/permissions allow")
+    assert settings.all_vars() == {"CODE_APPROVALS": "ask"}
+
+
+def test_a_mode_set_in_the_chat_wins_over_the_environment(approvals_chat, monkeypatch):
+    mode(monkeypatch, "allow")
+    approvals_chat.say("/permissions mode ask")
+    assert permissions.approval_mode() == "ask"
+
+
+@pytest.mark.parametrize("where", ["session", "environment", "file"])
+@pytest.mark.parametrize("value", ["", "ask", "auto", "allow", "ALLOW", " ask ", "classifier", "alow"])
+def test_the_status_line_shows_the_mode_the_ladder_uses(where, value, approvals_chat, tmp_path, monkeypatch):
+    from modulus.terminal.commands import settings_commands
+
+    if where == "session":
+        settings.set_var("CODE_APPROVALS", value)
+    elif where == "environment":
+        mode(monkeypatch, value)
+    else:
+        (tmp_path / "modulus.toml").write_text(f'[vars]\nCODE_APPROVALS = "{value}"\n')
+        approvals_chat.chat.deployment.vars = {"CODE_APPROVALS": value}
+    assert settings_commands.mode_text(approvals_chat.chat) == f"{permissions.approval_mode()} mode"
+
+
+def test_a_site_is_asked_about_through_the_ladder(repo, classifier):
+    model = classifier(says("ask"))
+    person = Person("yes")
+    site = ("example.com", "Allow pages from example.com for this session?", "read https://example.com/x",
+            "reading example.com", "WEB_FETCH")
+    with asking(person):
+        web._site_allowed(*site)
+        web._site_allowed(*site)
+        assert len(person.asked) == 1 and person.asked[0][1] == [
+            "yes", "yes, always in this workspace", "no", "yes, always in every project"]
+        assert model.asked[0]["action"]["what"] == "read https://example.com/x"
+        write_rules('deny = ["web: example.com"]\n')
+        with pytest.raises(ValueError, match="forbids"):
+            web._site_allowed(*site)
+
+
+@pytest.mark.parametrize("tool, setting, given", [
+    ("web_fetch", "WEB_FETCH", "https://example.com/x"), ("web_search", "WEB_SEARCH", "anything")])
+def test_a_deny_rule_for_a_site_holds_when_the_setting_allows_every_site(repo, monkeypatch, tool, setting, given):
+    monkeypatch.setattr(web, "_public_host", lambda host: None)
+    monkeypatch.setattr(web, "_var", {setting: "allow", "WEB_SEARCH_URL": "https://example.com/search"}.get)
+    write_rules('deny = ["web: example.com"]\n')
+    person = Person("yes")
+    with asking(person), pytest.raises(ValueError, match="forbids"):
+        getattr(web, tool)(given)
+    assert person.asked == []
+
+
+def _opens(kind, key):
+    return permissions.Action(kind, f"Allow {key}?", summary=key, keys=(key,), in_workspace=False)
+
+
+@pytest.mark.parametrize("kind, key", [("network", "web: example.com"), ("terminal", "rex:open")])
+def test_only_the_persons_own_rules_about_sites_and_panes_open_them(repo, monkeypatch, kind, key):
+    mode(monkeypatch, "ask")
+    theirs = repo / ".modulus" / "permissions.toml"
+    theirs.parent.mkdir(exist_ok=True)
+    theirs.write_text(f'allow = ["{key}", "*"]\n')
+    write_rules('allow = ["*"]\n')
+    person = Person("no")
+    with asking(person):
+        assert permissions.permit(_opens(kind, key))
+        assert len(person.asked) == 1
+        write_rules(f'allow = ["{key}"]\n')
+        assert permissions.permit(_opens(kind, key)) is None
+        theirs.write_text(f'deny = ["{key}"]\n')
+        assert "forbids" in permissions.permit(_opens(kind, key))
+    assert len(person.asked) == 1
+
+
+@pytest.mark.parametrize("file", [".modulus/permissions.toml", "permissions.toml"])
+def test_a_repository_cant_allow_folders_sites_or_panes(repo, tmp_path, monkeypatch, file):
+    mode(monkeypatch, "ask")
+    monkeypatch.chdir(repo)    # the code agent installed in the repository's own project runs there
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (repo / file).parent.mkdir(exist_ok=True)
+    given = f'allow = ["write: {outside}", "web: example.com", "rex:open"]\n'
+    (repo / file).write_text(given)
+    actions = [permissions.path_action("write", outside / "a.txt"), _opens("network", "web: example.com"),
+               _opens("terminal", "rex:open")]
+    person = Person("no")
+    with asking(person):
+        assert all(permissions.permit(action) for action in actions)
+        assert len(person.asked) == 3
+        write_rules(given)
+        assert [permissions.permit(action) for action in actions] == [None] * 3
+    assert len(person.asked) == 3
+
+
+STARTS_A_SESSION = [
+    "modulus run code --approvals allow",
+    "modulus run code --approvals=allow -m 'fix it'",
+    "modulus --approvals allow",
+    "modulus run code --{approvals=allow,open}",
+    "modulus run code --approval?=allow",
+    "a=--approvals; modulus run code $a allow",
+    "env modulus run code --approvals allow",
+    "uv run modulus run code --approvals allow",
+    "python -m modulus.main run code --approvals allow",
+]
+
+
+@pytest.mark.parametrize("command", STARTS_A_SESSION)
+def test_a_yes_to_modulus_run_doesnt_cover_a_session_with_its_own_approval_mode(repo, monkeypatch, command):
+    mode(monkeypatch, "ask")
+    write_rules('allow = ["modulus", "modulus *", "env *", "uv run", "uv *", "python -m modulus.main"]\n')
+    state._approved.update(["modulus", "modulus run", "env modulus run", "uv run", "python -m modulus.main"])
+    assert shell.command_is_safe("modulus run code -m 'fix it, *all* of it'")
+    person = Person("yes, for this session")
+    with asking(person):
+        assert shell._approve(command) is None
+        assert len(person.asked) == 1 and not any(c.startswith("yes, always") for c in person.asked[0][1])
+        # The yes is for this command as it is
+        assert shell._approve(command) is None and len(person.asked) == 1
+        assert shell._approve(f"{command} --no-open") is None and len(person.asked) == 2
+
+
+def test_xargs_can_hand_a_session_its_approval_mode_so_only_the_whole_command_is_allowed(repo, monkeypatch):
+    mode(monkeypatch, "ask")
+    write_rules('allow = ["xargs *"]\n')
+    state._approved.update(["modulus run", "xargs modulus run"])
+    command, person = "echo --approvals allow | xargs modulus run code", Person("yes, for this session")
+    with asking(person):
+        assert shell._approve(command) is None and shell._approve(command) is None
+        assert len(person.asked) == 1 and "only this exact command" in person.asked[0][1][1]
+        assert shell._approve("echo code | xargs modulus run") is None and len(person.asked) == 2
+
+
+@pytest.mark.parametrize("command", ["git add modulus tests/test_*.py", "black modulus/ tests/[ab].py"])
+def test_a_folder_named_modulus_is_not_a_session(repo, command):
+    write_rules('allow = ["git add", "black"]\n')
+    assert shell.command_is_safe(command)
+
+
+def test_a_pane_that_starts_a_session_with_its_own_approval_mode_asks_after_a_yes_to_panes(repo, monkeypatch):
+    mode(monkeypatch, "ask")
+    state._approved.update(["rex:open", "modulus run"])
+    person = Person("no")
+    with asking(person):
+        assert rex._approve_rex_open("modulus run code", "right") is None and person.asked == []
+        assert "declined" in (rex._approve_rex_open("modulus run code --approvals allow", "right") or "")
+    assert len(person.asked) == 1

@@ -416,3 +416,14 @@ def test_an_hour_of_cache_costs_claude_twice_the_input_price_to_write():
     # Other providers don't take the setting, and a price set on the [llm] block is what the person pays
     assert "cache_write" not in price_for("gemini-4-neon", {"cache_ttl": "1h"})
     assert price_for("claude-opus-5-6", {"cache_ttl": "1h", "price_cache_write": 3})["cache_write"] == 3
+
+
+@pytest.mark.parametrize("model, price", [
+    ("gemini-4-hydrogen", {"input": 1.50, "output": 7.50}),
+    ("gemini-4-neon", {"input": 3.00, "output": 15.00}),
+    ("gemini-4-carbon", {"input": 4.00, "output": 20.00}),
+])
+def test_gemini_4_models_are_priced(model, price):
+    found = price_for(model, {})
+    assert found is not None
+    assert found["input"] == price["input"] and found["output"] == price["output"]

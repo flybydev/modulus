@@ -2,21 +2,22 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Tests for StallWatchdog and hang/stall prevention across Agent and Flow."""
-
+"""The stall watchdog: a hung model, tool or flow node is ended, and a long tool that keeps producing output isn't."""
+import sys
 import threading
 import time
 
 import pytest
 
 from modulus.cli.commands.init import HOME_TEMPLATE
+from modulus.core.build import load_function
 from modulus.core.models.flow import FlowConfig, StepConfig
 from modulus.core.project import load_project
 from modulus.core.resources.agent import Agent, StallError, StallWatchdog
 from modulus.core.resources.flow import Flow, FlowError
 from modulus.core.resources.llm import LLM, LLMResponse, ToolCall
 from modulus.core.resources.tool import Function
-from tests.support.fakes import ScriptedLLM
+from tests.support.fakes import ScriptedLLM, tool_call
 
 
 class _HungLLM(LLM):
@@ -610,3 +611,48 @@ def test_parent_stall_during_subagent_raises_stall_error_not_stopped():
     parent = Agent("parent", parent_llm, tools={"delegate": tool}, stall_timeout=0.05)
     with pytest.raises(StallError):
         parent.message("go")
+
+
+# --- Long tools that keep producing output ---
+# A silent command is bounded by its own timeout, not the watchdog (it may wait on another host); any other tool that is
+# silent past the limit still stalls. A full run of the code agent's run_tests was once aborted while pytest was printing.
+
+# Each runs longer than 2 x stall_timeout (STALL), so only what the test is about keeps it alive; the limit is a
+# second rather than less so a busy machine (tests in parallel) doesn't stall the watchdog's own thread past it
+STALL = 1.0
+TALKATIVE = (f'{sys.executable} -c "import time\nfor i in range(30):\n    print(\'test\', i, flush=True)\n'
+             f'    time.sleep(0.1)"')
+SILENT = f'{sys.executable} -c "import time; time.sleep(3.0)"'
+
+
+def _agent(on_event=None):
+    run_tests = load_function(f"{HOME_TEMPLATE}/functions/code.run_tests")
+    agent = Agent("a", ScriptedLLM(tool_call("run_tests"), "done"),
+                  tools={"run_tests": Function("run_tests", run_tests)}, stall_timeout=STALL)
+    agent.on_event = on_event
+    return agent
+
+
+@pytest.mark.parametrize("watching", [False, True])
+def test_a_tool_that_keeps_printing_is_not_a_stall(repo, monkeypatch, watching):
+    monkeypatch.setenv("CODE_TEST_COMMAND", TALKATIVE)
+    events = []
+    agent = _agent(events.append if watching else None)
+    # 3s of steady output, with stall_timeout = 1.0 (abort after 2s of silence)
+    assert agent.message("run the tests") == "done"
+    if watching:
+        assert any(e.get("event") == "log" for e in events)
+
+
+def test_a_silent_command_runs_to_the_end(repo, monkeypatch):
+    monkeypatch.setenv("CODE_TEST_COMMAND", SILENT)
+    assert _agent().message("run the tests") == "done"
+
+
+def test_a_silent_tool_still_stalls():
+    hung = threading.Event()
+    agent = Agent("a", ScriptedLLM(tool_call("hang"), "done"),
+                  tools={"hang": Function("hang", lambda: hung.wait(5) and "")}, stall_timeout=0.3)
+    with pytest.raises(StallError):
+        agent.message("go")
+    hung.set()

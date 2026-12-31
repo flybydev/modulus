@@ -18,6 +18,7 @@ import pytest
 from modulus.core.project import load_project
 from modulus.core.resources.agent import Budget
 from modulus.core.runs import RunStore
+from modulus.core.verify import verify_project
 from tests.support.deployments import deployment_of
 from tests.support.fakes import PricedLLM
 from tests.support.projects import outbox, write_files
@@ -298,3 +299,73 @@ def test_budget_charge_is_thread_safe():
     assert round(child.spent, 4) == 40.0
     assert round(parent.spent, 4) == 40.0
     assert child.exceeded() is None
+
+
+# A budget can only count what it has prices for: with a [budget], or a flow with max_cost, every model the project's agents
+# use needs a price (built in, in [prices], or on the llm block), and verify says which ones don't have one.
+
+HOSTED_AGENT = """
+[agent]
+llm = "m"
+
+[provider.hosted]
+type = "openai"
+api_key = "test-key"
+
+[llm.m]
+provider = "hosted"
+model = "{model}"
+"""
+
+
+def _project_with_model(root: Path, modulus_toml: str, model: str = "mystery-model", flow_cost: str = "") -> Path:
+    files = {
+        "modulus.toml": modulus_toml,
+        "agents/a.toml": HOSTED_AGENT.replace("{model}", model),
+        "flows/f.toml": f'[flow]\nstart = "s"\n{flow_cost}\n[node.s]\nagent = "a"\n',
+    }
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text.lstrip("\n"))
+    return root
+
+
+def test_a_budget_with_an_unpriced_model_is_reported(tmp_path):
+    root = _project_with_model(tmp_path, "[vars]\n\n[budget]\nmonthly = 20.0\n")
+    problems = verify_project(load_project(root))
+    assert any("mystery-model" in p and "[prices]" in p for p in problems), problems
+
+
+def test_a_flow_max_cost_with_an_unpriced_model_is_reported(tmp_path):
+    root = _project_with_model(tmp_path, "[vars]\n", flow_cost="max_cost = 5.0\n")
+    problems = verify_project(load_project(root))
+    assert any("mystery-model" in p for p in problems), problems
+
+
+def test_a_price_in_modulus_toml_satisfies_it(tmp_path):
+    root = _project_with_model(tmp_path, '[vars]\n\n[budget]\nmonthly = 20.0\n\n[prices]\n'
+                               '"mystery-model" = { input = 1.0, output = 2.0 }\n')
+    assert verify_project(load_project(root)) == []
+
+
+def test_a_built_in_price_satisfies_it(tmp_path):
+    root = _project_with_model(tmp_path, "[vars]\n\n[budget]\nmonthly = 20.0\n", model="claude-sonnet-5-5")
+    assert verify_project(load_project(root)) == []
+
+
+def test_without_a_budget_or_max_cost_unpriced_models_are_fine(tmp_path):
+    root = _project_with_model(tmp_path, "[vars]\n")
+    assert verify_project(load_project(root)) == []
+
+
+def test_pack_sections_are_known(tmp_path, capsys):
+    root = _project_with_model(tmp_path, '[vars]\n\n[packs]\nhelper = "^0.1"\n\n[pack_settings]\nregistry = "/x"\n')
+    load_project(root)
+    assert "unknown section" not in capsys.readouterr().err
+
+
+def test_a_local_model_needs_no_price(tmp_path):
+    root = _project_with_model(tmp_path, "[budget]\nmonthly = 10\n")
+    (root / "agents/a.toml").write_text(HOSTED_AGENT.replace("{model}", "qwen3:14b").replace('type = "openai"', 'type = "ollama"'))
+    assert not any("has no price" in p for p in verify_project(load_project(root)))
