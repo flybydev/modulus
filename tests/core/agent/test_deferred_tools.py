@@ -5,6 +5,7 @@
 """Tools on demand (`deferred_tools`): left out of model calls until the agent loads them with `load_tools`."""
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.agent.deferred import unwrapped
+from modulus.core.resources.agent.loop import answer
 from modulus.core.resources.llm.messages import ToolCall
 from modulus.core.resources.tool import Tool, ToolSpec
 from tests.support.fakes import ScriptedLLM, tool_call
@@ -85,7 +86,7 @@ def test_a_kept_conversation_keeps_the_tools_it_loaded():
     earlier = Message(role="assistant", content="", tool_calls=[ToolCall(id="1", name="load_tools", arguments={"names": ["later"]})])
     from modulus.core.resources.llm.messages import ToolResult
     result = Message(role="tool", tool_results=[ToolResult("1", "load_tools", "Loaded: later")])
-    a._loop([Message(role="user", content="first"), earlier, result, Message(role="user", content="more")], None, 3)
+    answer(a, [Message(role="user", content="first"), earlier, result, Message(role="user", content="more")], None, 3)
     assert llm.tool_names[0] == ["now", "load_tools", "later"]
 
 
@@ -151,4 +152,4 @@ def test_a_kept_conversation_with_an_unparsable_load_tools_call_still_runs():
                 Message(role="assistant", content="", tool_calls=[ToolCall(id="1", name="load_tools", arguments=None)]),
                 Message(role="tool", tool_results=[ToolResult("1", "load_tools", "Error: invalid JSON", is_error=True)]),
                 Message(role="user", content="now")]
-    assert agent._loop(messages, None, 3)[0] == "ok"
+    assert answer(agent, messages, None, 3)[0] == "ok"

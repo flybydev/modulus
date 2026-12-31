@@ -12,14 +12,11 @@ from typing import Any
 
 from modulus.core.approvals.scope import persons_words
 from modulus.core.budget import has_active_budget
-from modulus.core.hooks import MAX_STOP_CONTINUES
 from modulus.core.resources.agent import structured
-from modulus.core.resources.agent.budget import Budget, used_up
-from modulus.core.resources.agent.checkpoint import restore, save_checkpoint
-from modulus.core.resources.agent.compaction import Compaction
+from modulus.core.resources.agent.budget import Budget
+from modulus.core.resources.agent.checkpoint import restore
 from modulus.core.resources.agent.conversation import Conversation, _replay
-from modulus.core.resources.agent.deferred import CALL_SPEC
-from modulus.core.resources.agent.model_call import reply_to
+from modulus.core.resources.agent.loop import answer
 from modulus.core.resources.agent.records import (
     TOOL_RESULT_CHARS,
     MemoryEvent,
@@ -27,10 +24,8 @@ from modulus.core.resources.agent.records import (
     _clip,
 )
 from modulus.core.resources.agent.request import Request, _request, _running, _said
-from modulus.core.resources.agent.rounds import Rounds
-from modulus.core.resources.agent.run import AgentRun
 from modulus.core.resources.agent.stopping import Stopped
-from modulus.core.resources.agent.tool_calls import REPEAT_STOP, ToolCalls, finish_round
+from modulus.core.resources.agent.tool_calls import finish_round
 from modulus.core.resources.agent.watchdog import StallWatchdog
 from modulus.core.resources.agent.with_results import give_again
 from modulus.core.resources.attachments import take_images
@@ -72,9 +67,6 @@ HISTORY_NOTE = ("## Conversation\n\nThis is an ongoing conversation. The message
 NOTE_CHARS = 600
 # How much a saved turn keeps of what the agent wrote before its tool calls
 SAID_CHARS = 3000
-# Why an agent had to answer before it was finished with its tools (Agent.last_cut_short), in words
-CUT_SHORT = {"rounds": "it reached its limit of rounds of tool calls", "budget": "its budget was used up",
-             "repeats": "it kept making the same tool call with the same result"}
 # How deep agents may hand tasks to agents (lead -> worker -> helper ...)
 MAX_AGENT_DEPTH = 4
 
@@ -653,141 +645,7 @@ class Agent:
             [*(history or []), Message(role="user", content=input_text, images=self.last_images)]
         start = len(messages) - 1 if start is None else start
         try:
-            return self._loop(messages, system, start)
+            return answer(self, messages, system, start)
         finally:
             self.last_conversation = Conversation(messages, start, system, _request.get())
             self.answered_at = time.time()
-
-    def _loop(self, messages: list[Message], system: str | None, start: int) -> tuple[str, bool]:
-        tool_specs = [with_purpose(tool.spec()) for name, tool in self.tools.items() if name not in self.deferred]
-        self._loaded, self._tool_specs = [], tool_specs
-        if self.deferred and self.tools_fixed:
-            tool_specs.append(with_purpose(CALL_SPEC))
-        # A kept conversation already loaded some tools in earlier rounds: send them again.
-        for message in messages:
-            for call in message.tool_calls:
-                # A call whose JSON was invalid has no arguments
-                names = call.arguments.get("names") if isinstance(call.arguments, dict) else None
-                if call.name == "load_tools" and isinstance(names, list):
-                    self.load_tools([n for n in names if isinstance(n, str)])
-        self.last_cut_short = None
-        run = AgentRun(self, messages, system, start, tool_specs, Rounds(self._round_limit()))
-        # Images the person attached that this model can't take are left out of what it's sent (see
-        # LLM.without_unsupported_images): say so where the person sees it, instead of only on stderr
-        accepts = getattr(self.llm, "accepts_images", None)
-        if self.last_images and callable(accepts) and not accepts():
-            run.warn(f"{self.llm.get_model()} can't take images, so the {len(self.last_images)} attached image(s) were "
-                     "left out: use a profile whose model reads images")
-
-        with run.guard.watching():
-            answered = self._loop_body(run)
-        if self.depth == 0 and self.last_cut_short is None:
-            self.budget.finished(self.name)
-        return answered
-
-    def _loop_body(self, run: AgentRun) -> tuple[str, bool]:
-        messages, system, start = run.messages, run.system, run.start
-        emit, warn, questions = run.emit, run.warn, run.questions
-        # Nothing left to spend before it starts (the flow, or the agent that handed it this task, used it up)
-        spent = used_up(self)
-        if spent is not None:
-            self.last_cut_short = "budget"
-            if self.depth == 0:         # what a helper left is for the agent that called it, which is told
-                self.budget.cut_short(self.name, started=False)
-            return (f"[{self.name} didn't start: the {spent.what} of {spent.amount(spent.limit)} is used up "
-                    f"({spent.amount(spent.spent)} spent)]"), False
-
-        stuck = None
-        broke = None
-        tools, compaction = ToolCalls(run), Compaction(run)
-        stop_continues = 0
-        corrections = 0
-        # Rounds of tool use while there are any left, then one final turn without tools to force an answer
-        while run.rounds.take(run):
-            # Other sessions' questions go last (reply_to), because the end of a long result is never cut. The person's own
-            # message goes first, and so does the request when it's given again
-            newest, run.unsent = run.unsent if messages[-1].role == "tool" else [], []
-            response = reply_to(run, newest)
-            if response is None:
-                # Told with results that the interrupted call got (after a person's message, it goes on whole)
-                if self._restate == "told" and messages[-2].role == "tool":
-                    give_again(messages, start)
-                continue
-            if response.compacted is not None:      # it replied to a summary of them
-                questions.take_back()
-            elif response.replied and (notes := questions.read()):
-                emit({"event": "interject", "text": notes})
-            messages.append(response.to_message())
-            if response.compacted is not None:
-                self._restate = "due"
-            elif self._restate == "told":
-                self._restate = ""
-
-            if not response.tool_calls:
-                if run.interject():
-                    continue
-                if self.hooks is not None and stop_continues < MAX_STOP_CONTINUES:
-                    ended = self._run_hooks("stop", {"reply": response.text})
-                    asked = [o for o in (ended.outcomes if ended else []) if o.decision == "continue"]
-                    if asked:
-                        stop_continues += 1
-                        messages.append(Message(role="user", content=asked[0].reason))
-                        continue
-                if self.output_schema:
-                    value, problem = structured.parse_answer(response.text, self.output_schema)
-                    if problem is None:
-                        return structured.as_text(value), True
-                    if corrections < structured.RETRIES:
-                        corrections += 1
-                        warn(f"{self.name}'s answer doesn't match its output schema ({problem}): asking again")
-                        messages.append(Message(role="user", content=structured.correction(problem)))
-                        continue
-                    raise structured.StructuredOutputError(
-                        f"{self.name}'s answer didn't match its output schema after {corrections} corrections: "
-                        f"{problem}")
-                return response.text, bool(response.text)
-
-            tools.do(response.tool_calls)
-            if (stuck := tools.stuck) is not None:
-                warn(f"stopped calling tools: it made the same {stuck} call {REPEAT_STOP} times with the same result")
-                break
-            broke = used_up(self)
-            if broke is not None:
-                if self.depth == 0:
-                    self.budget.cut_short(self.name)
-                warn(f"stopped calling tools: spent {broke.amount(broke.spent)} of its {broke.amount(broke.limit)} "
-                     f"{broke.what} ({broke.setting})")
-                break
-            compaction.after(response)
-            save_checkpoint(self, messages, start, system)
-
-        questions.take_back()
-        # Out of tool budget (or going round in circles): tools stay defined (providers require it
-        # when history contains tool calls), but we tell the model to stop calling them and ignore
-        # any further calls.
-        self.last_cut_short = "repeats" if stuck else "budget" if broke is not None else "rounds" if run.rounds.used else None
-        messages.append(Message(role="user", content=(
-            f"You have made the same {stuck} call {REPEAT_STOP} times with the same result, so tools are "
-            "switched off. Answer now with what you have, and say plainly what didn't work and why."
-            if stuck else
-            f"The {broke.what} for this request ({broke.amount(broke.limit)}) is used up, so tools are switched off. Answer "
-            "now: say what you finished, what's left to do, and how to carry on."
-            if broke is not None else
-            "You have reached the tool call limit. Do not call any more tools; "
-            "answer now using the information you have, and say what is still open or wasn't checked."
-        )))
-        while (response := reply_to(run, [])) is None:
-            pass        # the person's message is in: once more
-        self.last_turns[-1]["text"] = ""    # it's the answer, also when it came with tool calls
-        text = response.text or (f"[{self.name} stopped: it kept making the same {stuck} call]" if stuck else
-                                 f"[{self.name} stopped: its {broke.what} of {broke.amount(broke.limit)} is used up "
-                                 f"({broke.amount(broke.spent)} spent)]" if broke is not None else
-                                 f"[{self.name} stopped after {run.rounds.limit} rounds of tool calls without answering]")
-        if self.output_schema and response.text:
-            # No rounds left to correct it: a matching answer is used, anything else fails the step
-            value, problem = structured.parse_answer(response.text, self.output_schema)
-            if problem is not None:
-                raise structured.StructuredOutputError(
-                    f"{self.name}'s last answer didn't match its output schema: {problem}")
-            return structured.as_text(value), True
-        return text, bool(response.text)
