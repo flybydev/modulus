@@ -20,6 +20,7 @@ from modulus.core.parser import TomlParser
 from modulus.core.resources.flow import Flow, FlowError
 from modulus.core.runs import RunStore
 from modulus.core.serving.deployment import Deployment
+from modulus.core.state import locks
 from modulus.terminal import TerminalChat
 from tests.support.deployments import CHAIN, deployment_with, new_run, parse_deployment, stop_at
 from tests.support.projects import agents, last_input
@@ -395,6 +396,33 @@ def test_a_run_whose_process_ended_can_be_resumed(tmp_path):
     assert record.status == "running"
     record.set(pid=999999)             # a process that's gone
     assert RunStore(tmp_path, "d").find().status == "interrupted"
+
+
+@pytest.mark.parametrize("claim, wait", [
+    (lambda runs: runs.claim_lock_wait("r1", "door"), {"kind": "lock", "lock": "door"}),
+    (lambda runs: runs.claim_budget_wait("r1"), {"kind": "budget"}),
+    (lambda runs: runs.stop_waiting("r1"), {"kind": "lock", "lock": "door"})], ids=["lock", "budget", "stop"])
+def test_a_waiting_run_that_another_process_takes_first_is_left_to_it(tmp_path, monkeypatch, claim, wait):
+    runs = RunStore(tmp_path, "d")
+    record = runs.create("r1", "chat", "go", None)
+    locks.enqueue(runs.store, "door", "r1")
+    record.set(status="waiting", wait=wait)
+    read = runs.store.get
+
+    def then_taken(name):
+        entry = read(name)
+        if name == record.name and record.status == "waiting":
+            record.set(status="running", wait=None, step="taken")
+        return entry
+    with monkeypatch.context() as meanwhile:
+        meanwhile.setattr(runs.store, "get", then_taken)
+        assert not claim(runs)
+    assert runs.get("r1").data["step"] == "taken" and runs.get("r1").status == "running"
+
+    record.set(status="waiting", wait=wait)
+    assert claim(runs) and runs.get("r1").status != "waiting" and "wait" not in runs.get("r1").data
+    # A stopped run leaves the queue too: one that is carried on is taken out by who carries it on
+    assert locks.peek_queue(runs.store, "door") == ([] if runs.get("r1").status == "paused" else ["r1"])
 
 
 def test_the_terminal_chat_lists_and_resumes_runs(tmp_path):

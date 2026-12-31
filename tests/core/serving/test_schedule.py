@@ -131,6 +131,17 @@ def test_at_start_fires_on_the_first_look(tmp_path, monkeypatch):
     assert live.deployment.fire_schedules(at("2026-12-23T09:00")) == ["run1"] and runs == [("Go", None)]
 
 
+def test_a_schedule_that_cant_be_read_doesnt_hold_up_the_others(tmp_path, monkeypatch, capsys):
+    root = project(tmp_path, 'every = "1d"\nmessage = "First"\nnext = ["report"]\n\n'
+                             '[node.tock]\ntype = "schedule.cron"\nevery = "1d"\nmessage = "Second"\nat_start = true')
+    live = LiveDeployment("nightly", root)
+    live.start()
+    runs = started_runs(live, monkeypatch)
+    live.deployment.state.put("schedules/nightly/tick.json", b"cut off")
+    assert live.deployment.fire_schedules(at("2026-12-23T09:00")) == ["run1"] and runs == [("Second", None)]
+    assert "warning: schedule tick:" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("change", ["reload", "apply_settings", "set_profile"])
 def test_a_change_moves_the_sweeper_to_the_new_version(tmp_path, change):
     root = project(tmp_path, 'every = "1h"\nmessage = "Go"')

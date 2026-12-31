@@ -7,6 +7,7 @@ import threading
 
 import pytest
 
+from modulus.core import budget
 from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.flow import Flow
@@ -56,6 +57,28 @@ def test_a_project_whose_runs_cant_be_saved_still_answers(tmp_path, monkeypatch,
     event = deployment_with(agents(a=["A"], b=["B"], c=["C"]), tmp_path).push("chat", "go")
     assert event.response == "C" and event.record is None
     assert "runs can't be saved, so they can't be resumed: Read-only file system" in capsys.readouterr().err
+
+
+def test_a_run_over_the_budget_says_that_it_waits_where_nobody_can_be_told(tmp_path, capsys):
+    (tmp_path / "modulus.toml").write_text("[budget]\nmonthly = 2.0\n")
+    deployment = deployment_with(agents(a=["A"]), tmp_path, '[node.a]\nagent = "a"')
+    budget.record_charge(deployment.state, "earlier", 3.0)
+    event = deployment.push("chat", "go")
+    assert event.error is None and event.record.status == "waiting" and event.record.data["wait"]["kind"] == "budget"
+    assert ("[modulus] warning: Monthly budget ($2.00) is spent; this run is waiting. Raise [budget] monthly in "
+            "modulus.toml to resume.") in capsys.readouterr().err
+
+
+def test_a_runs_totals_dont_rewrite_its_file_after_every_model_call(tmp_path):
+    deployment = deployment_with(agents(a=["A"]), tmp_path, '[node.a]\nagent = "a"')
+    event, saved = deployment.new_event("chat"), []
+
+    def watch(progress):
+        if progress["event"] == "turn_done":
+            saved.append((event.record.data["usage"], deployment.run_store.get(event.id).data.get("usage")))
+    deployment.push("chat", "go", on_event=watch, event=event)
+    [(counted, in_file)] = saved
+    assert counted and in_file is None
 
 
 def test_a_running_runs_record_says_which_of_its_own_steps_it_is_on(tmp_path):
