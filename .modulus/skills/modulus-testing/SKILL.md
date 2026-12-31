@@ -9,22 +9,22 @@ All unit and integration tests in Modulus run offline. Never call a real LLM API
 
 ## Running Tests
 
-- While iterating: `.venv/bin/python -m pytest -q tests/test_<area>.py`, or `-k "<pattern>"`
+- While iterating: `.venv/bin/python -m pytest -q tests/<folder>/test_<module>.py`, or `-k "<pattern>"`
 - Without the slow subprocess and UI tests: `.venv/bin/python -m pytest -q -m "not slow"`
 - Before finishing: `scripts/check.sh` (ruff, pyright, the code pack check and the full suite)
 - Project config check (no model calls): `cd examples/memory && modulus verify`
 
 ## Fakes to Use (Never Call Real Models)
 
-- **Scripted LLM, tool calls and bag-of-words embedder**: `tests/fakes.py`
-- **Injected failures and bounded execution**: `tests/faults.py`
-- **Provider clients**: `tests/test_gemini.py` and `tests/test_anthropic.py` (includes a local stand-in for the Anthropic API)
-- **Code agent in a temporary git repository**: `tests/test_code.py`
-- **Terminal UI**: `tests/tui_helpers.py`
+- **Scripted LLM, tool calls and bag-of-words embedder**: `tests/support/fakes.py`
+- **Injected failures and bounded execution**: `tests/support/faults.py`
+- **Provider clients**: `tests/core/llm/test_gemini.py` and `tests/core/llm/test_anthropic.py` (includes a local stand-in for the Anthropic API)
+- **Code agent in a temporary git repository**: `tests/code_agent/test_code.py`
+- **Terminal UI**: `tests/support/tui.py`
 
 ## Where Tests Go
 
-There is one test file per area, `tests/test_<area>.py`: list `tests/` and add to the file that covers the code you changed. Concurrency, cancellation, checkpoints and resume need a fault or property test (`test_faults.py`, `test_flow_properties.py`, `test_resume_properties.py`), because example tests rarely catch those bugs.
+`tests/` mirrors the source: a module's tests are in the same folder there, in `test_<module>.py` or a file named for the behavior (`tests/code_agent/` for the code agent's tools). Add to the file that covers the code you changed. Concurrency, cancellation, checkpoints and resume need a fault or property test (`test_faults.py`, `test_flow_properties.py`, `test_resume_properties.py`), because example tests rarely catch those bugs.
 
 ## Agent Behavior Evals (Live Models)
 

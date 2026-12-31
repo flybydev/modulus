@@ -27,7 +27,7 @@ Step-by-step recipes for the common kinds of change. AGENTS.md keeps a one-line 
 
 The code agent and Flow are applications built with Modulus, not part of it: nothing outside
 `modulus/templates/` knows about them except `modulus`, a short alias for `modulus run modulus` in
-the home project (`tests/test_home.py` checks this). When the code agent needs something Modulus can't do,
+the home project (`tests/cli/test_home.py` checks this). When the code agent needs something Modulus can't do,
 add a general feature any project can use (an agent setting, a node hook, a `modulus run` option),
 then use it from the template.
 
@@ -35,7 +35,7 @@ They live in `modulus/templates/home/`, and `modulus update` (`cli/commands/upda
 (adding new `[vars]` to its modulus.toml without touching the user's values). The code agent's tools,
 permissions and test comparison are in `functions/code_tools/` (re-exported by `functions/code.py`); its routing is
 `flows/coding.toml` plus `route_rules` / `route` in `code.py`; its behavior is mostly in `prompts/code*.prompt`. Test changes
-with `tests/test_code.py` (scripted models against a temporary git repository). Prompt changes also
+with `tests/code_agent/test_code.py` (scripted models against a temporary git repository). Prompt changes also
 need a live run on a copy of a repository. It costs money, so say it's needed and run it only when the
 owner asks: `modulus eval evals/code.toml` runs the benchmark
 tasks in fresh clones and compares with the last run, and `modulus --print "..." --output-format json` against a
@@ -97,7 +97,7 @@ A folder in `core/nodes/builtin/<type>/` with `node.toml` (`[node]` plus `[[fiel
 form from the fields, so no JavaScript is needed. Field kinds are listed in `FIELD_KINDS` in
 `core/nodes/__init__.py`. Extra keys on a field reach the editor as-is: `function_path = true`, for
 example, adds a link that opens the named Python file. Document it under "Nodes" in `docs/flows.md` and
-test it in `tests/test_nodes.py`.
+test it in `tests/core/nodes/test_nodes.py`.
 
 ## Change the editor
 

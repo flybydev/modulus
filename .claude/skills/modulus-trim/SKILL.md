@@ -15,7 +15,7 @@ If a check failed because a feature went over a limit, trim in the area the feat
 
 ## Tests
 
-1. Measure: `.venv/bin/python .claude/skills/modulus-trim/overlap.py tests/test_<area>.py`. It lists the tests that run no line another doesn't. It's where to look, not what to delete: two tests can run the same lines and check different things.
+1. Measure: `.venv/bin/python .claude/skills/modulus-trim/overlap.py tests/<folder>/test_<module>.py`. It lists the tests that run no line another doesn't. It's where to look, not what to delete: two tests can run the same lines and check different things.
 2. Read each listed test beside the one it overlaps with, and write down the behavior it protects in one sentence.
    - Another test protects the same behavior: remove it.
    - The same steps with other inputs: merge them into one test that loops over the cases and reports every wrong one.
@@ -47,6 +47,6 @@ A shorter file that's harder to read isn't an improvement: don't pack lines, dro
 
 ## Before you report
 
-- Lower the folder's limit in `TOTAL_LINES` (`tests/test_conventions.py`) by what you removed, and remove lines from `LINES_OVER_LIMIT`, `CASES_OVER_LIMIT` and `tests/import_loops.txt` that no longer apply.
-- Run the area's tests, `tests/test_conventions.py`, ruff and pyright.
+- Lower the folder's limit in `TOTAL_LINES` (`tests/repository/test_conventions.py`) by what you removed, and remove lines from `LINES_OVER_LIMIT`, `CASES_OVER_LIMIT` and `tests/repository/import_loops.txt` that no longer apply.
+- Run the area's tests, `tests/repository/test_conventions.py`, ruff and pyright.
 - Report the lines before and after (`git diff --stat`), and one row for each behavior whose test went: the behavior, what protects it now, and the break that proved it. Then list what you kept on purpose and what you'd ask the owner about.

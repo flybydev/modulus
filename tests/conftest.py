@@ -11,15 +11,15 @@ import sys
 import tempfile
 import threading
 from collections import Counter
-from pathlib import Path
 
 import pytest
 from hypothesis import settings
 
-from tests.fake_language_server import server, servers  # noqa: F401  (fixtures)
-from tests.suite_lock import pytest_sessionfinish, pytest_sessionstart  # noqa: F401  (hooks)
-from tests.time_limit import pytest_configure, pytest_runtest_protocol, pytest_unconfigure  # noqa: F401  (hooks)
-from tests.tool_parts import code
+from tests.support.language_server import server, servers  # noqa: F401  (fixtures)
+from tests.support.paths import ROOT
+from tests.support.suite_lock import pytest_sessionfinish, pytest_sessionstart  # noqa: F401  (hooks)
+from tests.support.time_limit import pytest_configure, pytest_runtest_protocol, pytest_unconfigure  # noqa: F401  (hooks)
+from tests.support.tool_parts import code
 
 # Without a time limit per example in every profile: a loaded machine goes past one, whatever the code does
 settings.register_profile("default", deadline=None)
@@ -68,7 +68,7 @@ CASE_LIMIT = 40
 # over its cases, its entry goes
 CASES_OVER_LIMIT = {
     # Stays a table: each case runs its command, which changes a checkout of its own
-    "tests/test_git_reach.py::test_what_counts_as_staying_really_leaves_the_rest_of_the_repository_alone": 82,
+    "tests/code_agent/shell/test_git_reach.py::test_what_counts_as_staying_really_leaves_the_rest_of_the_repository_alone": 82,
 }
 
 
@@ -217,7 +217,7 @@ def no_crash_logs_in_the_checkout(tmp_path_factory, monkeypatch):
     from modulus.core import crash
 
     real, own = crash.crashes_dir, tmp_path_factory.mktemp("crashes")
-    checkout = (Path(__file__).parents[1] / crash.CRASHES_SUBDIR).resolve()
+    checkout = (ROOT / crash.CRASHES_SUBDIR).resolve()
 
     def crashes_dir(project_root=None):
         folder = real(project_root)

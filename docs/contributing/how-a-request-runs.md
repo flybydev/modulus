@@ -14,7 +14,7 @@ What happens between a project's files and an answer, for people and coding agen
    `type` to its Provider, LLM and EmbeddingModel classes, by name: importing them imports the
    provider's SDK, so that waits until one is built, and in `modulus run` with a terminal chat until its
    prompt is up (`LazySDK` in `core/lazy.py`, `sdks_later` in `registry.py`, `LiveDeployment.load_sdks`;
-   `tests/test_startup.py` checks this, and that starting Modulus loads no SDK, web stack or numpy).
+   `tests/core/test_startup.py` checks this, and that starting Modulus loads no SDK, web stack or numpy).
 4. **Serve.** A flow with triggers is served: `Project.flow_service` (`core/project.py`) turns its
    triggers into an internal service config (one copy of the flow per trigger, without the
    triggers), `core/serving/live.py` keeps it running and reloads it in place (`modulus apply`, the editor's

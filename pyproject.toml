@@ -61,7 +61,7 @@ modulus = "modulus.main:main"
 testpaths = ["tests"]
 markers = [
     "slow: tests that spawn subprocesses or boot full UI harnesses",
-    "time_limit(seconds): how long this test may take before it's ended as hung (tests/time_limit.py)",
+    "time_limit(seconds): how long this test may take before it's ended as hung (tests/support/time_limit.py)",
 ]
 
 [tool.ruff]

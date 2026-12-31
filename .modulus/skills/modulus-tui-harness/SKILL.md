@@ -11,7 +11,7 @@ Use a four-layer testing pyramid for Modulus's terminal UI (`modulus/terminal/`,
 
 1. **Plain state tests (fastest, default)**
    - Test state transitions directly without a terminal: paste collapsing, queued message editing/reordering, `/btw`, `/parallel`, `/dashboard` state, `/` autocomplete, cursor/history, subagent view switching.
-   - Add tests to the matching file: `tests/test_terminal_*.py`, `test_textual_ui.py` or `test_dashboard.py`, with the helpers in `tests/tui_helpers.py`.
+   - Add tests to the matching file in `tests/terminal/`, with the helpers in `tests/support/tui.py`.
 2. **Render snapshot tests**
    - Render components to a fixed-width Rich `Console(width=80, force_terminal=True, record=True)` (or `no_color=True` for plain text assertions).
    - Pin or normalize flaky inputs: timestamps, elapsed durations, spinner frames, and terminal width.
@@ -40,8 +40,8 @@ A small helper module lives at `{skill_dir}/rex_harness.py`:
 
 ## Checklist Before Finishing a TUI Change
 
-- [ ] State logic is covered by offline unit tests in the matching `tests/test_terminal_*.py`, `test_textual_ui.py` or `test_dashboard.py`.
+- [ ] State logic is covered by offline unit tests in the matching file in `tests/terminal/`.
 - [ ] Terminal size is treated as an input (tested at narrow e.g. 60 cols and wide e.g. 120 cols).
 - [ ] Terminal setup and teardown (raw mode, alternate screen, cursor visibility, OSC status) restore cleanly on exit and on exception.
 - [ ] Background logs and warnings do not corrupt the active screen.
-- [ ] Run `.venv/bin/python -m pytest -q tests/test_terminal_*.py tests/test_textual_ui.py tests/test_dashboard.py tests/test_ui_contract.py`.
+- [ ] Run `.venv/bin/python -m pytest -q tests/terminal`.

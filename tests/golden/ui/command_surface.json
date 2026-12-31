@@ -1500,57 +1500,57 @@
       {
         "binding": "alt+left/right",
         "handler": "ModulusTerminalApp.on_key",
-        "test": "tests/test_ui_contract.py::test_key_binding_behaviors"
+        "test": "tests/terminal/test_ui_contract.py::test_key_binding_behaviors"
       },
       {
         "binding": "down_then_enter",
         "handler": "TerminalChat._feed_key / ModulusTerminalApp.on_key",
-        "test": "tests/test_ui_contract.py::test_key_binding_behaviors"
+        "test": "tests/terminal/test_ui_contract.py::test_key_binding_behaviors"
       },
       {
         "binding": "task_list_x_and_d",
         "handler": "TerminalChat._feed_key",
-        "test": "tests/test_ui_contract.py::test_key_binding_behaviors"
+        "test": "tests/terminal/test_ui_contract.py::test_key_binding_behaviors"
       },
       {
         "binding": "esc",
         "handler": "TerminalChat._feed_key / ModulusTerminalApp.on_key",
-        "test": "tests/test_ui_contract.py::test_key_binding_behaviors"
+        "test": "tests/terminal/test_ui_contract.py::test_key_binding_behaviors"
       },
       {
         "binding": "ctrl+c",
         "handler": "ModulusTerminalApp.on_key",
-        "test": "tests/test_ui_contract.py::test_key_binding_behaviors"
+        "test": "tests/terminal/test_ui_contract.py::test_key_binding_behaviors"
       },
       {
         "binding": "ctrl+d",
         "handler": "ModulusTerminalApp.on_key",
-        "test": "tests/test_ui_contract.py::test_key_binding_behaviors"
+        "test": "tests/terminal/test_ui_contract.py::test_key_binding_behaviors"
       },
       {
         "binding": "ctrl+o",
         "handler": "TerminalChat._feed_key",
-        "test": "tests/test_ui_contract.py::test_key_binding_behaviors"
+        "test": "tests/terminal/test_ui_contract.py::test_key_binding_behaviors"
       },
       {
         "binding": "shift+up/shift+down (scroll the /btw box while it is open)",
         "handler": "ModulusTerminalApp.on_key",
-        "test": "tests/test_ui_contract.py::test_ui_contract_btw_panel_long"
+        "test": "tests/terminal/test_ui_contract.py::test_ui_contract_btw_panel_long"
       },
       {
         "binding": "shift+tab (the next mode, in a flow that declares one)",
         "handler": "ModulusTerminalApp.on_key",
-        "test": "tests/test_textual_ui.py::test_shift_tab_cycles_the_approval_mode_idle_and_leaves_the_draft"
+        "test": "tests/terminal/screen/test_textual_ui.py::test_shift_tab_cycles_the_approval_mode_idle_and_leaves_the_draft"
       },
       {
         "binding": "mouse_scroll",
         "handler": "ModulusTerminalApp.on_mouse_scroll_up / on_mouse_scroll_down",
-        "test": "tests/test_ui_contract.py::test_key_binding_behaviors"
+        "test": "tests/terminal/test_ui_contract.py::test_key_binding_behaviors"
       },
       {
         "binding": "text_selection",
         "handler": "_SelectableRichLog.get_selection / selection_updated",
-        "test": "tests/test_ui_contract.py::test_key_binding_behaviors"
+        "test": "tests/terminal/test_ui_contract.py::test_key_binding_behaviors"
       }
     ],
     "textual_app_bindings": [

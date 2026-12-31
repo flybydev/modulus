@@ -39,8 +39,8 @@ Parse (`core/parser.py`, into the dataclasses in `core/models/`), check (`core/v
 translate the neutral types in `core/resources/llm/messages.py` to and from their provider's format. Before changing one of
 these steps, read it in [`docs/contributing/how-a-request-runs.md`](docs/contributing/how-a-request-runs.md).
 
-Import boundaries (`tests/test_conventions.py::test_import_boundaries`): `core/models/` does not import `core/resources/`,
-`core/build.py`, `cli/`, `editor/` or `terminal/`; `core/` does not import `cli/`, `editor/` or `terminal/`; nothing outside
+Import boundaries (`tests/repository/test_conventions.py::test_import_boundaries`): `core/models/` does not import
+`core/resources/`, `core/build.py`, `cli/`, `editor/` or `terminal/`; `core/` does not import `cli/`, `editor/` or `terminal/`; nothing outside
 `templates/` imports from `modulus.templates`; LLM adapters in `core/resources/llm/` import only `messages`, `prices`, `llm`, their own provider, the
 standard library and their SDK (reviewed exceptions: `IMPORT_BOUNDARY_ALLOWLIST`).
 
@@ -67,20 +67,20 @@ tagging a release, how full runs take turns, the fakes, and the test files that 
   flow runs the whole suite once, on the merged result, and sends back what fails.
 - Tests run in parallel, so each keeps to its own temporary folders and environment, takes a free port rather than a fixed
   one, and waits for background work with a deadline rather than assuming it has finished. In UI tests, wait with
-  `until(condition, what)` from `tests/tui_helpers.py`, and type with its `type_text` when the keys aren't what's tested.
+  `until(condition, what)` from `tests/support/tui.py`, and type with its `type_text` when the keys aren't what's tested.
 - Many cheap cases of one function are one test that loops over them and reports every case that's wrong. A test function with
   more than 40 cases fails (`CASE_LIMIT` in `tests/conftest.py`). `CASES_OVER_LIMIT` there, the older ones over it, may only
   get shorter: turn one into a loop and remove its entry.
 - A test is ended as hung after 300 seconds. Give one another limit with `@pytest.mark.time_limit(600)`, under 700: the code
   agent ends a full run where no test has finished for 720 (`checks/suite_watch.py`).
 - Tests never call a real model or network service (enforced by `tests/conftest.py::no_network`): use the fakes in
-  `tests/fakes.py` and `tests/faults.py`, and a temporary git repository for the code agent. Live model runs cost money: do
-  them only when asked, against a copy of a repository, not the working tree.
-- To patch a name of the code agent's `git_flow` or `shell`, import those from `tests/tool_parts.py`, not `code_tools`: the
+  `tests/support/`, and a temporary git repository for the code agent. Live model runs cost money: do them only when asked, against a copy of a repository, not the working tree.
+- To patch a name of the code agent's `git_flow` or `shell`, import those from `tests/support/tool_parts.py`, not `code_tools`: the
   patch reaches every module their code is in, and a name none of them has is an error.
-- One test file per area, named for it (`tests/test_<area>.py`): list `tests/` to find it.
+- `tests/` mirrors the source: a module's tests are in the same folder there, in `test_<module>.py` or a file named for the
+  behavior (`tests/code_agent/` for the code agent's `code_tools`). What several test files use is in `tests/support/`.
 - UI and command-surface goldens are in `tests/golden/ui/`. After an intentional UI, command, keybinding, route or tool-schema
-  change, rewrite them with `MODULUS_UPDATE_GOLDENS=1 .venv/bin/python -m pytest tests/test_ui_contract.py`. Any golden diff
+  change, rewrite them with `MODULUS_UPDATE_GOLDENS=1 .venv/bin/python -m pytest tests/terminal/test_ui_contract.py`. Any golden diff
   must be deliberate and explained in the commit message.
 - The editor and chat page have no browser tests. After changing their JavaScript, at least run `node --check` on the file, and
   say plainly when a UI change hasn't been seen in a browser.
@@ -89,8 +89,8 @@ tagging a release, how full runs take turns, the fakes, and the test files that 
 
 ## How Modulus checks itself
 
-- **Static:** `ruff`, `pyright`, and `tests/test_conventions.py` (import boundaries, license headers, no secrets logged, TOML
-  writes through `editor/document.py`, no emojis, and the replay-leak guard). For top-level `nodes/`, only its license header and emoji
+- **Static:** `ruff`, `pyright`, and `tests/repository/test_conventions.py` (import boundaries, license headers, no secrets
+  logged, TOML writes through `editor/document.py`, no emojis, and the replay-leak guard). For top-level `nodes/`, only its license header and emoji
   checks apply; its import, secrets and TOML checks cover `modulus/` alone.
 - **Tests:** examples, Hypothesis properties, fault injection, crash consistency, recorded replays and golden files.
 - **Runtime:** the stall watchdog, and invariants (`modulus/core/invariants.py`, `MODULUS_STRICT=1` in tests).
@@ -102,7 +102,7 @@ Reach for checks in this order: a type or lint rule first, then a test, then an 
 
 ## Conventions
 
-Those marked (tested) are enforced by `tests/test_conventions.py`.
+Those marked (tested) are enforced by `tests/repository/test_conventions.py`.
 
 - **License header.** Every source file starts with the three-line MPL 2.0 header (tested).
 - **Comments say why.** Short, plain sentences above the code they explain, about intent, limits and surprising behavior, not a
@@ -115,7 +115,7 @@ Those marked (tested) are enforced by `tests/test_conventions.py`.
   `LINES_OVER_LIMIT`): put new code in a module of its own.
 - **Total size.** All the code together, and all the tests, stay under a limit (tested, `TOTAL_LINES`). Over it, remove or merge
   something with the `modulus-trim` skill: the limit is raised only when the request asks for that.
-- **No new import loops.** Imports inside functions count (tested; the old loops are in `tests/import_loops.txt`).
+- **No new import loops.** Imports inside functions count (tested; the old loops are in `tests/repository/import_loops.txt`).
 - **Secrets.** Never logged (tested): record where a key is with `@env:` or `@file:`, and scrub error messages.
 - **Errors users can act on.** Config problems are reported by `core/verify/` as one sentence naming the file, the block and the
   fix ("LLM 'x' references non-existent provider 'y': add a [provider.y] block"). Runtime warnings print as

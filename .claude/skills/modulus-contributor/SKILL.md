@@ -7,7 +7,7 @@ You're changing Modulus itself. AGENTS.md is the full guide; this is the working
 
 ## Before changing anything
 
-1. Find the area in `docs/contributing/where-things-live.md` (search it: it's long), and read the code you'll change and its test file (`tests/test_<area>.py`: one per area; `docs/contributing/testing.md` lists the less obvious ones). When you add or move a part, update its row.
+1. Find the area in `docs/contributing/where-things-live.md` (search it: it's long), and read the code you'll change and its tests (the same folder in `tests/`, which mirrors the source; `docs/contributing/testing.md` lists the less obvious files). When you add or move a part, update its row.
 2. If the change is user-visible, find the page in `docs/` that describes it (`docs/code.md` for the code agent). You'll update it.
 
 ## Making the change
@@ -26,14 +26,14 @@ You're changing Modulus itself. AGENTS.md is the full guide; this is the working
 
 - For a bug, write the failing test first, see it fail, then fix the code.
 - Test each behavior once, with the few cases that would fail for different reasons. Many cheap cases of one function are one test that loops over them and reports every case that's wrong, not a `@pytest.mark.parametrize` table: a test function with more than 40 cases fails (`CASE_LIMIT` in `tests/conftest.py`). Don't multiply lists of inputs together (stacked `parametrize`), and ask only for the fixtures the test uses. Before adding a helper or a pattern, look for one to extend or replace.
-- Add or update tests in the area's test file. Tests never call a real model or network service: use the fakes (`ScriptedLLM` and `tool_call` in `tests/fakes.py`, the fake clients in `tests/test_gemini.py` and `tests/test_anthropic.py`, a temporary git repository for the code agent in `tests/test_code.py`).
-- A change to concurrency, cancellation, checkpoints or resume needs a test from `tests/faults.py`, a property in `tests/test_flow_properties.py`, or a property in `tests/test_resume_properties.py`, because example tests rarely catch these bugs.
+- Add or update tests in the area's test file. Tests never call a real model or network service: use the fakes (`ScriptedLLM` and `tool_call` in `tests/support/fakes.py`, the fake clients in `tests/core/llm/test_gemini.py` and `tests/core/llm/test_anthropic.py`, a temporary git repository for the code agent in `tests/code_agent/test_code.py`).
+- A change to concurrency, cancellation, checkpoints or resume needs a test from `tests/support/faults.py`, a property in `tests/core/flow/test_flow_properties.py`, or a property in `tests/core/test_resume_properties.py`, because example tests rarely catch these bugs.
 - Run `scripts/check.sh` (ruff, pyright and the tests): it's exactly what CI runs. Not inside a flow (you have an origin branch): run the related tests, and the flow runs the whole suite at the merge.
 - After changing JavaScript in `modulus/editor/static/` or the chat page, run `node --check` on the file, and say plainly that the UI hasn't been seen in a browser.
 
 ## Prefer a check to a rule
 
-When you notice a mistake that a tool could catch (yours or an earlier change's), add the check instead of a sentence in AGENTS.md: a test in `tests/test_conventions.py`, a lint rule in `pyproject.toml`, an import boundary, or an `invariant()` call. Add a rule to AGENTS.md only for what no tool can decide: naming, design, when a dependency is worth it, how docs read. It has to stay under 16,000 characters (a test checks it), so explanations go in `docs/contributing/`.
+When you notice a mistake that a tool could catch (yours or an earlier change's), add the check instead of a sentence in AGENTS.md: a test in `tests/repository/test_conventions.py`, a lint rule in `pyproject.toml`, an import boundary, or an `invariant()` call. Add a rule to AGENTS.md only for what no tool can decide: naming, design, when a dependency is worth it, how docs read. It has to stay under 16,000 characters (a test checks it), so explanations go in `docs/contributing/`.
 
 ## Docs
 

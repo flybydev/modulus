@@ -6,7 +6,7 @@
 The version and the message types of the protocol Modulus sessions talk to each other: requests over a session's socket
 (modulus/core/sessions/bus.py) and reports in a coordinator's mailbox (modulus/core/sessions/reports.py).
 
-docs/protocol.md is its spec, and says when to raise VERSION. tests/test_protocol.py fails when the page, these lists and
+docs/protocol.md is its spec, and says when to raise VERSION. tests/core/sessions/test_protocol.py fails when the page, these lists and
 what the code sends disagree.
 """
 

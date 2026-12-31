@@ -5,7 +5,7 @@
 """
 Lists the tests that run no line of modulus/ which another of the given test files' tests doesn't run too.
 
-    .venv/bin/python .claude/skills/modulus-trim/overlap.py tests/test_merge_gate.py [more test files]
+    .venv/bin/python .claude/skills/modulus-trim/overlap.py tests/code_agent/git/test_merge_gate.py [more test files]
 
 A test it lists may still check something no other does (another input, order or result), so the list says where to look, not
 what to delete. Needs `coverage`: `uv pip install coverage`.
