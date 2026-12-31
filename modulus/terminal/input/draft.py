@@ -92,6 +92,12 @@ class InputMixin(ChatHost):
         self._saved_draft = ""
         self._cursor = len(self._draft)
 
+    def _put_back_queued(self) -> None:
+        """Save the selected queued message, if one is, and leave it (caller holds _input_lock)."""
+        if self._selected_queued is not None:
+            self._commit_selected_queued()
+            self._leave_queued()
+
     def _move_selected_queued(self, delta: int) -> None:
         """Reorder the selected queued message up (-1) or down (+1) (caller holds _input_lock)."""
         idx = self._selected_queued

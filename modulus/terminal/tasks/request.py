@@ -13,8 +13,8 @@ import os
 import queue
 import threading
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -26,9 +26,17 @@ from rich.text import Text
 from modulus.core.approvals import scope
 from modulus.core.resources.agent.budget import Budget
 from modulus.core.resources.attachments import with_images
-from modulus.core.resources.human import asking, steering, worker_info
-from modulus.core.resources.inbox import is_automatic
+from modulus.core.resources.human import (
+    NoOneToAsk,
+    asking,
+    steering,
+    unattended,
+    unattended_reporter,
+    worker_info,
+)
+from modulus.core.resources.inbox import is_automatic, with_inbox
 from modulus.core.resources.llm.prices import money
+from modulus.core.resources.notify import with_notifier
 from modulus.core.sessions.brief import Work, with_brief
 from modulus.core.sessions.messages import DROPPED
 from modulus.terminal.host import ChatHost
@@ -128,8 +136,6 @@ class RequestMixin(ChatHost):
         Give the task the @scope at the start of the person's request, and return the request without it. Their next
         request is another job, so it ends the last one's scope; an automatic turn goes on with it.
         """
-        from modulus.core.resources.inbox import is_automatic
-
         if is_automatic(text):
             return text
         text, granted, problems = scope.take(text, Path(os.environ.get("MODULUS_CWD") or os.getcwd()))
@@ -147,43 +153,81 @@ class RequestMixin(ChatHost):
 
     def _run_request(self, task: Task, text: str):
         text = self._take_scope(task, text)
-        task_console = _TaskConsole(self, task)
+        console = _TaskConsole(self, task)
         with self._input_lock:
             if not task.title:
                 task.title = _clip_title(text)
         self._save_session_tasks(snippet=text if task.id == 1 else None)
-        # Every request, in any task, starts with the files as they are now
-        reload = getattr(self.source, "reload", None)
-        if reload is not None:
-            result = reload()
-            if not result.get("ok"):
-                task_console.print(
-                    Text("  The files have problems, so this runs the previous version:", style="yellow")
-                )
-                for problem in result.get("problems", []):
-                    task_console.print(Text("    " + problem, style="yellow"))
-            elif result.get("changed"):
-                task_console.print(Text(f"  Reloaded: {', '.join(result['changed'])}", style="dim"))
+        self._reload_files(console)
         deployment = self.deployment
         if hasattr(deployment, "new_event"):
             event = deployment.new_event(self.node)
         else:
             from modulus.core.serving.deployment import Event
             event = Event(origin=self.node, cancel=threading.Event())
-        if not self._limit(event, console=task_console):
-            self.sent.ended(task, DROPPED, "the session's budget is used up")
-            with self._input_lock:
-                self._request_began(task, text)
-                task.status = "error"
-                task.error = "session budget exhausted"
-                task.doing = "error"
-                task.elapsed = None
+        if not self._limit(event, console=console):
+            self._end_over_budget(task, text)
+            return event
+        self._mark_running(task, text, event)
+
+        text, images, problems = self._images.resolve(text, Path(os.environ.get("MODULUS_CWD") or os.getcwd()))
+        for problem in problems:
+            console.print(Text(f"  {problem}", style="yellow"))
+        automatic = is_automatic(text)
+        if automatic and not self._limit_automatic(task, event, console):
+            return event
+        self.sent.runs(task, str(getattr(event, "id", "") or ""))
+        text = self._with_also(task, text, automatic)
+        reporter = self._make_unattended_reporter(task, console)
+
+        def push(on_event: Callable[[dict[str, Any]], None]) -> None:
+            with (with_notifier(self._get_notifier()), unattended_reporter(reporter),
+                  unattended() if automatic else nullcontext(), with_images(images),
+                  scope.with_scope(task.scope, task.said), self._briefed(task, event)):
+                deployment.push(self.node, text, task.session_id, self._noting_merge(task, on_event), event)
+
+        # Piped input: the request runs while this waits for it
+        if (
+            self._textual_app is None
+            and task.id == self.tasks.focused
+            and threading.current_thread() is threading.main_thread()
+        ):
+            self._watch(event, lambda activity: push(activity.on_event), task=task, task_console=console)
+            task.event = None
+            self._settle(task, event)
             self._push_done(task, self._publish_task_done(task))
             return event
+        # A task's own thread: the full-screen chat's focused task, and every /parallel task
+        activity = self._run_in_task(task, event, push, console)
+        self._finish(task, event, activity, automatic, console)
+        return event
 
+    def _reload_files(self, console: _TaskConsole) -> None:
+        """Every request, in any task, starts with the files as they are now."""
+        reload = getattr(self.source, "reload", None)
+        if reload is None:
+            return
+        result = reload()
+        if not result.get("ok"):
+            console.print(Text("  The files have problems, so this runs the previous version:", style="yellow"))
+            for problem in result.get("problems", []):
+                console.print(Text("    " + problem, style="yellow"))
+        elif result.get("changed"):
+            console.print(Text(f"  Reloaded: {', '.join(result['changed'])}", style="dim"))
+
+    def _end_over_budget(self, task: Task, text: str) -> None:
+        """End a request that didn't run because the session's budget is used up (_limit said so)."""
+        self.sent.ended(task, DROPPED, "the session's budget is used up")
         with self._input_lock:
-            if not task.title:
-                task.title = _clip_title(text)
+            self._request_began(task, text)
+            task.status = "error"
+            task.error = "session budget exhausted"
+            task.doing = "error"
+            task.elapsed = None
+        self._push_done(task, self._publish_task_done(task))
+
+    def _mark_running(self, task: Task, text: str, event: Any) -> None:
+        with self._input_lock:
             task.requests.append({"started": event.started, "text": text.strip()[:200]})
             del task.requests[:-50]
             task.status = "running"
@@ -200,81 +244,68 @@ class RequestMixin(ChatHost):
         # --continue, /undo and /diff
         self._save_session_tasks()
 
-        from contextlib import nullcontext
-
-        from modulus.core.resources.human import unattended, unattended_reporter
-        from modulus.core.resources.inbox import with_inbox
-        from modulus.core.resources.notify import with_notifier
-
-        text, images, problems = self._images.resolve(text, Path(os.environ.get("MODULUS_CWD") or os.getcwd()))
-        for problem in problems:
-            task_console.print(Text(f"  {problem}", style="yellow"))
-        is_auto_turn = is_automatic(text)
-        if is_auto_turn:
-            auto_inbox = self._ensure_task_inbox(task)
-            reason = auto_inbox.check_auto_limit()
-            if reason is not None:
-                if auto_inbox.mark_paused_notified():
-                    task_console.print(
-                        Text(f"  automatic wake-ups paused: {reason}; /watchers to see them", style="yellow")
-                    )
-                    self._get_notifier().notify_auto(
-                        task.id, f"automatic wake-ups paused: {reason}", urgency="high"
-                    )
-                with self._input_lock:
-                    task.status = "idle"
-                    task.doing = ""
-                    skipped, task.untold = task.untold, None
-                self.sent.ended(task, DROPPED, f"automatic turns are paused: {reason}")
-                self._push(task, f"An automatic message didn't run: its automatic turns are paused ({reason}): "
-                                 f"{quoted(skipped or '')}")
-                return event
-            rem = auto_inbox.remaining_auto_cost()
-            if rem is not None:
-                event.max_cost = rem if event.max_cost is None else min(event.max_cost, rem)
+    def _limit_automatic(self, task: Task, event: Any, console: _TaskConsole) -> bool:
+        """Put the limits of automatic turns on one. False, and the message is dropped, when they're used up."""
+        inbox = self._ensure_task_inbox(task)
+        reason = inbox.check_auto_limit()
+        if reason is None:
+            left = inbox.remaining_auto_cost()
+            if left is not None:
+                event.max_cost = left if event.max_cost is None else min(event.max_cost, left)
                 # Above the chat's own budget, so /budget off while it runs doesn't lift this one
-                event.budget.parent = Budget(rem, owner="automatic work")
+                event.budget.parent = Budget(left, owner="automatic work")
+            return True
+        if inbox.mark_paused_notified():
+            console.print(Text(f"  automatic wake-ups paused: {reason}; /watchers to see them", style="yellow"))
+            self._get_notifier().notify_auto(task.id, f"automatic wake-ups paused: {reason}", urgency="high")
+        with self._input_lock:
+            task.status = "idle"
+            task.doing = ""
+            skipped, task.untold = task.untold, None
+        self.sent.ended(task, DROPPED, f"automatic turns are paused: {reason}")
+        self._push(task, f"An automatic message didn't run: its automatic turns are paused ({reason}): "
+                         f"{quoted(skipped or '')}")
+        return False
 
-        self.sent.runs(task, str(getattr(event, "id", "") or ""))
-        text = self._with_also(task, text, is_auto_turn)
-        reporter = self._make_unattended_reporter(task, task_console)
-        auto_ctx = unattended() if is_auto_turn else nullcontext()
-
-        # Piped input: the request runs while this waits for it
-        if (
-            self._textual_app is None
-            and task.id == self.tasks.focused
-            and threading.current_thread() is threading.main_thread()
-        ):
-            def work(activity):
-                with (with_notifier(self._get_notifier()), unattended_reporter(reporter), auto_ctx, with_images(images),
-                      scope.with_scope(task.scope, task.said), self._briefed(task, event)):
-                    return deployment.push(self.node, text, task.session_id,
-                                           self._noting_merge(task, activity.on_event), event)
-
-            res = self._watch(
-                event,
-                work,
-                task=task,
-                task_console=task_console,
-            )
-            task.event = None
-            self._settle(task, event)
-            self._push_done(task, self._publish_task_done(task))
-            return res
-
-        # Unified threaded / Textual path (used by focused Textual requests and all /parallel tasks)
+    def _run_in_task(self, task: Task, event: Any, push: Callable[[Callable[[dict[str, Any]], None]], None],
+                     console: _TaskConsole) -> Activity:
+        """Run a request in its task's thread with `push(on_event)`, and return its progress when it has ended."""
         app = self._textual_app
         is_focused = task.id == self.tasks.focused
         input_box = app._snapshot_input if (app is not None and is_focused) else None
         reports = self._task_reports_proxy() if is_focused else None
-        activity = Activity(task_console, self.show_thinking, reports, input_box=input_box)
+        activity = Activity(console, self.show_thinking, reports, input_box=input_box)
         task.activity = activity
         if is_focused:
             with self._input_lock:
                 self._in_watch = True
             self._update_task_reports()
+        drain = lambda: self._drain_task_interjections(task)  # noqa: E731
+        inbox = self._ensure_task_inbox(task) if self._on_inbox_deliver is not None else None
+        task.steer_now.clear()
+        try:
+            with (asking(self._make_task_asker(task)), steering(drain, task.steer_now), answering_workers(self, task),
+                  with_inbox(inbox), self._session_context(task.id)):
+                push(self._progress(task, activity))
+        except Exception as exc:
+            # The runtime ends a failed request itself; this is the runtime failing
+            event.error = {"message": f"{type(exc).__name__}: {exc}"}
+            self._settle(task, event)
+            self._push_done(task, self._publish_task_done(task))
+            raise
+        finally:
+            task.activity = None
+            task.event = None
+            with self._input_lock:
+                if task.id == self.tasks.focused:
+                    self._in_watch = False
+                    self._put_back_queued()
+                else:
+                    task.selected_queued = None
+        return activity
 
+    def _progress(self, task: Task, activity: Activity) -> Callable[[dict[str, Any]], None]:
+        """What a request's events go to: its activity, the attached viewers, and what the task list says it does."""
         def on_event(ev: dict[str, Any]) -> None:
             activity.on_event(ev)
             who = {"task_title": task.title, **worker_info()} if ev.get("event") in ("tool", "tool_done") else {}
@@ -292,63 +323,29 @@ class RequestMixin(ChatHost):
             elif kind == "turn":
                 task.doing = "thinking"
 
-        ask = self._make_task_asker(task)
-        drain = lambda: self._drain_task_interjections(task)  # noqa: E731
-        inbox = self._ensure_task_inbox(task) if self._on_inbox_deliver is not None else None
-        task.steer_now.clear()
-        try:
-            with (
-                asking(ask),
-                steering(drain, task.steer_now), answering_workers(self, task),
-                with_inbox(inbox),
-                with_notifier(self._get_notifier()),
-                self._session_context(task.id),
-                unattended_reporter(reporter),
-                auto_ctx,
-                with_images(images),
-                scope.with_scope(task.scope, task.said),
-                self._briefed(task, event),
-            ):
-                deployment.push(self.node, text, task.session_id, self._noting_merge(task, on_event), event)
-        except Exception as exc:
-            # The runtime ends a failed request itself; this is the runtime failing
-            event.error = {"message": f"{type(exc).__name__}: {exc}"}
-            self._settle(task, event)
-            self._push_done(task, self._publish_task_done(task))
-            raise
-        finally:
-            task.activity = None
-            task.event = None
-            with self._input_lock:
-                if task.id == self.tasks.focused:
-                    self._in_watch = False
-                    if self._selected_queued is not None:
-                        self._commit_selected_queued(delete_if_empty=False)
-                        self._selected_queued = None
-                        self._draft, self._saved_draft = self._saved_draft, ""
-                        self._cursor = len(self._draft)
-                else:
-                    task.selected_queued = None
+        return on_event
+
+    def _finish(self, task: Task, event: Any, activity: Activity, automatic: bool, console: _TaskConsole) -> None:
+        """Count what a request in its task's thread cost, tell who waits for it, and show its reply."""
         task.last = event
         self._settle(task, event)
         self._count(activity, task=task)
         done = self._publish_task_done(task, cost=activity.cost, by_agent=activity.cost_by_agent,
-                                       questions=getattr(activity, "questions", 0))
-        if is_auto_turn and task.inbox is not None:
+                                       questions=activity.questions)
+        if automatic and task.inbox is not None:
             task.inbox.record_auto_turn(cost=activity.cost)
         self._push_done(task, done)
         waiting = self._any_task_waiting()
         with self._input_lock:
             others_running = any(t.status == "running" for t in self.tasks.tasks.values())
         report_done = task.id == self.tasks.focused and not waiting and not others_running
-        self.print_reply(event, activity, console=task_console, report_status=report_done)
+        self.print_reply(event, activity, console=console, report_status=report_done)
         if not report_done and (
             task.id == self.tasks.focused
             or waiting
             or getattr(self.reports, "_last_state", None) in ("working", "blocked")
         ):
             self._update_task_reports()
-        return event
 
     # ---------- spending ----------
 
@@ -408,8 +405,6 @@ class RequestMixin(ChatHost):
         self.reports.status("working", "Working", force=True)
 
         def ask(question: str, choices: list[str] | None) -> str:
-            from modulus.core.resources.human import NoOneToAsk
-
             asked = {"question": question, "choices": choices, "answer": None, "done": threading.Event()}
             app.request_user_answer(asked)
             asked["done"].wait()
@@ -427,10 +422,7 @@ class RequestMixin(ChatHost):
                 owner.activity = None
             with self._input_lock:
                 self._in_watch = False
-                if self._selected_queued is not None:
-                    self._commit_selected_queued(delete_if_empty=False)
-                    self._selected_queued = None
-                    self._draft, self._saved_draft = self._saved_draft, ""
+                self._put_back_queued()
         self.last = event
         self._count(activity)
         self.print_reply(event, activity, console=console)
@@ -505,10 +497,7 @@ class RequestMixin(ChatHost):
                 owner.activity = None
             with self._input_lock:
                 self._in_watch = False
-                if self._selected_queued is not None:
-                    self._commit_selected_queued(delete_if_empty=False)
-                    self._selected_queued = None
-                    self._draft, self._saved_draft = self._saved_draft, ""
+                self._put_back_queued()
         self.last = event
         self._count(activity, task=task)
         self.print_reply(event, activity, console=out)
@@ -552,9 +541,8 @@ class RequestMixin(ChatHost):
                                   activity.output_tokens + activity.carried[1], activity.cost + activity.carried[2])
         footer.append(f"↑ {tokens(sent)} ↓ {tokens(written)}")
         footer.append(money(dollars) + (" in all" if any(activity.carried) else ""))
-        asked = getattr(activity, "questions", 0)
-        if asked:
-            footer.append(f"asked you {asked} time{'s' if asked != 1 else ''}")
+        if activity.questions:
+            footer.append(f"asked you {activity.questions} time{'s' if activity.questions != 1 else ''}")
         # When it finished, so a reply read later (or on a phone) says how old it is
         footer.append(f"done at {time.strftime('%H:%M')}")
         out.print(Text("  " + " · ".join(footer), style="dim"))

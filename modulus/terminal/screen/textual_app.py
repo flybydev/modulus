@@ -1028,11 +1028,7 @@ class ModulusTerminalApp(App[bool]):
         with self.chat._input_lock:
             if task_id not in self.chat.tasks.tasks:
                 return False
-            if self.chat._selected_queued is not None:
-                self.chat._commit_selected_queued(delete_if_empty=False)
-                self.chat._selected_queued = None
-                self.chat._draft, self.chat._saved_draft = self.chat._saved_draft, ""
-                self.chat._cursor = len(self.chat._draft)
+            self.chat._put_back_queued()
             task = self.chat.tasks.focus(task_id)
             if task is None:
                 return False

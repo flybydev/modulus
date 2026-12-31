@@ -345,10 +345,7 @@ class TerminalChat(InputMixin, RequestMixin, TaskRunnerMixin, RestoreMixin, Deli
         interrupted = float("-inf")
         while True:
             with self._input_lock:
-                if self._selected_queued is not None:
-                    self._commit_selected_queued(delete_if_empty=False)
-                    self._selected_queued = None
-                    self._draft, self._saved_draft = self._saved_draft, ""
+                self._put_back_queued()
                 imm_cmd = self._immediate_commands.popleft() if self._immediate_commands else None
                 queued_text = self._queued.popleft() if (imm_cmd is None and self._queued) else None
             if imm_cmd is not None:
