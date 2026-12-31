@@ -14,10 +14,13 @@ from code_tools.state import _baseline, _var_raw, git_names, workspace
 
 def _named_tests(changed: list[str]) -> list[str]:
     """
-    Test files named for the changed files: changed test files themselves, and tests/test_<module>.py (or
-    test_<module>.py next to it) for each changed module. Python only.
+    Test files named for the changed files: changed test files themselves, and test_<module>.py in tests/ or any folder
+    under it (or next to the module) for each changed module. Python only.
     """
     root = workspace()
+    in_tests: dict[str, list[Path]] = {}
+    for file in sorted((root / "tests").rglob("test_*.py")):
+        in_tests.setdefault(file.name, []).append(file.relative_to(root))
     found: list[str] = []
     for name in changed:
         path = Path(name)
@@ -26,15 +29,25 @@ def _named_tests(changed: list[str]) -> list[str]:
         if path.name.startswith("test_") or path.name.endswith("_test.py"):
             candidates = [path]
         else:
-            # Split packages are mirrored by tests/test_<package>_<module>.py
-            # or tests/test_<package>.py (flow/engine.py)
-            candidates = [Path("tests") / f"test_{path.stem}.py", path.parent / f"test_{path.stem}.py",
+            def named(test: str, module: Path = path) -> list[Path]:
+                return sorted(in_tests.get(test, []), key=lambda file: _folders_apart(file, module))
+
+            # Split packages are mirrored by test_<package>_<module>.py or test_<package>.py (flow/engine.py)
+            candidates = [*named(f"test_{path.stem}.py"), path.parent / f"test_{path.stem}.py",
                           path.parent / "tests" / f"test_{path.stem}.py",
-                          Path("tests") / f"test_{path.parent.name}_{path.stem}.py"]
-            if path.parent.name:
-                candidates.append(Path("tests") / f"test_{path.parent.name}.py")
+                          *named(f"test_{path.parent.name}_{path.stem}.py"), *named(f"test_{path.parent.name}.py")]
         found += [c.as_posix() for c in candidates if (root / c).is_file() and c.as_posix() not in found]
     return found
+
+
+def _folders_apart(test: Path, module: Path) -> tuple[int, int]:
+    """
+    How far a test file under tests/ is from mirroring a module's place, for sorting: the more folders they share the
+    nearer (tests/core/flow/ for app/core/flow/), then the fewer others the test is in.
+    """
+    folders = set(test.parent.parts[1:])
+    shared = folders & set(module.parent.parts)
+    return -len(shared), len(folders - shared)
 
 
 def related_selection(changed: list[str]) -> tuple[list[str], str | None]:

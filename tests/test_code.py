@@ -3348,6 +3348,22 @@ def test_named_tests_finds_parent_package_test_file(repo):
     assert "tests/test_sub.py" in git_flow._named_tests(["pkg/sub/engine.py"])
 
 
+def test_named_tests_finds_a_module_s_tests_in_any_folder_and_the_mirrored_one_first(repo):
+    from tests.tool_parts import git_flow
+
+    tests = ["tests/api/test_engine.py", "tests/test_engine.py", "tests/core/flow/test_engine.py", "tests/core/test_engine.py",
+             "tests/core/flow/test_flow.py", "tests/core/flow/test_other.py"]
+    for name in tests:
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text("def test_ok():\n    assert True\n")
+    assert git_flow._named_tests(["pkg/core/flow/engine.py"]) == [
+        "tests/core/flow/test_engine.py", "tests/core/test_engine.py", "tests/test_engine.py", "tests/api/test_engine.py",
+        "tests/core/flow/test_flow.py"]
+    # The nearest differs by module, and a changed test file is only itself
+    assert git_flow._named_tests(["pkg/api/engine.py"])[0] == "tests/api/test_engine.py"
+    assert git_flow._named_tests(["tests/core/test_engine.py"]) == ["tests/core/test_engine.py"]
+
+
 def test_run_python_uses_workspace_pythonpath_and_project_venv(repo, tmp_path, monkeypatch):
     from modulus.core.resources.agent import ORIGIN_WORKSPACE
     from tests.tool_parts import shell
