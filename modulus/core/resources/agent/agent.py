@@ -5,6 +5,7 @@
 import copy
 import dataclasses
 import datetime
+import json
 import threading
 import time
 from collections.abc import Callable
@@ -98,9 +99,6 @@ class Agent:
         self.rounds_function = rounds_function
         # How many times it goes on at that limit, with as many rounds again (CONTINUE_ROUNDS at most)
         self.continue_at_limit = continue_at_limit
-        # Why the last request had to answer before it was finished with its tools: a key of CUT_SHORT. None: it
-        # ended by itself
-        self.last_cut_short: str | None = None
         self.memories = memories or []
         # "exchanges": save each request and answer to the agent's (writable) vector memories
         self.remember = remember
@@ -113,8 +111,6 @@ class Agent:
         # requests, like uncommitted files. In the system prompt it would change the start of every request,
         # and the provider's prompt cache of the conversation would be lost each time
         self.turn_context = turn_context
-        # Tool call id -> (seconds, seconds waiting for the person), until the call's record takes them
-        self._timings: dict[str, tuple[float, float]] = {}
         # The skills it may load (modulus.core.skills.SkillSet): their names and descriptions join the system
         # prompt, and its load_skill tool returns one's instructions
         self.skills = skills
@@ -123,12 +119,10 @@ class Agent:
             self.tools = {**self.tools, TOOL_NAME: load_skill_tool(skills)}
         # Tools not sent with every call: the model loads the ones it needs with load_tools (see deferred.py)
         self.deferred = [name for name in (deferred_tools or []) if name in self.tools and name != "load_tools"]
-        self._loaded: list[str] = []
-        self._tool_specs: list[ToolSpec] = []
         if self.deferred:
             from modulus.core.resources.agent.deferred import LoadTools
             self.tools = {**self.tools, "load_tools": LoadTools({n: self.tools[n] for n in self.deferred})}
-        # Once a model call's prompt has this many tokens, older work in the request is shortened (see _compact),
+        # Once a model call's prompt has this many tokens, older work in the request is shortened (see compaction.py),
         # summarized by compact_llm when it has one (a cheaper model), else by its own
         self.compact_at = compact_at
         self.compact_llm = compact_llm
@@ -139,16 +133,34 @@ class Agent:
         self.stall_timeout = stall_timeout
         # Optional per-tool execution limit in seconds; None relies on the tool's own timeout / watchdog
         self.tool_timeout = tool_timeout
-        self._watchdog: StallWatchdog | None = None
-        self._effective_cancel: Any = None
+        # Dollars one request may spend, including what agents it hands tasks to spend; None: no limit
+        self.max_cost = max_cost
         # When the request that runs has to be answered (time.monotonic), and the limit it came from, in seconds
         self._deadline: float | None = None
         self._timeout: float | None = None
+        self.last_images: list[Image] = []
+        # Where a flow step saves this agent's progress after each round of tool calls (runs.Checkpoint)
+        self._checkpoint: Any = None
+        self._original_input = ""
+        self._start_fresh()
+
+    def _start_fresh(self) -> None:
+        """What it has per request, as it is before its first."""
+        self._watchdog: StallWatchdog | None = None
+        self._effective_cancel: Any = None
+        # The deferred tools the model loaded, and the definitions it's sent
+        self._loaded: list[str] = []
+        self._tool_specs: list[ToolSpec] = []
+        # Tool call id -> (seconds, seconds waiting for the person), until the call's record takes them
+        self._timings: dict[str, tuple[float, float]] = {}
         self.last_tool_calls: list[ToolCallRecord] = []
         self.last_memory_events: list[MemoryEvent] = []
         self.last_answered = False
         self.last_thinking: list[str] = []       # a reasoning model's thinking, one entry per model turn
         self.last_stop_reason: str | None = None
+        # Why the last request had to answer before it was finished with its tools: a key of CUT_SHORT. None: it
+        # ended by itself
+        self.last_cut_short: str | None = None
         # Each model call of the last request: {turn, text, calls (indexes into last_tool_calls), tokens, elapsed}
         self.last_turns: list[dict[str, Any]] = []
         # Scrubbed traces of sub-agents invoked via AgentTool during the last request
@@ -168,19 +180,13 @@ class Agent:
         self.caller: Agent | None = None
         # True while a request runs
         self.busy = False
-        # Dollars one request may spend, including what agents it hands tasks to spend; None: no limit
-        self.max_cost = max_cost
         # The budget of whatever runs this agent (its flow, or the agent that handed it the task)
         self.parent_budget: Budget | None = None
         # The last request's whole conversation, to carry on from (see Conversation)
         self.last_conversation: Conversation | None = None
         # When the last request was answered (or stopped): its turn can be saved later, with others in between
         self.answered_at: float | None = None
-        self.last_images: list[Image] = []
         self.budget = Budget()
-        # Where a flow step saves this agent's progress after each round of tool calls (runs.Checkpoint)
-        self._checkpoint: Any = None
-        self._original_input = ""
         # After the provider shortened its conversation: "due" until the request is given to the model again, "told" until
         # a reply shows that it arrived
         self._restate = ""
@@ -192,19 +198,7 @@ class Agent:
         run a fork, so one agent can work on several requests, or several parts of one, at the same time.
         """
         twin = copy.copy(self)
-        twin.last_tool_calls, twin.last_memory_events, twin.last_thinking = [], [], []
-        twin.last_turns, twin.last_warnings, twin.last_cut_short = [], [], None
-        twin.last_subagents = []
-        twin._subagents_lock = threading.Lock()
-        twin.last_answered, twin.last_stop_reason, twin.last_conversation = False, None, None
-        twin.answered_at = None
-        twin.on_event, twin.cancel, twin.parent_budget = None, None, None
-        twin._watchdog, twin._effective_cancel = None, None
-        twin.depth, twin.chain, twin.caller, twin.busy = 0, (), None, False
-        twin._loaded, twin._tool_specs = [], []
-        twin._timings = {}
-        twin._restate = ""
-        twin.budget = Budget()
+        twin._start_fresh()
         return twin
 
     def adopt(self, fork: "Agent") -> None:
@@ -221,10 +215,13 @@ class Agent:
             return str(function() or "").strip() or None
         except Exception as e:
             # Without it the agent knows less, but can still work (and find out with its tools)
-            self.last_warnings.append(f"its {key} function failed: {type(e).__name__}: {e}")
-            if self.on_event:
-                self.on_event({"event": "warning", "text": self.last_warnings[-1]})
+            self._warn(f"its {key} function failed: {type(e).__name__}: {e}")
             return None
+
+    def _warn(self, text: str) -> None:
+        self.last_warnings.append(text)
+        if self.on_event:
+            self.on_event({"event": "warning", "text": text})
 
     def _round_limit(self) -> int:
         """How many rounds of tool calls this request may take."""
@@ -233,10 +230,8 @@ class Agent:
         try:
             return max(1, int(self.rounds_function()))
         except Exception as e:
-            self.last_warnings.append(f"its max_tool_iterations_function failed, so its limit is {self.max_iter} rounds: "
-                                      f"{type(e).__name__}: {e}")
-            if self.on_event:
-                self.on_event({"event": "warning", "text": self.last_warnings[-1]})
+            self._warn(f"its max_tool_iterations_function failed, so its limit is {self.max_iter} rounds: "
+                       f"{type(e).__name__}: {e}")
             return self.max_iter
 
     def context_report(self, session_id: str | None = None) -> dict[str, Any]:
@@ -245,8 +240,6 @@ class Agent:
         definitions (deferred ones are sent only once loaded), and the conversation it carries for `session_id`,
         in tokens estimated at four characters each. For /context: the place to look when requests grow large.
         """
-        import json as _json
-
         def tokens(chars: int) -> int:
             return chars // 4
 
@@ -255,7 +248,7 @@ class Agent:
         except Exception:
             system = self.prompt or ""
         sent = [t for name, t in self.tools.items() if name not in self.deferred]
-        tool_chars = sum(len(_json.dumps(with_purpose(t.spec()).__dict__, default=str)) for t in sent)
+        tool_chars = sum(len(json.dumps(with_purpose(t.spec()).__dict__, default=str)) for t in sent)
         history = 0
         if session_id:
             for memory in self.memories:
@@ -264,7 +257,7 @@ class Agent:
                         turns = memory.replayed(session_id, self.name)
                     except Exception:
                         continue
-                    history += sum(len(t.user) + len(t.reply) + len(_json.dumps(t.tools, default=str))
+                    history += sum(len(t.user) + len(t.reply) + len(json.dumps(t.tools, default=str))
                                    for t in turns)
         return {"system": tokens(len(system)), "tools": tokens(tool_chars), "tool_count": len(sent),
                 "deferred": len(self.deferred), "history": tokens(history),
@@ -366,7 +359,7 @@ class Agent:
                                    for sub in self.last_subagents]
                         memory.append(session_id, self.name,
                                       Turn(query, reply, tools, self.answered_at or time.time(),
-                                           getattr(self, "last_images", []), helpers, self._provider_session(),
+                                           self.last_images, helpers, self._provider_session(),
                                            agent=self.name, said=self._said_before(), run=run, stopped=stopped))
                         self.last_memory_events.append(MemoryEvent(memory.name, "save", "saved turn"))
                 elif isinstance(memory, VectorMemory) and self.remember == "exchanges" and not memory.read_only:
@@ -469,18 +462,16 @@ class Agent:
         return bool(getattr(self.llm, "tools_fixed_per_request", False))
 
     def _call_tool(self, call: ToolCall) -> ToolResult:
+        def failed(why: str) -> ToolResult:
+            return ToolResult(call.id, call.name, f"Error: {why}", is_error=True)
+
         tool = self.tools.get(call.name)
-        if tool is not None and call.name in self.deferred and call.name not in self._loaded:
-            content = f"Error: tool '{call.name}' isn't loaded yet. Call load_tools with names=[\"{call.name}\"] first, then use it."
-            return ToolResult(call.id, call.name, content, is_error=True)
-
         if tool is None:
-            content = f"Error: unknown tool '{call.name}'. Available tools: {', '.join(self.tools) or 'none'}"
-            return ToolResult(call.id, call.name, content, is_error=True)
-
+            return failed(f"unknown tool '{call.name}'. Available tools: {', '.join(self.tools) or 'none'}")
+        if call.name in self.deferred and call.name not in self._loaded:
+            return failed(f"tool '{call.name}' isn't loaded yet. Call load_tools with names=[\"{call.name}\"] first, then use it.")
         if call.arguments is None:
-            content = f"Error: arguments were not valid JSON: {call.raw_arguments!r}"
-            return ToolResult(call.id, call.name, content, is_error=True)
+            return failed(f"arguments were not valid JSON: {call.raw_arguments!r}")
 
         from modulus.core.resources.agent.subagent import AgentTool
 
@@ -492,12 +483,12 @@ class Agent:
         except (Stopped, Waiting):
             raise
         except ToolArgumentError as e:
-            return ToolResult(call.id, call.name, f"Error: invalid arguments: {e}", is_error=True)
+            return failed(f"invalid arguments: {e}")
         except ValueError as e:
-            return ToolResult(call.id, call.name, f"Error: {e}", is_error=True)
+            return failed(str(e))
         except Exception as e:
             # Report tool failures to the model so it can recover, rather than crashing the task
-            return ToolResult(call.id, call.name, f"Error: {type(e).__name__}: {e}", is_error=True)
+            return failed(f"{type(e).__name__}: {e}")
         finally:
             _running.reset(token)
 
