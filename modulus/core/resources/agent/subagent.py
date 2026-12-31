@@ -23,7 +23,7 @@ from modulus.core.resources.agent.records import MAX_ANSWER
 from modulus.core.resources.agent.workspace import WORKSPACE_OVERRIDE
 from modulus.core.resources.human import asking_as, steering
 from modulus.core.resources.inbox import current_inbox
-from modulus.core.resources.tool import Tool, ToolSpec
+from modulus.core.resources.tool import Tool, ToolSpec, validate_arguments
 
 # Folders tools fill on their own (caches, environments): not the helper's work, so not worth reporting
 _NOISE = ("__pycache__/", ".pytest_cache/", ".ruff_cache/", ".mypy_cache/", "node_modules/", ".venv/", "venv/")
@@ -165,29 +165,28 @@ class AgentTool(Tool):
         raise RuntimeError(f"agent tool '{self.name}' runs through call(), from an agent")
 
     def call(self, arguments: dict[str, Any], caller: Agent | None = None) -> str:
-        from modulus.core.resources.tool import validate_arguments
-
+        if caller is None:
+            return self.run(arguments)
         args = validate_arguments(arguments, self.spec().parameters)
         task = args["task"]
         run_bg = bool(args.get("background", False))
         agent = self.agent
         if agent is None:
             raise RuntimeError(f"agent tool '{self.name}': agent '{self.agent_name}' wasn't built")
-        depth = (caller.depth if caller is not None else 0) + 1
+        depth = caller.depth + 1
         if depth > MAX_AGENT_DEPTH:
             raise ValueError(f"agents can hand tasks on at most {MAX_AGENT_DEPTH} levels deep: do this one yourself")
-        if caller is not None and agent.name in (*caller.chain, caller.name):
+        if agent.name in (*caller.chain, caller.name):
             raise ValueError(f"{agent.name} is already working on a task higher up the chain: do this one yourself")
         # A copy of its own: the same agent can take several tasks at once (several searches in one turn)
         agent = agent.fork()
         if run_bg:
             return self._start_background(agent, task, depth, caller)
 
-        emit = caller.on_event if caller is not None else None
-        caller_watchdog = getattr(caller, "_watchdog", None) if caller is not None else None
+        emit, caller_watchdog = caller.on_event, caller._watchdog
         # `helper` tells this call's events from those of another call of the same tool running at the same time
         where = {"step": self.name, "agent": agent.name, "type": "agent", "round": 1, "helper": next_helper_id()}
-        if emit and caller is not None:
+        if emit:
             emit({"event": "step", **where, **_titled(agent), "depth": 1, "from": [caller.name]})
         # Its events show nested under the caller; ones from agents it hands work to keep their own names.
         # Touch the caller's watchdog on sub-agent progress so an active sub-agent doesn't trip the parent.
@@ -198,42 +197,39 @@ class AgentTool(Tool):
                 if emit:
                     emit(_nested(where, event))
             agent.on_event = _on_subagent_event
-        else:
-            agent.on_event = None
-        agent.cancel = (getattr(caller, "_effective_cancel", None) or caller.cancel) if caller is not None else None
+        agent.cancel = caller._effective_cancel or caller.cancel
         agent.depth = depth
         agent.caller = caller
-        agent.chain = (*caller.chain, caller.name) if caller is not None else ()
+        agent.chain = (*caller.chain, caller.name)
         # It spends from the caller's budget, and the caller's sees what it spent
-        agent.parent_budget = caller.budget if caller is not None else None
-        deadline = getattr(caller, "_deadline", None)
-        remaining = None if deadline is None else max(0.001, deadline - time.monotonic())
+        agent.parent_budget = caller.budget
+        remaining = None if caller._deadline is None else max(0.001, caller._deadline - time.monotonic())
         started = time.monotonic()
         error = None
         reply: str | None = None
         try:
             with steering(None), self._working_as(agent, task, caller):
-                if self.isolation == "worktree":
-                    reply = self._run_in_worktree(agent, task, remaining)
-                else:
-                    reply = _with_cut(agent.message(task, save=False, timeout=remaining), agent)
+                reply = self._answer_of(agent, task, remaining)
                 return reply
         except Exception as e:
             error = f"{type(e).__name__}: {e}"
             raise
         finally:
             elapsed = round(time.monotonic() - started, 3)
-            if caller is not None:
-                self._record_subagent_entry(caller, agent, task, reply, error, elapsed)
+            self._record_subagent_entry(caller, agent, task, reply, error, elapsed)
             if emit:
                 emit({"event": "step_done", **where, "depth": 1, "elapsed": elapsed,
                       "route": None, "next": [], "cost": agent.last_cost or None, **_answer(reply), **_cut(agent),
                       **({"error": error} if error else {})})
 
-    def _working_as(self, agent: Agent, task: str, caller: Agent | None):
+    def _answer_of(self, agent: Agent, task: str, timeout: float | None) -> str:
+        if self.isolation == "worktree":
+            return self._run_in_worktree(agent, task, timeout)
+        return _with_cut(agent.message(task, save=False, timeout=timeout), agent)
+
+    def _working_as(self, agent: Agent, task: str, caller: Agent):
         first = next((line.strip() for line in task.splitlines() if line.strip()), "")
-        return asking_as(agent.name, self.name, helper_task=scrub_secrets(first[:160]),
-                         caller=caller.name if caller is not None else None)
+        return asking_as(agent.name, self.name, helper_task=scrub_secrets(first[:160]), caller=caller.name)
 
     def _record_subagent_entry(
         self,
@@ -284,17 +280,11 @@ class AgentTool(Tool):
             shutil.rmtree(wt_dir, ignore_errors=True)
             raise RuntimeError(f"couldn't create git worktree: {added.stderr.strip() or added.stdout.strip()}")
         token = WORKSPACE_OVERRIDE.set(wt_dir)
-        diff_bytes = b""
-        changed_files: list[str] = []
-        ignored: list[str] = []
-        numstat = ""
         try:
             reply = agent.message(task, save=False, timeout=remaining)
             git(wt_dir, "add", "-N", ".", timeout=git_timeout)
             diff_bytes = git_bytes(wt_dir, "diff", "--binary", snap_oid, timeout=git_timeout).stdout
-            names = git(wt_dir, "diff", "--name-only", snap_oid, timeout=git_timeout).stdout.strip()
-            if names:
-                changed_files = [line for line in names.splitlines() if line.strip()]
+            changed_files = git(wt_dir, "diff", "--name-only", snap_oid, timeout=git_timeout).stdout.splitlines()
             numstat = git(wt_dir, "diff", "--numstat", snap_oid, timeout=git_timeout).stdout
             ignored = _ignored_files(wt_dir, git_timeout)
         finally:
@@ -328,7 +318,7 @@ class AgentTool(Tool):
                                      "error": err.splitlines()[0] if err else ""})
                 + f"\nNothing was applied. The helper's patch:\n```diff\n{diff_text}\n```")
 
-    def _start_background(self, agent: Agent, task: str, depth: int, caller: Agent | None) -> str:
+    def _start_background(self, agent: Agent, task: str, depth: int, caller: Agent) -> str:
         """Start `agent` on its own thread with the caller's context copied, returning a helper ID."""
         hid = next_helper_id()
         inbox = current_inbox()
@@ -349,25 +339,22 @@ class AgentTool(Tool):
             handle.unregister_watcher = unreg
             handle.inbox_gen = gen
         register_helper(handle)
-        if caller is not None:
-            caller._background_helpers.append(handle)
+        caller._background_helpers.append(handle)
 
         agent.depth = depth
-        if caller is not None:
-            agent.chain = (*caller.chain, caller.name)
-            agent.parent_budget = caller.budget
+        agent.chain = (*caller.chain, caller.name)
+        agent.parent_budget = caller.budget
         agent.cancel = handle.cancel
 
         timeout = None
-        if caller is not None and caller._deadline is not None:
-            remaining = caller._deadline - time.monotonic()
-            if remaining <= 0:
+        if caller._deadline is not None:
+            timeout = caller._deadline - time.monotonic()
+            if timeout <= 0:
                 handle.stop()
                 raise TimeoutError(f"out of time before starting {self.name}")
-            timeout = remaining
 
-        emit = caller.on_event if caller is not None else None
-        if emit is not None and caller is not None:
+        emit = caller.on_event
+        if emit is not None:
             where = {"step": self.name, "agent": agent.name, "type": "agent", "round": 1, "helper": hid}
             began = time.monotonic()
             handle.emit = emit
@@ -388,18 +375,14 @@ class AgentTool(Tool):
 
                 with (steering(handle.drain_interjections, handle.steer_now), unattended(),
                       self._working_as(agent, task, caller)):
-                    if self.isolation == "worktree":
-                        reply = self._run_in_worktree(agent, task, timeout)
-                    else:
-                        reply = _with_cut(agent.message(task, save=False, timeout=timeout), agent)
+                    reply = self._answer_of(agent, task, timeout)
                 handle.result = reply
             except BaseException as exc:
                 error = f"{type(exc).__name__}: {scrub_secrets(str(exc))}"
                 handle.error = error
             finally:
                 elapsed = round(time.monotonic() - started, 3)
-                if caller is not None:
-                    self._record_subagent_entry(caller, agent, task, reply, error, elapsed)
+                self._record_subagent_entry(caller, agent, task, reply, error, elapsed)
                 handle.report_done(**_answer(reply), **_cut(agent), **({"error": error} if error else {}))
                 handle.done.set()
                 handle.deliver_if_needed()

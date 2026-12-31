@@ -26,7 +26,6 @@ class HelperHandle:
     agent_name: str
     task: str
     isolation: str | None = None
-    read_only: bool = False
     cancel: threading.Event = field(default_factory=threading.Event)
     done: threading.Event = field(default_factory=threading.Event)
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -76,9 +75,6 @@ class HelperHandle:
             self.steer_now.clear()
             return msgs
 
-    def steer_requested(self) -> bool:
-        return self.steer_now.is_set()
-
     def unregister(self) -> None:
         unreg = self.unregister_watcher
         self.unregister_watcher = None
@@ -113,12 +109,11 @@ class HelperHandle:
                 return False
             if self.inbox is None or self.isolation == "worktree":
                 return False
+            self.delivered = True
             if self.error:
                 # The request that wanted this is over: its failure would wake the task as a request of its own,
                 # with nothing to do but report it (and carry on whatever that task left unfinished)
-                self.delivered = True
                 return False
-            self.delivered = True
             inbox = self.inbox
             gen = self.inbox_gen
             msg = self.format_inbox_message()
