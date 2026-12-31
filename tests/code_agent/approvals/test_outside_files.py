@@ -18,7 +18,7 @@ from modulus.core.resources.human import asking
 from modulus.core.resources.tool import Function
 from tests.support.approvals import SHORT_CHOICES, Person, agent_with_shell, mode, says
 from tests.support.fakes import tool_call
-from tests.support.tool_parts import code
+from tests.support.tool_parts import code, refused
 
 PROFILE = '\n[profile.x]\nMODEL_MID = "m"\n'
 
@@ -148,6 +148,8 @@ def test_a_read_only_checkout_refuses_a_write_outside(repo, outside):
     try:
         with asking(lambda q, c: pytest.fail("asked")), pytest.raises(ValueError, match="only reads"):
             add_profile(outside)
+        with refused("only commands that read"):
+            code("run_command")("touch made.txt")
     finally:
         _READ_ONLY_CHECKOUT.reset(token)
     assert outside.read_text() == "[vars]\n"
