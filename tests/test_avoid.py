@@ -16,7 +16,7 @@ from modulus.core.resources.inbox import TaskInbox, with_inbox
 from tests.fakes import tool_call
 from tests.test_permissions import Person, _agent, classifier, log, mode, places, rules, says
 
-from code_tools import permissions  # isort: skip  (test_permissions puts it within reach)
+from code_tools.approvals import permissions  # isort: skip  (test_permissions puts it within reach)
 
 __all__ = ["classifier", "places"]    # fixtures
 
@@ -224,7 +224,7 @@ def test_an_avoid_is_no_decision_of_the_persons(repo, classifier):
 
 
 def _touch():
-    from code_tools.shell import command_action
+    from code_tools.shell.commands import command_action
     return command_action("touch made.txt")
 
 

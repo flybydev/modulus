@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-The `files` of a brief (code_tools/ownership.py): what a worker is asked about before it edits another's, when a file is
+The `files` of a brief (code_tools/coordination/ownership.py): what a worker is asked about before it edits another's, when a file is
 free again, and what the coordinator is told. The workers are real chats on their sockets.
 """
 
@@ -45,7 +45,7 @@ from tests.test_reports_to import BOSS, WORKER, entry_of, running
 @pytest.fixture
 def shared(live, repo, monkeypatch):  # noqa: F811
     """A repository that all sessions of a test work in."""
-    from code_tools import permissions
+    from code_tools.approvals import permissions
 
     monkeypatch.setenv("MODULUS_CWD", str(repo))
     permissions._approved.clear()
@@ -71,7 +71,7 @@ class Editor:
         self.said = ""
 
     def _edit(self, text, _event, _on_event):
-        from code_tools.files import edit_file, write_file
+        from code_tools.editing.files import edit_file, write_file
 
         path = text.split()[1]
         try:
@@ -98,7 +98,7 @@ class Editor:
                 if one.kind == protocol.QUESTION and one.id not in self.asked:
                     self.asked.append(one.id)
                     asked.append(one.text)
-                    from code_tools.sessions import answer_session
+                    from code_tools.coordination.sessions import answer_session
 
                     with bus.with_session_context(BOSS, 1, "/w"):
                         answer_session(WORKER, one.id, answer)
@@ -122,7 +122,7 @@ class Editor:
 
 @pytest.mark.parametrize("mode", ["ask", "allow"])
 def test_another_workers_file_is_asked_about_in_every_mode_and_a_no_leaves_it(shared, monkeypatch, mode):
-    from code_tools import permissions
+    from code_tools.approvals import permissions
 
     monkeypatch.setenv("CODE_APPROVALS", mode)
     # Broad rules were written for commands and folders
@@ -188,7 +188,7 @@ def test_a_file_named_by_a_link_is_asked_about_under_both_names(shared):
 
 
 def test_a_change_of_only_the_line_endings_asks_too(shared):
-    from code_tools.files import read_file, write_file
+    from code_tools.editing.files import read_file, write_file
 
     two = Editor(shared)
     (shared / "docs.md").write_bytes(b"old\r\n")
@@ -393,6 +393,6 @@ def test_an_outcome_lists_so_many_files_and_says_how_many_there_were():
     ("app/[id]/page.tsx", "app/[id]/page.tsx", True),
 ])
 def test_which_paths_a_brief_names(quick, tmp_path, name, path, matches):  # noqa: F811
-    from code_tools.ownership import matcher
+    from code_tools.coordination.ownership import matcher
 
     assert matcher([name], tmp_path)(path) is matches

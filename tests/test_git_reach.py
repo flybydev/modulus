@@ -22,7 +22,9 @@ from tests.tool_parts import shell
 
 load_function(f"{HOME_TEMPLATE}/functions/code.run_command")    # puts code_tools within reach
 
-from code_tools import permissions, rex, state  # noqa: E402
+from code_tools import state  # noqa: E402
+from code_tools.approvals import permissions  # noqa: E402
+from code_tools.coordination import rex  # noqa: E402
 
 BEYOND = """
 git push
@@ -522,6 +524,6 @@ def test_a_yes_really_runs_it_and_a_no_leaves_the_refs_alone(origin, tree):
 
 
 def test_every_git_command_that_isnt_known_to_stay_counts_as_reaching_beyond():
-    from code_tools import git_reach
+    from code_tools.shell import git_reach
     assert not git_reach._READS & git_reach._HERE and not (git_reach._READS | git_reach._HERE) & set(git_reach._CHECKS)
     assert git_reach.reach(["a-command-git-adds-later"], Path(".")) == "beyond"

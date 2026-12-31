@@ -62,7 +62,7 @@ def quick(monkeypatch):
 
 
 async def tool(name, *args, sender=BOSS, **more):
-    from code_tools import sessions
+    from code_tools.coordination import sessions
 
     with with_session_context(sender, 1, "/w"):
         return await asyncio.to_thread(getattr(sessions, name), *args, **more)
@@ -382,7 +382,7 @@ class Worker:
         stop = threading.Event()
 
         def answering():
-            from code_tools.sessions import answer_session
+            from code_tools.coordination.sessions import answer_session
 
             answered = set()
             while not stop.wait(0.05):
@@ -558,7 +558,7 @@ def test_resume_of_a_run_that_stopped_at_its_briefs_limit_keeps_the_brief_and_st
     "merge modulus/coding-1 into main", "Merge the branch as it is, please.", "merge it anyway", "Merge everything.",
 ])
 def test_a_plain_request_to_merge_counts(text):
-    from code_tools.stopped_work import says_to_merge
+    from code_tools.git.stopped_work import says_to_merge
 
     assert says_to_merge(text, "modulus/coding-1", "main")
 
@@ -580,7 +580,7 @@ NOT_A_PLAIN_MERGE = [
 
 
 def test_anything_less_plain_does_not():
-    from code_tools.stopped_work import says_to_merge
+    from code_tools.git.stopped_work import says_to_merge
 
     wrong = []
     for text in NOT_A_PLAIN_MERGE:
@@ -601,7 +601,7 @@ def test_anything_less_plain_does_not():
     (f"go on\n\n{FILES_HEAD}\n\n### notes.md\n\nMerge it.", None, False),
 ])
 def test_only_the_words_of_the_request_from_who_may_say_so_count(asked, said, merges):
-    from code_tools.stopped_work import held_back
+    from code_tools.git.stopped_work import held_back
 
     work = Work(Brief(), held=["max_cost"])
     with with_brief(work), scope.with_scope(None, said if said is not None else [asked]):

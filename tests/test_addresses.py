@@ -578,8 +578,8 @@ def test_a_job_with_parts_left_is_told_as_left_and_never_as_done(live, monkeypat
 
 
 def test_a_fresh_task_reaches_a_busy_worker_after_the_new_that_came_with_it(live, monkeypatch):
-    from code_tools import rex
-    from code_tools.sessions import send_to_session
+    from code_tools.coordination import rex
+    from code_tools.coordination.sessions import send_to_session
 
     monkeypatch.setattr(rex, "_rex_panes", set())
     turns, gate, held_in = [], Gate(), []
@@ -643,7 +643,7 @@ def test_a_name_goes_through_new_and_restart_and_belongs_to_one_live_chat(live):
 
 
 def test_a_question_can_be_answered_by_the_workers_name(live):
-    from code_tools.sessions import answer_session, list_sessions
+    from code_tools.coordination.sessions import answer_session, list_sessions
 
     turns, answers = [], []
     worker = chat_as(WORKER, BOSS, asker(answers, "Go on?"))
@@ -666,8 +666,8 @@ def test_a_question_can_be_answered_by_the_workers_name(live):
 # ---------- what goes by which id ----------
 
 def test_files_and_hooks_go_by_conversation_and_mail_by_address(live, monkeypatch):
-    from code_tools import rewind
     from code_tools import state as code_state
+    from code_tools.git import rewind
 
     monkeypatch.setattr(rewind, "_origin", lambda: live)
     with with_session_context("s-aaaaaa", 1, str(live), CONVERSATION):

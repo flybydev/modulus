@@ -155,7 +155,7 @@ def test_a_destructive_command_is_remembered_only_as_its_exact_text(repo, comman
 
 
 def test_a_destructive_command_in_a_pane_is_remembered_only_as_its_exact_text(repo):
-    from code_tools import rex
+    from code_tools.coordination import rex
     person, asked = answers(SESSION)
     with asking(person):
         assert permissions.permit(rex.open_action("rm a.txt", "right")) is None
@@ -290,12 +290,12 @@ def asked_by(monkeypatch, module, call):
 
 
 def listening(repo, monkeypatch):
-    from code_tools import claude
-    return asked_by(monkeypatch, claude, lambda patched: claude.listen_for_claude("Helper"))
+    from code_tools.coordination import claude_sessions
+    return asked_by(monkeypatch, claude_sessions, lambda patched: claude_sessions.listen_for_claude("Helper"))
 
 
 def files_without_git(repo, monkeypatch):
-    from code_tools import files
+    from code_tools.editing import files
 
     def edit(patched):
         patched.setattr(files, "_is_git", lambda: False)
@@ -306,7 +306,7 @@ def files_without_git(repo, monkeypatch):
 
 
 def anothers_file(repo, monkeypatch):
-    from code_tools import ownership
+    from code_tools.coordination import ownership
     owner = {"session_id": "0123abcd", "name": "Docs", "tasks": [{"files": ["docs/*.md"]}]}
     (repo / "docs").mkdir(exist_ok=True)
 
@@ -318,7 +318,7 @@ def anothers_file(repo, monkeypatch):
 
 
 def message(kind, target, named, **more):
-    from code_tools import sessions
+    from code_tools.coordination import sessions
     return sessions.message_action(kind, target, named, "/work", "please review", **more)
 
 
@@ -328,7 +328,7 @@ def page(repo, monkeypatch):
 
 
 def pane(action, *args):
-    from code_tools import rex
+    from code_tools.coordination import rex
     return getattr(rex, action)(*args)
 
 

@@ -369,9 +369,9 @@ def code_tools():
     funcs_dir = str(Path(__file__).resolve().parent.parent / "modulus" / "templates" / "home" / "functions")
     if funcs_dir not in sys.path:
         sys.path.insert(0, funcs_dir)
-    from code_tools import claude
+    from code_tools.coordination import claude_sessions
 
-    return claude
+    return claude_sessions
 
 
 def test_tools_listen_wake_the_task_send_with_reply_address_and_stop(code_tools, fake_claude_dirs):

@@ -121,7 +121,7 @@ def test_a_command_may_still_leave_a_process_running(repo, left, monkeypatch):
 
 def test_the_line_matcher_ends_without_its_timer(monkeypatch, tmp_path):
     """The mistake that left three of them running for hours: the timer was gone, and so was the one that asked."""
-    matcher = importlib.import_module("code_tools.line_matcher")
+    matcher = importlib.import_module("code_tools.editing.line_matcher")
     source = Path(str(matcher.__file__)).read_text()
     broken = tmp_path / "line_matcher.py"
     broken.write_text(re.sub(r"signal\.setitimer\(.*\)", "pass", source))

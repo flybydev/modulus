@@ -196,7 +196,7 @@ def sent(messages, method):
 def servers(repo, tmp_path, monkeypatch):
     """The language server module, with a PATH without any language server of this machine."""
     load_function(f"{HOME_TEMPLATE}/functions/code.definition")     # puts the functions folder on sys.path
-    module = importlib.import_module("code_tools.language_server")
+    module = importlib.import_module("code_tools.editing.language_server")
     folder = tmp_path / "bin"
     folder.mkdir()
     for program in ("git", "bash"):

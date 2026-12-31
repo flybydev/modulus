@@ -114,7 +114,7 @@ def test_no_agent_in_the_home_project_has_the_merge_tool(_template_home):
 def test_nothing_tells_an_agent_to_merge_by_itself():
     home = Path(HOME_TEMPLATE)
     texts = [p for p in (home / "prompts").rglob("*") if p.is_file()]
-    texts += [home / "functions" / "code_tools" / "meta.py"]
+    texts += [home / "functions" / "code_tools" / "session_tools.py"]
     offenders = [str(p.relative_to(home)) for p in texts if "call merge_to_origin" in p.read_text(encoding="utf-8")]
     assert offenders == []
 
@@ -243,7 +243,7 @@ def test_questions_nobody_answered_are_no_decisions():
     flow = load_function(f"{HOME_TEMPLATE}/functions/code.prepare_commit").__globals__
     away = f"{flow['NOT_ANSWERED']}q1) is waiting for them"
     # The start of what ask_user says then
-    assert flow["NOT_ANSWERED"] in (HOME_TEMPLATE / "functions/code_tools/meta.py").read_text()
+    assert flow["NOT_ANSWERED"] in (HOME_TEMPLATE / "functions/code_tools/session_tools.py").read_text()
 
     def asked(answer, step="lead", **more):
         return {"step": step, "tool_calls": [{"name": "ask_user", "arguments": {"question": "Q"}, "result": answer, **more}]}

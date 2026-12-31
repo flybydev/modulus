@@ -791,8 +791,8 @@ def _approvals(home):
 def test_starting_and_updating_add_new_files_and_move_an_old_default(tmp_path, monkeypatch):
     """A home from before the modulus chat, updated each way there is: the person's files and settings stay."""
     new = ["flows/modulus.toml", "flows/working.toml", "agents/modulus.toml", "agents/coordinator.toml",
-           "prompts/modulus.prompt", "prompts/coordinator.prompt", "functions/code_tools/escalate.py",
-           "functions/code_tools/job.py"]
+           "prompts/modulus.prompt", "prompts/coordinator.prompt", "functions/code_tools/coordination/escalate.py",
+           "functions/code_tools/coordination/job.py"]
     for command in ("start", "update", "reset"):
         monkeypatch.chdir(tmp_path)
         init, home, lines = _old_home(_folder(tmp_path, command), monkeypatch, whole=True)
@@ -916,7 +916,8 @@ def test_the_chat_shows_the_lines_it_was_started_with(tmp_path):
 
 def test_a_home_from_before_bases_gets_new_files_and_this_versions_tools(tmp_path, monkeypatch):
     """Installed before 0.30: new tool files are added, its Python tools replaced (kept as .old), its edits kept."""
-    tool, old_flow, agent = "functions/code_tools/claude.py", "functions/code_tools/git_flow.py", "agents/code.toml"
+    tool, old_flow = "functions/code_tools/coordination/claude_sessions.py", "functions/code_tools/git/merge_step.py"
+    agent = "agents/code.toml"
     init, template = _small_template(tmp_path, monkeypatch, tool, old_flow, agent)
     home = tmp_path / "home"
     init.init_home(home, quiet=True)

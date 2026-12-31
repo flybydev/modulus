@@ -23,7 +23,7 @@ RESTATED_NOTE = ("\n\n" + RESTATED + "what you were asked for in this request fo
                  "word for word. It isn't a new request: carry on where you were.]\n\n{asked}")
 # Before what the person added at the same time
 RESTATED_NEW = "\n\n[modulus: and this is new:]\n\n"
-# The most of it that's given again (characters): a full search result (MAX_SEARCH_CHARS in code_tools/files.py) has to fit
+# The most of it that's given again (characters): a full search result (MAX_SEARCH_CHARS in code_tools/editing/files.py) has to fit
 # with it in what Claude Code is given whole (claude_code_llm._fit). Questions wait a round when it's given again
 RESTATED_CHARS = 9_000
 

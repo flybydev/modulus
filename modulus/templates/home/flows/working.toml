@@ -7,7 +7,7 @@ max_cost = 10.0
 # A new request: /undo puts back what it changes. What the person writes goes to the first agent, or to whoever has the
 # job: the coordinator while its workers are at it, and the coder for one message after a request it didn't finish. A
 # message nobody wrote (a wake-up, a worker's report) goes to whoever is waiting for it. waiting_for in
-# functions/code_tools/escalate.py decides all of it
+# functions/code_tools/coordination/escalate.py decides all of it
 [node.start]
 type = "function"
 function = "functions/code.start_request"

@@ -87,7 +87,7 @@ ERROR_CAUSES: list[tuple[str, str]] = [
 _ERROR_CAUSES = [(name, re.compile(regex)) for name, regex in ERROR_CAUSES]
 
 
-# How a call's result starts when the classifier had the agent look for another way (code_tools.avoiding.ADVISED)
+# How a call's result starts when the classifier had the agent look for another way (code_tools.approvals.avoiding.ADVISED)
 AVOIDED = re.compile(r"(?:Error: )?not done: the model that checks actions advises against this")
 # How many of the commands that followed one are kept, to look them up
 MOST_WORKAROUNDS = 5
@@ -791,7 +791,7 @@ def load_runs(project: Path, since_days: float | None = None, until_days: float 
 
 def decision_logs(home: Path) -> list[Path]:
     """
-    The home project's logs of approvals, which the code agent's decision_log.py writes: the decisions, then what went
+    The home project's logs of approvals, which the code agent's approvals/decision_log.py writes: the decisions, then what went
     ahead by a saved rule or the mode `allow` (the older file first). The decisions may hold such lines (`by`) too, from
     before they had a file of their own.
     """

@@ -111,7 +111,7 @@ def test_which_commands_run_without_asking(command, safe):
 ])
 def test_which_commands_only_read(repo, command, reads):
     code("run_command")   # loads code_tools
-    from code_tools.shell import _only_reads
+    from code_tools.shell.commands import _only_reads
     assert _only_reads(command) is reads
 
 
@@ -2555,7 +2555,7 @@ def test_only_the_failing_tests_run_on_the_files_from_before_the_change(repo, mo
 def test_a_module_most_tests_import_skips_the_pre_run_of_its_tests(repo, monkeypatch):
     from types import SimpleNamespace
 
-    from code_tools import impact
+    from code_tools.checks import impact
 
     from modulus.core import settings
     from tests.tool_parts import git_flow
@@ -2600,7 +2600,7 @@ def test_the_import_graph_finds_tests_that_reach_a_module_through_others(tmp_pat
     import subprocess as sp
 
     code("test_command")        # makes code_tools importable
-    from code_tools import impact
+    from code_tools.checks import impact
 
     files = {"src/app/__init__.py": "", "src/app/models.py": "X = 1\n",
              "src/app/api.py": "from .models import X\n", "src/app/cli.py": "from app import api\n",
@@ -2618,7 +2618,7 @@ def test_the_import_graph_finds_tests_that_reach_a_module_through_others(tmp_pat
 
 def test_the_import_graph_puts_the_tests_nearest_to_any_changed_module_first(tmp_path):
     code("test_command")        # makes code_tools importable
-    from code_tools import impact
+    from code_tools.checks import impact
 
     files = {"app/a.py": "", "app/b.py": "", "app/uses_a.py": "import app.a\n",
              "tests/test_a.py": "import app.a\n", "tests/test_far.py": "import app.uses_a\n",
@@ -2636,7 +2636,7 @@ def test_the_import_graph_puts_the_tests_nearest_to_any_changed_module_first(tmp
 
 def test_a_new_worktree_parses_only_files_no_worktree_before_it_had(tmp_path, monkeypatch):
     code("test_command")        # makes code_tools importable
-    from code_tools import impact
+    from code_tools.checks import impact
 
     from modulus.core.project import home
     from modulus.core.resources.agent import ORIGIN_WORKSPACE
@@ -2842,7 +2842,7 @@ def test_tests_that_read_a_data_file_naming_what_changed_are_related(repo, old, 
     ("tests/test_it/test_menu.yml", "def test_menu(data_regression): ...\n"),    # pytest-regressions
 ])
 def test_the_tests_that_read_a_snapshot_are_found_by_its_folder_or_their_own_name(repo, data, test):
-    from code_tools import impact
+    from code_tools.checks import impact
 
     for name, body in {"pkg/menu.py": "TITLE = 'Choose a colour now'\n", data: "> Choose a colour now <\n",
                        "tests/test_it.py": test}.items():
@@ -2865,7 +2865,7 @@ def test_the_tests_that_read_a_snapshot_are_found_by_its_folder_or_their_own_nam
     ("Annotated[str,", "Annotated[bytes,", ["tests/test_llm.py", "tests/test_surface.py"]),
 ])
 def test_data_files_with_a_common_name_in_them_do_not_make_every_test_related(repo, old, new, related):
-    from code_tools import impact
+    from code_tools.checks import impact
 
     tool = 'def find(pattern: Annotated[str, "Regular expression to look for"]):\n    return pattern\n'
     files = {"plugins/tools.py": tool,
@@ -2900,7 +2900,7 @@ READS_IT = ("def test_other():\n    pass\n\n\nclass TestSurface:\n    def test_t
     ("app/prompts/lead.md", f"{SAID}\n", "Give"),
 ])
 def test_a_changed_text_of_a_settings_or_prompt_file_finds_the_tests_of_what_recorded_it(repo, name, body, new):
-    from code_tools import impact
+    from code_tools.checks import impact
 
     _commit(repo, {name: body, "tests/golden/surface.json": json.dumps({"help": SAID}),
                    "tests/golden/other.json": '{"help": "nothing of it"}', "tests/test_surface.py": READS_IT,
@@ -2921,7 +2921,7 @@ def test_a_changed_text_of_a_settings_or_prompt_file_finds_the_tests_of_what_rec
     "@pytest.fixture\ndef test_data():\n    return open('surface.json')\n",         # nor a test
 ])
 def test_the_whole_test_file_reads_what_none_of_its_functions_names(repo, reader):
-    from code_tools import impact
+    from code_tools.checks import impact
 
     _commit(repo, {"lead.toml": f'help = "{HELP}"\n', "tests/golden/surface.json": json.dumps(SAID),
                    "tests/test_surface.py": reader})
@@ -2930,7 +2930,7 @@ def test_the_whole_test_file_reads_what_none_of_its_functions_names(repo, reader
 
 
 def test_a_short_text_finds_no_recorded_file_and_a_rare_one_comes_before_a_common_one(repo):
-    from code_tools import impact
+    from code_tools.checks import impact
 
     common = "The same words in every record"
     records = {f"tests/golden/r{i}.txt": f"on\nquick\n{common}\n" for i in range(5)}
@@ -2946,7 +2946,7 @@ def test_a_short_text_finds_no_recorded_file_and_a_rare_one_comes_before_a_commo
 
 
 def test_of_too_many_changed_texts_the_values_are_looked_for_before_the_lines(repo, monkeypatch):
-    from code_tools import impact
+    from code_tools.checks import impact
 
     monkeypatch.setattr(impact, "MAX_TEXTS", 1)
     _commit(repo, {"lead.toml": f'help = "{HELP}"\n', "tests/golden/surface.json": json.dumps(SAID),
@@ -2956,7 +2956,7 @@ def test_of_too_many_changed_texts_the_values_are_looked_for_before_the_lines(re
 
 
 def test_a_changed_record_does_not_hide_a_text_it_still_has(repo):
-    from code_tools import impact
+    from code_tools.checks import impact
 
     _commit(repo, {"lead.toml": f'help = "{HELP}"\n', "golden/surface.json": json.dumps({"help": SAID, "n": 1}),
                    "tests/test_surface.py": READS_IT})
@@ -2966,7 +2966,7 @@ def test_a_changed_record_does_not_hide_a_text_it_still_has(repo):
 
 
 def test_unreadable_and_huge_files_are_passed_over(repo, monkeypatch):
-    from code_tools import impact
+    from code_tools.checks import impact
 
     reads = "def test_it():\n    open('{}')\n"
     _commit(repo, {"lead.toml": f'help = "{HELP}"\n', "broken.toml": "x = 1\n", "huge.json": f'"{SAID * 40}"',
@@ -2993,7 +2993,7 @@ def _commit(repo, files):
 def test_files_with_accents_in_their_names_are_seen(repo):
     from types import SimpleNamespace
 
-    from code_tools import impact
+    from code_tools.checks import impact
     from code_tools.state import _tree_state
 
     from tests.tool_parts import git_flow
@@ -3066,7 +3066,7 @@ def test_an_edit_that_breaks_the_file_says_so_in_its_result(repo):
 
 
 def test_only_problems_an_edit_introduces_are_reported(repo, monkeypatch):
-    from code_tools import diagnostics
+    from code_tools.editing import diagnostics
 
     findings = {"before": [(3, "F401", "`os` imported but unused")],
                 "after": [(3, "F401", "`os` imported but unused"), (9, "F821", "Undefined name `nope`")]}
@@ -3085,7 +3085,7 @@ def test_a_type_checker_runs_after_an_edit_and_its_errors_on_changed_lines_come_
     import sys
     import time
 
-    from code_tools import diagnostics
+    from code_tools.editing import diagnostics
 
     checker = tmp_path / "pyright"
     checker.write_text("import os, sys\nf = os.path.abspath(sys.argv[1])\n"

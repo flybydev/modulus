@@ -85,7 +85,7 @@ It's made of files in your home project (`~/.modulus`), like [the coding agent](
 - `flows/modulus.toml`: the terminal chat, which runs `flows/working.toml`.
 - `flows/working.toml`: who works on a request, as edges between the first agent, the coder and the coordinator. Only a successful call to the `escalate` tool escalates, never what an agent writes.
 - `agents/modulus.toml` and `prompts/modulus.prompt`: the first agent, and when it should escalate.
-- `agents/coordinator.toml` and `prompts/coordinator.prompt`: the coordinator. `functions/code_tools/job.py` keeps its job in view.
-- `functions/code_tools/escalate.py`: the `escalate` tool, the step that writes the task for whoever takes over (`hand_off`), and who gets a message, yours or one that wakes the chat (`waiting_for`, which the status line asks too).
+- `agents/coordinator.toml` and `prompts/coordinator.prompt`: the coordinator. `functions/code_tools/coordination/job.py` keeps its job in view.
+- `functions/code_tools/coordination/escalate.py`: the `escalate` tool, the step that writes the task for whoever takes over (`hand_off`), and who gets a message, yours or one that wakes the chat (`waiting_for`, which the status line asks too).
 
 `modulus config modulus` opens it as node graphs. A home project made by an older Modulus gets these files the next time `modulus` starts, or with `modulus update`. Your edits to other files stay. While another Modulus session uses the home project its files can't be updated, and `modulus` runs the coding chat until they are. It does so too when your own version of `functions/code.py` was kept: copy what's new in `functions/code.py.new` into it, then delete the `.new` ([more](projects.md#when-an-update-meets-your-edits)).

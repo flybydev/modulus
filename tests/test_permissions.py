@@ -2,7 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""The code agent's permission ladder (code_tools/permissions.py): who decides on an action, in which order."""
+"""The code agent's permission ladder (code_tools/approvals/permissions.py): who decides on an action, in which order."""
 
 import contextlib
 import http.server
@@ -32,7 +32,10 @@ from tests.tool_parts import code, git_flow, shell
 
 code("permit")    # puts the code agent's functions folder on sys.path
 
-from code_tools import classifier_facts, delete_targets, permissions, rex, shell_approve, state, web  # noqa: E402
+from code_tools import state, web  # noqa: E402
+from code_tools.approvals import classifier_facts, delete_targets, permissions  # noqa: E402
+from code_tools.coordination import rex  # noqa: E402
+from code_tools.shell import approval  # noqa: E402
 
 # The real one: tests find none (no_cheap_model in conftest.py)
 get_classifier_llm = permissions._get_classifier_llm
@@ -240,7 +243,7 @@ def test_the_home_templates_commented_out_defaults_are_the_ones_the_code_uses(tm
     import re
     import tomllib
 
-    from code_tools import minor_edits
+    from code_tools.coordination import minor_edits
 
     from modulus.core.resources.notify import parse_enabled, parse_max_per_hour
     monkeypatch.chdir(tmp_path)
@@ -259,7 +262,7 @@ def test_the_home_templates_commented_out_defaults_are_the_ones_the_code_uses(tm
             "NOTIFY_PERSON": "on" if parse_enabled(None) else "off",
             "NOTIFY_PERSON_MAX_PER_HOUR": str(parse_max_per_hour(None))}
     # The others are read where they're used, as _var("NAME") or <default>
-    sources = "\n".join(p.read_text() for p in (HOME_TEMPLATE / "functions" / "code_tools").glob("*.py"))
+    sources = "\n".join(p.read_text() for p in (HOME_TEMPLATE / "functions" / "code_tools").rglob("*.py"))
     for name in said.keys() - used.keys():
         found = set(re.findall(rf'_var\("{name}"\) or ("\w+"|[A-Z_]+)', sources))
         values = {f.strip('"') if f.startswith('"') else str(getattr(git_flow, f)) for f in found}
@@ -470,7 +473,7 @@ def outside(tmp_path, monkeypatch):
 
 @pytest.fixture
 def request_running(repo):
-    from code_tools import rewind
+    from code_tools.git import rewind
     rewind.begin_request(1.0)
     return rewind
 
@@ -1309,7 +1312,7 @@ def test_a_pane_this_session_opened_is_used_by_its_label_and_its_id(opens, use):
 
 
 def test_a_label_that_reads_like_a_panes_id_doesnt_make_that_pane_this_sessions(opens):
-    from code_tools.sessions import _opened_here
+    from code_tools.coordination.sessions import _opened_here
 
     opens("block:8")
     with asking(Person("no")), pytest.raises(ValueError, match="declined"):
@@ -1509,7 +1512,7 @@ ask = [
 @pytest.fixture
 def setup_sent(repo, classifier, monkeypatch):
     """What the classifier is told of the person's setup with a home permissions.toml, for an action it allows."""
-    from code_tools import auto_settings
+    from code_tools.approvals import auto_settings
     monkeypatch.setattr(auto_settings, "_warned", set())
     model = classifier(says("allow"))
 
@@ -1533,7 +1536,7 @@ def test_the_classifier_is_told_the_persons_setup_in_an_automatic_turn_too(setup
 
 
 def test_a_mistake_in_the_setup_leaves_only_what_to_ask_about(setup_sent, capsys):
-    from code_tools import auto_settings
+    from code_tools.approvals import auto_settings
     loose = 'environment = ["All mine"]\nallow = ["Anything"]\n'
     wrong = {}
     for text, expected in {
@@ -1605,7 +1608,7 @@ def test_the_agent_changes_the_persons_rules_only_with_their_yes(repo, monkeypat
 
 
 def test_a_command_that_changes_the_persons_rules_is_found_however_it_names_the_file(repo, tmp_path, monkeypatch):
-    from code_tools.shell_rules import settings_changed
+    from code_tools.shell.rules import settings_changed
     rules("")
     file = permissions._user_file()
     home = file.parent
@@ -1829,7 +1832,7 @@ def test_the_person_is_asked_when_the_facts_cant_be_worked_out(places, classifie
 
 
 def test_text_typed_into_a_pane_may_write_anywhere(places):
-    action = shell_approve.command_action("touch made.txt", pane="the pane x")
+    action = approval.command_action("touch made.txt", pane="the pane x")
     assert classifier_facts.facts(action)["writes_outside"] == "unknown"
 
 
@@ -1880,7 +1883,7 @@ def test_a_script_replaced_by_a_link_after_it_was_looked_up_isnt_read(places):
     key.write_text("hunter2")
     script = places.own / "a.sh"
     script.symlink_to(key)
-    assert "text" not in (shell_approve._script_text(script) or {})
+    assert "text" not in (approval._script_text(script) or {})
 
 
 def test_the_classifier_is_told_what_was_read_from_also_for_a_helper(places, classifier, monkeypatch):

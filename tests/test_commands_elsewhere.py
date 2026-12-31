@@ -22,7 +22,8 @@ from tests.tool_parts import shell
 
 load_function(f"{HOME_TEMPLATE}/functions/code.run_command")    # puts code_tools within reach
 
-from code_tools import files, permissions  # noqa: E402
+from code_tools.approvals import permissions  # noqa: E402
+from code_tools.editing import files  # noqa: E402
 
 PROGRAMS = ["git status", "pytest -q", "python -m pytest", "python -m unittest", "mypy .", "npm test", "npx tsc", "npx eslint .",
             "tsc", "go test ./...", "go build", "cargo test", "uv run pytest", "pyright", "modulus verify",

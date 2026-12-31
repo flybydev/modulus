@@ -20,7 +20,7 @@ from tests.tool_parts import git_flow
 
 load_function(f"{HOME_TEMPLATE}/functions/code.check")      # puts code_tools on sys.path
 
-from code_tools import suite_watch  # noqa: E402
+from code_tools.checks import suite_watch  # noqa: E402
 
 A, B = "tests/test_a.py::test_a", "tests/test_b.py::test_b[x y]"
 STALL, BETWEEN, LONGEST = suite_watch.NO_PROGRESS, suite_watch.BETWEEN_TESTS, suite_watch.LONGEST

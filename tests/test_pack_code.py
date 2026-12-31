@@ -63,7 +63,7 @@ def test_the_installed_pack_is_the_home_templates_code_agent(app_project):
     pack = app_project / "packs" / "code"
     template = Path(HOME_TEMPLATE)
     for name in ("flows/code.toml", "flows/coding.toml", "agents/code.toml", "functions/code.py",
-                 "functions/code_tools/git_flow.py", "functions/code_tools/impact.py", "prompts/code.prompt"):
+                 "functions/code_tools/git/merge_step.py", "functions/code_tools/checks/impact.py", "prompts/code.prompt"):
         assert (pack / name).read_bytes() == (template / name).read_bytes(), name
     assert sorted(p.relative_to(pack) for p in pack.rglob("*") if p.is_file()) == sorted(code_pack.pack_files())
     manifest = read_pack_manifest(pack)

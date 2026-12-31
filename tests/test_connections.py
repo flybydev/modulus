@@ -447,7 +447,7 @@ def test_only_the_person_at_the_chat_connects(home, repo, log):
     assert lines(log) == [] and not (home / "connections.toml").exists()
 
     # Nor does an agent, by writing the file itself
-    from code_tools import files
+    from code_tools.editing import files
     questions = []
     with asking(lambda question, choices: questions.append(question) or "no"), pytest.raises(ValueError):
         files.write_file(str(home / "connections.toml"), '[connection.desk]\ncommand = "x"\n')

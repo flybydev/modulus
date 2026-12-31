@@ -66,7 +66,7 @@ NEW_QUESTION_SECONDS = 5 * 60.0
 LOOK_AFTER_SECONDS = 1.0
 GONE_SECONDS = 10.0
 # The most that is shown on the way: Claude Code is given 40,000 characters of a tool result, without the middle of a longer
-# one (_fit in claude_code_llm.py), and a full search result (MAX_SEARCH_CHARS in code_tools/files.py) has to fit in them
+# one (_fit in claude_code_llm.py), and a full search result (MAX_SEARCH_CHARS in code_tools/editing/files.py) has to fit in them
 # along with the questions. A longer one waits for a turn of its own
 ON_THE_WAY_CHARS = 9_000
 

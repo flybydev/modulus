@@ -120,7 +120,7 @@ def test_a_file_changed_outside_modulus_asks_before_it_is_overwritten(repo):
 def test_only_the_last_requests_are_kept(repo, monkeypatch):
     import sys
     code("baseline")  # loads the code_tools modules
-    module = sys.modules["code_tools.rewind"]
+    module = sys.modules["code_tools.git.rewind"]
     monkeypatch.setattr(module, "KEEP_REQUESTS", 3)
     base = time.time()
     for i in range(module.KEEP_REQUESTS + 5):
@@ -230,7 +230,7 @@ def test_two_tasks_in_flight_rewinding_one_leaves_the_other(repo, tmp_path):
     two.edit("pkg/other.py", "v = 1", "v = 2")
     one.merge()
     two.merge()
-    module = sys.modules["code_tools.rewind"]
+    module = sys.modules["code_tools.git.rewind"]
     # Task 1 rewinds to before both requests started
     with with_session_context("s1", 1, str(repo)):
         module.restore(one.started)
@@ -262,7 +262,7 @@ def test_old_snapshots_across_sessions_stay_capped(repo, monkeypatch):
 
     from modulus.core.sessions.bus import with_session_context
     code("baseline")
-    module = sys.modules["code_tools.rewind"]
+    module = sys.modules["code_tools.git.rewind"]
     monkeypatch.setattr(module, "MAX_TOTAL_BYTES", 1)
     legacy = repo / ".modulus/rewind/00000000000000001.000000"
     legacy.mkdir(parents=True)
@@ -315,7 +315,7 @@ def _gone_once_listed(monkeypatch, gone):
 def test_what_another_sessions_cleanup_removes_meanwhile_is_passed_over(repo, monkeypatch):
     import sys
     code("baseline")
-    module = sys.modules["code_tools.rewind"]
+    module = sys.modules["code_tools.git.rewind"]
     base = repo / ".modulus/rewind"
     # A request, a task's folder and a session's folder, each gone between being listed and being read
     for n, depth in enumerate(("1/0000000000001.000000", "1", "")):
@@ -340,7 +340,7 @@ def test_what_another_sessions_cleanup_removes_meanwhile_is_passed_over(repo, mo
 def test_a_request_begins_while_another_session_removes_or_fills_empty_folders(repo, monkeypatch):
     import sys
     code("baseline")
-    module = sys.modules["code_tools.rewind"]
+    module = sys.modules["code_tools.git.rewind"]
     mine, theirs = (repo / ".modulus/rewind" / name / "0" for name in ("mine", "theirs"))
     theirs.mkdir(parents=True)
     mkdir, rmdir = Path.mkdir, Path.rmdir
@@ -366,7 +366,7 @@ def test_a_request_begins_while_another_session_removes_or_fills_empty_folders(r
 def test_sessions_do_not_rewind_each_other(repo):
     import sys
     code("baseline")
-    module = sys.modules["code_tools.rewind"]
+    module = sys.modules["code_tools.git.rewind"]
     module.begin_request(time.time(), "alpha")
     code("write_file")("pkg/a.py", "a = 1\n")
     module.begin_request(time.time(), "beta")

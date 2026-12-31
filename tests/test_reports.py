@@ -97,7 +97,7 @@ def ids():
 # ---------- what the coordinator is told ----------
 
 def test_an_approval_reaches_the_coordinator_once_and_whole(live, monkeypatch):
-    from code_tools.shell import _approve
+    from code_tools.shell.commands import _approve
 
     project, folder = live / "project", live / ".modulus" / "session-files" / WORKER
     project.mkdir()
@@ -205,7 +205,7 @@ def test_a_batch_reaches_the_coordinator_with_each_item_whole(live):
     ("{out}/binary", []),
 ])
 def test_the_scripts_a_command_runs_from_outside_are_found(live, monkeypatch, command, shown):
-    from code_tools.shell import _scripts_outside
+    from code_tools.shell.commands import _scripts_outside
 
     project, out = live / "project", live / "out"
     for folder in (project, out):
@@ -221,7 +221,7 @@ def test_the_scripts_a_command_runs_from_outside_are_found(live, monkeypatch, co
 
 
 def test_a_long_script_says_how_much_is_cut_and_one_with_secrets_isnt_shown(live, monkeypatch):
-    from code_tools.shell import SCRIPT_CHARS, _scripts_outside
+    from code_tools.shell.commands import SCRIPT_CHARS, _scripts_outside
 
     project = live / "project"
     project.mkdir()
@@ -241,7 +241,7 @@ def test_a_long_script_says_how_much_is_cut_and_one_with_secrets_isnt_shown(live
 
 @pytest.mark.parametrize("way", ["answer_session", "modulus answer"])
 def test_the_coordinators_answer_reaches_the_worker(live, way):
-    from code_tools.sessions import answer_session
+    from code_tools.coordination.sessions import answer_session
 
     from modulus.cli.commands.attach import answer_question
 
@@ -275,7 +275,7 @@ def test_the_coordinators_answer_reaches_the_worker(live, way):
 
 
 def test_an_answer_is_for_that_question_of_that_session_only(live):
-    from code_tools.sessions import answer_session
+    from code_tools.coordination.sessions import answer_session
 
     answers = []
     worker, other = chat_as(WORKER, BOSS, asker(answers, "Go on?")), chat_as(OTHER, None, asker(answers, "Mine?"))
@@ -301,8 +301,8 @@ def test_an_answer_is_for_that_question_of_that_session_only(live):
 
 
 def test_only_the_person_says_yes_to_a_hard_limit(live, monkeypatch):
-    from code_tools.sessions import answer_session
-    from code_tools.shell import _approve
+    from code_tools.coordination.sessions import answer_session
+    from code_tools.shell.commands import _approve
 
     monkeypatch.setenv("MODULUS_CWD", str(live))
     got = []
@@ -324,8 +324,8 @@ def test_only_the_person_says_yes_to_a_hard_limit(live, monkeypatch):
 
 
 def test_only_the_person_lets_a_worker_type_a_connect_line(live, monkeypatch):
-    from code_tools import rex
-    from code_tools.sessions import answer_session
+    from code_tools.coordination import rex
+    from code_tools.coordination.sessions import answer_session
 
     monkeypatch.setenv("MODULUS_CWD", str(live))
     typed, got = [], []
@@ -360,7 +360,7 @@ def test_only_the_person_lets_a_worker_type_a_connect_line(live, monkeypatch):
 
 def test_modulus_answer_from_the_coordinators_commands_cant_say_yes_to_a_hard_limit(live, monkeypatch):
     """What answer_session refuses isn't open to the agent through its shell: run for real, as run_command runs it."""
-    from code_tools.shell import _approve
+    from code_tools.shell.commands import _approve
     from code_tools.state import run_process
 
     monkeypatch.setenv("MODULUS_CWD", str(live))
@@ -407,7 +407,7 @@ def test_a_background_command_knows_the_session_that_runs_it(live, monkeypatch):
 
 def test_modulus_answer_answers_a_hard_limit_as_the_person(live, monkeypatch, capsys):
     """Outside the coordinator's own commands it's the person's command, like `modulus attach`."""
-    from code_tools.shell import _approve
+    from code_tools.shell.commands import _approve
 
     from modulus.cli.commands.attach import answer_question
 
@@ -428,7 +428,7 @@ def test_modulus_answer_answers_a_hard_limit_as_the_person(live, monkeypatch, ca
 
 
 def test_a_question_passed_up_is_left_to_the_person(live, monkeypatch):
-    from code_tools.sessions import answer_session, list_sessions
+    from code_tools.coordination.sessions import answer_session, list_sessions
 
     from modulus.core.resources import notify
 
@@ -477,7 +477,7 @@ class Model:
 
 def at_work(turns, model, work, then=None):
     """A coordinator whose first turn is an agent's, with a tool `work`; it only notes the ones after it."""
-    from code_tools.sessions import answer_session
+    from code_tools.coordination.sessions import answer_session
 
     def respond(text):
         turns.append((text, is_unattended()))
@@ -834,7 +834,7 @@ def test_a_question_follows_its_worker_through_new(live):
             assert await _wait_for(lambda: turns)
             worker.handle("/new", task=worker.tasks.tasks[1])
             assert await _wait_for(lambda: [r.worker for r in reports.pending(BOSS)] == [worker.session_id])
-            from code_tools.sessions import answer_session
+            from code_tools.coordination.sessions import answer_session
             with with_session_context(BOSS, 1, str(live)):
                 said = await asyncio.to_thread(answer_session, worker.session_id, ids()[0], "yes")
             assert said.startswith("Answered") and await _wait_for(lambda: answers == ["yes"])
@@ -1154,7 +1154,7 @@ def test_a_capped_coordinator_gets_its_questions_when_the_cap_is_lifted(live):
 
 @pytest.mark.parametrize("command", ["modulus", f"modulus --reports-to {BOSS}", "sh start-worker.sh", ""])
 def test_a_question_goes_to_the_task_that_opened_the_worker(live, monkeypatch, command):
-    from code_tools import rex
+    from code_tools.coordination import rex
 
     monkeypatch.setattr(rex, "_rex_available", lambda: "rex")
     monkeypatch.setattr(rex, "_approve_rex_open", lambda command, direction: None)
@@ -1224,7 +1224,7 @@ def test_the_mailbox_is_private_ordered_and_safe_to_name(live):
 
 
 def test_a_session_without_a_coordinator_tells_no_one(live):
-    from code_tools.shell import command_action
+    from code_tools.shell.commands import command_action
 
     answers = []
     alone = chat_as(OTHER, None, asker(answers, "Go on?"))

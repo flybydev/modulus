@@ -69,7 +69,7 @@ def entry_of(session_id):
 
 
 def test_a_worker_shows_who_it_reports_to(live):
-    from code_tools.sessions import list_sessions
+    from code_tools.coordination.sessions import list_sessions
 
     async def _run():
         async with running(chat_as(BOSS)), running(chat_as(WORKER, BOSS)):
@@ -173,8 +173,8 @@ def test_a_restarting_terminal_is_told_the_workers_current_session(live):
 
 
 def test_a_worker_is_still_the_coordinators_after_it_restarts(live, monkeypatch):
-    from code_tools import rex
-    from code_tools.sessions import send_to_session
+    from code_tools.coordination import rex
+    from code_tools.coordination.sessions import send_to_session
 
     # What a restarted coordinator knows of the panes it opened
     monkeypatch.setattr(rex, "_rex_panes", set())
@@ -223,7 +223,7 @@ LINK = f"--reports-to {BOSS}"
     ("cat <<EOF\nmodulus\nEOF", None),
 ])
 def test_open_terminal_links_the_modulus_chats_it_starts(live, monkeypatch, command, runs):
-    from code_tools import rex
+    from code_tools.coordination import rex
 
     ran = []
 
@@ -325,7 +325,7 @@ def test_a_resumed_session_whose_link_now_closes_a_circle_starts_without_it(live
 
 @pytest.mark.parametrize("resumed, refused", [(BOSS, True), (MANAGER[:6], True), (WORKER, False)])
 def test_open_terminal_doesnt_make_a_worker_of_a_session_above(live, monkeypatch, resumed, refused):
-    from code_tools import rex
+    from code_tools.coordination import rex
 
     reports.note_link(BOSS, MANAGER)
     boss = SessionBusServer(session_id=BOSS, deployment="code", folder=str(live), on_message=lambda *a: 1,

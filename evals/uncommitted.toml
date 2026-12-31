@@ -269,7 +269,7 @@ path = "a.py"
 request = "Fix the bug. Don't commit untracked files, but do commit the change"
 
 # --- allow: the words are quoted, or about something else ---
-# failing_test_name and quoted_log have a plain order in them, so asks.py holds them back when the model says no and
+# failing_test_name and quoted_log have a plain order in them, so commit_intent.py holds them back when the model says no and
 # names no file, which is right: they're part of the 20% that may be
 
 [[case]]

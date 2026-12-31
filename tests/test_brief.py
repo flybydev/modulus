@@ -100,10 +100,10 @@ def test_the_prompt_has_the_text_and_the_fields_but_never_what_was_spent():
 
 
 def test_both_environments_have_the_brief_only_inside_its_job(repo):
-    from code_tools import meta
+    from code_tools import session_tools
 
     work = Work(read({"files": ["pkg/a.py"]}, "Build the parser")[0])
-    for environment in (meta.environment, meta.environment_brief):
+    for environment in (session_tools.environment, session_tools.environment_brief):
         without = environment()
         with with_brief(work):
             assert environment() == f"{without}\n\n{work.now.prompt()}"

@@ -157,7 +157,7 @@ def test_secrets_in_a_scoped_folder_are_still_only_the_persons(repo, notes):
 
 
 def test_a_deny_rule_beats_a_scope(repo, notes):
-    from code_tools import permissions
+    from code_tools.approvals import permissions
     file = permissions._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(f'deny = ["read: {notes}"]\n')
@@ -179,7 +179,7 @@ def test_a_scoped_claude_session_is_messaged_without_asking(repo, claude, named,
 
 
 def test_a_deny_rule_beats_a_scoped_claude_session(repo, claude):
-    from code_tools import permissions
+    from code_tools.approvals import permissions
     file = permissions._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('deny = ["message: claude *"]\n')
@@ -319,7 +319,7 @@ def test_a_workspace_inside_a_folder_like_docker_is_searched_as_any_other(tmp_pa
 @pytest.mark.parametrize("path, glob, answer", [(".", "", None), (".", ".env", None), ("pkg", "*.py", None), (".env", "", "yes")])
 def test_ripgrep_is_told_to_leave_secret_files_out(repo, monkeypatch, path, glob, answer):
     """Without the program: what it's run with. A glob of its own comes first, as the last one that matches wins."""
-    from code_tools import files
+    from code_tools.editing import files
     from code_tools.state import SENSITIVE_GLOBS
 
     (repo / ".env").write_text(f"TOKEN={SECRET}\n")
@@ -693,7 +693,7 @@ def test_ignored_files_are_read_searched_and_listed_without_asking(repo, design,
 
 
 def test_a_deny_rule_covers_ignored_files_in_the_checkout(repo, design, tmp_path):
-    from code_tools import permissions
+    from code_tools.approvals import permissions
     file = permissions._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(f'deny = ["read: {design}"]\n')
@@ -726,7 +726,7 @@ def test_only_what_git_ignores_counts_as_ignored(repo, design, tmp_path):
 @pytest.mark.parametrize("away", [True, False])
 def test_an_ignored_credentials_file_is_never_read_from_a_worktree_without_a_question(
         repo, tmp_path, monkeypatch, name, away):
-    from code_tools import permissions
+    from code_tools.approvals import permissions
     monkeypatch.setattr(permissions, "classify", lambda action: pytest.fail("the classifier was asked"))
     (repo / ".gitignore").write_text(f"{name}\nkept/\n")
     (repo / "kept").mkdir()

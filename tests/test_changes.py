@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-Tests for show_change, the coordinator's look at what a worker changed (code_tools/changes.py): only the worker's own
+Tests for show_change, the coordinator's look at what a worker changed (code_tools/git/show_change.py): only the worker's own
 change, before and after it's merged, whole in parts, and what a redone branch has that the one before it hadn't. The
 branches are made and merged by the code that does it for a worker.
 """

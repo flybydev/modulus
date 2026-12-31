@@ -23,7 +23,9 @@ from modulus.core.resources.human import asking
 
 run_command = load_function(f"{HOME_TEMPLATE}/functions/code.run_command")    # puts code_tools on sys.path
 
-from code_tools import broad_rules, delete_targets, git_reach, permissions, shell_approve, shell_read, shell_rules  # noqa: E402
+from code_tools.approvals import broad_rules, delete_targets, permissions  # noqa: E402
+from code_tools.shell import approval, git_reach, parsing  # noqa: E402
+from code_tools.shell import rules as shell_rules  # noqa: E402
 
 from tests.tool_parts import deleted_outside  # noqa: E402
 
@@ -54,12 +56,12 @@ def test_a_very_long_word_is_checked_in_time(repo):
             f"npm x -k{'a' * 12_000}",       # _LONGEST_NAME
             f"git push '{'>' * 45_000}'"):   # each file it writes to once, in _changes
         began = time.process_time()    # not the clock, which counts what else the machine does
-        shell_approve.command_action(command)
+        approval.command_action(command)
         took = time.process_time() - began
         if took > 6:
             slow[command[:20]] = round(took, 1)
     # Longer, as reading on from each { is quick enough at that length to pass
-    for module in (shell_read, git_reach):
+    for module in (parsing, git_reach):
         began = time.process_time()
         assert not module._UNREAD.search("{" * 200_000)
         took = time.process_time() - began
@@ -102,27 +104,27 @@ def test_a_delete_is_found_to_be_outside_as_before(repo, tmp_path, monkeypatch):
 
 
 def test_patterns_that_read_a_word_once_find_what_the_plain_ones_do():
-    unread = re.compile(rf"\$[\w{{(@*]|`|\{{[^}}]*,|{shell_read.SUBSTITUTED}")
+    unread = re.compile(rf"\$[\w{{(@*]|`|\{{[^}}]*,|{parsing.SUBSTITUTED}")
     git_unread = re.compile("\\$[\\w{(@*]|`|\\{[^}]*,|\ue000(?!\ue002)")
     braces = re.compile(r"(?<!\$)\{[^{}]*,[^{}]*\}")
-    wrong = [text for text in texts("{},$a", 6) if bool(unread.search(text)) != bool(shell_read._UNREAD.search(text))
+    wrong = [text for text in texts("{},$a", 6) if bool(unread.search(text)) != bool(parsing._UNREAD.search(text))
              or bool(git_unread.search(text)) != bool(git_reach._UNREAD.search(text))
              or braces.sub("*", text) != shell_rules._BRACES.sub("*", text)]
     names = list(texts("[]!a", 3))
     wrong += [pattern for pattern in texts("[]!a", 5)
-              if fnmatch.filter([*names, pattern], pattern) != fnmatch.filter([*names, pattern], shell_read._closed(pattern))]
+              if fnmatch.filter([*names, pattern], pattern) != fnmatch.filter([*names, pattern], parsing._closed(pattern))]
     assert not wrong
 
 
 def names_outside(word, folders):
     """What `_names_outside` was before it had to do with long words."""
-    word = shell_read._PWD.sub(".", word)
-    if re.search(rf"\$[\w{{(@*]|`|\{{[^}}]*,|{shell_read.SUBSTITUTED}", word) or word.startswith("@"):
+    word = parsing._PWD.sub(".", word)
+    if re.search(rf"\$[\w{{(@*]|`|\{{[^}}]*,|{parsing.SUBSTITUTED}", word) or word.startswith("@"):
         return True
 
     def inside(path):
         try:
-            path = shell_read._no_circle(path.resolve())
+            path = parsing._no_circle(path.resolve())
             if any(map(os.path.islink, (path, *path.parents))):
                 return False
         except (OSError, RuntimeError, ValueError):

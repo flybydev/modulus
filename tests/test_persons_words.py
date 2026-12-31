@@ -63,7 +63,7 @@ def test_a_flows_functions_get_the_persons_request_and_its_agents_all_of_it(tmp_
 
 
 def test_the_classifier_reads_only_the_persons_words_as_theirs(live):
-    from code_tools import permissions
+    from code_tools.approvals import permissions
 
     memory = LocalConversationMemory("chat")
     said = []

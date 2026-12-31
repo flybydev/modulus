@@ -73,7 +73,7 @@ cause where it lives, and show the difference on the same cases.
    scripts, `ssh` by hand). Eval traces show the rest: read the run records an eval saved
    (`.modulus/runs/<flow>/<run_id>.json`, the `run_id` is in the results) for failed tool calls and slow steps.
 2. **Fix the cause, in this order.** A tool that refuses the workaround and names the right tool
-   (`workaround_reason` in `code_tools/shell_danger.py`), or accepts what models send (`_validate` in
+   (`workaround_reason` in `code_tools/shell/dangers.py`), or accepts what models send (`_validate` in
    `core/resources/tool.py` reads `"True"` and `'["a.py"]'`); then the flow (a step that does too much); then
    the prompt; and for one model family only, a prompt addendum (`prompts/code.<family>.prompt`).
 3. **Add a case.** A case in `evals/behaviour.toml` that fails on the old behavior: `forbid_command`,

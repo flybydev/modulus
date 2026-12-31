@@ -23,7 +23,8 @@ from tests.test_approvals import chat  # noqa: F401  (a fixture)
 from tests.test_permissions import Person, classifier, code, mode, rules, says  # noqa: F401
 from tests.tool_parts import deleted_outside, shell
 
-from code_tools import decision_log, delete_targets, permissions, rex  # noqa: E402  # isort: skip
+from code_tools.approvals import decision_log, delete_targets, permissions  # noqa: E402  # isort: skip
+from code_tools.coordination import rex  # noqa: E402  # isort: skip
 
 OUTSIDE = "~/Documents/other"
 

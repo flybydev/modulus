@@ -83,14 +83,14 @@ def test_route_rules_sends_automatic_to_lead():
 
 
 def test_schedule_wakeup_requires_inbox():
-    from code_tools.shell import schedule_wakeup
+    from code_tools.shell.commands import schedule_wakeup
 
     with pytest.raises(NoInbox):
         schedule_wakeup(1.0, "check status")
 
 
 def test_schedule_wakeup_delivers_and_cancels():
-    from code_tools.shell import schedule_wakeup
+    from code_tools.shell.commands import schedule_wakeup
 
     got: list[str] = []
     done = threading.Event()
@@ -119,7 +119,7 @@ def test_schedule_wakeup_delivers_and_cancels():
 
 
 def test_schedule_wakeup_respects_20_cap():
-    from code_tools.shell import schedule_wakeup
+    from code_tools.shell.commands import schedule_wakeup
 
     inbox = TaskInbox(lambda _m: None)
     try:

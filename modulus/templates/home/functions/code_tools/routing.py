@@ -13,12 +13,12 @@ import time
 from pathlib import Path
 from typing import Any
 
-from code_tools import last_change, rewind
-from code_tools.change_since import _snapshot, _untracked
-from code_tools.running_tests import _test_run
+from code_tools.checks.running_tests import _test_run
+from code_tools.checks.static_checks import _run_static_checks, check_commands
+from code_tools.git import last_change, rewind
+from code_tools.git.change_since import _snapshot, _untracked
+from code_tools.git.stopped_work import no_work_left, on_hold
 from code_tools.state import _baseline, _is_git, _json, _plans, _results, _run, _tree_state, _var, save_todos, workspace
-from code_tools.static_checks import _run_static_checks, check_commands
-from code_tools.stopped_work import no_work_left, on_hold
 from code_tools.stopping import _watch_step
 from modulus.core.approvals.scope import persons_words
 from modulus.core.git.branches import work_start
@@ -66,7 +66,7 @@ def route(text: str, ctx) -> str:
     The route to take, from the rules (a prefix) or the triage agent. Anything that can't be read, an
     unknown route, a triage agent that failed, or one that isn't sure enough goes to the lead agent.
     JSON: {"route": "ask" | "quick" | "task", "how": why}, and for a question "last_change", the conversation's last
-    change as whoever made it described it (last_change.py): the ask agent reads this in its message.
+    change as whoever made it described it (git/last_change.py): the ask agent reads this in its message.
     """
     picked = _pick_route(ctx)
     if picked["route"] == "ask" and not _ASK_RE.match(str(getattr(ctx, "request", "") or "").strip()):
@@ -200,7 +200,7 @@ def baseline(text: str, ctx) -> str:
     run once, and only if something fails are they run on this snapshot too (see _before and _findings_before). Outside
     a git repository, or before its first commit, there's no snapshot, so they run now, and so do the static checks where
     the snapshot isn't enough for them (see _snapshot_has_everything). JSON with the route to take, and for a question
-    the ask agent handed over (hand_over in meta.py), what the person said yes to and what ask found.
+    the ask agent handed over (hand_over in session_tools.py), what the person said yes to and what ask found.
     """
     route = _route_from(ctx)
     handed_over = _handed_over(ctx) if route == "ask" else None

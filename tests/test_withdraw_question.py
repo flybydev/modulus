@@ -39,13 +39,13 @@ def workspace(live, monkeypatch):
 
 
 def withdraw(question_id, reason=WHY):
-    from code_tools.meta import withdraw_question
+    from code_tools.session_tools import withdraw_question
 
     return withdraw_question(question_id, reason)
 
 
 def approve(command):
-    from code_tools.shell import _approve
+    from code_tools.shell.commands import _approve
 
     return _approve(command)
 
@@ -85,7 +85,7 @@ def gone(sent):
 
 
 def test_a_kept_question_withdrawn_is_gone_everywhere_and_a_late_answer_is_refused(live, monkeypatch):
-    from code_tools.sessions import answer_session
+    from code_tools.coordination.sessions import answer_session
 
     attach = importlib.import_module("modulus.cli.commands.attach")
     turns, printed = [], []
@@ -128,7 +128,7 @@ def test_a_kept_question_withdrawn_is_gone_everywhere_and_a_late_answer_is_refus
 
 def test_a_coordinator_still_holding_the_report_is_told_it_was_withdrawn(live, monkeypatch):
     """The report can be on disk a moment longer than the question is open."""
-    from code_tools.sessions import answer_session
+    from code_tools.coordination.sessions import answer_session
 
     worker, got = worker_that(lambda: approve("touch a.txt"))
 
@@ -497,7 +497,7 @@ def test_asking_the_same_live_takes_the_kept_question_off_the_screen():
 
 
 def test_a_withdrawn_question_about_a_folder_without_git_is_asked_again(workspace):
-    from code_tools.files import write_file
+    from code_tools.editing.files import write_file
     from code_tools.state import _edits_allowed
 
     _edits_allowed.clear()

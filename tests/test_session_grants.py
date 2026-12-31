@@ -145,7 +145,7 @@ def test_an_outside_file_offers_to_remember_its_folder_and_a_dangerous_command_n
 
 
 def message(target="aaaa1111", text="hello"):
-    from code_tools.sessions import message_action
+    from code_tools.coordination.sessions import message_action
     return message_action("session", target, f"session {target}", "/work", text)
 
 
@@ -172,7 +172,7 @@ def test_a_deny_rule_and_a_hard_limit_come_before_a_session_grant(repo):
 
 
 def test_a_session_known_only_by_its_socket_cant_be_allowed_for_good(repo):
-    from code_tools.sessions import message_action
+    from code_tools.coordination.sessions import message_action
     action = message_action("claude", "/tmp/1.sock", "Claude Code session pid 1", "/work", "hi", lasting=False)
     person, asked = answers("yes, always")       # typed: it isn't offered
     with asking(person):
@@ -227,7 +227,7 @@ def test_a_message_in_an_automatic_turn_waits_for_the_person_and_isnt_left_to_th
 
 
 def test_changing_files_without_git_offers_to_remember_the_folder(tmp_path, monkeypatch):
-    from code_tools import files
+    from code_tools.editing import files
     folder = tmp_path / "plain"
     folder.mkdir()
     monkeypatch.setenv("CODE_WORKSPACE", str(folder))
@@ -245,7 +245,7 @@ def test_changing_files_without_git_offers_to_remember_the_folder(tmp_path, monk
 
 
 def test_a_no_to_changing_files_without_git_holds(tmp_path, monkeypatch):
-    from code_tools import files
+    from code_tools.editing import files
     folder = tmp_path / "plain"
     folder.mkdir()
     monkeypatch.setenv("CODE_WORKSPACE", str(folder))
@@ -258,7 +258,7 @@ def test_a_no_to_changing_files_without_git_holds(tmp_path, monkeypatch):
 
 
 def test_a_deny_rule_for_a_folder_without_git_isnt_taken_for_a_no(tmp_path, monkeypatch):
-    from code_tools import files
+    from code_tools.editing import files
     folder = tmp_path / "plain"
     folder.mkdir()
     monkeypatch.setenv("CODE_WORKSPACE", str(folder))
@@ -272,7 +272,7 @@ def test_a_deny_rule_for_a_folder_without_git_isnt_taken_for_a_no(tmp_path, monk
 
 
 def test_a_question_left_in_an_automatic_turn_isnt_taken_for_a_no(tmp_path, monkeypatch):
-    from code_tools import files
+    from code_tools.editing import files
     folder = tmp_path / "plain"
     folder.mkdir()
     monkeypatch.setenv("CODE_WORKSPACE", str(folder))

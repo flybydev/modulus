@@ -171,7 +171,7 @@ def _load_home_code_tool_module(module_name: str):
     mod_path = functions_dir / "code_tools" / f"{module_name}.py"
     sys.path.insert(0, str(functions_dir))
     try:
-        spec = importlib.util.spec_from_file_location(f"_contract_{module_name}", mod_path)
+        spec = importlib.util.spec_from_file_location(f"_contract_{mod_path.stem}", mod_path)
         assert spec is not None and spec.loader is not None
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
@@ -340,7 +340,7 @@ def test_ui_contract_long_command_approval(size, monkeypatch):
 @pytest.mark.parametrize("size", SIZES)
 def test_ui_contract_rex_approval(size, monkeypatch):
     w, h = size
-    rex_mod = _load_home_code_tool_module("rex")
+    rex_mod = _load_home_code_tool_module("coordination/rex")
     monkeypatch.setenv("REX_BLOCK", "block:anchor")
     monkeypatch.setattr(rex_mod.shutil, "which", lambda name: "/usr/local/bin/rex" if name == "rex" else None)
     monkeypatch.setattr(rex_mod, "_run", lambda args, timeout=30: (0, ""))
@@ -429,7 +429,7 @@ def test_ui_contract_watchers_output(size):
     from modulus.core.resources.inbox import with_inbox
 
     w, h = size
-    shell_mod = _load_home_code_tool_module("shell")
+    shell_mod = _load_home_code_tool_module("shell/commands")
 
     async def _run():
         chat = _make_contract_chat(w, h)

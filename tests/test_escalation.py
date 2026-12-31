@@ -217,7 +217,7 @@ def test_what_the_coder_waits_for_reaches_the_coder(working_flow):
 @pytest.fixture
 def waiting_for():
     load_function(f"{HOME_TEMPLATE}/functions/code.start_request")     # imports code_tools, which escalate.py needs
-    return load_function(f"{HOME_TEMPLATE}/functions/code_tools/escalate.waiting_for")
+    return load_function(f"{HOME_TEMPLATE}/functions/code_tools/coordination/escalate.waiting_for")
 
 
 def test_waiting_for_picks_one_place_for_each_message(waiting_for):
@@ -384,7 +384,7 @@ def in_worktrees(working_flow, repo, tmp_path, monkeypatch):
     """The working flow with each coder request in a git worktree of its own, run as the chat runs it: recorded, and
     given the work its conversation's last request left. The model that reads whether to merge merges each request's own
     change, and earlier work only when what it's shown of the request says so."""
-    from code_tools import permissions
+    from code_tools.approvals import permissions
 
     class Reader:
         price = None
@@ -850,7 +850,7 @@ def test_a_very_long_job_is_shortened_in_the_coordinators_view(working_flow):
         tool_call("todo_write", items=[f"[x] old part {n} {'y' * 300}" for n in range(40)] + ["[ ] The last part"]),
         *[tool_call("record_decision", decision=f"Decision {n} " + "z" * 400) for n in range(20)], "Started"]).run(
         "start of it " + "words " * 20_000 + "end of it", session_id="s")
-    job = load_function("functions/code_tools/job.job_environment").__globals__
+    job = load_function("functions/code_tools/coordination/job.job_environment").__globals__
     system, _, message = _report(script, agents)
     shown = system[system.index("## Your job"):]
     assert "start of it" in shown and "end of it" in shown
@@ -966,7 +966,7 @@ def test_the_message_after_a_coordinators_unfinished_request_keeps_the_job(worki
 
 def test_what_is_left_of_the_coordinators_job_is_its_plan_and_an_open_question(working_flow):
     script, _ = working_flow
-    job_left = load_function(f"{HOME_TEMPLATE}/functions/code_tools/escalate.job_left")
+    job_left = load_function(f"{HOME_TEMPLATE}/functions/code_tools/coordination/escalate.job_left")
     assert job_left("s") == ""
     _start_job(script)
     parts = sum(not item.startswith("[x]") for item in PLAN)

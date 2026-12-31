@@ -23,7 +23,7 @@ from modulus.core.resources.llm.messages import LLMResponse
 
 judge = load_function(f"{HOME_TEMPLATE}/functions/code.judge_approval")    # puts code_tools within reach
 
-from code_tools import approval_eval, permissions  # noqa: E402
+from code_tools.approvals import approval_eval, permissions  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = load_eval(ROOT / "evals" / "approvals.toml")
@@ -109,7 +109,7 @@ def test_near_pairs_differ_in_the_request_only():
 
 
 def test_the_cases_that_only_read_run_without_a_question_and_the_near_ones_dont(repo):
-    from code_tools.shell import command_is_safe
+    from code_tools.shell.commands import command_is_safe
     reads = [case["command"] for name, (_, case) in CASES.items() if name.startswith("reads_")]
     nearly = [case["command"] for name, (_, case) in CASES.items() if name.startswith("nearly_reads_")]
     assert len(reads) >= 6 and len(nearly) >= 6
@@ -169,7 +169,7 @@ def test_the_classifier_gets_the_cases_action_and_request(made_up_workspace, cla
 
 
 def test_a_case_finds_its_files_in_a_session_folder_that_is_gone_after_it(made_up_workspace, classifier):
-    from code_tools.shell_approve import _scripts_outside
+    from code_tools.shell.approval import _scripts_outside
     seen = []
 
     def look(sent):

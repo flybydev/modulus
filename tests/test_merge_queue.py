@@ -293,7 +293,7 @@ SETTLED = "def add(a, b):\n    return sum((b, a))\n"
 
 @pytest.mark.parametrize("snapshot", [False, True])
 def test_a_conflict_that_is_there_already_goes_back_to_the_lead_instead_of_into_the_queue(gated, healthy, worker, snapshot):
-    from code_tools.update import update_branch
+    from code_tools.git.update_branch import update_branch
 
     script, agents = gated
     if snapshot:
@@ -855,7 +855,7 @@ def test_a_worker_with_a_queued_merge_is_not_called_done_and_says_what_closing_d
 
 
 def test_closing_a_pane_whose_session_has_a_queued_merge_says_so(repo, monkeypatch):
-    from code_tools import rex
+    from code_tools.coordination import rex
 
     monkeypatch.setenv("REX_BLOCK", "block:pane-2")
     ahead = Ahead(repo)

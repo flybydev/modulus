@@ -40,7 +40,9 @@ from tests.tool_parts import shell
 
 load_function(f"{HOME_TEMPLATE}/functions/code.check")    # puts the code agent's functions folder on sys.path
 
-from code_tools import permissions, rex, state  # noqa: E402
+from code_tools import state  # noqa: E402
+from code_tools.approvals import permissions  # noqa: E402
+from code_tools.coordination import rex  # noqa: E402
 
 BATCH = [ALL_YES, ALL_SESSION, ONE_BY_ONE, ALL_NO]
 SESSION = "yes, for this session"
@@ -380,7 +382,7 @@ def test_what_is_covered_only_as_it_is_is_never_saved_for_good(repo, allowed, as
 
 
 def test_a_command_for_a_pane_needs_what_it_needs_elsewhere(repo):
-    from code_tools import rex
+    from code_tools.coordination import rex
     file = permissions._user_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('allow = ["rex:open", "git checkout"]\n')

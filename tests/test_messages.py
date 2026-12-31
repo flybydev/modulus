@@ -641,7 +641,7 @@ def test_the_status_of_a_message_to_a_session_that_isnt_found_is_an_error_not_un
     ({"state": "done"}, "handled already"),
     ({"state": "dropped", "why": "its task was dismissed"}, "it won't run: its task was dismissed")])
 def test_send_to_session_says_when_a_message_it_found_later_is_over(live, monkeypatch, stands, said):
-    from code_tools import sessions as tools
+    from code_tools.coordination import sessions as tools
 
     monkeypatch.setattr(AttachConnection, "send_and_wait", lambda *_a, **_k: {"queued": False, "id": "m1", **stands})
 
@@ -653,7 +653,7 @@ def test_send_to_session_says_when_a_message_it_found_later_is_over(live, monkey
 
 
 def test_send_to_session_gives_the_id_or_says_that_it_isnt_kept(live, monkeypatch):
-    from code_tools import sessions as tools
+    from code_tools.coordination import sessions as tools
 
     monkeypatch.setattr(tools, "permit", lambda _action: None)
 
@@ -771,7 +771,7 @@ def test_new_keeps_the_priorities(live, person):
 
 def test_a_note_to_a_busy_worker_is_read_at_its_next_step_only_with_now_and_the_reply_says_so(live):
     """A coordinator tells its worker something about the task it's doing."""
-    from code_tools import sessions as tools
+    from code_tools.coordination import sessions as tools
 
     turns, gate = [], Gate()
     chat = chat_of(turns, gate, reports_to=BOSS)
@@ -865,7 +865,7 @@ def test_a_note_doesnt_end_claude_codes_process_which_has_the_whole_result(live,
 
 
 def test_a_note_follows_the_persons_message_and_the_questions_and_waits_until_the_model_has_replied(live, monkeypatch):
-    from code_tools import sessions as tools
+    from code_tools.coordination import sessions as tools
 
     turns, requests, states, heard = [], [], [], []
     question, long = "a question " * 500, "y" * 5000
@@ -987,7 +987,7 @@ def test_after_a_restart_a_note_is_new_only_when_the_model_hadnt_replied_to_it(l
 
 
 def test_a_priority_or_a_withdrawal_that_an_older_session_doesnt_know_is_reported(live, monkeypatch):
-    from code_tools import sessions as tools
+    from code_tools.coordination import sessions as tools
 
     monkeypatch.setattr(tools, "permit", lambda _action: None)
     with Receiver(live, keeps=False) as session:
@@ -1001,7 +1001,7 @@ def test_a_priority_or_a_withdrawal_that_an_older_session_doesnt_know_is_reporte
 
 
 def test_an_impossible_id_and_a_priority_there_isnt_are_refused(live):
-    from code_tools import sessions as tools
+    from code_tools.coordination import sessions as tools
 
     turns = []
 
@@ -1020,7 +1020,7 @@ def test_an_impossible_id_and_a_priority_there_isnt_are_refused(live):
 # ---------- withdrawing ----------
 
 def test_a_coordinator_takes_back_what_waits_and_hears_when_its_too_late(live):
-    from code_tools import sessions as tools
+    from code_tools.coordination import sessions as tools
 
     from modulus.core.sessions import reports
 
@@ -1066,7 +1066,7 @@ def test_a_withdrawn_parallel_request_leaves_nothing_that_makes_the_persons_word
 
 
 def test_a_command_with_now_is_a_command_also_when_the_worker_is_busy(live):
-    from code_tools import sessions as tools
+    from code_tools.coordination import sessions as tools
 
     gate = Gate()
     chat = chat_of([], gate, reports_to=BOSS)
@@ -1082,7 +1082,7 @@ def test_a_command_with_now_is_a_command_also_when_the_worker_is_busy(live):
 
 
 def test_a_message_is_withdrawn_from_a_closed_session_and_never_runs(live, person):
-    from code_tools import sessions as tools
+    from code_tools.coordination import sessions as tools
 
     turns = []
     messages.keep(WORKER, Message("m1", "input", 1, "one", {"session": BOSS}))

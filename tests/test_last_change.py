@@ -99,7 +99,7 @@ def test_a_queued_merge_is_noted_when_it_ends(live, gated, healthy, worker):
 
 
 def test_what_is_kept_is_small_and_has_no_secrets_and_a_later_change_keeps_its_place(tmp_path, gated):
-    from code_tools import last_change
+    from code_tools.git import last_change
     ctx = SimpleNamespace(session_id="../s", root=tmp_path, request="r" * 9000)
     key = "sk-ant-" + "a1B2" * 12
     many = [{"answer": f"{n} {key} " + "x" * 9000, "why": "the checks failed"} for n in range(30)]
@@ -118,7 +118,7 @@ def test_what_is_kept_is_small_and_has_no_secrets_and_a_later_change_keeps_its_p
 
 
 def test_the_reason_a_change_did_not_merge_is_kept_short_and_without_secrets(tmp_path, gated):
-    from code_tools import last_change
+    from code_tools.git import last_change
     ctx = SimpleNamespace(session_id="s", root=tmp_path, request="r")
     key = "sk-ant-" + "a1B2" * 12
     work = {"merged": False, "branch": "modulus/one", "why_not_merged": f"the checks still fail: {key} " + "x" * 9000}
@@ -135,7 +135,7 @@ def test_the_reason_a_change_did_not_merge_is_kept_short_and_without_secrets(tmp
 
 
 def test_a_merge_that_ends_while_the_next_change_is_kept_does_not_put_the_old_one_back(tmp_path, gated, monkeypatch):
-    from code_tools import last_change
+    from code_tools.git import last_change
     ctx = SimpleNamespace(session_id="s", root=tmp_path, request="r")
     last_change.keep(ctx, [{"answer": "Old", "why": ""}], {"branch": "modulus/one"})
     read = last_change._read

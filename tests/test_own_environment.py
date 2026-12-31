@@ -17,7 +17,7 @@ from tests.tool_parts import shell
 
 load_function(f"{HOME_TEMPLATE}/functions/code.run_command")    # puts code_tools within reach
 
-from code_tools import permissions  # noqa: E402
+from code_tools.approvals import permissions  # noqa: E402
 
 
 def program(file, says="stand-in"):

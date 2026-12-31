@@ -2,7 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""The code agent's logs of approvals (code_tools/decision_log.py): what's scrubbed, how fast, and the size limit."""
+"""The code agent's logs of approvals (code_tools/approvals/decision_log.py): what's scrubbed, how fast, and the size limit."""
 
 import json
 import os
@@ -19,7 +19,7 @@ from modulus.core.build import load_function
 
 load_function(f"{HOME_TEMPLATE}/functions/code.check")    # puts the code agent's functions folder on sys.path
 
-from code_tools import decision_log  # noqa: E402
+from code_tools.approvals import decision_log  # noqa: E402
 
 # --- Scrubbing ---
 
@@ -88,13 +88,12 @@ def test_a_session_that_comes_late_leaves_the_new_file_where_it_is(tmp_path, mon
 
 def test_sessions_side_by_side_leave_only_whole_lines(tmp_path):
     file, limit = tmp_path / "allowed.jsonl", 20_000
-    script = ("import json, sys; from pathlib import Path; from code_tools.decision_log import _append\n"
+    script = ("import json, sys; from pathlib import Path; from code_tools.approvals.decision_log import _append\n"
               "for n in range(500):\n"
               "    try: _append(Path(sys.argv[1]), json.dumps({'by': sys.argv[2], 'n': n, 'x': 'x' * 200}) + '\\n', int(sys.argv[3]))\n"
               "    except OSError: pass    # another one is renaming it, or just did: _log skips both\n")
-    folder = os.path.dirname(os.path.dirname(decision_log.__file__))
     sessions = [subprocess.Popen([sys.executable, "-c", script, str(file), str(who), str(limit)],
-                                 env={**os.environ, "PYTHONPATH": folder}) for who in range(4)]
+                                 env={**os.environ, "PYTHONPATH": str(HOME_TEMPLATE / "functions")}) for who in range(4)]
     assert [session.wait(60) for session in sessions] == [0] * 4
     older = tmp_path / "allowed.1.jsonl"
     for log in (older, file):

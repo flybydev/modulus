@@ -2,7 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""A delete whose targets can't all be read is the person's, never the classifier's (code_tools/unclear_deletes.py)."""
+"""A delete whose targets can't all be read is the person's, never the classifier's (code_tools/approvals/unclear_deletes.py)."""
 
 import pytest
 
@@ -11,7 +11,7 @@ from modulus.core.resources.inbox import TaskInbox, with_inbox
 from tests.test_permissions import Person, classifier, mode, places, rules, says  # noqa: F401
 from tests.tool_parts import shell
 
-from code_tools.unclear_deletes import unclear_delete  # noqa: E402  # isort: skip
+from code_tools.approvals.unclear_deletes import unclear_delete  # noqa: E402  # isort: skip
 
 UNCLEAR = 'rm -r "$OLD_DATA" ~/datasets/2023'
 WHY = "It can't be told from the command what `$OLD_DATA` will delete."

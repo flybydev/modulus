@@ -120,7 +120,7 @@ def test_the_code_posts_the_listed_kinds_of_reports_and_no_others():
                 kind = node.args[1]
                 posted.add(kind.value if isinstance(kind, ast.Constant) else
                            getattr(protocol, ast.unparse(kind).rsplit(".", 1)[-1]))
-    # The one without a kind (code_tools/rex.py) is only made to look up a pane
+    # The one without a kind (code_tools/coordination/rex.py) is only made to look up a pane
     assert posted - {""} == set(protocol.REPORTS)
 
 
@@ -261,7 +261,7 @@ def test_a_report_reaches_the_coordinator_as_it_is(quick):
 
 
 def test_a_report_of_an_unknown_kind_reaches_the_coordinator_with_the_reason(quick):
-    from code_tools.sessions import answer_session, list_sessions
+    from code_tools.coordination.sessions import answer_session, list_sessions
 
     turns = []
     # Not a short one: list_sessions also shows the folder, whose random name can have that in it

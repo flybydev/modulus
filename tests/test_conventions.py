@@ -74,7 +74,7 @@ TOML_WRITE_ALLOWLIST: dict[str, str] = {
     "modulus/core/connections.py": "core can't import the editor; reads the file with tomlkit and changes one block, "
                                    "so comments and formatting stay (tests/test_connections.py)",
     "modulus/core/setup_detect.py": "legacy setup writer; should move to editor/document.py",
-    "modulus/templates/home/functions/code_tools/permissions.py": "writes coder config; should move to editor/document.py",
+    "modulus/templates/home/functions/code_tools/approvals/permissions.py": "writes coder config; should move to editor/document.py",
 }
 
 # Reviewed print/logging/warn calls whose argument names contain a sensitive substring
@@ -392,7 +392,7 @@ LINES_OVER_LIMIT: dict[str, int] = {
     "modulus/terminal/screen/textual_app.py": 1847,
     "modulus/core/sessions/bus.py": 1244,
     "modulus/core/git/worktree.py": 1568,
-    "modulus/templates/home/functions/code_tools/permissions.py": 1141,
+    "modulus/templates/home/functions/code_tools/approvals/permissions.py": 1141,
 }
 
 

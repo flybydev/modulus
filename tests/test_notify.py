@@ -27,7 +27,7 @@ def _load_code_tools():
     assert spec is not None and spec.loader is not None
     code_mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(code_mod)
-    from code_tools import meta as meta_mod
+    from code_tools import session_tools as meta_mod
 
     return code_mod, meta_mod
 

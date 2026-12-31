@@ -56,7 +56,7 @@ def edit(path, old, new):
 @pytest.fixture
 def diagnostics(servers, monkeypatch):
     """The module, where an edit waits for as long as its check takes: how long that is depends on the machine."""
-    from code_tools import diagnostics as module
+    from code_tools.editing import diagnostics as module
 
     monkeypatch.setattr(module, "WAIT", 60.0)
     module._jobs.clear()
@@ -464,7 +464,7 @@ def test_a_file_left_broken_waits_while_another_ones_edit_is_checked(pyright):
 
 
 def test_a_message_that_names_another_line_is_still_the_old_one(diagnostics):
-    from code_tools.language_server import Problem
+    from code_tools.editing.language_server import Problem
 
     had, has = Problem(2, 'Name "f" already defined on line 1'), Problem(3, 'Name "f" already defined on line 2')
     assert diagnostics._new_problems([had], [has], "f\nf", "x\nf\nf") == []
@@ -569,8 +569,8 @@ def test_past_the_limit_the_server_unused_for_longest_is_stopped_not_one_at_work
     ["c", ""])), max_size=4))
 def test_lines_added_anywhere_make_no_old_error_new(lines, added):
     load_function(f"{HOME_TEMPLATE}/functions/code.definition")
-    from code_tools.diagnostics import _new_problems
-    from code_tools.language_server import Problem
+    from code_tools.editing.diagnostics import _new_problems
+    from code_tools.editing.language_server import Problem
 
     after = list(lines)
     for at, line in added:

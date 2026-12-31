@@ -2,11 +2,13 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""What mode "allow" covers of a command, by where its words say it writes (code_tools/classifier_facts.py)."""
+"""What mode "allow" covers of a command, by where its words say it writes (code_tools/approvals/classifier_facts.py)."""
 
 import subprocess
 
 import pytest
+from code_tools import state
+from code_tools.approvals import classifier_facts
 
 from modulus.core.resources.human import asking, unattended
 from modulus.core.resources.inbox import TaskInbox, with_inbox
@@ -14,7 +16,7 @@ from tests.test_permissions import Person, classifier, code, mode, panes, places
 from tests.test_saved_rules import log
 from tests.tool_parts import deleted_outside, shell
 
-from code_tools import classifier_facts, rex, state  # noqa: E402  # isort: skip
+from code_tools.coordination import rex  # noqa: E402  # isort: skip
 
 
 @pytest.fixture

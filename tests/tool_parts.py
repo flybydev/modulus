@@ -53,14 +53,15 @@ class Parts:
             setattr(part, name, value)
 
 
-git_flow = Parts("git_flow", "stopping", "static_checks", "change_since", "held_back", "weakened", "choosing_tests",
-                 "running_tests", "told", "routing", "commit_step", "verify_merged", "asks", "checking")
-shell = Parts("shell", "shell_read", "shell_danger", "shell_calls", "shell_rules", "shell_approve")
+git_flow = Parts("git.merge_step", "stopping", "checks.static_checks", "git.change_since", "git.held_back",
+                 "checks.weakened_tests", "checks.choosing_tests", "checks.running_tests", "git.change_report", "routing",
+                 "git.commit_step", "checks.verify_merged", "git.commit_intent", "checks.check_step")
+shell = Parts("shell.commands", "shell.parsing", "shell.dangers", "shell.git_calls", "shell.rules", "shell.approval")
 
 
 def deleted_outside(command: str) -> list[Any]:
     """All that a command, run in the workspace, deletes outside it, as the saved rules' check reads it."""
-    from code_tools import delete_targets as targets
+    from code_tools.approvals import delete_targets as targets
 
     parts = targets._parts(command)
     return targets._deletes(parts, command, targets._places(parts, command, ()), targets._makes_links(parts))
@@ -72,7 +73,8 @@ def code(name: str) -> Any:
         return load_function(f"{HOME_TEMPLATE}/functions/code.{name}")
     except AttributeError:
         package = importlib.import_module("code_tools")
-        modules = [importlib.import_module(m.name) for m in pkgutil.iter_modules(package.__path__, "code_tools.")]
+        modules = [importlib.import_module(m.name) for m in pkgutil.walk_packages(package.__path__, "code_tools.")
+                   if not m.ispkg]
         having = [module for module in modules if hasattr(module, name)]
         if not having:
             raise

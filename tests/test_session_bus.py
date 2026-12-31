@@ -623,7 +623,7 @@ def test_session_tools_end_to_end_and_approval_once_per_target(short_home, monke
     funcs_dir = str(Path(__file__).resolve().parent.parent / "modulus" / "templates" / "home" / "functions")
     if funcs_dir not in sys.path:
         sys.path.insert(0, funcs_dir)
-    from code_tools.sessions import list_sessions, send_to_session
+    from code_tools.coordination.sessions import list_sessions, send_to_session
 
     received_b: list[str] = []
     got_second = threading.Event()
@@ -711,8 +711,8 @@ def test_a_coordinator_gives_its_worker_requests_and_is_woken_when_they_finish(s
     funcs_dir = str(Path(__file__).resolve().parent.parent / "modulus" / "templates" / "home" / "functions")
     if funcs_dir not in sys.path:
         sys.path.insert(0, funcs_dir)
-    from code_tools import rex as code_rex
-    from code_tools.sessions import send_to_session, watch_session
+    from code_tools.coordination import rex as code_rex
+    from code_tools.coordination.sessions import send_to_session, watch_session
     monkeypatch.setattr(code_rex, "_rex_panes", {"block:0000-worker-pane"})
 
     worker_got: list[str] = []
@@ -756,8 +756,8 @@ def test_a_watch_goes_on_after_a_request_that_asked_questions(short_home, monkey
     funcs_dir = str(Path(__file__).resolve().parent.parent / "modulus" / "templates" / "home" / "functions")
     if funcs_dir not in sys.path:
         sys.path.insert(0, funcs_dir)
-    from code_tools import rex as code_rex
-    from code_tools.sessions import send_to_session, watch_session
+    from code_tools.coordination import rex as code_rex
+    from code_tools.coordination.sessions import send_to_session, watch_session
     monkeypatch.setattr(code_rex, "_rex_panes", {"block:0000-worker-pane"})
 
     worker_got: list[str] = []
@@ -1039,7 +1039,7 @@ def test_a_choice_with_what_it_covers_given_from_outside_is_that_choice(repo, sh
     from modulus.cli.commands.attach import answer_question
     from tests.tool_parts import code
     permit = code("permit")
-    from code_tools.sessions import message_action
+    from code_tools.coordination.sessions import message_action
     monkeypatch.setenv("CODE_APPROVALS", "ask")
     monkeypatch.setenv("MODULUS_CWD", str(repo))
     got: list[str | None] = []

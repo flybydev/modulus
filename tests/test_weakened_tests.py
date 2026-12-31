@@ -11,7 +11,9 @@ from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
 
 load_function(f"{HOME_TEMPLATE}/functions/code.check")    # makes code_tools importable
-from code_tools import change_since, routing, weakened  # noqa: E402
+from code_tools import routing  # noqa: E402
+from code_tools.checks import weakened_tests  # noqa: E402
+from code_tools.git import change_since  # noqa: E402
 
 BEFORE = '''import pytest
 
@@ -72,7 +74,7 @@ def test_a_table_that_became_a_loop_is_one_finding_and_a_real_loss_is_told_as_be
 
     def said(after: str) -> list[str]:
         (repo / "tests/test_it.py").write_text(after)
-        return weakened._test_weakening(change_since.changes_since_baseline()[0], 8, 3)    # 4 + 3 + 1 cases became 3 tests
+        return weakened_tests._test_weakening(change_since.changes_since_baseline()[0], 8, 3)    # 4 + 3 + 1 cases became 3 tests
 
     assert said(AFTER) == LOOPS
     assert said(AFTER.replace('    assert f("y")', "    pass")) == [

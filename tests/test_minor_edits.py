@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-The minor edits the coordinator makes to the repository itself (code_tools/minor_edits.py): which files take one, that
+The minor edits the coordinator makes to the repository itself (code_tools/coordination/minor_edits.py): which files take one, that
 an edit and its commit are one step that no merge gets into, and that a refused or failed one changes nothing.
 """
 
@@ -298,7 +298,7 @@ def test_what_the_person_writes_during_a_failing_commit_is_kept(project):
 
 
 def test_a_commit_that_hangs_is_ended_without_locking_the_repository(project, monkeypatch):
-    from code_tools import minor_edits
+    from code_tools.coordination import minor_edits
 
     monkeypatch.setattr(minor_edits, "COMMIT_TIMEOUT", 1)
     head = git(project, "rev-parse", "HEAD")
@@ -358,7 +358,7 @@ def test_a_running_merge_refuses_the_edit(unchanged):
 
 
 def test_a_merge_that_starts_during_the_edit_lands_after_it(project, monkeypatch):
-    from code_tools import minor_edits
+    from code_tools.coordination import minor_edits
 
     main = git(project, "branch", "--show-current")
     git(project, "checkout", "-qb", "modulus/work")

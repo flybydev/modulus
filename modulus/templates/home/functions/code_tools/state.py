@@ -38,7 +38,7 @@ GIT_READ = {"status", "diff", "log", "show", "rev-parse", "ls-files", "blame", "
             "reflog", "cat-file", "merge-base", "whatchanged"}
 TEST_WORDS = {"test", "tests", "lint", "typecheck", "check", "build", "vet", "fmt", "clippy"}
 
-# What the person said not to ask about again in this chat session (see permissions.py for the keys)
+# What the person said not to ask about again in this chat session (see approvals/permissions.py for the keys)
 _approved = granted
 # Commands running in the background: id -> {"process", "output", "read", "command", "started"}
 _processes: dict[str, dict] = {}

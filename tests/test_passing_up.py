@@ -54,7 +54,7 @@ def told(monkeypatch):
 
 def level(session, up, turns, said=None, **how):
     """A session that notes its turns, and answers each question as `how` says (answer_session's arguments)."""
-    from code_tools.sessions import answer_session
+    from code_tools.coordination.sessions import answer_session
 
     def respond(text):
         turns.append(text)
@@ -86,7 +86,7 @@ async def looks(chat, count=5):
 
 
 def test_a_question_goes_up_one_level_and_its_answer_comes_back_once(live, told):
-    from code_tools.sessions import answer_session, list_sessions
+    from code_tools.coordination.sessions import answer_session, list_sessions
 
     answers, middle, top, said = [], [], [], []
     worker = chat_as(WORKER, MANAGER, asker(answers, QUESTION))
@@ -215,7 +215,7 @@ def test_a_question_that_is_taken_back_tells_no_level_of_an_answer(live, told):
 
 
 def test_what_only_the_person_allows_skips_the_levels_and_none_of_them_can_allow_it(live, told, monkeypatch):
-    from code_tools.sessions import answer_session
+    from code_tools.coordination.sessions import answer_session
 
     answers, top, printed = [], [], []
     attach = importlib.import_module("modulus.cli.commands.attach")
@@ -248,7 +248,7 @@ def test_what_only_the_person_allows_skips_the_levels_and_none_of_them_can_allow
 
 def test_passing_up_a_question_never_lets_a_level_allow_more(live):
     """A copy that got up there all the same (a manager on 0.59, a file someone wrote) is held to the same rule."""
-    from code_tools.sessions import answer_session
+    from code_tools.coordination.sessions import answer_session
 
     def respond(text):
         with only_the_person():

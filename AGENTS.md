@@ -72,7 +72,7 @@ tagging a release, how full runs take turns, the fakes, and the test files that 
   more than 40 cases fails (`CASE_LIMIT` in `tests/conftest.py`). `CASES_OVER_LIMIT` there, the older ones over it, may only
   get shorter: turn one into a loop and remove its entry.
 - A test is ended as hung after 300 seconds. Give one another limit with `@pytest.mark.time_limit(600)`, under 700: the code
-  agent ends a full run where no test has finished for 720 (`suite_watch.py`).
+  agent ends a full run where no test has finished for 720 (`checks/suite_watch.py`).
 - Tests never call a real model or network service (enforced by `tests/conftest.py::no_network`): use the fakes in
   `tests/fakes.py` and `tests/faults.py`, and a temporary git repository for the code agent. Live model runs cost money: do
   them only when asked, against a copy of a repository, not the working tree.

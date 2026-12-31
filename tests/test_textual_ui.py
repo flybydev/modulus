@@ -180,7 +180,7 @@ def test_shift_tab_reaches_the_request_that_is_running():
     from modulus.core.build import load_function
 
     load_function(f"{HOME_TEMPLATE}/functions/code.check")    # puts code_tools on sys.path
-    from code_tools import permissions
+    from code_tools.approvals import permissions
 
     async def _run():
         chat = _approvals_chat()
@@ -1097,7 +1097,7 @@ def test_textual_run_command_approval_in_task_2(tmp_path, monkeypatch):
     tools_dir = str(pathlib.Path(__file__).resolve().parents[1] / "modulus" / "templates" / "home" / "functions")
     monkeypatch.syspath_prepend(tools_dir)
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
-    from code_tools.shell import run_command
+    from code_tools.shell.commands import run_command
 
     async def _run():
         chat = _make_demo_chat(120, 30)

@@ -7,7 +7,7 @@ What a coordinator gives a worker with a request, as data beside its text:
 
     {"files": ["modulus/core/sessions/brief.py", "docs/*.md"], "max_cost": 3, "max_minutes": 60}
 
-`files` are the worker's own while it's at work, as paths or globs in the repository (code_tools/ownership.py).
+`files` are the worker's own while it's at work, as paths or globs in the repository (code_tools/coordination/ownership.py).
 `max_cost` (dollars) and `max_minutes` (working time: waits for an answer or a lock don't count) are limits over all
 requests of the brief. A brief only ever lowers what the work may spend: its budgets go above the request's own, which stay
 in force, and nothing in it allows anything.
@@ -135,7 +135,7 @@ class Work:
     held: list[str] = field(default_factory=list)
     # The dollars that were spent when the last request began, for when it's resumed (Budget.carry)
     began: float = 0.0
-    # The files the last request changed that aren't the brief's (code_tools/ownership.py): `path`, and `owner`, the
+    # The files the last request changed that aren't the brief's (code_tools/coordination/ownership.py): `path`, and `owner`, the
     # address of the worker whose it is, if any
     outside: list[dict[str, str]] = field(default_factory=list)
     # The message it came with: given again after a restart, it's the same brief

@@ -168,18 +168,18 @@ def test_conflicts_are_listed_and_block_the_check_until_they_are_settled(make, r
 
 
 def test_a_search_for_conflict_markers_that_fails_does_not_read_as_none_left(make, repo, monkeypatch):
-    from code_tools import update
+    from code_tools.git import update_branch
 
     request = _conflicting(make, repo)
     request.update()
-    real = update.git
+    real = update_branch.git
 
     def failing(folder, *args, **options):
         if args[0] == "grep":
             return subprocess.CompletedProcess(args, 128, "", "fatal: unable to read tree")
         return real(folder, *args, **options)
     with monkeypatch.context() as patched:
-        patched.setattr(update, "git", failing)
+        patched.setattr(update_branch, "git", failing)
         with pytest.raises(ValueError, match="unable to read tree"):
             request.update("finish")
         report = request.check()
@@ -221,13 +221,13 @@ def test_a_file_deleted_on_main_and_changed_here_is_a_conflict_without_markers(m
 
 def test_an_update_stopped_before_it_is_finished_still_blocks_the_next_check(make, repo):
     """The worktree's closing commits what is there, and a new process has no memory of the update."""
-    from code_tools import update
+    from code_tools.git import update_branch
 
     request = _conflicting(make, repo)
     before = request.state()
     request.update()
     assert _commit_leftovers(str(request.wt), "flow", f"{LEFTOVER_MESSAGE} r1") is None
-    update._before_update.clear()
+    update_branch._before_update.clear()
     assert not request.check()["passed"]
     request.update("put_back")
     assert request.state() == before
@@ -237,7 +237,7 @@ def test_an_update_stopped_before_it_is_finished_still_blocks_the_next_check(mak
 @pytest.mark.parametrize("snapshot", [False, True])
 def test_an_update_put_back_by_a_later_request_leaves_nothing_of_main(make, repo, snapshot, restarted):
     """The baseline was taken again with main in the branch, and /undo's contents on disk had come along with main."""
-    from code_tools import rewind, update
+    from code_tools.git import rewind, update_branch
     from code_tools.state import _baseline
 
     request = _conflicting(make, repo, snapshot)
@@ -245,7 +245,7 @@ def test_an_update_put_back_by_a_later_request_leaves_nothing_of_main(make, repo
     request.update()
     assert _commit_leftovers(str(request.wt), "flow", f"{LEFTOVER_MESSAGE} r1") is None
     if restarted:
-        update._before_update.clear()
+        update_branch._before_update.clear()
         _baseline.clear()
     request.begin()
     request.update("put_back")
@@ -307,7 +307,7 @@ def test_undo_takes_back_the_requests_change_and_not_mains(make, repo, conflict)
 
 
 def test_undo_of_the_merged_request_leaves_mains_change_in_the_checkout(make, repo):
-    from code_tools import rewind
+    from code_tools.git import rewind
 
     request = make()
     _edit(request, "shared.txt", OURS)
@@ -361,17 +361,17 @@ def test_an_ignored_file_where_main_adds_a_folder_is_not_overwritten(make, repo)
 
 @pytest.mark.parametrize("failing", ["reset", "baseline"])
 def test_an_update_cut_off_after_the_files_changed_can_only_be_put_back(make, repo, monkeypatch, failing):
-    from code_tools import update
+    from code_tools.git import update_branch
 
     request = _conflicting(make, repo, committed=True)
-    before, diff, run = request.state(), request.diff(), update._out
+    before, diff, run = request.state(), request.diff(), update_branch._out
 
     def fails(*args):
         if failing == "baseline" or args[0] == "reset":
             raise RuntimeError("index.lock exists")
         return run(*args)
     with monkeypatch.context() as patched:
-        patched.setattr(update, "_out" if failing == "reset" else "_move_baseline", fails)
+        patched.setattr(update_branch, "_out" if failing == "reset" else "_move_baseline", fails)
         with pytest.raises(ValueError, match="cut off.*index.lock exists.*put_back"):
             request.update()
     assert not request.check()["passed"]                          # the markers can't land

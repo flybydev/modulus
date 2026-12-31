@@ -37,7 +37,7 @@ class Reader:
 
 @pytest.fixture
 def reader(monkeypatch):
-    from code_tools import permissions
+    from code_tools.approvals import permissions
 
     model = Reader()
     monkeypatch.setattr(permissions, "_get_classifier_llm", lambda: model)
@@ -423,7 +423,7 @@ def test_a_branch_without_merge_commits_lands_with_its_own_commits(repo, tmp_pat
 
 
 def test_saved_program_name_matches_the_path_it_is_invoked_by():
-    from code_tools.shell import _matches as matches
+    from code_tools.shell.commands import _matches as matches
 
     assert matches("scripts/check.sh --fast", "check.sh")
     assert matches("./check.sh", "check.sh")

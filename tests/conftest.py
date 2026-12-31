@@ -319,13 +319,13 @@ def no_cheap_model(monkeypatch):
     test scripts one. no_network doesn't stop a model that's reached through a program, such as Claude Code.
     """
     code("check")      # puts code_tools within reach
-    monkeypatch.setattr(sys.modules["code_tools.permissions"], "_get_classifier_llm", lambda: None)
+    monkeypatch.setattr(sys.modules["code_tools.approvals.permissions"], "_get_classifier_llm", lambda: None)
 
 
 @pytest.fixture(autouse=True)
 def no_panes_remembered(no_cheap_model):
     """What the terminal tools remember of the panes a test typed in or opened is forgotten after it."""
-    rex = sys.modules["code_tools.rex"]
+    rex = sys.modules["code_tools.coordination.rex"]
     remembered = (rex._typed, rex._allowed_in, rex._worker_panes, rex._rex_labels)    # a test may put others in their place
     yield
     for panes in remembered:
@@ -362,7 +362,7 @@ def repo(tmp_path, monkeypatch, _template_repo):
     # What the coder remembers for a session (approvals, reads, baselines) starts empty for each test
     code("stop_all")()
     # stop_all leaves the last process ID as it was, because a session never gives an ID twice
-    monkeypatch.setattr("code_tools.shell._process_seq", 0)
+    monkeypatch.setattr("code_tools.shell.commands._process_seq", 0)
     for state in ("_approved", "_read", "_baseline", "_results", "_static_results", "_targeted_results",
                   "_passed_related", "_todos", "_edits_allowed", "_plans", "_step_stopped"):
         code(state).clear()

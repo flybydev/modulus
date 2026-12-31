@@ -32,9 +32,9 @@ _FUNCS_DIR = str(Path(__file__).resolve().parent.parent / "modulus" / "templates
 if _FUNCS_DIR not in sys.path:
     sys.path.insert(0, _FUNCS_DIR)
 
-from code_tools import files as code_files  # noqa: E402
-from code_tools import meta as code_meta  # noqa: E402
-from code_tools import permissions  # noqa: E402
+from code_tools import session_tools as code_meta  # noqa: E402
+from code_tools.approvals import permissions  # noqa: E402
+from code_tools.editing import files as code_files  # noqa: E402
 
 # The real one: tests find none (no_cheap_model in conftest.py)
 get_classifier_llm = permissions._get_classifier_llm

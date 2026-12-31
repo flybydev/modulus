@@ -237,7 +237,7 @@ def _in_a_chat(scenario: Callable[[Any, Any], Any], chat=None) -> None:
 
 def _watched_and_watching(live_home, scenario) -> None:
     """Run scenario(watching chat, watched app) with the first chat's task watching the second's session."""
-    from code_tools.sessions import watch_session
+    from code_tools.coordination.sessions import watch_session
 
     watched = make_chat()
     watched.session_id = "04fb6fc5aaaa"
@@ -410,7 +410,7 @@ def test_a_client_hears_of_a_change_back_to_what_an_earlier_client_was_sent(live
 
 
 def test_list_sessions_and_a_finished_request_give_the_counts(live_home):
-    from code_tools.sessions import list_sessions
+    from code_tools.coordination.sessions import list_sessions
 
     async def scenario(chat, app) -> None:
         chat.tasks.current.inbox.schedule_wakeup(60, "one")

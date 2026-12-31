@@ -21,12 +21,12 @@ from tests.tool_parts import code
 @pytest.fixture
 def rm(repo):
     code("definition")    # loads the functions folder onto sys.path
-    return importlib.import_module("code_tools.repomap")
+    return importlib.import_module("code_tools.editing.symbols")
 
 
 def listed():
     """The index of the workspace: each file with its symbols' lines."""
-    module = importlib.import_module("code_tools.repomap")
+    module = importlib.import_module("code_tools.editing.symbols")
     root = module.workspace()
     return "\n".join(f"{path}: {[signature for _, signature, *_ in info['defs']]}"
                      for path, info in module.analyze(root, module.candidate_files(root)).items())

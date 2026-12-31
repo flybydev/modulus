@@ -4,7 +4,7 @@ description = "Coordinates a big job on the strong model: plans it, opens other 
 prompt = "@file:prompts/coordinator.prompt"
 llm = "strong"
 # The workspace, then the job: the person's request and the task, kept there for the whole job
-# (functions/code_tools/job.py). Its plan and decisions come with each message, because they change
+# (functions/code_tools/coordination/job.py). Its plan and decisions come with each message, because they change
 context = "functions/code.job_environment"
 turn_context = "functions/code.job_now"
 tools = ["read_file", "outline", "definition", "references", "list_files", "search", "edit_file", "write_file", "run_command", "run_tests", "explore", "delegate", "todo_write", "record_decision", "ask_user", "withdraw_question", "notify_person", "schedule_wakeup", "list_sessions", "send_to_session", "withdraw_message", "answer_session", "watch_session", "show_change", "list_terminals", "open_terminal", "read_terminal", "send_terminal", "watch_terminal", "close_terminal", "notes", "read_process", "stop_process", "list_processes"]
@@ -95,7 +95,7 @@ type = "function"
 function = "functions/code.run_tests"
 
 # Helpers on the cheap tier. Not in the background: what a background helper finds later goes to the coder
-# (waiting_for in functions/code_tools/escalate.py)
+# (waiting_for in functions/code_tools/coordination/escalate.py)
 [tool.explore]
 type = "agent"
 agent = "code_explore"

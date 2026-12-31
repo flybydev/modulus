@@ -52,7 +52,7 @@ def test_references_come_from_the_language_server_at_the_definition(server, repo
 
 
 def test_columns_are_counted_in_utf16_units(servers):
-    column = importlib.import_module("code_tools.repomap")._utf16_column
+    column = importlib.import_module("code_tools.editing.symbols")._utf16_column
     assert column("/* \U0001F600 é */ function go() {}", "go") == 20       # 19 characters, 23 bytes in UTF-8
     assert column("function gone() {}", "go") is None
 
@@ -268,7 +268,7 @@ def test_every_language_asks_its_server(server, repo, name, definer, code, user)
     ("int greet(int a,", True), ("int greet(void) {", True), ("int greet(void);", False), ("int x = greet(1); {", False),
     ("  greet(1);", False), ("return greet(1);", False)])
 def test_a_c_function_on_one_line_is_a_definition_and_a_prototype_is_not(servers, line, defined):
-    names = [name for _, _, name in importlib.import_module("code_tools.repomap").extract("a.c", line)]
+    names = [name for _, _, name in importlib.import_module("code_tools.editing.symbols").extract("a.c", line)]
     assert [name.split("::")[-1] for name in names] == (["greet"] if defined else [])
 
 

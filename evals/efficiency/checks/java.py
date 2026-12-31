@@ -4,12 +4,14 @@
 
 """Check for the java task: methods the index has to find at their line, and calls and fields it must not."""
 
+import importlib
 import os
 import sys
 
 sys.path.insert(0, "modulus/templates/home/functions")
 sys.path.insert(0, os.getcwd())
-from code_tools import repomap as rm
+# By name: the task's commit has this module, and today's code_tools doesn't
+rm = importlib.import_module("code_tools.repomap")
 
 
 def loc(body, kind="class"):

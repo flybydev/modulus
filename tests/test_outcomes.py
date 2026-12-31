@@ -538,7 +538,7 @@ def until(check, timeout=10.0):
 @pytest.fixture
 def watching(live, monkeypatch):
     """watch_session as the coordinator's task calls it: (the call, its inbox, what woke it)."""
-    from code_tools import rex, sessions
+    from code_tools.coordination import rex, sessions
     monkeypatch.setattr(rex, "_rex_panes", set())
     monkeypatch.setattr(sessions, "REATTACH_AFTER", (0.05, 0.05), raising=False)
     woken = []
@@ -697,7 +697,7 @@ def test_a_watch_that_is_stopped_says_so_but_not_after_a_new_conversation(watchi
 
 
 def test_stopping_every_watcher_tells_the_task_about_its_session_watch(live):
-    from code_tools.sessions import watch_session
+    from code_tools.coordination.sessions import watch_session
     boss, got = boss_chat()
 
     async def _run():
@@ -711,7 +711,7 @@ def test_stopping_every_watcher_tells_the_task_about_its_session_watch(live):
 
 
 def test_a_watch_lost_to_a_restart_is_told_once(live):
-    from code_tools.sessions import watch_session
+    from code_tools.coordination.sessions import watch_session
     boss, _ = boss_chat()
     again, got = boss_chat()
 
@@ -731,7 +731,7 @@ def test_a_watch_lost_to_a_restart_is_told_once(live):
 
 
 def test_watching_a_worker_that_reports_here_does_not_wake_twice_for_a_question(live):
-    from code_tools.sessions import watch_session
+    from code_tools.coordination.sessions import watch_session
     worker, (boss, got) = worker_chat(lambda text, *_: ask_user(f"May I {text}?")), boss_chat()
 
     def watch():
@@ -752,7 +752,7 @@ def test_watching_a_worker_that_reports_here_does_not_wake_twice_for_a_question(
 
 
 def test_watching_a_worker_that_reports_here_does_not_wake_twice(live):
-    from code_tools.sessions import watch_session
+    from code_tools.coordination.sessions import watch_session
     worker, (boss, got) = worker_chat(), boss_chat()
 
     async def _run():

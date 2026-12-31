@@ -19,7 +19,9 @@ from tests.tool_parts import shell
 
 load_function(f"{HOME_TEMPLATE}/functions/code.run_command")    # puts code_tools within reach
 
-from code_tools import permissions, rex, state  # noqa: E402
+from code_tools import state  # noqa: E402
+from code_tools.approvals import permissions  # noqa: E402
+from code_tools.coordination import rex  # noqa: E402
 
 CHANGES = ["git stash", "git stash push", "git stash save x", "git stash pop", "git stash apply", "git stash drop",
            "git stash clear", "git stash branch b", "git stash store HEAD"]
