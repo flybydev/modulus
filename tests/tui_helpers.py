@@ -67,15 +67,3 @@ def _render_activity_to_text(activity) -> str:
     c = Console(file=buf, force_terminal=False, color_system=None, width=100)
     c.print(activity._render())
     return buf.getvalue()
-
-
-def _get_kb_handlers(chat):
-    import pytest
-    pytest.importorskip("prompt_toolkit")
-    session = chat._prompt_session()
-    assert session is not None
-    handlers = {}
-    for binding in session.key_bindings.bindings:
-        key_tuple = tuple(getattr(k, "value", k) for k in binding.keys)
-        handlers[key_tuple] = binding.handler
-    return handlers

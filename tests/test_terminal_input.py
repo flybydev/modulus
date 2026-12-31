@@ -5,70 +5,15 @@
 import importlib
 import io
 import threading
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from rich.console import Console
 
 from modulus.core.resources.runtime.terminal import Activity
-from tests.tui_helpers import _chat, _get_kb_handlers, _render_activity_to_text
+from tests.tui_helpers import _chat, _render_activity_to_text
 
 run_cmd = importlib.import_module("modulus.cli.commands.run")
-
-
-def test_prompt_session_survives_missing_private_vt100_cache(monkeypatch):
-    import sys
-    import types
-
-    # Fake prompt_toolkit modules so this runs whether or not prompt_toolkit is installed,
-    # while simulating a future version that removed _IS_PREFIX_OF_LONGER_MATCH_CACHE.
-    fake_pt = types.ModuleType("prompt_toolkit")
-
-    class FakeSession:
-        def __init__(self, **kwargs):
-            self.kwargs = kwargs
-
-    fake_pt.PromptSession = FakeSession
-    fake_comp = types.ModuleType("prompt_toolkit.completion")
-    fake_comp.Completer = object
-    fake_comp.Completion = lambda *a, **kw: (a, kw)
-    fake_hist = types.ModuleType("prompt_toolkit.history")
-    fake_hist.FileHistory = lambda p: p
-    fake_hist.InMemoryHistory = lambda: []
-    fake_kb = types.ModuleType("prompt_toolkit.key_binding")
-
-    class FakeKB:
-        def add(self, *keys):
-            return lambda fn: fn
-
-    fake_kb.KeyBindings = FakeKB
-    fake_keys = types.ModuleType("prompt_toolkit.keys")
-    fake_keys.Keys = SimpleNamespace(ControlJ="c-j")
-    fake_styles = types.ModuleType("prompt_toolkit.styles")
-    fake_styles.Style = SimpleNamespace(from_dict=lambda d: d)
-    fake_input = types.ModuleType("prompt_toolkit.input")
-    fake_ansi = types.ModuleType("prompt_toolkit.input.ansi_escape_sequences")
-    fake_ansi.ANSI_SEQUENCES = {}
-    # vt100_parser without _IS_PREFIX_OF_LONGER_MATCH_CACHE
-    fake_vt = types.ModuleType("prompt_toolkit.input.vt100_parser")
-
-    for name, mod in {
-        "prompt_toolkit": fake_pt,
-        "prompt_toolkit.completion": fake_comp,
-        "prompt_toolkit.history": fake_hist,
-        "prompt_toolkit.key_binding": fake_kb,
-        "prompt_toolkit.keys": fake_keys,
-        "prompt_toolkit.styles": fake_styles,
-        "prompt_toolkit.input": fake_input,
-        "prompt_toolkit.input.ansi_escape_sequences": fake_ansi,
-        "prompt_toolkit.input.vt100_parser": fake_vt,
-    }.items():
-        monkeypatch.setitem(sys.modules, name, mod)
-
-    chat, _ = _chat()
-    session = chat._prompt_session()
-    assert isinstance(session, FakeSession)
 
 
 def test_workspace_files_respects_gitignore_and_keeps_names_with_accents_and_spaces(tmp_path):
@@ -86,35 +31,6 @@ def test_workspace_files_respects_gitignore_and_keeps_names_with_accents_and_spa
     subprocess.run(["git", "-C", str(tmp_path), "add", "café.py"], check=True)
 
     assert sorted(_workspace_files(str(tmp_path))) == [".gitignore", "café.py", "my notes.md"]
-
-
-def test_multiline_input_keybindings_and_the_history_is_in_modulus_home(tmp_path, monkeypatch):
-    import pytest
-    pytest.importorskip("prompt_toolkit")
-    from prompt_toolkit.input.defaults import create_pipe_input
-    from prompt_toolkit.output.defaults import DummyOutput
-
-    monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
-    chat, _ = _chat()
-    session = chat._prompt_session()
-    assert session is not None
-    assert str(tmp_path / "home" / "history") in str(session.history.filename)
-
-    with create_pipe_input() as pipe:
-        session.app.input = pipe
-        session.app.output = DummyOutput()
-
-        # Enter submits
-        pipe.send_text("hello\r")
-        assert session.prompt() == "hello"
-
-        # Trailing backslash + Enter inserts a newline instead of submitting
-        pipe.send_text("line1\\\rline2\r")
-        assert session.prompt() == "line1\nline2"
-
-        # Ctrl+C clears non-empty input, then next text submits cleanly
-        pipe.send_text("discard me\x03kept\r")
-        assert session.prompt() == "kept"
 
 
 def test_feed_key_queues_messages_and_edits_draft():
@@ -449,23 +365,6 @@ def test_slash_autocomplete_matching_popup_and_tab_completion():
     assert chat._cursor == len("/help")
 
 
-def test_history_indicator_idle():
-    import pytest
-    pytest.importorskip("prompt_toolkit")
-    chat, _ = _chat()
-    buf_hist_1 = SimpleNamespace(working_index=0, working_lines=["one", "two", ""])
-    top_1 = chat._box_top(buf_hist_1).value
-    assert "History 1/2" in top_1
-
-    buf_hist_2 = SimpleNamespace(working_index=1, working_lines=["one", "two", ""])
-    top_2 = chat._box_top(buf_hist_2).value
-    assert "History 2/2" in top_2
-
-    buf_draft = SimpleNamespace(working_index=2, working_lines=["one", "two", ""])
-    top_draft = chat._box_top(buf_draft).value
-    assert "History " not in top_draft
-
-
 def test_command_menu_esc_dismiss_and_history_arrows():
     # Busy mode
     chat, _ = _chat()
@@ -508,49 +407,6 @@ def test_command_menu_esc_dismiss_and_history_arrows():
     chat._feed_key("l")
     assert chat._slash_dismissed is False
     assert "/help" in _render_activity_to_text(act)
-
-    # Idle mode
-    idle_chat, _ = _chat()
-    handlers = _get_kb_handlers(idle_chat)
-    calls = []
-
-    class FakeBuf:
-        def __init__(self):
-            self.complete_state = object()
-            self.working_index = 1
-            self.working_lines = ["prev", ""]
-            self.document = SimpleNamespace(on_last_line=True)
-
-        def complete_previous(self):
-            calls.append("complete_previous")
-
-        def complete_next(self):
-            calls.append("complete_next")
-
-        def cancel_completion(self):
-            calls.append("cancel_completion")
-            self.complete_state = None
-
-        def auto_up(self):
-            calls.append("auto_up")
-
-        def auto_down(self):
-            calls.append("auto_down")
-
-    buf = FakeBuf()
-    event = SimpleNamespace(current_buffer=buf, app=SimpleNamespace(invalidate=lambda: None))
-
-    handlers[("up",)](event)
-    handlers[("down",)](event)
-    assert calls == ["complete_previous", "complete_next"]
-
-    handlers[("escape",)](event)
-    assert calls[-1] == "cancel_completion"
-    assert buf.complete_state is None
-
-    handlers[("up",)](event)
-    handlers[("down",)](event)
-    assert calls[-2:] == ["auto_up", "auto_down"]
 
 
 def test_history_scrolling_through_slash_commands_and_exit_on_edit():
@@ -654,7 +510,7 @@ def test_history_scrolling_through_slash_commands_and_exit_on_edit():
     assert chat._history_idx is None
 
 
-def test_double_esc_clear_and_reset(monkeypatch):
+def test_double_esc_clear_and_reset():
     # Busy mode: scrolling history -> double Esc clears draft and resets history_idx/cursor
     chat, _ = _chat()
     chat._history = ["first", "second"]
@@ -683,40 +539,6 @@ def test_double_esc_clear_and_reset(monkeypatch):
     assert chat._draft == "keep me"
     chat._feed_key("\x1b\x1b")
     assert chat._draft == ""
-
-    # Idle mode
-    idle_chat, _ = _chat()
-    handlers = _get_kb_handlers(idle_chat)
-    now = [100.0]
-    monkeypatch.setattr("modulus.core.resources.runtime.terminal.time.monotonic", lambda: now[0])
-
-    class FakeResetBuf:
-        def __init__(self, working_index=1):
-            self.complete_state = None
-            self.working_index = working_index
-            self.working_lines = ["hist", ""]
-            self.reset_calls = 0
-
-        def reset(self):
-            self.reset_calls += 1
-
-    # Idle mode: scrolling history
-    buf_hist = FakeResetBuf(working_index=0)
-    ev_hist = SimpleNamespace(current_buffer=buf_hist, app=SimpleNamespace(invalidate=lambda: None))
-    handlers[("escape",)](ev_hist)
-    assert buf_hist.reset_calls == 0
-    now[0] += 0.2
-    handlers[("escape",)](ev_hist)
-    assert buf_hist.reset_calls == 1
-
-    # Idle mode: normal text
-    buf_norm = FakeResetBuf(working_index=1)
-    ev_norm = SimpleNamespace(current_buffer=buf_norm, app=SimpleNamespace(invalidate=lambda: None))
-    handlers[("escape",)](ev_norm)
-    assert buf_norm.reset_calls == 0
-    now[0] += 0.2
-    handlers[("escape",)](ev_norm)
-    assert buf_norm.reset_calls == 1
 
 
 def test_double_ctrl_c_detaches_from_stuck_worker(monkeypatch):
@@ -750,31 +572,8 @@ def test_double_ctrl_c_detaches_from_stuck_worker(monkeypatch):
     assert event.error == {"stopped": True, "message": "Stopped by user"}
 
 
-def test_handle_live_resize_clears_the_screen_or_the_wrapped_rows_and_resets_the_shape(monkeypatch):
-    import sys
-
-    from modulus.core.resources.runtime.terminal import _handle_live_resize
-
-    def resize(shape, height, screen):
-        buf = io.StringIO()
-        monkeypatch.setattr(sys, "stdout", buf)
-        live = SimpleNamespace(_live_render=SimpleNamespace(_shape=shape))
-        console: Any = SimpleNamespace(is_terminal=True, width=60, height=height)
-        _handle_live_resize(live, console, screen=screen)
-        assert live._live_render._shape is None
-        return buf.getvalue()
-
-    assert resize((100, 20), 20, screen=True) == "\x1b[2J\x1b[H"
-    out = resize((100, 6), 24, screen=False)
-    # old_h=6, wrap_factor=ceil(100/60)=2 -> est_h=12 -> 11 rows up
-    assert out.count("\x1b[1A\x1b[2K") == 11
-    assert out.endswith("\x1b[J")
-
-
 def test_narrow_terminal_clips_hints_without_wrapping():
-    import re
 
-    import pytest
     chat, _ = _chat()
     chat.console = Console(file=io.StringIO(), width=30, height=20, force_terminal=False)
 
@@ -785,13 +584,6 @@ def test_narrow_terminal_clips_hints_without_wrapping():
     hint_part = parts[-1]
     rendered_hint_lines = chat.console.render_lines(hint_part, opts, pad=False)
     assert len(rendered_hint_lines) == 1
-
-    # _box_bottom should clip hint to console width
-    pytest.importorskip("prompt_toolkit")
-    bottom = chat._box_bottom().value
-    lines = bottom.splitlines()
-    clean_hint = re.sub(r"\x1b\[[0-9;]*m", "", lines[1])
-    assert len(clean_hint) <= 30
 
 
 def test_non_interactive_loop_does_not_persist_history():
@@ -811,37 +603,6 @@ def test_non_interactive_loop_does_not_persist_history():
     assert not hist_path.exists()
     # The tests' own MODULUS_HOME keeps every chat they start away from the person's history
     assert not str(hist_path).startswith(str(Path.home() / ".modulus"))
-
-
-def test_legacy_prompt_toolkit_does_not_duplicate_history(monkeypatch):
-    """Legacy PromptSession(FileHistory) already appends to disk; _loop must not write a second copy."""
-    import types
-
-    chat, _ = _chat()
-    chat.interactive = True
-    hist_path = chat._history_path()
-    assert hist_path is not None
-
-    calls = iter(["hello legacy", None])
-
-    def fake_read():
-        val = next(calls)
-        if val is not None:
-            hist_path.parent.mkdir(parents=True, exist_ok=True)
-            with hist_path.open("a", encoding="utf-8") as f:
-                f.write(f"\n# 2026-01-01 00:00:00\n+{val}\n")
-        return val
-
-    chat._session = types.SimpleNamespace(history=types.SimpleNamespace(filename=str(hist_path)))
-    monkeypatch.setattr(chat, "_read", fake_read)
-    chat.read = chat._read
-    chat.handle = lambda text: True
-    chat._loop()
-
-    content = hist_path.read_text(encoding="utf-8")
-    assert content.count("+hello legacy") == 1
-
-
 
 
 def test_switching_tasks_during_a_request_keeps_each_tasks_status_line():

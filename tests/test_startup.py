@@ -168,7 +168,7 @@ def opened(chat):
     before = [m for m in {sorted(SDKS)!r} if m in sys.modules]
     time.sleep(0.1)
     still = [m for m in {sorted(SDKS)!r} if m in sys.modules]
-    chat._in_legacy_loop = True         # the prompt is up
+    chat._piped = True         # the prompt is up
     print(json.dumps([before, still, [m for m in {list(sdks.values())!r} if not wait_for(m)]]))
 TerminalChat.run = opened
 from modulus.cli.commands.run import run

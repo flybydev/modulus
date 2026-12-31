@@ -105,11 +105,10 @@ class TaskRunnerMixin(ChatHost):
     def parallel_command(self, raw_arg: str) -> None:
         """/parallel <prompt>: run an independent task in the background (full-screen chat)."""
         arg = raw_arg.strip()
-        if getattr(self, "_in_legacy_loop", False) or os.environ.get("MODULUS_TUI_LEGACY", "").lower() in ("1", "true", "yes"):
-            # Legacy loop (MODULUS_TUI_LEGACY=1, piped stdin, -p) is single-task only.
+        if self._piped:
             style = "dim" if not arg else "yellow"
             self.console.print(
-                Text("  /parallel needs the full-screen chat (remove MODULUS_TUI_LEGACY=1).", style=style)
+                Text("  /parallel needs the full-screen chat: piped input runs one task at a time.", style=style)
             )
             return
 
@@ -540,7 +539,6 @@ class TaskRunnerMixin(ChatHost):
             self.console.print(Text(f"  This session no longer reports to another one: {why}. Its questions and results "
                                     "stay here.", style="yellow"))
         self._announce_restart(again=True)
-        legacy = getattr(self, "_in_legacy_loop", False) or os.environ.get("MODULUS_TUI_LEGACY") == "1"
 
         # 1. Restore saved tasks from the session entry (empty for older entries without a task list).
         saved_watchers: dict[int, list[dict[str, Any]]] = {}
@@ -559,7 +557,7 @@ class TaskRunnerMixin(ChatHost):
                     tid = int(item["id"])
                 except (KeyError, TypeError, ValueError):
                     continue
-                if legacy and tid != 1:
+                if self._piped and tid != 1:
                     continue
                 saved_ids.add(tid)
                 title = str(item.get("title") or "")
@@ -632,7 +630,7 @@ class TaskRunnerMixin(ChatHost):
                 records_by_sid.setdefault(sid, []).append(record)
                 if sid not in latest_by_sid:
                     latest_by_sid[sid] = record
-                if not legacy and sid.startswith(prefix):
+                if not self._piped and sid.startswith(prefix):
                     suffix = sid[len(prefix):]
                     if suffix.isdigit():
                         pid = int(suffix)
@@ -654,12 +652,12 @@ class TaskRunnerMixin(ChatHost):
         # 3. For every task, rebuild its transcript and resume any unfinished run.
         with self._input_lock:
             all_tasks = sorted(self.tasks.tasks.values(), key=lambda t: t.id)
-        if not legacy:
+        if not self._piped:
             self.sent.restore(latest_by_sid, RESUMED_STATUSES)
 
         resumed = 0
         for task in all_tasks:
-            if legacy and task.id != 1:
+            if self._piped and task.id != 1:
                 continue
             task_records = records_by_sid.get(task.session_id, [])
             self._rebuild_task_transcript(task, task_records)
@@ -783,7 +781,7 @@ class TaskRunnerMixin(ChatHost):
                     "\n  Tell the agent if it should still go ahead: it asks again.", style="yellow"))
 
         # 4. Restore saved automatic-work limits and pending watchers for each task.
-        if not legacy and (saved_watchers or saved_auto_limits or saved_held):
+        if not self._piped and (saved_watchers or saved_auto_limits or saved_held):
             now_wall = time.time()
             for task in all_tasks:
                 limits = saved_auto_limits.get(task.id)

@@ -1,6 +1,6 @@
 [project]
 name = "flyby-modulus"
-version = "0.70.0"
+version = "0.71.0"
 description = "A declarative framework for building applications out of AI agents"
 authors = [
     {name = "Micky Abir", email = "micky.abir@gmail.com"}
@@ -34,7 +34,6 @@ dependencies = [
     "anthropic[vertex]>=2.16.0",
     "ollama>=0.4.0",
     "google-genai>=1.50.0",
-    "prompt_toolkit>=3.0,<4.0",
     "textual>=8.0",
     "pypdf>=4.0",
 ]

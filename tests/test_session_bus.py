@@ -490,7 +490,7 @@ def test_session_message_respects_automatic_cap(short_home, monkeypatch):
     asyncio.run(_run())
 
 
-def test_no_socket_in_legacy_loop_or_api_deployment(short_home, monkeypatch):
+def test_no_socket_for_piped_input_or_api_deployment(short_home, monkeypatch):
     """Legacy TerminalChat.loop() and non-interactive deployments must not create session bus sockets."""
     home = short_home
     monkeypatch.setenv("MODULUS_HOME", str(home))

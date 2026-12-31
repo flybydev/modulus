@@ -32,17 +32,12 @@ modulus.core.resources.memory.conversation
 modulus.core.resources.memory.notes
 modulus.core.resources.memory.tools
 modulus.core.resources.runtime.dashboard
-modulus.core.resources.runtime.dashboard.loop
 modulus.core.resources.runtime.dashboard.textual_screen
 modulus.core.resources.runtime.dashboard.view
-modulus.core.resources.runtime.terminal
 modulus.core.resources.runtime.terminal.addressing
-modulus.core.resources.runtime.terminal.chat
-modulus.core.resources.runtime.terminal.commands
 modulus.core.resources.runtime.terminal.jobs
 modulus.core.resources.runtime.terminal.reporting
 modulus.core.resources.runtime.terminal.task_runner
-modulus.core.resources.runtime.terminal.textual_app
 modulus.core.runs
 modulus.core.session_bus
 modulus.core.setup_detect

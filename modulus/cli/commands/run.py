@@ -518,7 +518,7 @@ def load_sdks_once_up(chat: Any, lives: list[LiveDeployment], closed: threading.
             app = getattr(chat, "_textual_app", None)
             if app is not None and app.call_after_refresh(load):
                 return
-            if getattr(chat, "_in_legacy_loop", False):
+            if getattr(chat, "_piped", False):
                 return load()
 
     threading.Thread(target=wait, name="modulus-sdks-wait", daemon=True).start()

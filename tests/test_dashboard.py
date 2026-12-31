@@ -149,13 +149,12 @@ def test_opening_an_agent_in_the_dashboard_selects_its_entry_in_the_bar():
     assert shown_after({"kind": "main"}) == ["coding", "code"]
 
 
-def test_dashboard_subagents_subflows_read_key_and_idle_parallel_view(monkeypatch):
-    import os
+def test_dashboard_subagents_subflows_and_idle_parallel_view(monkeypatch):
     import sys
 
     from modulus.core.resources.runtime import dashboard as dash_mod
 
-    chat, _ = _chat()
+    chat, out = _chat()
 
     # Subagent attached via AgentTool and agent inside a nested subflow
     sub_llm = SimpleNamespace(
@@ -188,20 +187,6 @@ def test_dashboard_subagents_subflows_read_key_and_idle_parallel_view(monkeypatc
     assert by_name["helper"]["provider"] == "openai"
     assert by_name["helper"]["model"] == "gpt-4o-mini"
 
-    # _read_key: full CSI sequence (>3 bytes), SS3 arrow, and EOF
-    r_fd, w_fd = os.pipe()
-    try:
-        os.write(w_fd, b"\x1b[5~\x1bOB")
-        assert dash_mod._read_key(r_fd, timeout=0.5) == "\x1b[5~"
-        assert dash_mod._read_key(r_fd, timeout=0.5) == "\x1bOB"
-        os.close(w_fd)
-        w_fd = -1
-        assert dash_mod._read_key(r_fd, timeout=0.5) == "\x04"
-    finally:
-        os.close(r_fd)
-        if w_fd != -1:
-            os.close(w_fd)
-
     # Idle task focus path without crashing
     chat._active_activity = None
     t = chat.tasks.new("check lint")
@@ -219,35 +204,10 @@ def test_dashboard_subagents_subflows_read_key_and_idle_parallel_view(monkeypatc
     # EOF exits cleanly
     assert state.handle_key("\x04") == {"action": "exit"}
 
-    # run_dashboard pauses and restores an outer Live when invoked while busy
-    events_log = []
-
-    class FakeOuterLive:
-        def stop(self):
-            events_log.append("outer_stop")
-
-        def start(self):
-            events_log.append("outer_start")
-
-    outer = FakeOuterLive()
-    chat.console._live_stack.append(outer)
-    r_fd, w_fd = os.pipe()
-    try:
-        os.write(w_fd, b"q")
-        monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-        monkeypatch.setattr(sys.stdin, "fileno", lambda: r_fd)
-        import termios
-        import tty
-        monkeypatch.setattr(termios, "tcgetattr", lambda fd: [])
-        monkeypatch.setattr(termios, "tcsetattr", lambda fd, when, attrs: None)
-        monkeypatch.setattr(tty, "setcbreak", lambda fd: None)
-        res = dash_mod.run_dashboard(chat)
-        assert res == {"action": "exit"}
-        assert events_log == ["outer_stop", "outer_start"]
-    finally:
-        chat.console._live_stack.remove(outer)
-        os.close(r_fd)
-        os.close(w_fd)
+    # Piped, there's no screen to take over: it's printed once
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    assert dash_mod.run_dashboard(chat) is None
+    assert "explorer" in out.getvalue()
 
 
 def test_dashboard_machine_alignment_and_live_network_rates(monkeypatch):

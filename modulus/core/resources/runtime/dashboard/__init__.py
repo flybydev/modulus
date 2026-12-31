@@ -25,10 +25,6 @@ from modulus.core.resources.runtime.dashboard.inspector import (
     collect_dashboard_items,
     collect_provider_model_info,
 )
-from modulus.core.resources.runtime.dashboard.loop import (
-    _read_key,
-    run_dashboard,
-)
 from modulus.core.resources.runtime.dashboard.telemetry import (
     _bar,
     _battery_stats,
@@ -40,6 +36,7 @@ from modulus.core.resources.runtime.dashboard.telemetry import (
     _sparkline,
     collect_machine_info,
 )
+from modulus.core.resources.runtime.dashboard.textual_screen import run_dashboard
 from modulus.core.resources.runtime.dashboard.view import DashboardState
 
 __all__ = [
@@ -55,7 +52,6 @@ __all__ = [
     "_memory_stats",
     "_network_stats",
     "_provider_name",
-    "_read_key",
     "_sparkline",
     "apply_dashboard_action",
     "collect_dashboard_items",

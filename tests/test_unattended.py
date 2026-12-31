@@ -281,7 +281,7 @@ def test_background_helper_from_person_turn_leaves_its_question(tmp_path, monkey
     asyncio.run(_run())
 
 
-def test_legacy_non_textual_path_enforces_unattended(tmp_path, monkeypatch):
+def test_piped_input_enforces_unattended(tmp_path, monkeypatch):
     """Legacy non-Textual run_request path enters unattended mode on [automatic] turns and reports refusals."""
     monkeypatch.setenv("MODULUS_DISABLE_SESSION_BUS", "1")
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))

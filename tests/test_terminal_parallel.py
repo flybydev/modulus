@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from rich.console import Console
 
 from modulus.core.resources.runtime.terminal import Activity
-from tests.tui_helpers import _chat, _get_kb_handlers
+from tests.tui_helpers import _chat
 
 run_cmd = importlib.import_module("modulus.cli.commands.run")
 
@@ -198,10 +198,10 @@ def test_parallel_subcommands_view_stop_clear_and_idle_toolbar():
     t2.doing = "done"
 
     # Legacy loop (Decision 7): /parallel prints that it needs the full-screen chat
-    chat._in_legacy_loop = True
+    chat._piped = True
     chat.parallel_command("hello")
     assert "full-screen chat" in buf.getvalue()
-    chat._in_legacy_loop = False
+    chat._piped = False
     buf.truncate(0)
     buf.seek(0)
 
@@ -303,40 +303,6 @@ def test_parallel_command_updates_progress_from_real_events():
 
 
 def test_history_before_parallel_selection_on_down_arrow():
-    # Idle legacy mode: Down arrow advances through history without selecting any task
-    idle_chat, _ = _chat()
-    t_idle = idle_chat.tasks.new("task")
-    t_idle.status = "running"
-    handlers = _get_kb_handlers(idle_chat)
-
-    class FakeHistBuf:
-        def __init__(self):
-            self.complete_state = None
-            self.working_index = 0
-            self.working_lines = ["old1", "old2", ""]
-            self.document = SimpleNamespace(on_last_line=True)
-            self.auto_down_calls = 0
-
-        def auto_down(self):
-            self.auto_down_calls += 1
-            if self.working_index < len(self.working_lines) - 1:
-                self.working_index += 1
-
-    buf = FakeHistBuf()
-    event = SimpleNamespace(current_buffer=buf, app=SimpleNamespace(invalidate=lambda: None))
-
-    handlers[("down",)](event)
-    assert buf.working_index == 1
-    assert idle_chat._selected_task is None
-
-    handlers[("down",)](event)
-    assert buf.working_index == 2
-    assert idle_chat._selected_task is None
-
-    # Legacy idle mode is one task only: Down does not select a task
-    handlers[("down",)](event)
-    assert idle_chat._selected_task is None
-
     # Busy mode: Down advances through history to the draft before selecting a task
     busy_chat, _ = _chat()
     busy_chat._history = ["h1", "h2"]
@@ -453,28 +419,28 @@ def test_parallel_view_clips_to_terminal_height_preserving_tail_and_chrome():
     assert "esc return to main" not in rendered
 
 
-def test_legacy_loop_does_not_restore_or_spawn_background_tasks(tmp_path, monkeypatch):
+def test_piped_input_does_not_restore_or_spawn_background_tasks(tmp_path, monkeypatch):
     from modulus.core.runs import RunStore
     from modulus.core.sessions import record_session
 
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path / "ws"))
-    monkeypatch.setenv("MODULUS_TUI_LEGACY", "1")
 
     chat, _ = _chat()
-    chat.session_id = "legacy-sess"
-    chat.tasks.tasks[1].session_id = "legacy-sess"
+    chat._piped = True
+    chat.session_id = "piped-sess"
+    chat.tasks.tasks[1].session_id = "piped-sess"
     record_session(
         chat.deployment.name,
         str(tmp_path / "ws"),
-        "legacy-sess",
+        "piped-sess",
         tasks=[
-            {"id": 1, "title": "main", "session_id": "legacy-sess"},
-            {"id": 2, "title": "bg work", "session_id": "legacy-sess-p2"},
+            {"id": 1, "title": "main", "session_id": "piped-sess"},
+            {"id": 2, "title": "bg work", "session_id": "piped-sess-p2"},
         ],
     )
     store = RunStore(tmp_path / "runs", chat.deployment.name)
-    rec = store.create("run-legacy-p2", "term", "unfinished bg", "legacy-sess-p2")
+    rec = store.create("run-piped-p2", "term", "unfinished bg", "piped-sess-p2")
     rec.data["status"] = "interrupted"
     rec.save()
     chat.deployment.run_store = store

@@ -9,7 +9,7 @@ watcher or scheduled a timer, and spawning agent-started background tasks, from 
 The runtime that owns the task (the interactive terminal chat) binds a ``TaskInbox`` with
 ``with_inbox(...)`` and a task spawner callback with ``with_spawner(...)``; tools capture them
 on the calling thread with ``require_inbox()`` and ``require_spawner()``. Requests without an
-interactive terminal chat (``--print``, HTTP API, legacy loop) have neither, and calling them
+interactive terminal chat (``--print``, HTTP API, piped input) have neither, and calling them
 raises ``NoInbox`` or ``NoTaskSpawner``.
 
 The inbox also keeps the questions an unattended turn leaves for the person (``human.ask_later``): the

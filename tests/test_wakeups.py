@@ -285,7 +285,7 @@ def test_start_agent_task_marks_message_keeps_focus_and_enforces_cap(monkeypatch
     chat.tasks = TaskManager("s1")
     chat.tasks.new("main")
     chat._input_lock = threading.RLock()
-    chat._in_legacy_loop = False
+    chat._piped = False
     chat._on_inbox_deliver = lambda _t: None
     chat._textual_app = None
     chat.reports = None
@@ -348,7 +348,7 @@ def test_watchers_command_lists_and_stops():
     t2.started_by_task = 1
     t2.status = "running"
     chat._input_lock = threading.RLock()
-    chat._in_legacy_loop = False
+    chat._piped = False
     chat._on_inbox_deliver = lambda _t: None
     chat._textual_app = None
     chat.console = Console(record=True, width=120)
@@ -607,7 +607,7 @@ def test_task_runner_queued_message_formatting():
     chat._save_session_tasks = lambda *a, **k: None
     chat._input_lock = threading.RLock()
     chat._on_inbox_deliver = lambda _t: None
-    chat._in_legacy_loop = False
+    chat._piped = False
     chat._textual_app = None
     chat.console = Console(record=True, width=120)
     chat.show_thinking = False
@@ -847,13 +847,12 @@ def _make_persistent_chat(tmp_path, monkeypatch, session_id: str, delivered: lis
     from modulus.core.resources.runtime.terminal.task import TaskManager
 
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
-    monkeypatch.delenv("MODULUS_TUI_LEGACY", raising=False)
     chat = object.__new__(TerminalChat)
     chat.session_id = session_id
     chat.tasks = TaskManager(session_id)
     chat.tasks.new("")
     chat._input_lock = threading.RLock()
-    chat._in_legacy_loop = False
+    chat._piped = False
     chat._textual_app = None
     chat._resumed = False
     chat.sent = SentMessages(chat)

@@ -3,10 +3,8 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import json
-import math
 import os
 import re
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -34,27 +32,6 @@ DIFF_LINES = 40
 NEW_FILE_LINES = 12
 
 
-def _handle_live_resize(live: Any, console: Console, *, screen: bool = False) -> None:
-    """Reset Rich Live cursor/screen state on terminal resize so reflowed lines don't leave ghosts."""
-    live_render = getattr(live, "_live_render", None)
-    shape = getattr(live_render, "_shape", None) if live_render is not None else None
-    if screen:
-        if getattr(console, "is_terminal", False):
-            sys.stdout.write("\x1b[2J\x1b[H")
-            sys.stdout.flush()
-        if live_render is not None and hasattr(live_render, "_shape"):
-            live_render._shape = None
-    elif shape is not None and getattr(console, "is_terminal", False):
-        old_w, old_h = shape
-        new_w = max(getattr(console, "width", 0), 1)
-        new_h = max(getattr(console, "height", 1), 1)
-        wrap_factor = math.ceil(old_w / new_w) if old_w > new_w else 1
-        est_h = old_h * wrap_factor
-        rows_up = min(max(est_h - 1, 0), max(new_h - 1, 0))
-        sys.stdout.write("\r\x1b[2K" + ("\x1b[1A\x1b[2K" * rows_up) + "\x1b[J")
-        sys.stdout.flush()
-        if live_render is not None and hasattr(live_render, "_shape"):
-            live_render._shape = None
 HELP = [
     ("/new", "start a new conversation for the focused task (only task 1 updates the folder's last session)"),
     ("/compact", "shorten older turns in the focused task's conversation memory now; /compact 2m sets when requests are shortened (compact_at)"),

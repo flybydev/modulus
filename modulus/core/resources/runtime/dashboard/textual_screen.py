@@ -5,6 +5,7 @@
 """Textual fullscreen Screen and standalone App for /dashboard."""
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 from textual import events
@@ -131,8 +132,11 @@ class DashboardApp(App[dict[str, Any] | None]):
         self.exit(action)
 
 
-def run_textual_dashboard(chat: DashboardChatProtocol | Any) -> dict[str, Any] | None:
-    """Run /dashboard as a Textual screen (if inside ModulusTerminalApp) or standalone Textual App."""
+def run_dashboard(chat: DashboardChatProtocol | Any) -> dict[str, Any] | None:
+    """Show /dashboard: a screen of the full-screen chat, or an app of its own without one. Piped, it's printed once."""
+    if not sys.stdin.isatty():
+        chat.console.print(DashboardState(chat).render(width=chat.console.width, height=chat.console.height))
+        return None
     textual_app = getattr(chat, "_textual_app", None)
     if textual_app is not None and textual_app.is_running:
         textual_app.open_dashboard()

@@ -2,7 +2,6 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import codecs
 import io
 import os
 import queue
@@ -51,7 +50,6 @@ from modulus.core.resources.runtime.terminal.btw import BtwMixin
 from modulus.core.resources.runtime.terminal.commands import CommandsMixin
 from modulus.core.resources.runtime.terminal.formatting import (
     ACCENT,
-    _handle_live_resize,
     duration,
     shorten_home,
     tokens,
@@ -97,7 +95,6 @@ def run_headless(app) -> object:
     Run the chat app without a terminal, until it's told to stop: SIGTERM (`modulus stop`) and SIGINT end it the
     way /quit does, so background commands are stopped and the session leaves the live list.
     """
-    import signal
 
     def stop(signum, frame) -> None:
         app.call_later(app._begin_quit)
@@ -185,7 +182,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         self._slash_idx: int = 0
         self._slash_dismissed: bool = False
         self._last_esc_at: float = 0.0
-        self._in_legacy_loop: bool = False
+        # Whether messages are read line by line from a pipe or a script (_loop), not typed in the full-screen chat
+        self._piped: bool = False
         self._textual_app: Any = None
         self._on_inbox_deliver: Any = None
         self._notifier: Any = None
@@ -322,11 +320,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         self.reports.title = str(node.params.get("title") or self.node) if node else self.node
         self._announce_restart()
         self.reports.status("idle")
-        use_textual = (
-            self.interactive
-            and self.read == self._read
-            and os.environ.get("MODULUS_TUI_LEGACY") != "1"
-        )
+        use_textual = self.interactive and self.read == self._read
         try:
             if self.headless:
                 from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
@@ -337,18 +331,15 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                 # the terminal translating scroll events into Up/Down history keys in alt-screen.
                 left_on_purpose = bool(ModulusTerminalApp(self).run(mouse=True))
             else:
-                self._in_legacy_loop = True
-                try:
-                    self.console.clear()
-                    self.banner()
-                    self._restore_tasks()
-                    if self.first_message:
-                        if first := self.without_agents_scope(self.first_message):
-                            self._queued.append(first)
-                        self.first_message = None
-                    left_on_purpose = self._loop()
-                finally:
-                    self._in_legacy_loop = False
+                self._piped = True
+                self.console.clear()
+                self.banner()
+                self._restore_tasks()
+                if self.first_message:
+                    if first := self.without_agents_scope(self.first_message):
+                        self._queued.append(first)
+                    self.first_message = None
+                left_on_purpose = self._loop()
             if left_on_purpose:
                 # Left on purpose (not the terminal closing): nothing to start again
                 self.reports.clear_resume()
@@ -377,15 +368,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             self.reports.resume(argv, os.environ.get("MODULUS_CWD"))
 
     def _loop(self) -> bool:
-        """Read and handle messages until the user leaves. True when they chose to."""
-        self._in_legacy_loop = True
-        try:
-            return self._legacy_loop()
-        finally:
-            self._in_legacy_loop = False
-
-    def _legacy_loop(self) -> bool:
-        """Single-task legacy input loop."""
+        """Read and handle messages from a pipe or a script, one task at a time, until they end. True when it was left on purpose."""
+        self._piped = True
         interrupted = float("-inf")
         while True:
             with self._input_lock:
@@ -421,12 +405,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             if text is None:
                 self.console.print()
                 return True
-            persist = self.interactive or self._textual_app is not None
-            if persist and self.read == self._read:
-                session = getattr(self, "_session", None)
-                if session is not None and hasattr(getattr(session, "history", None), "filename"):
-                    persist = False
-            self._record_history(text.strip(), persist=persist)
+            self._record_history(text.strip(), persist=False)
             if not self.handle(text.strip()):
                 return True
 
@@ -1547,13 +1526,13 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         reporter = self._make_unattended_reporter(task, task_console)
         auto_ctx = unattended() if is_auto_turn else nullcontext()
 
-        # Legacy synchronous terminal path (non-Textual, focused task on main thread)
+        # Piped input: the request runs while this waits for it
         if (
             self._textual_app is None
             and task.id == self.tasks.focused
             and threading.current_thread() is threading.main_thread()
         ):
-            def _legacy_work(activity):
+            def work(activity):
                 with (with_notifier(self._get_notifier()), unattended_reporter(reporter), auto_ctx, with_images(images),
                       scope.with_scope(task.scope, task.said), self._briefed(task, event)):
                     return deployment.push(self.node, text, task.session_id,
@@ -1561,7 +1540,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
 
             res = self._watch(
                 event,
-                _legacy_work,
+                work,
                 task=task,
                 task_console=task_console,
             )
@@ -1748,23 +1727,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         if self._textual_app is not None:
             return self._watch_textual(event, start)
         out = task_console or self.console
-        def _snapshot_input() -> tuple[str, list[str], int | None, dict[str, Any]]:
-            with self._input_lock:
-                return (
-                    self._draft,
-                    list(self._queued),
-                    self._selected_queued,
-                    {
-                        "cursor": self._cursor,
-                        "slash_idx": self._slash_idx,
-                        "slash_dismissed": self._slash_dismissed,
-                        "history_pos": (self._history_idx + 1, len(self._history)) if self._history_idx is not None else None,
-                        "btw": self._view.btw_snapshot(),
-                    },
-                )
-
-        input_box = _snapshot_input if self.console.is_terminal else None
-        activity = Activity(self.console, self.show_thinking, self.reports, input_box=input_box)
+        activity = Activity(self.console, self.show_thinking, self.reports)
         owner = self.tasks.current
         owner.activity = activity
         with self._input_lock:
@@ -1788,43 +1751,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         worker = threading.Thread(target=work, args=(activity,), daemon=True)
         worker.start()
 
-        fd = None
-        old_term = None
-        if self.interactive:
-            try:
-                import select
-                import termios
-                import tty
-                fd = sys.stdin.fileno()
-                old_term = termios.tcgetattr(fd)
-                tty.setcbreak(fd)
-                sys.stdout.write("\x1b[?2004h")
-                sys.stdout.flush()
-            except Exception:
-                fd, old_term = None, None
-
-        decoder = codecs.getincrementaldecoder("utf-8")("replace")
-
         def drain_questions(live):
             while not questions.empty():
-                if fd is not None and old_term is not None:
-                    sys.stdout.write("\x1b[?2004l")
-                    sys.stdout.flush()
-                    termios.tcsetattr(fd, termios.TCSADRAIN, old_term)
-                try:
-                    self._answer(questions.get(), live, activity, event)
-                finally:
-                    if fd is not None and old_term is not None:
-                        tty.setcbreak(fd)
-                        sys.stdout.write("\x1b[?2004h")
-                        sys.stdout.flush()
-
-        resized = threading.Event()
-        prev_sigwinch = None
-        if self.console.is_terminal and hasattr(signal, "SIGWINCH") and threading.current_thread() is threading.main_thread():
-            def _on_winch(_signum, _frame):
-                resized.set()
-            prev_sigwinch = signal.signal(signal.SIGWINCH, _on_winch)
+                self._answer(questions.get(), live, activity, event)
 
         def _handle_interrupt() -> bool:
             """First Ctrl+C requests cooperative stop; a second Ctrl+C detaches from a stuck worker."""
@@ -1837,32 +1766,10 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             return False
 
         def wait(live=None):
-            last_size = (self.console.width, self.console.height)
             while worker.is_alive():
                 try:
-                    cur_size = (self.console.width, self.console.height)
-                    if resized.is_set() or cur_size != last_size:
-                        resized.clear()
-                        last_size = cur_size
-                        if live is not None:
-                            _handle_live_resize(live, self.console, screen=False)
-                            live.refresh()
                     drain_questions(live)
-                    if fd is not None:
-                        ready, _, _ = select.select([fd], [], [], 0.05)
-                        if ready and questions.empty():
-                            raw = os.read(fd, 4096)
-                            if raw:
-                                text = decoder.decode(raw)
-                                if "\x03" in text:
-                                    if _handle_interrupt():
-                                        break
-                                    text = text.replace("\x03", "")
-                                if text:
-                                    self._feed_key(text)
-                                    self._drain_immediate_commands(activity)
-                    else:
-                        worker.join(0.1)
+                    worker.join(0.1)
                     self._drain_immediate_commands(activity)
                     drain_questions(live)
                 except KeyboardInterrupt:
@@ -1880,8 +1787,6 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                 # Into a file or a pipe: no status line, which would write a frame ten times a second
                 wait()
         finally:
-            if prev_sigwinch is not None:
-                signal.signal(signal.SIGWINCH, prev_sigwinch)
             if owner.activity is activity:
                 owner.activity = None
             with self._input_lock:
@@ -1890,10 +1795,6 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                     self._commit_selected_queued(delete_if_empty=False)
                     self._selected_queued = None
                     self._draft, self._saved_draft = self._saved_draft, ""
-            if fd is not None and old_term is not None:
-                sys.stdout.write("\x1b[?2004l")
-                sys.stdout.flush()
-                termios.tcsetattr(fd, termios.TCSADRAIN, old_term)
         self.last = event
         self._count(activity, task=task)
         self.print_reply(event, activity, console=out)

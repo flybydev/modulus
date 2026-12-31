@@ -43,7 +43,7 @@ When agents work beside the lead (a search it handed out, a worker, a reviewer, 
 
 Choosing an agent shows its own transcript in place of the request's: its tool calls and their results, what it wrote, its answer, and the same for helpers of its own. The status line follows it too. A line at the top says whose transcript it is, with the helper's id (`explore (h2)`), and how to get back. The first entry shows the whole request again, with everything that arrived meanwhile. An agent that finishes while you're looking at it stays on screen, marked `finished`, until you press `↓`, also when the request itself is over. Sending a message or a command goes back to the whole request.
 
-A helper started in the background shows only its start and its end in the whole request; choose it to see what it's doing. It leaves the line when the agent that started it finishes (`left running` when it's still at work), and its transcript ends there. In the plain terminal loop (`MODULUS_TUI_LEGACY=1`) the text above can't be swapped, so `↓` changes only the live text and the status line.
+A helper started in the background shows only its start and its end in the whole request; choose it to see what it's doing. It leaves the line when the agent that started it finishes (`left running` when it's still at work), and its transcript ends there.
 
 A tool can attach a diff to its result for the screen (`ToolOutput(text, diff=...)`, see [Agents](agents.md#python-functions)), and a long-running tool or function step can report progress through `ctx.log(text)` or a `log` event. `ctx.notice(text)` in a function step prints a line that stays in the transcript. The reply is rendered as Markdown.
 
@@ -147,7 +147,7 @@ A monitor that ends says so in the task, with the reason: `watch on 04fb6fc5 end
 - **A monitor** shows what it watches, its last event, and when and why it ended. The line at the top says since when it watches.
 - **Stopping:** `ctrl+x` stops the shell or monitor that's shown, and only while one is; the line at the top says how it went. Stopping a shell also ends the monitors that watch it.
 
-What arrives in the request meanwhile is there when you go back to it, and sending a message or a command goes back too. `modulus attach` has the same views and `ctrl+x`; with `--read-only` you can look but not stop. The plain terminal loop (`MODULUS_TUI_LEGACY=1`) has no such views; `/watchers` lists and stops the monitors there.
+What arrives in the request meanwhile is there when you go back to it, and sending a message or a command goes back too. `modulus attach` has the same views and `ctrl+x`; with `--read-only` you can look but not stop.
 
 ### Questions that wait for you
 

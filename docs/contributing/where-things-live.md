@@ -49,7 +49,7 @@ This table says which files each part of Modulus is in, for people and coding ag
 | Bundled packs (no install: `terminal`, `web`, `api` triggers and replies) | `modulus/packs/` |
 | Serving a flow's triggers (internal runtime), HTTP server, chat page, terminal chat | `modulus/core/resources/deployment.py`, `modulus/core/resources/runtime/`, `modulus/core/resources/runtime/terminal/` (`chat.py`, `task.py`, `task_runner.py`, `textual_app.py`, `views.py`: whose each transcript line is) |
 | The agents of a running deployment and whether a subscription pays for them, for the terminal chat and the dashboard alike | `modulus/core/resources/runtime/deployment_agents.py` |
-| Fullscreen TUI dashboard (`/dashboard`: machine telemetry, models/costs, tasks) | `modulus/core/resources/runtime/dashboard/` (`telemetry.py`, `inspector.py`, `view.py`, `loop.py`) |
+| Fullscreen TUI dashboard (`/dashboard`: machine telemetry, models/costs, tasks) | `modulus/core/resources/runtime/dashboard/` (`telemetry.py`, `inspector.py`, `view.py`, `textual_screen.py`) |
 | Terminal status and restart (OSC 7501, OSC 7577) for terminals like Rex | `modulus/core/resources/runtime/terminal_protocols.py` |
 | Crash log recording, secret scrubbing, and crash handlers | `modulus/core/crash.py` |
 | What the code agent may do without asking: the ladder every approval goes through (`permit`), rules in `permissions.toml`, the classifier, the log of decisions (`approvals.jsonl`, and `allowed.jsonl` for what a rule or the mode `allow` let through, `by`) | `modulus/templates/home/functions/code_tools/permissions.py`, `decision_log.py` beside it, `unclear_deletes.py` (deletes whose targets can't be read, which no model decides on), `prompts/unattended_classifier.prompt` |

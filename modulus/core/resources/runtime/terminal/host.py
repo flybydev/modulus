@@ -56,6 +56,7 @@ class ChatHost:
     _immediate_commands: deque[str]
     _history: list[str]
     _in_watch: bool
+    _piped: bool
     _steer_now: threading.Event
     _active_activity: Activity | None
     _textual_app: Any
