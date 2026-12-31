@@ -34,6 +34,7 @@ from modulus.core.resources.flow import Flow, FlowError, plain_text
 from modulus.core.resources.human import Waiting, unattended_reporter, waiting, worker_info
 from modulus.core.resources.memory import Memory
 from modulus.core.serving.polling import Poller
+from modulus.core.serving.sweeper import Sweeper
 from modulus.core.state import leases, locks
 from modulus.core.state.store import Conflict, LocalStateStore, StateStore
 
@@ -146,7 +147,6 @@ class Deployment:
         self.memories = memories or {}
         self.root = root
         self.state: StateStore = state if state is not None else LocalStateStore(self.root / ".modulus")
-        self.sweep_every: float = float(config.params.get("sweep_every", 30))
         self.vars: dict[str, Any] = dict(vars) if vars else {}
         self.node_types: NodeTypes = node_types if node_types is not None else load_node_types(self.root)
         self.consumers: dict[str, list[NodeConfig]] = {}
@@ -163,10 +163,8 @@ class Deployment:
         self._file_lock = threading.Lock()
         self._routes_lock = threading.Lock()
         self._source_routes_cache: dict[str, list[tuple[str, str, Callable[..., Any]]]] = {}
-        self._sweeper_lock = threading.Lock()
-        self._sweeper_stop: threading.Event | None = None
-        self._sweeper_thread: threading.Thread | None = None
         self.poller = Poller(self)
+        self.sweeper = Sweeper(self)
 
     def nodes_of(self, *types: str) -> list[NodeConfig]:
         return [n for n in self.config.nodes.values() if n.type in types]
@@ -219,14 +217,8 @@ class Deployment:
             except OSError as e:
                 if run_id is not None:
                     raise   # unsaved, it could start twice
-                print(f"[modulus] {self.name}: runs can't be saved, so they can't be resumed: {e}",
-                      file=sys.stderr)
-            threading.Thread(
-                target=self.push,
-                args=(node.name, text, session_id),
-                kwargs={"event": event, "reply_to": reply_to},
-                daemon=True,
-            ).start()
+                self._warn_unsaved(e)
+            self._push_in_background(event, text, session_id)
             return event.id
 
         def runs() -> list[dict[str, Any]]:
@@ -331,13 +323,15 @@ class Deployment:
             return {int(self.config.port): [n.name for n in self.nodes_of(*SERVER_NODES)] + listening}
         return {}
 
-    def _asking_sink(self, origin: str) -> NodeConfig | None:
-        """The first node hearing about runs from `origin` whose module defines a callable ask()."""
-        for sink in self._conversation_nodes(origin):
-            nt = self._node_type(sink)
-            if nt is not None and callable(getattr(nt.module(), "ask", None)):
-                return sink
-        return None
+    def _hook(self, node: NodeConfig, name: str) -> Callable[..., object] | None:
+        """A trigger's or reply's function `name`, called with the node's settings and context last. None without one."""
+        nt = self._node_type(node)
+        if nt is None or nt.kind not in ("reply", "trigger"):
+            return None
+        fn = getattr(nt.module(), name, None)
+        if not callable(fn):
+            return None
+        return lambda *args: fn(*args, self._node_config(node, nt), self._sink_context(node))
 
     def _record_refused(self, event: Event, question: str) -> None:
         """Keep a question that nobody could answer in the run's record: a tool may hide that it was refused."""
@@ -349,28 +343,20 @@ class Deployment:
                 "step": worker_info().get("role") or event.step, "when": time.time()})
         event.record.save()
 
-    def _call_sink(self, node: NodeConfig, method_name: str, *args: Any) -> None:
-        nt = self._node_type(node)
-        if nt is None or nt.kind not in ("reply", "trigger"):
-            return
-        fn = getattr(nt.module(), method_name, None)
-        if not callable(fn):
-            return
+    def _call_sink(self, node: NodeConfig, name: str, *args: Any) -> bool:
+        """Call a node's function `name`, if it has one (False without). A failure is only warned about."""
+        hook = self._hook(node, name)
+        if hook is None:
+            return False
         try:
-            fn(*args, self._node_config(node, nt), self._sink_context(node))
+            hook(*args)
         except Exception as e:
-            print(f"[modulus] warning: node '{node.name}' {method_name}() failed: {e}", file=sys.stderr)
+            print(f"[modulus] warning: node '{node.name}' {name}() failed: {e}", file=sys.stderr)
+        return True
 
     def _notify_sinks(self, sinks: list[NodeConfig], reply_to: Any, text: str) -> None:
-        notified = False
-        for sink in sinks:
-            nt = self._node_type(sink)
-            if nt is None or nt.kind not in ("reply", "trigger"):
-                continue
-            if callable(getattr(nt.module(), "notify", None)):
-                self._call_sink(sink, "notify", reply_to, text)
-                notified = True
-        if not notified:
+        notified = [self._call_sink(sink, "notify", reply_to, text) for sink in sinks]
+        if not any(notified):
             print(f"[modulus] warning: {text}", file=sys.stderr)
 
     def handle(self, origin: str, body: Any, on_event=None, event: Event | None = None) -> Event:
@@ -418,14 +404,14 @@ class Deployment:
         return event
 
     def push(self, origin: str, text: str, session_id: str | None = None, on_event=None,
-             event: Event | None = None, reply_to: Any = None,
-             _preacquired_leases: dict[str, Any] | None = None) -> Event:
+             event: Event | None = None, reply_to: Any = None, held: dict[str, leases.Lease] | None = None) -> Event:
         """
         Send a value from node `origin` through the deployment. Failures don't raise: they end the
         event with `error` set, and the trace of what ran before. So does stopping it (see stop).
         The run is checkpointed as it goes, so a stopped or failed one can be resumed (see resume).
+        `held` are the locks it waited for and has now, by name (see Sweeper).
         """
-        event = event or Event(origin, reply_to=reply_to)
+        event = event or Event(origin)
         if reply_to is not None:
             event.reply_to = reply_to
         event.session_id, event.query = session_id, text
@@ -435,17 +421,57 @@ class Deployment:
                                                      max_cost=event.own_limit())
                 self.run_store.carry_worktree(event.record)
             except OSError as e:   # a read-only project still runs, without pausing
-                print(f"[modulus] {self.name}: runs can't be saved, so they can't be resumed: {e}", file=sys.stderr)
-        watcher = on_event
+                self._warn_unsaved(e)
         sinks = self._conversation_nodes(origin)
+        # The node that asks a person what the run needs to know: such a run can wait for the answer without a thread
+        asker = None
+        if event.reply_to is not None and event.record is not None:
+            asker = next((sink for sink in sinks if self._hook(sink, "ask")), None)
         traced = None
         if self.telemetry:
             from modulus.core.telemetry import RunTrace
             traced = RunTrace(self.telemetry, self.name, event.id, text, session_id)
+        event.on_event = self._tracker(event, sinks, [traced.on_event] if traced else [], on_event)
 
-        def track(progress: dict[str, Any]) -> None:
+        with self._runs_lock:
+            self.runs[event.id] = event
+        try:
+            turn = self._wait_for_turn(event)
+            if turn is None:
+                event.error = {"message": "Stopped before it started", "flow": None, "step": None, "stopped": True}
+                self._tell_failed(event, sinks)
+                return event
+            wait: Waiting | None = None
+            try:
+                wait = self._run_nodes(event, text, sinks, asker, held)
+            finally:
+                turn.release()
+                for lease in (held or {}).values():
+                    lease.release()     # the run ended before the step that needed it
+                self._record_end(event, wait, sinks, asker)
+                if event.error is not None:
+                    self._tell_failed(event, sinks)
+        finally:
+            with self._runs_lock:
+                self.runs.pop(event.id, None)
             if traced is not None:
-                traced.on_event(progress)
+                traced.finish((event.error or {}).get("message"), event.cost)
+        return event
+
+    def _push_in_background(self, event: Event, text: str, session_id: str | None,
+                            held: dict[str, leases.Lease] | None = None) -> None:
+        threading.Thread(target=self.push, args=(event.origin, text, session_id), kwargs={"event": event, "held": held},
+                         daemon=True).start()
+
+    def _warn_unsaved(self, error: OSError) -> None:
+        print(f"[modulus] {self.name}: runs can't be saved, so they can't be resumed: {error}", file=sys.stderr)
+
+    def _tracker(self, event: Event, sinks: list[NodeConfig], first: list[Callable[[dict[str, Any]], None]],
+                 watcher: Callable[[dict[str, Any]], None] | None) -> Callable[[dict[str, Any]], None]:
+        """What a run's progress events go to: its trace, its record, whoever watches it, and the nodes that show it."""
+        def track(progress: dict[str, Any]) -> None:
+            for follow in first:
+                follow(progress)
             if progress.get("event") == "turn_done" and event.record is not None:
                 event.record.add_usage(progress)
             if progress.get("event") == "step":
@@ -457,335 +483,110 @@ class Deployment:
             # What a background helper does in between its start and end isn't the conversation's progress
             for sink in sinks if not progress.get("in_background") else ():
                 self._call_sink(sink, "progress", event.reply_to, progress)
-        event.on_event = track
+        return track
 
-        with self._runs_lock:
-            self.runs[event.id] = event
+    def _wait_for_turn(self, event: Event) -> "threading.Lock | None":
+        """Wait for the requests ahead, and return the lock to release after this one. None if it's stopped meanwhile."""
+        conversation = event.session_id
+        if conversation is None and event.reply_to is not None:
+            conversation = event.id     # it answers someone of its own
+        if self.config.params.get("one_at_a_time"):
+            conversation = None
+        turn = self.locks.get(conversation)
+        while not turn.acquire(timeout=0.2):
+            if event.cancel.is_set():
+                return None
+        return turn
+
+    def _run_nodes(self, event: Event, text: str, sinks: list[NodeConfig], asker: NodeConfig | None,
+                   held: dict[str, leases.Lease] | None) -> Waiting | None:
+        """Run what follows the event's node. Returns what the run has to wait for, or None; a failure is in event.error."""
+        polled = self._is_polled(event.origin)
+        event.waiting, event.began = False, time.time()
         try:
-            # Wait for the requests ahead, but give up waiting if this one is stopped meanwhile
-            lock_key = None if self.config.params.get("one_at_a_time") else (
-                session_id if session_id is not None else (event.id if event.reply_to is not None else None)
-            )
-            lock = self.locks.get(lock_key)
-            while not lock.acquire(timeout=0.2):
-                if event.cancel.is_set():
-                    event.error = {"message": "Stopped before it started", "flow": None, "step": None, "stopped": True}
-                    for sink in sinks:
-                        self._call_sink(sink, "failed", event.reply_to, event.error["message"])
-                    return event
-            waiter = None
-            ask_sink: NodeConfig | None = None
-            if event.reply_to is not None and event.record is not None:
-                ask_sink = self._asking_sink(origin)
-                if ask_sink is not None:
-                    def _waiter(question: str, choices: list[str] | None) -> str:
-                        return secrets.token_urlsafe(24)
-                    waiter = _waiter
-            polled = self._is_polled(origin)
-            waiting_info: Waiting | None = None
+            with (
+                with_reply_to(event.reply_to),
+                with_answer(lambda text: _answer(event, text), CHAT_PACKS.get(self._origin_type(event.origin))),
+                waiting((lambda question, choices: secrets.token_urlsafe(24)) if asker is not None else None),
+                unattended_reporter(lambda q: self._record_refused(event, q)) if polled else nullcontext(),
+                locks.lock_context(on_release=self.sweeper.lock_released, preacquired=held),
+                budget.budget_context(self.root, self.state, event.id,
+                                      on_warn=lambda text: self._notify_sinks(sinks, event.reply_to, text)),
+            ):
+                self._deliver_from(event.origin, text, event, depth=0)
+        except Waiting as wait:
+            return wait
+        except FlowError as e:
+            print(f"[modulus] {self.name}: {e}", file=sys.stderr)
+            event.error = {"message": (e.stopped and event.stop_reason) or str(e), "flow": e.flow, "step": e.step,
+                           "stopped": e.stopped}
+        except Exception as e:
+            print(f"[modulus] {self.name}: {event.origin} failed:", file=sys.stderr)
+            traceback.print_exc()
+            event.error = {"message": f"{type(e).__name__}: {e}", "flow": None, "step": None}
+        except BaseException:
+            # Ctrl+C where no chat turns it into a stop (-p, replay, evals): it goes on up, and the run is paused
+            event.cancel.set()
+            event.error = {"message": "Interrupted", "flow": None, "step": event.step, "stopped": True}
+            raise
+        return None
+
+    def _record_end(self, event: Event, wait: Waiting | None, sinks: list[NodeConfig], asker: NodeConfig | None) -> None:
+        """Save how the run ended: done, failed, stopped, or waiting for something."""
+        if event.record is None:
+            return
+        if wait is None and event.error is None:
+            # Done: nothing to resume, kept as history (see modulus.core.runs)
+            event.record.finish(event.response, event.cost, event.trace)
+            self.run_store.prune()
+            return
+        event.record.record_outcome(event.cost, event.trace)
+        if wait is not None:
+            self._leave_waiting(event, wait, sinks, asker)
+        elif event.error is not None:
+            event.record.set(status="paused" if event.error.get("stopped") else "failed",
+                             error=event.error["message"], step=event.error.get("step") or event.step)
+
+    def _leave_waiting(self, event: Event, wait: Waiting, sinks: list[NodeConfig], asker: NodeConfig | None) -> None:
+        """Save what the run waits for, then see to it that somebody ends the wait: the sweeper, or the person asked."""
+        step = wait.step or event.step
+        if wait.kind == "lock":
+            what: dict[str, Any] = {"kind": "lock", "lock": wait.lock}
+        elif wait.kind == "budget":
+            what = {"kind": "budget"}
+        else:
+            what = {"key": wait.wait_key, "question": wait.question, "choices": wait.choices}
+        event.record.set(status="waiting", step=step, wait={**what, "step": step, "when": time.time()})
+        if wait.kind == "lock":
+            # It may have been released before this run was saved as waiting for it
+            if wait.lock and leases.holder(self.state, locks.lease_name(wait.lock)) is None:
+                self.sweeper.lock_released(wait.lock)
+        elif wait.kind == "budget":
+            settings = budget.load_budget_config(self.root)
+            cap = f" (${settings.monthly:.2f})" if settings is not None else ""
+            self._notify_sinks(sinks, event.reply_to, f"Monthly budget{cap} is spent; this run is waiting. "
+                                                      f"Raise [budget] monthly in modulus.toml to resume.")
+        elif asker is not None and (ask := self._hook(asker, "ask")) is not None:
             try:
-                event.waiting, event.began = False, time.time()
-                with (
-                    with_reply_to(event.reply_to),
-                    with_answer(lambda text: _answer(event, text), CHAT_PACKS.get(self._origin_type(origin))),
-                    waiting(waiter),
-                    unattended_reporter(lambda q: self._record_refused(event, q)) if polled else nullcontext(),
-                    locks.lock_context(on_release=self._on_lock_release, preacquired=_preacquired_leases),
-                    budget.budget_context(
-                        self.root,
-                        self.state,
-                        event.id,
-                        on_warn=lambda text: self._notify_sinks(sinks, event.reply_to, text),
-                    ),
-                ):
-                    self._deliver_from(origin, text, event, depth=0)
-            except Waiting as w:
-                waiting_info = w
-            except FlowError as e:
-                print(f"[modulus] {self.name}: {e}", file=sys.stderr)
-                event.error = {"message": (e.stopped and event.stop_reason) or str(e), "flow": e.flow, "step": e.step,
-                               "stopped": e.stopped}
+                ask(event.reply_to, wait.question, wait.choices, wait.wait_key)
             except Exception as e:
-                print(f"[modulus] {self.name}: {origin} failed:", file=sys.stderr)
-                traceback.print_exc()
-                event.error = {"message": f"{type(e).__name__}: {e}", "flow": None, "step": None}
-            except BaseException:
-                # Ctrl+C where no chat turns it into a stop (-p, replay, evals): it goes on up, and the run is paused
-                event.cancel.set()
-                event.error = {"message": "Interrupted", "flow": None, "step": event.step, "stopped": True}
-                raise
-            finally:
-                lock.release()
-                if _preacquired_leases:
-                    for leftover in list(_preacquired_leases.values()):
-                        leftover.release()
-                    _preacquired_leases.clear()
-                if event.record is not None:
-                    if waiting_info is not None:
-                        step = waiting_info.step or event.step
-                        event.record.record_outcome(event.cost, event.trace)
-                        if waiting_info.kind == "lock":
-                            event.record.set(
-                                status="waiting",
-                                step=step,
-                                wait={
-                                    "kind": "lock",
-                                    "lock": waiting_info.lock,
-                                    "step": step,
-                                    "when": time.time(),
-                                },
-                            )
-                            if waiting_info.lock and leases.holder(self.state, locks.lease_name(waiting_info.lock)) is None:
-                                self._on_lock_release(waiting_info.lock)
-                        elif waiting_info.kind == "budget":
-                            event.record.set(
-                                status="waiting",
-                                step=step,
-                                wait={
-                                    "kind": "budget",
-                                    "step": step,
-                                    "when": time.time(),
-                                },
-                            )
-                            cfg = budget.load_budget_config(self.root)
-                            cap_str = f" (${cfg.monthly:.2f})" if cfg is not None else ""
-                            msg = (
-                                f"Monthly budget{cap_str} is spent; this run is waiting. "
-                                f"Raise [budget] monthly in modulus.toml to resume."
-                            )
-                            self._notify_sinks(sinks, event.reply_to, msg)
-                        else:
-                            event.record.set(
-                                status="waiting",
-                                step=step,
-                                wait={
-                                    "key": waiting_info.wait_key,
-                                    "question": waiting_info.question,
-                                    "choices": waiting_info.choices,
-                                    "step": step,
-                                    "when": time.time(),
-                                },
-                            )
-                            if ask_sink is not None:
-                                nt = self._node_type(ask_sink)
-                                fn = getattr(nt.module(), "ask", None) if nt is not None else None
-                                if nt is not None and callable(fn):
-                                    try:
-                                        fn(
-                                            event.reply_to,
-                                            waiting_info.question,
-                                            waiting_info.choices,
-                                            waiting_info.wait_key,
-                                            self._node_config(ask_sink, nt),
-                                            self._sink_context(ask_sink),
-                                        )
-                                    except Exception as e:
-                                        print(f"[modulus] warning: sink '{ask_sink.name}' ask() failed: {e}", file=sys.stderr)
-                                        event.error = {"message": f"{type(e).__name__}: {e}", "flow": None, "step": step}
-                                        event.record.set(status="failed", error=event.error["message"], step=step, wait=None)
-                                        waiting_info = None
-                    elif event.error is None:
-                        # Done: nothing to resume, kept as history (see modulus.core.runs)
-                        event.record.finish(event.response, event.cost, event.trace)
-                        self.run_store.prune()
-                    else:
-                        event.record.record_outcome(event.cost, event.trace)
-                        event.record.set(status="paused" if event.error.get("stopped") else "failed",
-                                         error=event.error["message"], step=event.error.get("step") or event.step)
-                if waiting_info is None and event.error is not None:
-                    for sink in sinks:
-                        self._call_sink(sink, "failed", event.reply_to, event.error["message"])
-        finally:
-            with self._runs_lock:
-                self.runs.pop(event.id, None)
-            if traced is not None:
-                traced.finish((event.error or {}).get("message"), event.cost)
-        return event
+                print(f"[modulus] warning: sink '{asker.name}' ask() failed: {e}", file=sys.stderr)
+                event.error = {"message": f"{type(e).__name__}: {e}", "flow": None, "step": step}
+                event.record.set(status="failed", error=event.error["message"], step=step, wait=None)
+
+    def _tell_failed(self, event: Event, sinks: list[NodeConfig]) -> None:
+        assert event.error is not None
+        for sink in sinks:
+            self._call_sink(sink, "failed", event.reply_to, event.error["message"])
 
     def resume_waiting(self, wait_key: str, answer: str) -> str:
         """Deliver `answer` to a waiting run by `wait_key`, resume it in the background, and return its run_id."""
-        record = self.run_store.claim_wait(wait_key, answer)
-        node = record.data["node"]
-        text = record.data.get("text", "")
-        session_id = record.data.get("session_id")
-        reply_to = record.data.get("reply_to")
-        event = self._resumed(record)
-        threading.Thread(
-            target=self.push,
-            args=(node, text, session_id),
-            kwargs={"event": event, "reply_to": reply_to},
-            daemon=True,
-        ).start()
+        return self.carry_on(self.run_store.claim_wait(wait_key, answer))
+
+    def carry_on(self, record: Any, held: dict[str, leases.Lease] | None = None) -> str:
+        """Go on with a waiting run this process just claimed, in the background, from the step it was on. Returns its id."""
+        self._push_in_background(self._resumed(record), record.data.get("text", ""), record.data.get("session_id"), held)
         return record.id
-
-    def _on_lock_release(self, _lock_name: str) -> None:
-        try:
-            self.sweep()
-        except Exception as e:
-            print(f"[modulus] warning: sweep after lock release failed: {e}", file=sys.stderr)
-
-    def fire_schedules(self, now: float | None = None) -> list[str]:
-        """
-        Start a run for every schedule that's due (see modulus.core.serving.schedule), returning the run ids. When each
-        last fired is kept in the state store, claimed with compare-and-swap, so a schedule fires once even
-        when several processes serve the flow, and a restart doesn't fire it again early. The first look at a
-        schedule only remembers the time, unless it says at_start.
-        """
-        now = time.time() if now is None else now
-        started: list[str] = []
-        for node in self.scheduled_nodes():
-            nt = self._node_type(node)
-            assert nt is not None
-            if not nt.has_callable("due"):
-                continue
-            config = self._node_config(node, nt)
-            key = f"schedules/{self.name}/{node.name}.json"
-            entry = self.state.get(key)
-            try:
-                last = json.loads(entry.data).get("last") if entry is not None else None
-                fire = bool(config.get("at_start")) if last is None else bool(nt.module().due(config, last, now))
-            except Exception as e:
-                print(f"[modulus] warning: schedule {node.name}: {e}", file=sys.stderr)
-                continue
-            if last is not None and not fire:
-                continue
-            try:
-                # Claimed from the state as it was read: whoever writes first fires it
-                self.state.put(key, json.dumps({"last": now}).encode(),
-                               if_generation=entry.generation if entry is not None else None)
-            except Conflict:
-                continue
-            if fire:
-                session = config.get("session") or None
-                started.append(self._source_context(node).start_run(str(config.get("message", "")),
-                                                                     session_id=session))
-        return started
-
-    def sweep(self) -> list[str]:
-        """
-        Resume, in queue order, runs waiting for a named lock that is now free (including one left
-        by a holder whose lease expired). Safe to call from several processes at once: leases and
-        CAS transitions on run records decide who resumes what.
-        """
-        resumed: list[str] = []
-        for lock_name in locks.list_queues(self.state):
-            while True:
-                queue = locks.peek_queue(self.state, lock_name)
-                if not queue:
-                    break
-                run_id = queue[0]
-                record = self.run_store.get(run_id)
-                if record is None:
-                    locks.dequeue(self.state, lock_name, run_id)
-                    continue
-                if record.status == "running":
-                    break
-                wait = record.data.get("wait")
-                if (
-                    record.status != "waiting"
-                    or not isinstance(wait, dict)
-                    or wait.get("kind") != "lock"
-                    or wait.get("lock") != lock_name
-                ):
-                    locks.dequeue(self.state, lock_name, run_id)
-                    continue
-                lease = leases.acquire(self.state, locks.lease_name(lock_name), run_id, ttl=30.0)
-                if lease is None:
-                    break
-                claimed = self.run_store.claim_lock_wait(run_id, lock_name)
-                if claimed is None:
-                    lease.release()
-                    locks.dequeue(self.state, lock_name, run_id)
-                    continue
-                locks.dequeue(self.state, lock_name, run_id)
-                node = claimed.data["node"]
-                text = claimed.data.get("text", "")
-                session_id = claimed.data.get("session_id")
-                reply_to = claimed.data.get("reply_to")
-                event = self._resumed(claimed)
-                threading.Thread(
-                    target=self.push,
-                    args=(node, text, session_id),
-                    kwargs={
-                        "event": event,
-                        "reply_to": reply_to,
-                        "_preacquired_leases": {lock_name: lease},
-                    },
-                    daemon=True,
-                ).start()
-                resumed.append(claimed.id)
-                break
-        cfg = budget.load_budget_config(self.root)
-        if cfg is None or budget.get_spend(self.state) < cfg.monthly:
-            for record in self.run_store.list():
-                wait = record.data.get("wait")
-                if (
-                    record.status != "waiting"
-                    or not isinstance(wait, dict)
-                    or wait.get("kind") != "budget"
-                ):
-                    continue
-                claimed = self.run_store.claim_budget_wait(record.id)
-                if claimed is None:
-                    continue
-                node = claimed.data["node"]
-                text = claimed.data.get("text", "")
-                session_id = claimed.data.get("session_id")
-                reply_to = claimed.data.get("reply_to")
-                event = self._resumed(claimed)
-                threading.Thread(
-                    target=self.push,
-                    args=(node, text, session_id),
-                    kwargs={"event": event, "reply_to": reply_to},
-                    daemon=True,
-                ).start()
-                resumed.append(claimed.id)
-        return resumed
-
-    def start_sweeper(self) -> None:
-        """Run sweep(), schedules and polls once now, then every `sweep_every` seconds on a daemon thread."""
-        with self._sweeper_lock:
-            if self._sweeper_thread is not None and self._sweeper_thread.is_alive():
-                return
-            stop = threading.Event()
-            self._sweeper_stop = stop
-            try:
-                self.sweep()
-                self.fire_schedules()
-                self.poller.tick()
-            except Exception as e:
-                print(f"[modulus] warning: initial sweep failed: {e}", file=sys.stderr)
-
-            def _loop() -> None:
-                # Schedules are kept to the minute, so the sweeper looks at least every 30 seconds while there are any
-                interval = max(0.05, min(self.sweep_every, 30) if self.scheduled_nodes() else self.sweep_every)
-                while not stop.wait(interval):
-                    try:
-                        self.sweep()
-                        self.fire_schedules()
-                        self.poller.tick()
-                    except Exception as e:
-                        print(f"[modulus] warning: sweep failed: {e}", file=sys.stderr)
-
-            t = threading.Thread(target=_loop, name=f"modulus-sweep-{self.name}", daemon=True)
-            self._sweeper_thread = t
-            t.start()
-
-    @property
-    def sweeping(self) -> bool:
-        return self._sweeper_thread is not None and self._sweeper_thread.is_alive()
-
-    def stop_sweeper(self) -> None:
-        """Stop the background sweeper thread if running."""
-        with self._sweeper_lock:
-            stop = self._sweeper_stop
-            t = self._sweeper_thread
-            self._sweeper_stop = None
-            self._sweeper_thread = None
-        if stop is not None:
-            stop.set()
-        if t is not None and t.is_alive():
-            t.join(timeout=2.0)
 
     def active_runs(self) -> list[Event]:
         """Snapshot of currently active or waiting runs."""

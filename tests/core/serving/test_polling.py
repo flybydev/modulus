@@ -301,7 +301,7 @@ def test_a_slow_poll_does_not_hold_up_a_schedule(root, monkeypatch):
     deployment = serve(root)
     polling, go = threading.Event(), threading.Event()
     monkeypatch.setattr(feed(deployment), "poll", lambda config, ctx: polling.set() or go.wait(30) and [])
-    deployment.start_sweeper()
+    deployment.sweeper.start()
     try:
         assert polling.wait(15)
         # The schedule comes due while the poll hangs
@@ -310,7 +310,7 @@ def test_a_slow_poll_does_not_hold_up_a_schedule(root, monkeypatch):
         assert not go.is_set()
     finally:
         go.set()
-        deployment.stop_sweeper()
+        deployment.sweeper.stop()
         deployment.poller.join(15)
     runs(deployment)
 

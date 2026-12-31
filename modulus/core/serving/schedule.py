@@ -7,7 +7,7 @@ Times for scheduled triggers: an interval (`every = "30m"`) or a five-field cron
 (`cron = "0 9 * * 1-5"`: minute, hour, day of the month, month, day of the week).
 
 A schedule only answers "is it due?" given when it last fired: the deployment's sweeper asks every minute or so
-(see Deployment.fire_schedules), records the time it fired in the state store, and starts the run. Cron times are
+(see Sweeper.fire_schedules), records the time it fired in the state store, and starts the run. Cron times are
 read in the schedule's time zone (the machine's by default). A time missed while nothing was running is skipped,
 unless `catch_up` is set, which runs it once (however many were missed) when Modulus is back.
 """

@@ -87,11 +87,11 @@ def build_app(source, token: str | None = None, hub: dict[str, Any] | None = Non
     hub = hub if hub is not None else {live.deployment.name: live}
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        live.deployment.start_sweeper()
+        live.deployment.sweeper.start()
         try:
             yield
         finally:
-            live.deployment.stop_sweeper()
+            live.deployment.sweeper.stop()
 
     app = FastAPI(title=f"modulus: {live.deployment.name}", lifespan=lifespan)
 

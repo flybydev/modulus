@@ -53,7 +53,7 @@ def test_a_lock_goes_to_the_first_run_in_the_queue_that_still_waits_for_it(deplo
         claim = RunStore.claim_lock_wait
         monkeypatch.setattr(RunStore, "claim_lock_wait",
                             lambda store, run, lock: None if run == "first" else claim(store, run, lock))
-    assert deployment.sweep() == (["second"] if next_one_runs else [])
+    assert deployment.sweeper.sweep() == (["second"] if next_one_runs else [])
     wait_until(lambda: deployment.resumed == (["second"] if next_one_runs else []))
     assert locks.peek_queue(deployment.state, "door") == ([] if next_one_runs else ["first", "second"])
     assert leases.holder(deployment.state, "lock-door") == ("second" if next_one_runs else None)
@@ -64,10 +64,17 @@ def test_runs_wait_for_the_budget_until_the_month_has_room(deployment, tmp_path)
     budget.record_charge(deployment.state, "earlier", 3.0)
     settings = tmp_path / "modulus.toml"
     settings.write_text("[budget]\nmonthly = 2.0\n")
-    assert deployment.sweep() == [] and deployment.run_store.get("r1").status == "waiting"
+    assert deployment.sweeper.sweep() == [] and deployment.run_store.get("r1").status == "waiting"
     settings.write_text("[budget]\nmonthly = 5.0\n")
-    assert deployment.sweep() == ["r1"]
+    assert deployment.sweeper.sweep() == ["r1"]
     wait_until(lambda: deployment.resumed == ["r1"])
+
+
+def test_schedules_shorten_a_long_interval(deployment, monkeypatch):
+    deployment.sweeper.every = 300.0
+    assert deployment.sweeper.interval == 300.0
+    monkeypatch.setattr(deployment, "scheduled_nodes", lambda: ["tick"])
+    assert deployment.sweeper.interval == 30.0
 
 
 def test_the_sweeper_looks_at_once_and_goes_on_after_a_look_that_fails(deployment, monkeypatch, capsys):
@@ -78,16 +85,17 @@ def test_the_sweeper_looks_at_once_and_goes_on_after_a_look_that_fails(deploymen
         if len(looks) == 4:
             enough.set()
         raise RuntimeError(f"look {len(looks)} failed")
-    monkeypatch.setattr(deployment, "sweep", look)
-    deployment.sweep_every = 0.05
+    sweeper = deployment.sweeper
+    monkeypatch.setattr(sweeper, "sweep", look)
+    sweeper.every = 0.05
     try:
-        deployment.start_sweeper()
+        sweeper.start()
         assert looks[0] == threading.current_thread().name      # before whoever started it goes on
-        deployment.start_sweeper()
-        assert [t.name for t in threading.enumerate()].count("modulus-sweep-d") == 1 and deployment.sweeping
+        sweeper.start()
+        assert [t.name for t in threading.enumerate()].count("modulus-sweep-d") == 1 and sweeper.running
         assert enough.wait(10)
     finally:
-        deployment.stop_sweeper()
-    assert not deployment.sweeping
+        sweeper.stop()
+    assert not sweeper.running
     said = capsys.readouterr().err
     assert "initial sweep failed: look 1 failed" in said and "warning: sweep failed: look 3 failed" in said

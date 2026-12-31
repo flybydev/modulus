@@ -187,7 +187,7 @@ def test_a_lock_a_resumed_run_no_longer_needs_is_free_again(project):
     deployment, _ = _serve(project)
     lease = leases.acquire(deployment.state, "lock-door", "run1", ttl=60)
     assert lease is not None
-    deployment.push("inbox", "hello", _preacquired_leases={"door": lease})
+    deployment.push("inbox", "hello", held={"door": lease})
     assert leases.holder(deployment.state, "lock-door") is None
 
 
@@ -217,7 +217,7 @@ def test_a_run_waiting_for_a_dead_holders_lock_takes_it_after_a_restart_once_it_
     time.sleep(1.2)
     second, _ = _serve(project)
     # A sweep (what `modulus run` does on start and every sweep_every seconds) finds the expired lock
-    second.sweep()
+    second.sweeper.sweep()
     sent = wait_until(lambda: outbox(project, "send"))
     assert sent[0]["message"] == "late released"
 

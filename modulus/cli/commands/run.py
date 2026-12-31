@@ -169,7 +169,7 @@ class Runner:
                 print(f"{Fore.GREEN}  {name}: port {port} serves {', '.join(live.ports().get(port, []))}"
                       f"{Style.RESET_ALL}")
         else:
-            _running(live).start_sweeper()
+            _running(live).sweeper.start()
         self.lives[name] = live
         result.update(ok=True, port=wanted[0] if wanted else None)
         return result
@@ -203,7 +203,7 @@ class Runner:
         for _, server in self.servers:
             server.stop()
         for live in self.lives.values():
-            _running(live).stop_sweeper()
+            _running(live).sweeper.stop()
         for name, _ in self.servers:
             remove_run_file(Path("."), name)
 

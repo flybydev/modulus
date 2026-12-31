@@ -110,7 +110,7 @@ def test_a_run_over_the_months_budget_waits_until_the_cap_is_raised(project):
 
     # It carries on at the next sweep once there's room again
     (project / "modulus.toml").write_text("[vars]\n\n[budget]\nmonthly = 10.0\nwarn_at = 0.5\n")
-    deployment.sweep()
+    deployment.sweeper.sweep()
     wait_until(lambda: store.get(third).status == "done")
     assert any(e["reply_to"] == {"chat": "three"} for e in outbox(project, "send"))
 

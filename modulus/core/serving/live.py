@@ -280,9 +280,9 @@ class LiveDeployment:
     def _swap_in(self, new: Deployment) -> None:
         """Serve `new` from now on, moving the sweeper to it: it resumes queued runs and fires schedules as `new` says."""
         old, self.deployment = self.deployment, new
-        if old is not None and old.sweeping:
-            old.stop_sweeper()
-            new.start_sweeper()
+        if old is not None and old.sweeper.running:
+            old.sweeper.stop()
+            new.sweeper.start()
         self.load_sdks()
 
     def reload(self) -> dict[str, Any]:

@@ -109,24 +109,24 @@ def test_the_sweeper_fires_a_due_schedule_once_even_from_two_processes(tmp_path,
     runs_elsewhere = started_runs(second, monkeypatch)
     now = at("2026-12-23T09:00")
     # The first look only remembers the time
-    assert first.deployment.fire_schedules(now) == [] and second.deployment.fire_schedules(now) == []
-    assert first.deployment.fire_schedules(now + 1800) == []
+    assert first.deployment.sweeper.fire_schedules(now) == [] and second.deployment.sweeper.fire_schedules(now) == []
+    assert first.deployment.sweeper.fire_schedules(now + 1800) == []
     # Due: whichever process looks first fires it, and the other sees it claimed (same state on disk)
-    assert first.deployment.fire_schedules(now + 3600) == ["run1"]
-    assert second.deployment.fire_schedules(now + 3601) == []
+    assert first.deployment.sweeper.fire_schedules(now + 3600) == ["run1"]
+    assert second.deployment.sweeper.fire_schedules(now + 3601) == []
     assert runs == [("Write the nightly report", "nightly")] and runs_elsewhere == []
     # A restart (a new deployment over the same state) doesn't fire it again early
     third = LiveDeployment("nightly", root)
     third.start()
     started_runs(third, monkeypatch)
-    assert third.deployment.fire_schedules(now + 3700) == []
+    assert third.deployment.sweeper.fire_schedules(now + 3700) == []
 
 
 def test_at_start_fires_on_the_first_look(tmp_path, monkeypatch):
     live = LiveDeployment("nightly", project(tmp_path, 'every = "1d"\nmessage = "Go"\nat_start = true'))
     live.start()
     runs = started_runs(live, monkeypatch)
-    assert live.deployment.fire_schedules(at("2026-12-23T09:00")) == ["run1"] and runs == [("Go", None)]
+    assert live.deployment.sweeper.fire_schedules(at("2026-12-23T09:00")) == ["run1"] and runs == [("Go", None)]
 
 
 def test_a_schedule_that_cant_be_read_doesnt_hold_up_the_others(tmp_path, monkeypatch, capsys):
@@ -136,7 +136,7 @@ def test_a_schedule_that_cant_be_read_doesnt_hold_up_the_others(tmp_path, monkey
     live.start()
     runs = started_runs(live, monkeypatch)
     live.deployment.state.put("schedules/nightly/tick.json", b"cut off")
-    assert live.deployment.fire_schedules(at("2026-12-23T09:00")) == ["run1"] and runs == [("Second", None)]
+    assert live.deployment.sweeper.fire_schedules(at("2026-12-23T09:00")) == ["run1"] and runs == [("Second", None)]
     assert "warning: schedule tick:" in capsys.readouterr().err
 
 
@@ -146,16 +146,16 @@ def test_a_change_moves_the_sweeper_to_the_new_version(tmp_path, change):
     (root / "modulus.toml").write_text('[profile.other]\nX = "1"\n')
     live = LiveDeployment("nightly", root)
     old = live.start()
-    old.start_sweeper()
+    old.sweeper.start()
     try:
         if change == "reload":
             (root / "flows/nightly.toml").write_text((root / "flows/nightly.toml").read_text().replace("1h", "2h"))
         assert getattr(live, change)(*["other"] * (change == "set_profile"))["ok"]
         assert live.deployment is not old
-        assert not old.sweeping and live.deployment.sweeping
+        assert not old.sweeper.running and live.deployment.sweeper.running
     finally:
-        old.stop_sweeper()
-        live.deployment.stop_sweeper()
+        old.sweeper.stop()
+        live.deployment.sweeper.stop()
 
 
 def test_modulus_run_stays_up_for_a_schedule_and_picks_up_edits(tmp_path, monkeypatch):

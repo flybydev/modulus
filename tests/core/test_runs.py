@@ -221,7 +221,7 @@ def test_a_resumed_run_keeps_its_max_cost_and_counts_what_it_spent_before(tmp_pa
         ended = threading.Event()
         real = deployment.push
         monkeypatch.setattr(deployment, "push", lambda *a, **k: (real(*a, **k), ended.set()))
-        assert deployment.resume_waiting("k", "yes") if how == "answered" else deployment.sweep()
+        assert deployment.resume_waiting("k", "yes") if how == "answered" else deployment.sweeper.sweep()
         assert ended.wait(15)
     else:
         again = deployment.new_event("chat")
