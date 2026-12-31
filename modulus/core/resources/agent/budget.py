@@ -2,14 +2,21 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+"""What a request may spend, in dollars or working time, and asking the person whether to go on once that's used up."""
+
 import threading
 import uuid
 from collections.abc import Callable, Iterator
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from modulus.core.invariants import invariant
-from modulus.core.resources.human import PausableClock
+from modulus.core.resources.agent.request import report_progress
+from modulus.core.resources.agent.stopping import Stopped
+from modulus.core.resources.human import NoOneToAsk, PausableClock, QuestionWithdrawn, ask_user, can_ask_now
 from modulus.core.resources.llm.prices import money
+
+if TYPE_CHECKING:
+    from modulus.core.resources.agent.agent import Agent
 
 # A request's max_cost that lifts every max_cost under it, of its flows and their agents (the terminal
 # chat's `/budget off`), where None keeps them
@@ -228,4 +235,48 @@ class TimeBudget(Budget):
     def amount(value: float | None) -> str:
         minutes = round(value or 0.0, 1)
         return f"{minutes:g} minute{'' if minutes == 1 else 's'}"
+
+
+def used_up(agent: "Agent") -> Budget | None:
+    """
+    The budget that stops the agent's request, or None. When one is used up and a person is watching, they're
+    asked whether to raise it first, so a cap pauses long work instead of ending it.
+    """
+    def check() -> None:
+        if agent.cancel is not None and agent.cancel.is_set():
+            raise Stopped()
+
+    while (broke := agent.budget.exceeded()) is not None:
+        if not can_ask_now():
+            return broke
+        # Agents working side by side can run into the same limit: the first one asks, the others wait
+        while not broke.ask_lock.acquire(timeout=0.1):
+            report_progress(agent=agent)
+            check()
+        try:
+            if broke.declined:
+                return broke
+            if agent.budget.exceeded() is not broke:
+                continue
+            check()
+            more = f"Raise it by {broke.amount(broke.step)}"
+            try:
+                answer = ask_user(f"The {broke.what} of {broke.owner} ({broke.amount(broke.limit)}) is used up: "
+                                  f"{broke.amount(broke.spent)} spent, and {agent.name} isn't done. Raise the limit?",
+                                  [more, "No limit for this request", "Stop here"]).strip().lower()
+            except QuestionWithdrawn:
+                return broke        # this agent stops, but nobody declined: the next one that gets here asks
+            except NoOneToAsk:
+                answer = ""
+            check()
+            if answer.startswith(("raise", "yes")):
+                broke.raise_limit()
+            elif answer.startswith("no limit"):
+                broke.root().lift()
+            else:
+                broke.declined = True
+                return broke
+        finally:
+            broke.ask_lock.release()
+    return None
 

@@ -19,7 +19,7 @@ from modulus.core.approvals.scope import persons_words
 from modulus.core.budget import has_active_budget
 from modulus.core.hooks import MAX_STOP_CONTINUES
 from modulus.core.resources.agent import model_errors, structured
-from modulus.core.resources.agent.budget import Budget
+from modulus.core.resources.agent.budget import Budget, used_up
 from modulus.core.resources.agent.conversation import Conversation, _check_tool_call_results, _rebuild, _replay
 from modulus.core.resources.agent.deferred import CALL_SPEC, unwrapped
 from modulus.core.resources.agent.model_errors import SignInExpired, sign_in_refused, worth_retrying
@@ -32,20 +32,17 @@ from modulus.core.resources.agent.records import (
     _clip,
     _tool_event,
 )
-from modulus.core.resources.agent.request import Request, _request, _running, _said, report_progress
+from modulus.core.resources.agent.request import Request, _request, _running, _said
 from modulus.core.resources.agent.stopping import Guard, Stopped, ToolLimit, ToolTimedOut
 from modulus.core.resources.agent.watchdog import StallError, StallWatchdog
 from modulus.core.resources.agent.with_results import Questions, give_again
 from modulus.core.resources.attachments import take_images
 from modulus.core.resources.human import (
-    NoOneToAsk,
     PausableClock,
-    QuestionWithdrawn,
     Waiting,
     ask_user,
     asking_together,
     can_ask,
-    can_ask_now,
     drain_interjections,
     is_unattended,
     pause_on_ask,
@@ -901,48 +898,6 @@ class Agent:
             self.budget.charge(dollars)
         return dollars
 
-    def _used_up(self) -> Budget | None:
-        """
-        The budget that stops this request, or None. When one is used up and a person is watching, they're
-        asked whether to raise it first, so a cap pauses long work instead of ending it.
-        """
-        while (broke := self.budget.exceeded()) is not None:
-            if not can_ask_now():
-                return broke
-            # Agents working side by side can run into the same limit: the first one asks, the others wait
-            while not broke.ask_lock.acquire(timeout=0.1):
-                report_progress(agent=self)
-                if self.cancel is not None and self.cancel.is_set():
-                    raise Stopped()
-            try:
-                if broke.declined:
-                    return broke
-                if self.budget.exceeded() is not broke:
-                    continue
-                if self.cancel is not None and self.cancel.is_set():
-                    raise Stopped()
-                more = f"Raise it by {broke.amount(broke.step)}"
-                try:
-                    answer = ask_user(f"The {broke.what} of {broke.owner} ({broke.amount(broke.limit)}) is used up: "
-                                      f"{broke.amount(broke.spent)} spent, and {self.name} isn't done. Raise the limit?",
-                                      [more, "No limit for this request", "Stop here"]).strip().lower()
-                except QuestionWithdrawn:
-                    return broke        # this agent stops, but nobody declined: the next one that gets here asks
-                except NoOneToAsk:
-                    answer = ""
-                if self.cancel is not None and self.cancel.is_set():
-                    raise Stopped()
-                if answer.startswith(("raise", "yes")):
-                    broke.raise_limit()
-                elif answer.startswith("no limit"):
-                    broke.root().lift()
-                else:
-                    broke.declined = True
-                    return broke
-            finally:
-                broke.ask_lock.release()
-        return None
-
     @property
     def last_cost(self) -> float:
         """Dollars the last request spent, with the agents it handed tasks to (0 when prices are unknown)."""
@@ -1236,7 +1191,7 @@ class Agent:
             return response
 
         # Nothing left to spend before it starts (the flow, or the agent that handed it this task, used it up)
-        spent = self._used_up()
+        spent = used_up(self)
         if spent is not None:
             self.last_cut_short = "budget"
             if self.depth == 0:         # what a helper left is for the agent that called it, which is told
@@ -1483,7 +1438,7 @@ class Agent:
             if stuck:
                 warn(f"stopped calling tools: it made the same {stuck} call {REPEAT_STOP} times with the same result")
                 break
-            broke = self._used_up()
+            broke = used_up(self)
             if broke is not None:
                 if self.depth == 0:
                     self.budget.cut_short(self.name)
