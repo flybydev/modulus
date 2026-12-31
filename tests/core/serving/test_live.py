@@ -11,8 +11,14 @@ import sys
 import pytest
 from fastapi.testclient import TestClient
 
+from modulus.core.models import DeploymentConfig, FlowConfig, StepConfig
+from modulus.core.resources.agent import Agent
+from modulus.core.resources.flow import Flow
+from modulus.core.resources.memory import LocalMemory
+from modulus.core.serving.deployment import Deployment
 from modulus.core.serving.fastapi_runtime import build_app
-from modulus.core.serving.live import LiveDeployment, remove_run_file, running_deployments, write_run_file
+from modulus.core.serving.live import TOKEN_HEADER, LiveDeployment, remove_run_file, running_deployments, write_run_file
+from tests.support.fakes import FakeEmbedder, ScriptedLLM
 from tests.support.projects import CHAT_APP, HELPER, chat_project
 
 
@@ -382,3 +388,39 @@ def test_a_reload_brings_in_new_tools_and_deferred_tools_and_keeps_the_conversat
     assert {"hi", "bye", "load_tools"} <= set(helper.tools) and helper.deferred == ["bye"]
     # Tool lists aren't memory settings: the conversation carries on
     assert live.deployment.memories["helper"]["session"] is session
+
+
+def test_stop_and_memory_routes_require_token_when_configured():
+    mem = LocalMemory("notes", FakeEmbedder())
+    mem.add("hello world")
+    flow = Flow(FlowConfig(name="f", steps={"s": StepConfig(name="s", agent="a")}),
+                {"a": Agent("a", ScriptedLLM("hi"))})
+    dep = Deployment(
+        DeploymentConfig(name="d", nodes={}),
+        {"f": flow},
+        memories={"a": {"notes": mem}},
+    )
+    app = build_app(dep, token="secret-token")
+    client = TestClient(app)
+
+    assert client.post("/_modulus/deployments/d/stop").status_code == 403
+    assert client.post("/_modulus/deployments/d/stop/abc").status_code == 403
+    assert client.get("/_modulus/memory").status_code == 403
+    assert client.get("/_modulus/memory/a/notes").status_code == 403
+    assert client.post("/_modulus/memory/a/notes", json={"text": "x"}).status_code == 403
+    assert client.delete("/_modulus/memory/a/notes/nope").status_code == 403
+
+    headers = {TOKEN_HEADER: "secret-token"}
+    assert client.post("/_modulus/deployments/d/stop", headers=headers).status_code == 200
+    assert client.get("/_modulus/memory", headers=headers).status_code == 200
+    assert client.get("/_modulus/memory/a/notes", headers=headers).status_code == 200
+
+
+def test_routes_answer_a_body_that_isnt_json_and_a_fixed_deployment_with_4xx():
+    from modulus.core.serving.live import RELOAD_ROUTE, TEST_ROUTE
+
+    flow = Flow(FlowConfig(name="f", steps={"s": StepConfig(name="s", agent="a")}), {"a": Agent("a", ScriptedLLM("hi"))})
+    client = TestClient(build_app(Deployment(DeploymentConfig(name="d", nodes={}), {"f": flow}), token="t"))
+    headers = {TOKEN_HEADER: "t"}
+    assert client.post(RELOAD_ROUTE, headers=headers).status_code == 409
+    assert client.post(TEST_ROUTE, headers=headers, content="not json").status_code == 400

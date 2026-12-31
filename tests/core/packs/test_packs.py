@@ -16,6 +16,7 @@ import pytest
 from typer.testing import CliRunner
 
 from modulus.cli.main import app
+from tests.support.paths import ROOT
 
 HELLO_NODE_TOML = """
 [node]
@@ -198,3 +199,79 @@ def test_pack_functions_work_as_agent_tools(registry, project):
     # A dot in a folder's name is part of the name
     moved = project.rename(project.with_name("project-0.64.0"))
     assert load_function(f"{moved}/packs/greet/functions/tools.wave")("sam") == "*waves at* sam"
+
+
+REPO_NODES = ROOT / "nodes"
+
+SETUP_PY = '''
+def setup(project, log):
+    (project.root / "setup-ran.txt").write_text("ran for " + project.root.name)
+    log("greet is set up")
+'''
+
+
+@pytest.fixture
+def registry_with_setup(tmp_path, monkeypatch):
+    reg = tmp_path / "registry"
+    pack = reg / "greet-0.1.0"
+    pack.mkdir(parents=True)
+    (pack / "pack.toml").write_text('[pack]\nname = "greet"\nversion = "0.1.0"\ndescription = "x"\n'
+                                    'modulus = ">=0.1"\n\n[dependencies]\npython = []\n')
+    (pack / "setup.py").write_text(SETUP_PY.lstrip("\n"))
+    (reg / "index.toml").write_text('[[pack]]\nname = "greet"\nversion = "0.1.0"\nsource = "greet-0.1.0"\n')
+    monkeypatch.setenv("MODULUS_REGISTRY", str(reg))
+    return reg
+
+
+@pytest.fixture
+def myapp(tmp_path, monkeypatch):
+    root = tmp_path / "myapp"
+    root.mkdir()
+    (root / "modulus.toml").write_text("[vars]\n")
+    monkeypatch.chdir(root)
+    return root
+
+
+def test_pack_setup_runs_the_hook(registry_with_setup, myapp):
+    assert CliRunner().invoke(app, ["install", "greet"]).exit_code == 0
+    result = CliRunner().invoke(app, ["pack", "setup", "greet"])
+    assert result.exit_code == 0, result.output
+    assert (myapp / "setup-ran.txt").read_text() == "ran for myapp"
+    assert "greet is set up" in result.output
+
+
+def test_pack_setup_of_a_pack_without_a_hook_says_so(registry_with_setup, myapp):
+    assert CliRunner().invoke(app, ["install", "greet"]).exit_code == 0
+    (myapp / "packs/greet/setup.py").unlink()
+    result = CliRunner().invoke(app, ["pack", "setup", "greet"])
+    assert result.exit_code == 0 and "no setup" in result.output.lower()
+
+
+def test_pack_setup_of_a_pack_not_installed_fails(registry_with_setup, myapp):
+    result = CliRunner().invoke(app, ["pack", "setup", "greet"])
+    assert result.exit_code != 0 and "modulus install" in result.output
+
+
+def test_the_discord_hook_resolves_env_values(myapp, monkeypatch):
+    from tests.support.discord import FakeDiscord
+    fake = FakeDiscord()
+    try:
+        monkeypatch.setenv("MODULUS_REGISTRY", str(REPO_NODES))
+        monkeypatch.setenv("DISCORD_API_URL", fake.url)
+        monkeypatch.setenv("DISCORD_BOT_TOKEN", "t")
+        monkeypatch.setenv("DISCORD_APPLICATION_ID", "app1")
+        monkeypatch.setenv("DISCORD_PUBLIC_KEY", "00" * 32)
+        monkeypatch.setenv("DISCORD_GUILD_ID", "g42")
+        (myapp / "flows").mkdir(exist_ok=True)
+        (myapp / "flows/main.toml").write_text(
+            '[node.discord]\ntype = "discord.interactions"\nport = 8799\n'
+            'commands = { feature = "{description}" }\nguild_id = "@env:DISCORD_GUILD_ID"\nnext = ["reply"]\n\n'
+            '[node.reply]\ntype = "discord.thread"\n')
+        assert CliRunner().invoke(app, ["install", "discord"]).exit_code == 0
+        result = CliRunner().invoke(app, ["pack", "setup", "discord"])
+        assert result.exit_code == 0, result.output
+        puts = [path for method, path, _, _ in fake.calls if method == "PUT"]
+        assert puts and puts[0].endswith("/applications/app1/guilds/g42/commands"), puts
+        assert "/hooks/discord/interactions" in result.output
+    finally:
+        fake.stop()

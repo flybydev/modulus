@@ -140,3 +140,15 @@ def test_an_agent_without_deferred_tools_gets_no_call_tool():
     llm.tools_fixed_per_request = True
     Agent("a", llm, tools={"now": Echo("now")}).message("go", session_id="s")
     assert llm.tool_names == [["now"]]
+
+
+def test_a_kept_conversation_with_an_unparsable_load_tools_call_still_runs():
+    from modulus.core.resources.llm.messages import Message, ToolResult
+    from modulus.core.resources.tool import Function
+
+    agent = Agent("a", ScriptedLLM("ok"), tools={"hi": Function("hi", lambda: "hi")}, deferred_tools=["hi"])
+    messages = [Message(role="user", content="earlier"),
+                Message(role="assistant", content="", tool_calls=[ToolCall(id="1", name="load_tools", arguments=None)]),
+                Message(role="tool", tool_results=[ToolResult("1", "load_tools", "Error: invalid JSON", is_error=True)]),
+                Message(role="user", content="now")]
+    assert agent._loop(messages, None, 3)[0] == "ok"

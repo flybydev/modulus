@@ -9,11 +9,14 @@ the deployment checks the month's spend; over the cap, the run waits (status "wa
 instead of spending more, and its sink is told once. A sweep resumes those runs when the cap allows
 (a raised cap, or a new month). Acceptance tests with a priced scripted model ($1.55 a call).
 """
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
 from modulus.core.project import load_project
+from modulus.core.resources.agent import Budget
 from modulus.core.runs import RunStore
 from tests.support.deployments import deployment_of
 from tests.support.fakes import PricedLLM
@@ -270,3 +273,28 @@ def test_an_unpriced_model_warns_but_does_not_stop_a_flow(tmp_path, capsys, monk
     project = load_project(tmp_path)
     assert _problems(project, None, ["f"]) == []
     assert "has no price" in capsys.readouterr().out
+
+
+def test_budget_charge_is_thread_safe():
+    class Slow(float):
+        """Takes a moment to add to what was spent, so without a lock another thread's charge comes in between."""
+        def __radd__(self, spent):
+            time.sleep(0.001)
+            return spent + float(self)
+
+    parent = Budget(limit=100.0)
+    child = Budget(limit=100.0, parent=parent)
+
+    def worker():
+        for _ in range(5):
+            child.charge(Slow(1.0))
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert round(child.spent, 4) == 40.0
+    assert round(parent.spent, 4) == 40.0
+    assert child.exceeded() is None

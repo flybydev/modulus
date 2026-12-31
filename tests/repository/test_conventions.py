@@ -377,6 +377,32 @@ def test_import_boundaries():
     assert not problems, "\n".join(problems)
 
 
+def _check_test_imports(rel: str, src: str) -> list[str]:
+    problems: list[str] = []
+    for node in ast.walk(ast.parse(src, filename=rel)):
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names if alias.name.startswith("tests.")]
+        elif isinstance(node, ast.ImportFrom) and (node.level or _matches_prefix(node.module or "", "tests")):
+            names = [f"{'.' * node.level}{node.module or ''}.{alias.name}" for alias in node.names]
+        else:
+            continue
+        problems.extend(f"{rel}:{node.lineno} imports '{name}': test modules must not be imported. Put what tests share in "
+                        "tests/support/, or a fixture in the nearest conftest.py."
+                        for name in names if any(part.startswith("test_") for part in name.split(".")))
+    return problems
+
+
+def test_no_file_imports_a_test_module():
+    problems = [problem for rel in _tracked_files() if rel.startswith("tests/") and rel.endswith(".py")
+                for problem in _check_test_imports(rel, (ROOT / rel).read_text(encoding="utf-8"))]
+    assert not problems, "\n".join(problems)
+    # However it's imported, and only from tests/
+    problems = _check_test_imports("t.py", "import tests.core.test_a\nfrom tests.core.test_a import x\nfrom tests.core import test_a\n"
+                                           "from . import test_a\nfrom .test_a import x\ndef f():\n    from tests.core.test_a import x\n"
+                                           "from tests.support.fakes import x\nimport tests.conftest\nfrom package import test_a\n")
+    assert [problem.split(" ")[0] for problem in problems] == ["t.py:1", "t.py:2", "t.py:3", "t.py:4", "t.py:5", "t.py:7"]
+
+
 # The most lines a Python file under modulus/ may have
 LINE_LIMIT = 1000
 # The files that had more when the limit came, with the most each may have. Lower one in any change; raise one only when

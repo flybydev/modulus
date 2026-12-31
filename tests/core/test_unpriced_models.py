@@ -10,7 +10,10 @@ sections, not "unknown section" warnings.
 """
 from pathlib import Path
 
+import pytest
+
 from modulus.core.project import load_project
+from modulus.core.resources.llm.prices import price_for
 from modulus.core.verify import verify_project
 
 AGENT = """
@@ -78,3 +81,14 @@ def test_a_local_model_needs_no_price(tmp_path):
     root = _project(tmp_path, "[budget]\nmonthly = 10\n")
     (root / "agents/a.toml").write_text(AGENT.replace("{model}", "qwen3:14b").replace('type = "openai"', 'type = "ollama"'))
     assert not any("has no price" in p for p in verify_project(load_project(root)))
+
+
+@pytest.mark.parametrize("model, price", [
+    ("gemini-4-hydrogen", {"input": 1.50, "output": 7.50}),
+    ("gemini-4-neon", {"input": 3.00, "output": 15.00}),
+    ("gemini-4-carbon", {"input": 4.00, "output": 20.00}),
+])
+def test_gemini_4_models_are_priced(model, price):
+    found = price_for(model, {})
+    assert found is not None
+    assert found["input"] == price["input"] and found["output"] == price["output"]

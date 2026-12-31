@@ -6,10 +6,12 @@
 Editor backend tests: reading and writing project files block by block, and the file operations
 behind the library sidebar.
 """
+import http.client
+import threading
 
 from modulus.cli.commands.init import create_example
 from modulus.editor.document import read_blocks, write_blocks
-from modulus.editor.server import Project
+from modulus.editor.server import Project, serve
 from tests.support.paths import TESTS
 
 AGENT = """# The researcher
@@ -265,3 +267,32 @@ def test_document_patching_property_preserves_comments_and_matches_dict():
                 assert f"# Comment inside {name}" in text
 
     check()
+
+
+def test_editor_server_rejects_bad_content_length_and_json(tmp_path):
+    (tmp_path / "modulus.toml").write_text("")
+    server = serve(tmp_path, 0)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("POST", "/api/save", body=b"{not-json", headers={"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        assert resp.status == 400
+        resp.read()
+
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("POST", "/api/save", body=b"", headers={"Content-Length": "abc"})
+        resp = conn.getresponse()
+        assert resp.status == 400
+        resp.read()
+
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("POST", "/api/save", body=b"", headers={"Content-Length": str(20 * 1024 * 1024)})
+        resp = conn.getresponse()
+        assert resp.status == 413
+        resp.read()
+    finally:
+        server.shutdown()
+        server.server_close()
