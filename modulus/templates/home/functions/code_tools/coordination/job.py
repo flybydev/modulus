@@ -26,10 +26,11 @@ from typing import Annotated, Any
 from code_tools import session_tools
 from code_tools.coordination import minor_edits
 from code_tools.editing import files
-from code_tools.state import _clip_middle, in_session_folder, save_todos, workspace
+from code_tools.state import in_session_folder, save_todos, workspace
 from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.tool import function
 from modulus.core.state.files import write_atomic
+from modulus.core.text import clip_middle
 
 # In the home project, kept as long as nothing touches it for this long
 JOBS = Path(".modulus") / "jobs"
@@ -257,9 +258,9 @@ def _newest(entries: list[str], limit: int) -> tuple[list[str], int]:
 def _asked(entry: dict[str, str], request_chars: int, task_chars: int) -> str:
     parts = []
     if entry.get("request"):
-        parts.append(f"The person's words:\n\n{_clip_middle(entry['request'], request_chars)}")
+        parts.append(f"The person's words:\n\n{clip_middle(entry['request'], request_chars)}")
     if entry.get("task"):
-        parts.append(f"As it was handed to you:\n\n{_clip_middle(entry['task'], task_chars)}")
+        parts.append(f"As it was handed to you:\n\n{clip_middle(entry['task'], task_chars)}")
     return "\n\n".join(parts)
 
 
@@ -297,7 +298,7 @@ def job_now() -> str:
             plan = [f"(all done: {done} finished item{'s' * (done != 1)} left out)"]
         elif done:
             plan = [f"({done} finished item{'s' * (done != 1)} left out)", *left]
-        parts.append("## Your plan for the job\n\n" + _clip_middle("\n".join(plan), PLAN_CHARS))
+        parts.append("## Your plan for the job\n\n" + clip_middle("\n".join(plan), PLAN_CHARS))
     decisions, left_out = _newest([f"{number}. {text}" for number, text in _numbered(job["decisions"]).items()],
                                   DECISIONS_CHARS)
     if decisions:

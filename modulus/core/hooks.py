@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from modulus.core.state.files import write_atomic
+from modulus.core.text import clip_middle
 
 EVENTS = ("session_start", "user_prompt", "pre_tool", "post_tool", "stop")
 TOOL_EVENTS = ("pre_tool", "post_tool")
@@ -118,15 +119,6 @@ class Outcome:
 class HookRun:
     outcomes: list[Outcome] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
-
-
-def clip_middle(text: str, limit: int = MAX_OUTPUT) -> str:
-    """Long output with its middle cut: commands put what matters at the start and the end."""
-    if len(text) <= limit:
-        return text
-    head = limit // 4
-    tail = limit - head
-    return f"{text[:head]}\n[... {len(text) - limit} characters cut ...]\n{text[-tail:]}"
 
 
 def parse_hooks(text: str, source: str, file: str) -> tuple[list[Hook], list[str]]:
@@ -232,13 +224,14 @@ def run_hook(hook: Hook, payload: dict[str, Any], workspace: str, cancel: Any = 
                 if time.monotonic() - started >= hook.timeout:
                     _kill_group(proc)
                     out, err = proc.communicate()
-                    return Outcome(hook, None, clip_middle(out or ""), clip_middle(err or ""), timed_out=True)
+                    return Outcome(hook, None, clip_middle(out or "", MAX_OUTPUT), clip_middle(err or "", MAX_OUTPUT),
+                                   timed_out=True)
     except BaseException:
         _kill_group(proc)
         raise
     # Anything the command left running in its group goes with it
     _kill_group(proc)
-    return Outcome(hook, proc.returncode, clip_middle(out or ""), clip_middle(err or ""))
+    return Outcome(hook, proc.returncode, clip_middle(out or "", MAX_OUTPUT), clip_middle(err or "", MAX_OUTPUT))
 
 
 def _default_workspace() -> str:

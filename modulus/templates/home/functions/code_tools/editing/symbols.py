@@ -40,6 +40,7 @@ from code_tools.state import (
     workspace,
 )
 from modulus.core.resources.tool import function
+from modulus.core.text import start_of
 
 # One more whenever what's read from a file changes, or files that didn't change keep what was read before
 CACHE_VERSION = 6
@@ -558,7 +559,7 @@ def _new_in(about: str, code: str) -> str:
     told = [" ".join(part.split()) for part in about.split("\n\n")
             if part.strip() and bare(re.sub(r"^\([\w ]+\) ", "", part.strip())) not in code]
     text = "\n".join(told)
-    return text if len(text) <= MAX_ABOUT_CHARS else text[:MAX_ABOUT_CHARS] + "..."
+    return start_of(text, MAX_ABOUT_CHARS)
 
 
 def _server_definition(root: Path, files: dict[str, dict], query: str, places: list[tuple[str, int, int]],
@@ -858,7 +859,7 @@ def references(
             except OSError:
                 lines = []
         line = lines[lineno - 1].strip() if 0 < lineno <= len(lines) else ""
-        out.append(f"{name}:{lineno}: {line[:MAX_REFERENCE_CHARS]}{'...' if len(line) > MAX_REFERENCE_CHARS else ''}"
+        out.append(f"{name}:{lineno}: {start_of(line, MAX_REFERENCE_CHARS)}"
                    + ("  [by search]" if (name, lineno) in extra else ""))
     rest = uses[MAX_REFERENCES:]
     if rest:

@@ -52,6 +52,7 @@ def _b64(text: str, limit: int) -> str:
 def title_sequence(text: str) -> str:
     """An OSC 0 sequence setting the terminal window/pane title (empty string clears it)."""
     clean = _one_line(text)
+    # Not clip() from core/text.py: a title has no space before its dots
     if len(clean) > WINDOW_TITLE_CHARS:
         clean = clean[: WINDOW_TITLE_CHARS - 3].rstrip() + "..."
     return f"\x1b]0;{clean}\x07"

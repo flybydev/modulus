@@ -35,6 +35,7 @@ from code_tools.shell.parsing import (
     _strip_heredocs,
     _unwrapped,
 )
+from modulus.core.text import start_of
 
 # What only running the command fills in. Not a brace list or a pattern, which can be read
 _FILLED_BY_RUNNING = re.compile(rf"[${_QUOTED_DOLLAR}][\w{{(@*!?#$-]|`|{SUBSTITUTED}")
@@ -230,4 +231,4 @@ def _unread(word: str) -> bool:
 
 def _shown(word: str) -> str:
     word = word.translate(_FROM_TEXT).replace(SUBSTITUTED, "$(...)").replace(TEMP_FOLDER, "$(mktemp -d)")
-    return f"`{word if len(word) <= _MOST_SHOWN else word[:_MOST_SHOWN] + '...'}`"
+    return f"`{start_of(word, _MOST_SHOWN)}`"

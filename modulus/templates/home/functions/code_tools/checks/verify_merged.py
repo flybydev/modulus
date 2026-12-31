@@ -24,10 +24,11 @@ from code_tools.checks.running_tests import (
     test_command,
 )
 from code_tools.checks.static_checks import _parse_check_findings, _run_check, check_commands
-from code_tools.state import _baseline, _clip_middle, _var, workspace
+from code_tools.state import _baseline, _var, workspace
 from code_tools.stopping import _stopping
 from modulus.core.git.branches import CheckUnfinished
 from modulus.core.git.run import git
+from modulus.core.text import clip_middle
 
 
 @contextmanager
@@ -100,11 +101,11 @@ def _verify_merged(folder: str, changed: list[str]) -> str | None:
                         except TimeoutError as exc:
                             raise CheckUnfinished(
                                 f"{command} finds problems on the merged tree, and it can't be told whether the origin "
-                                f"branch has them too: there it {exc}\n{_clip_middle(out.strip(), 3000)}") from None
+                                f"branch has them too: there it {exc}\n{clip_middle(out.strip(), 3000)}") from None
                         new_findings = sorted(set(findings) - set(_parse_check_findings(orig_out)) - _known())
                         if not new_findings:
                             continue
-                return f"{command} fails on the merged tree:\n{_clip_middle(out.strip(), 3000)}"
+                return f"{command} fails on the merged tree:\n{clip_middle(out.strip(), 3000)}"
         return _test_merged(root, _origin_tree)
 
 

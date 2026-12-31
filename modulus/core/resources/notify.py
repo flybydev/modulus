@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -31,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from modulus.core.crash import scrub_secrets
+from modulus.core.text import clip, one_line
 
 DEFAULT_MAX_PER_HOUR = 10
 AUTO_COOLDOWN_SECONDS = 600.0
@@ -41,11 +41,7 @@ TITLE = "modulus"
 
 def prepare_notification_text(text: str, max_len: int = MAX_TEXT_LENGTH) -> str:
     """Collapse whitespace, scrub secrets, and clip to `max_len` characters."""
-    collapsed = re.sub(r"\s+", " ", (text or "")).strip()
-    scrubbed = scrub_secrets(collapsed)
-    if len(scrubbed) > max_len:
-        return scrubbed[: max_len - 3] + "..."
-    return scrubbed
+    return clip(scrub_secrets(one_line(text or "")), max_len)
 
 
 def default_subtitle(cwd: str | Path | None = None) -> str:

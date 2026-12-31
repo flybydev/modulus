@@ -58,7 +58,10 @@ NOTE_ROOM = 100
 
 
 def clip(text: str, limit: int) -> str:
-    """The start of a text that's too long, which says that it was cut."""
+    """
+    The start of a text that's too long, with how long it was: the model has to know what it doesn't see, where a "..."
+    (core/text.py) could be the text's own.
+    """
     if len(text) <= limit:
         return text
     mark = f" [cut: {len(text)} characters in all]"

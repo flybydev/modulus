@@ -19,6 +19,7 @@ from code_tools.git.change_report import EARLIER_REQUEST, _current_branch
 from code_tools.git.stopped_work import says_to_merge
 from code_tools.state import _baseline, _is_git, _run, _var, workspace
 from modulus.core.resources.inbox import is_automatic
+from modulus.core.text import one_line
 
 
 def _full_run_at_merge(ctx, changed: list[str]) -> bool:
@@ -80,7 +81,7 @@ def _read_uncommitted(request: str, changed: list[str], earlier: bool) -> tuple[
             answer, problem = structured.parse_answer(response.text or "", UNCOMMITTED_SCHEMA)
             said.append((answer or {}, problem or ""))
         except Exception as exc:
-            said.append(({}, permissions._one_line(str(exc) or type(exc).__name__)))
+            said.append(({}, one_line(str(exc) or type(exc).__name__, 120)))
 
     # A thread of its own, because the timeout is for one try, and some SDKs make several
     asking = threading.Thread(target=contextvars.copy_context().run, args=(ask,), daemon=True)

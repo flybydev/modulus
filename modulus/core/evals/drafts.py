@@ -20,6 +20,7 @@ from typing import Any
 from modulus.core.crash import list_crashes, scrub_secrets
 from modulus.core.evals.runner import EvalError
 from modulus.core.process import is_pid_alive
+from modulus.core.text import one_line
 
 VALID_SOURCES = ("all", "runs", "crashes")
 
@@ -43,14 +44,13 @@ class CrashNote:
     exception: str
 
 
+# How much of an error or a command a draft shows
+LINE_CHARS = 140
+
+
 def _safe_name(prefix: str, raw_id: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "_", raw_id).strip("_")
     return f"{prefix}_{cleaned[:32] or 'case'}"
-
-
-def _one_line(text: str, limit: int = 140) -> str:
-    collapsed = " ".join(text.split())
-    return collapsed if len(collapsed) <= limit else collapsed[: limit - 3] + "..."
 
 
 def _prompt_from_command(command: str | list[str]) -> str | None:
@@ -91,7 +91,7 @@ def draft_from_run(run: dict[str, Any], deployment: str | None = None) -> DraftC
         return None
     run_id = str(run.get("id") or "unknown")
     flow = deployment or str(run.get("node") or "code")
-    reason = f"{status} run {run_id}: {_one_line(scrub_secrets(err_text or status))}"
+    reason = f"{status} run {run_id}: {one_line(scrub_secrets(err_text or status), LINE_CHARS)}"
     timestamp = str(run.get("updated") or run.get("started") or "")
     return DraftCase(
         name=_safe_name("run", run_id),
@@ -108,7 +108,7 @@ def draft_from_crash(crash: dict[str, Any], flow: str = "code") -> DraftCase | N
     """Turn a crash log dict into a draft eval case when a -p/--print prompt is recoverable."""
     crash_id = str(crash.get("id") or "unknown")
     exc_type = str(crash.get("exception_type") or "Exception")
-    exc_msg = _one_line(scrub_secrets(str(crash.get("exception_message") or "")))
+    exc_msg = one_line(scrub_secrets(str(crash.get("exception_message") or "")), LINE_CHARS)
     raw_command = crash.get("command")
     extracted = _prompt_from_command(raw_command) if isinstance(raw_command, (str, list)) else None
     if not extracted:
@@ -129,13 +129,13 @@ def draft_from_crash(crash: dict[str, Any], flow: str = "code") -> DraftCase | N
 def _crash_note(crash: dict[str, Any]) -> CrashNote:
     crash_id = str(crash.get("id") or "unknown")
     exc_type = str(crash.get("exception_type") or "Exception")
-    exc_msg = _one_line(scrub_secrets(str(crash.get("exception_message") or "")))
+    exc_msg = one_line(scrub_secrets(str(crash.get("exception_message") or "")), LINE_CHARS)
     raw_cmd = crash.get("command")
     cmd_str = " ".join(str(t) for t in raw_cmd) if isinstance(raw_cmd, list) else str(raw_cmd or "")
     return CrashNote(
         crash_id=crash_id,
         timestamp=str(crash.get("timestamp") or ""),
-        command=_one_line(scrub_secrets(cmd_str)),
+        command=one_line(scrub_secrets(cmd_str), LINE_CHARS),
         exception=f"{exc_type}: {exc_msg}",
     )
 

@@ -17,6 +17,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+from modulus.core.text import clip, one_line
+
 # The watcher kinds that count as monitors, and what they're called in the description. The others (a background
 # helper agent, the listener for Claude sessions) aren't something the agent watches
 MONITOR_KINDS = {"wakeup": "wakeup", "session": "session", "notify": "process_exit", "notify_on": "process_output"}
@@ -24,16 +26,11 @@ MONITOR_KINDS = {"wakeup": "wakeup", "session": "session", "notify": "process_ex
 COMMAND_CHARS = 300
 
 
-def clip_command(text: str) -> str:
-    line = " ".join(text.split())
-    return line if len(line) <= COMMAND_CHARS else line[: COMMAND_CHARS - 3] + "..."
-
-
 def monitor_name(kind: str, watches: dict[str, Any]) -> str:
     """What a monitor is, for a line about it: `watch on 04fb6fc5`, `wake-up "check the build"`."""
     if kind == "wakeup":
         note = str(watches.get("note") or "")
-        return f'wake-up "{note if len(note) <= 60 else note[:57] + "..."}"'
+        return f'wake-up "{clip(note, 60)}"'
     if kind == "session":
         return f"watch on {str(watches.get('session') or '')[:8]}"
     pattern = watches.get("pattern")
@@ -63,8 +60,8 @@ class Shell:
     def row(self) -> dict[str, Any]:
         """As data, for the snapshot: without its output."""
         code = self.poll()
-        return {"id": self.id, "command": clip_command(self.command), "status": "running" if code is None else "exited",
-                "code": code, "since": self.since, "ended_at": self.ended_at, "log": self.log}
+        return {"id": self.id, "command": one_line(self.command, COMMAND_CHARS),
+                "status": "running" if code is None else "exited", "code": code, "since": self.since, "ended_at": self.ended_at, "log": self.log}
 
 
 @dataclass

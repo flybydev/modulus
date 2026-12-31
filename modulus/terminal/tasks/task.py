@@ -33,6 +33,7 @@ REQUEST_STOPPED = "its request was stopped"
 
 
 def _clip_title(text: str) -> str:
+    """Not one_line() with a limit from core/text.py: a title has no space before its dots."""
     line = " ".join(text.strip().split())
     if len(line) <= TITLE_MAX_LEN:
         return line

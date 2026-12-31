@@ -26,7 +26,6 @@ from code_tools.git.change_since import changed_files_since_baseline, is_test_fi
 from code_tools.state import (
     TEST_TIMEOUT,
     _baseline,
-    _clip_middle,
     _processes,
     _progress,
     _resolve,
@@ -42,6 +41,7 @@ from code_tools.stopping import _stopping
 from modulus.core.resources.human import clocks_paused
 from modulus.core.resources.tool import function
 from modulus.core.state import machine_lock
+from modulus.core.text import clip_middle
 
 
 def test_command() -> str | None:
@@ -398,7 +398,7 @@ def _run_tests_now(folder: Path, command: str, label: str | None, limit: float |
                     "failing": sorted({name for name, how in finished if how in ("FAILED", "ERROR")}),
                     "summary": f"stopped after {seconds:g}s, so far {', '.join(counts)}", "test_count": None,
                     "counts": _counts(", ".join(counts)),
-                    "output": _clip_middle(str(e).rstrip(), 6000), "stopped_early": True, "not_found": []}
+                    "output": clip_middle(str(e).rstrip(), 6000), "stopped_early": True, "not_found": []}
         output, code = f"the tests didn't finish in {seconds:g}s", 124
         unnamed = output
     failing = sorted(set(failures(output)))
@@ -406,7 +406,7 @@ def _run_tests_now(folder: Path, command: str, label: str | None, limit: float |
     summary = summaries[-1] if summaries else unnamed
     return {"command": command, "ok": code == 0, "code": code, "failing": failing, "summary": summary,
             "test_count": _pytest_test_count(summary), "counts": _counts(summary) if "pytest" in command else {},
-            "output": _clip_middle(output, 6000),
+            "output": clip_middle(output, 6000),
             "ending": _ending(output) if code not in (0, 124) else "",
             "stopped_early": bool(PYTEST_STOPPED_EARLY.search(output)), "not_found": PYTEST_NOT_FOUND.findall(output)}
 

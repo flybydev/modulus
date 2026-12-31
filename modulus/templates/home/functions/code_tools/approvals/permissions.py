@@ -42,12 +42,11 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from code_tools import state
 from code_tools.approvals import auto_settings
-from code_tools.approvals.decision_log import _log, _one_line, decisions_file
+from code_tools.approvals.decision_log import _log, decisions_file
 from code_tools.state import (
     SENSITIVE,
     _approved,
     _checkout,
-    _clip_middle,
     _plans,
     git_ignores,
     in_session_folder,
@@ -72,6 +71,7 @@ from modulus.core.resources.human import (
 )
 from modulus.core.resources.human import ask_user as ask_person
 from modulus.core.resources.inbox import KeptQuestion, current_inbox
+from modulus.core.text import clip_middle, one_line
 
 if TYPE_CHECKING:
     from modulus.core.resources.llm.llm import LLM
@@ -824,12 +824,12 @@ def _batch_item(action: Action) -> BatchItem | None:
     if _only_now(action):
         return None
     lines = (action.command or action.brief).strip().splitlines() or [""]
-    text = _one_line(lines[0], 160) + (f" (+{len(lines) - 1} more lines)" if len(lines) > 1 else "")
+    text = one_line(lines[0], 160) + (f" (+{len(lines) - 1} more lines)" if len(lines) > 1 else "")
     if action.typed:
         into = action.question.splitlines()[0].rstrip("?")
         text = f"{into}: {text}" if action.command else into
     elif action.kind == "terminal":
-        text = _one_line(action.brief, 160)
+        text = one_line(action.brief, 160)
     elif action.command:
         text = f"$ {text}"
     if action.destructive:
@@ -940,7 +940,7 @@ def _no_one_to_ask(action: Action, verdict: Verdict | None = None, hard: bool = 
     for them), or a request from somewhere no one can (`-p`, an API). The one place that decides it.
     """
     if is_unattended():
-        shown = _one_line(action.command or action.brief, 80)
+        shown = one_line(action.command or action.brief, 80)
         shown = f"run `{shown}`" if action.kind == "command" else shown
         if action.danger:
             report_unattended(f"automatic turn refused: {shown} (dangerous: {action.danger})")
@@ -1078,15 +1078,15 @@ def _conversation() -> tuple[str | None, list[dict[str, str]]]:
     if not is_unattended():
         at = next((i for i in reversed(range(len(said))) if said[i]["from"] == "person"), None)
         if at is not None:
-            latest = _clip_middle(said.pop(at)["text"], _CLASSIFIER_REQUEST_CHARS)
-    return latest, [{**m, "text": _clip_middle(m["text"], _CLASSIFIER_TURN_CHARS)} for m in said[-_CLASSIFIER_TURNS:]]
+            latest = clip_middle(said.pop(at)["text"], _CLASSIFIER_REQUEST_CHARS)
+    return latest, [{**m, "text": clip_middle(m["text"], _CLASSIFIER_TURN_CHARS)} for m in said[-_CLASSIFIER_TURNS:]]
 
 
 def _job() -> dict[str, Any]:
     """What an unattended turn works on, from the chat and not from any agent: the person's words, and the scope."""
     *before, latest = person_said() or ("",)
-    return {"person_said": [*(_clip_middle(text, _CLASSIFIER_TURN_CHARS) for text in before),
-                            *([_clip_middle(latest, _CLASSIFIER_REQUEST_CHARS)] if latest else [])],
+    return {"person_said": [*(clip_middle(text, _CLASSIFIER_TURN_CHARS) for text in before),
+                            *([clip_middle(latest, _CLASSIFIER_REQUEST_CHARS)] if latest else [])],
             "scope": str(current_scope() or "") or None}
 
 
@@ -1128,14 +1128,14 @@ def classify(action: Action, find: Callable[[Action], dict[str, Any]] | None = N
             text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text).strip()
         data = json.loads(text)
     except Exception as exc:
-        return Verdict("none", _one_line(f"classifier error: {exc}"))
+        return Verdict("none", one_line(f"classifier error: {exc}", 120))
     if not isinstance(data, dict):
         return Verdict("none", "invalid classifier response")
     answers: dict[str, Literal["allow", "ask", "avoid"]] = {
         "allow": "allow", "ask": "ask", "avoid": "avoid"}
     decision = answers.get(
         str(data.get("decision") or "").strip().lower())
-    reason = _one_line(str(data.get("reason") or "")) or "no reason given"
+    reason = one_line(str(data.get("reason") or ""), 120) or "no reason given"
     if decision is None:
         return Verdict("none", f"invalid classifier response: {reason}")
     return Verdict(decision, reason)

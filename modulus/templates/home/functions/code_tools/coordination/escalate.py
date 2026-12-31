@@ -319,6 +319,7 @@ def hand_off(text: str, ctx) -> str:
     if to == COORDINATOR:
         job.begin(ctx, task)
     line = " ".join(task.split())
+    # Shown among the terminal's own lines, so it ends as they do ("…"), and with no space before that
     if len(line) > ANNOUNCED_CHARS:
         line = line[:ANNOUNCED_CHARS - 1].rstrip() + "…"
     end = "" if line.endswith((".", "!", "?", "…")) else "."

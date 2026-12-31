@@ -62,7 +62,6 @@ from code_tools.state import (
     MAX_OUTPUT,
     TEST_TIMEOUT,
     StillRunning,
-    _clip_middle,
     _processes,
     _read,
     _resolve,
@@ -78,6 +77,7 @@ from code_tools.state import (
 from modulus.core.git.worktree import in_read_only_checkout
 from modulus.core.resources.tool import function
 from modulus.core.state.machine_lock import FULL_TEST_RUN, MachineLock
+from modulus.core.text import clip_middle, one_line
 
 
 def _only_reads(command: str) -> bool:
@@ -269,7 +269,7 @@ def _run_to_the_end(command: str, seconds: int, read_only: bool, suite: MachineL
         so_far = "".join(e.output).rstrip()
         return (f"Still running after {e.elapsed:.0f}s, the last {e.quiet:.0f}s without output or using the CPU here, "
                 f"so it was moved to the background as {pid} (nothing was stopped).\n"
-                f"{_clip_middle(so_far, 4000) if so_far else '(no output yet)'}\n"
+                f"{clip_middle(so_far, 4000) if so_far else '(no output yet)'}\n"
                 f"read_process(\"{pid}\", wait=60) waits for what it prints next; stop_process(\"{pid}\") stops it.")
     except TimeoutError as e:
         rewind.after_command(scanned)
@@ -348,7 +348,7 @@ def run_python(
         so_far = "".join(e.output).rstrip()
         return (f"Still running after {e.elapsed:.0f}s, the last {e.quiet:.0f}s without output or using the CPU here, "
                 f"so it was moved to the background as {pid} (nothing was stopped).\n"
-                f"{_clip_middle(so_far, 4000) if so_far else '(no output yet)'}\n"
+                f"{clip_middle(so_far, 4000) if so_far else '(no output yet)'}\n"
                 f"read_process(\"{pid}\", wait=60) waits for what it prints next; stop_process(\"{pid}\") stops it.")
     except TimeoutError as e:
         rewind.after_command(scanned)
@@ -374,7 +374,7 @@ def _clip_saved(text: str, limit: int = MAX_OUTPUT, log: str | None = None) -> s
         file.write_text(text + "\n", encoding="utf-8")
         log = file.as_posix()
     lines = text.count("\n") + 1
-    return (f"{_clip_middle(text, limit)}\n[the whole output ({lines} lines) is in {log}: read_file it with offset "
+    return (f"{clip_middle(text, limit)}\n[the whole output ({lines} lines) is in {log}: read_file it with offset "
             f"and limit, or search it, rather than running the command again]")
 
 
@@ -532,7 +532,7 @@ class _PatternWatcher:
             for ctx in rec["after"]:
                 lines.append(f"  {ctx}")
             blocks.append("\n".join(lines))
-        body = _clip_middle("\n---\n".join(blocks), 4000)
+        body = clip_middle("\n---\n".join(blocks), 4000)
         noun = "match" if len(batch) == 1 else "matches"
         msg = (
             f"[automatic] background {self._pid} ({self._command}) matched "
@@ -769,7 +769,7 @@ def _start_background(
                     return
                 code = process.returncode
                 tail = "".join(entry["output"][-30:]).rstrip()
-                tail_text = _clip_middle(tail, 4000) if tail else "(no output)"
+                tail_text = clip_middle(tail, 4000) if tail else "(no output)"
                 msg = (f"[automatic] background {pid} ({command}) exited {code}; last 30 lines:\n{tail_text}\n"
                        f"[its whole output is in {entry['log']}]")
                 exit_watch.event(f"exited with code {code}")
@@ -793,7 +793,7 @@ def _start_background(
     if busy:
         notify_note += f"\n{busy}"
     return (f"Started {pid} in the background ({status}): {command}{notify_note}\n"
-            f"{_clip_middle(first, 4000) if first else '(no output yet)'}\n"
+            f"{clip_middle(first, 4000) if first else '(no output yet)'}\n"
             f"Its output is logged to {entry['log']}; read_process(\"{pid}\") shows what it prints next; "
             f"stop_process(\"{pid}\") stops it.")
 
@@ -893,8 +893,7 @@ def list_processes() -> str:
         status = "running" if code is None else f"exited with code {code}"
         minutes, seconds = divmod(int(time.time() - entry["started"]), 60)
         log = f" (output: {entry['log']})" if entry.get("log") else ""
-        command = " ".join(entry["command"].split())
-        command = command if len(command) <= 120 else command[:117] + "..."
+        command = one_line(entry["command"], 120)
         lines.append(f"{pid} {status}, {minutes}m{seconds:02d}s: {command}{log}")
     return "\n".join(lines)
 
@@ -905,7 +904,7 @@ def stop_process(id: Annotated[str, "The id run_command gave, like p1"]) -> str:
     code = _stop(entry)
     output = _new_output(entry)
     _processes.pop(id, None)
-    return f"Stopped {id} (exit code {code}): {entry['command']}\n{_clip_middle(output, 4000) if output else ''}".rstrip()
+    return f"Stopped {id} (exit code {code}): {entry['command']}\n{clip_middle(output, 4000) if output else ''}".rstrip()
 
 
 def _stop(entry: dict) -> int | None:

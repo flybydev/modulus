@@ -16,6 +16,8 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+from modulus.core.text import one_line
+
 if TYPE_CHECKING:
     from code_tools.approvals.permissions import Action, Verdict
 
@@ -74,18 +76,13 @@ def _append(file: Path, line: str, limit: int | None = None) -> None:
         os.close(handle)
 
 
-def _one_line(text: str, limit: int = 120) -> str:
-    text = " ".join(text.split())
-    return text if len(text) <= limit else text[:limit - 3] + "..."
-
-
 def _scrubbed(text: str, limit: int = 300) -> str:
     from modulus.core.crash import scrub_secrets
     # Before cutting it: half a key doesn't look like one
     text = scrub_secrets(text)
     for pattern, clean in _CREDENTIALS:
         text = pattern.sub(clean, text)
-    return _one_line(text, limit)
+    return one_line(text, limit)
 
 
 def _logged_key(key: str, action: str) -> str:
@@ -116,7 +113,7 @@ def _log(action: "Action", verdict: "Verdict | None", person: str | None, outcom
         # The whole path: another repository's folder can have the same name
         "workspace": str(_permission_workspace()),
         "kind": action.kind,
-        "action": _one_line(whole, 300),
+        "action": one_line(whole, 300),
         "keys": [_logged_key(key, whole) for key in action.keys if not key.startswith(ONLY_THIS)],
         "lasting": bool(action.keys and not hard and _lasts(action)),
         "mode": approval_mode(),

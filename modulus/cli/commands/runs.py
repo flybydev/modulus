@@ -22,6 +22,7 @@ from modulus.core.crash import scrub_value
 from modulus.core.project import load_project
 from modulus.core.resources.llm.prices import money
 from modulus.core.runs import RESUMABLE, RunRecord, RunStore
+from modulus.core.text import start_of
 
 STATUS_COLORS = {"done": Fore.GREEN, "failed": Fore.RED, "paused": Fore.YELLOW, "interrupted": Fore.YELLOW,
                  "running": Fore.CYAN, "waiting": Fore.MAGENTA}
@@ -310,7 +311,7 @@ def show_run(deployment: str, record: RunRecord, output_format: str = "text") ->
         for call in step.get("tool_calls") or []:
             arguments = json.dumps(call.get("arguments"), ensure_ascii=False)
             mark = f"{Fore.RED}x{Style.RESET_ALL}" if call.get("is_error") else "-"
-            print(f"{indent}  {mark} {call['name']}({arguments[:100]}{'...' if len(arguments) > 100 else ''})"
+            print(f"{indent}  {mark} {call['name']}({start_of(arguments, 100)})"
                   + (f"  {Style.DIM}{call['purpose']}{Style.RESET_ALL}" if call.get("purpose") else ""))
         if step.get("route"):
             print(f"{indent}  route: {step['route'].get('label')} -> {step['route'].get('to')}")

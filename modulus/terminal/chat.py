@@ -44,6 +44,7 @@ from modulus.core.sessions.addresses import Claim
 from modulus.core.sessions.brief import Work, with_brief
 from modulus.core.sessions.brief import read as read_brief
 from modulus.core.sessions.messages import DROPPED
+from modulus.core.text import clip
 from modulus.terminal.commands import settings_commands
 from modulus.terminal.commands.btw import BtwMixin
 from modulus.terminal.commands.builtin import CommandsMixin
@@ -1001,16 +1002,12 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         for line in text.splitlines():
             stripped = line.strip()
             if stripped.startswith("$ "):
-                cmd = stripped[2:].strip()
-                if len(cmd) > 80:
-                    cmd = cmd[:77] + "..."
+                cmd = clip(stripped[2:].strip(), 80)
                 return (
                     f"automatic turn refused: run `{cmd}` (needs approval); "
                     "answer it yourself or allow it in permissions.toml"
                 )
-        first = text.splitlines()[0].strip() if text else "question"
-        if len(first) > 90:
-            first = first[:87] + "..."
+        first = clip(text.splitlines()[0].strip(), 90) if text else "question"
         return (
             f"automatic turn refused: {first} (needs approval); "
             "answer it yourself or allow it in permissions.toml"

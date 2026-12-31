@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from modulus.core.resources.inbox import KeptQuestion, current_inbox
+from modulus.core.text import clip
 
 # (question, choices or None) -> the answer: one of the choices, or what the person typed instead
 Asker = Callable[[str, list[str] | None], str]
@@ -544,7 +545,7 @@ def question_summary(question: str, limit: int = 200) -> str:
                          len(lines))
     rest = max(0, command_lines - len(shown))
     text = " ".join(shown) + (f" (+{rest} more lines)" if rest else "")
-    return text if len(text) <= limit else text[:limit - 3] + "..."
+    return clip(text, limit)
 
 
 def pick(answer: str, choices: list[str] | None) -> str:

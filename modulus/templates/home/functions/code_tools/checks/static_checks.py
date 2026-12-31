@@ -16,8 +16,9 @@ import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from code_tools.state import _clip_middle, _progress, _static_results, _tree_state, _var_raw, run_process, workspace
+from code_tools.state import _progress, _static_results, _tree_state, _var_raw, run_process, workspace
 from code_tools.stopping import _stopping
+from modulus.core.text import clip_middle
 
 ESLINT_CONFIGS = (
     "eslint.config.js", "eslint.config.mjs", "eslint.config.cjs",
@@ -331,7 +332,7 @@ def _run_static_checks(changed_files: list[str] | None = None) -> dict:
         "commands": ran,
         "findings": findings,
         "unfinished": unfinished,
-        "output": _clip_middle("\n\n".join(outputs), 6000) if outputs else "",
+        "output": clip_middle("\n\n".join(outputs), 6000) if outputs else "",
         "notes": notes,
     }
     if state and not unfinished and _tree_state() == state:

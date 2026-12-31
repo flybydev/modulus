@@ -43,6 +43,7 @@ from modulus.core.resources.llm.prices import money
 from modulus.core.serving.deployment_agents import on_subscription
 from modulus.core.sessions import reports
 from modulus.core.sessions.protocol import OUTCOME
+from modulus.core.text import one_line
 from modulus.terminal.host import ChatHost
 from modulus.terminal.screen.formatting import duration
 from modulus.terminal.sessions.jobs import Job, busy
@@ -128,8 +129,7 @@ def capped(text: str, room: int = MAX_RESULT_BYTES) -> str:
 
 def quoted(text: str, limit: int = 160) -> str:
     """A message in one line, without secrets, to say which one is meant."""
-    line = " ".join(scrub_secrets(text).split())
-    return f'"{line if len(line) <= limit else line[:limit - 3] + "..."}"'
+    return f'"{one_line(scrub_secrets(text), limit)}"'
 
 
 def merge_line(facts: dict[str, Any]) -> str:

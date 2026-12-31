@@ -34,6 +34,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from code_tools.state import project_env, sandboxed
+from modulus.core.text import one_line, start_of
 
 
 @dataclass(frozen=True)
@@ -128,9 +129,8 @@ class Problem:
 
 def _problem(line: object, message: object, code: object) -> Problem:
     """One error of a server's answer. What follows an empty line are notes, with paths and line numbers in them."""
-    text = " ".join(str(message).split("\n\n")[0].split())
-    return Problem(int(str(line)), text if len(text) <= MESSAGE_CHARS else text[:MESSAGE_CHARS] + "...",
-                   "" if code is None else str(code))
+    text = one_line(str(message).split("\n\n")[0])
+    return Problem(int(str(line)), start_of(text, MESSAGE_CHARS), "" if code is None else str(code))
 
 
 def _wait(ready: Callable[[float], bool], deadline: float, stopped: Callable[[], bool] | None) -> bool:

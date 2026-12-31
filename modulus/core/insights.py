@@ -27,6 +27,7 @@ from statistics import median
 from typing import Any
 
 from modulus.core.approvals.allow_rules import Suggestion
+from modulus.core.text import one_line
 
 # Where a command word can start: the beginning, after a separator, or inside a quoted remote command
 _START = r"(?:^|[;&|(\n'\"]|\b(?:then|do|else)\b)\s*"
@@ -310,7 +311,7 @@ class Report:
                 self.errors += 1
                 cause = error_cause(result)
                 self.error_causes[cause] += 1
-                self.error_examples.setdefault(cause, f"{name}: {_one_line(result)[:110]}")
+                self.error_examples.setdefault(cause, f"{name}: {one_line(result)[:110]}")
             if result.startswith("not run") or "denied" in result[:200].lower():
                 self.denied += 1
             if name == "read_file" and str(arguments.get("path", "")).lower().endswith(IMAGE_SUFFIXES):
@@ -507,7 +508,7 @@ class Report:
             lines += ["", f"After the classifier said to avoid an action, the agent went on with another one "
                           f"{self.went_another_way} times in this project's sessions. The last of them, to see whether it got "
                           "around the advice:"]
-            lines += [f"  {_one_line(w['avoided'])[:100]}\n    -> {_one_line(w['then'])[:100]}" for w in self.workarounds]
+            lines += [f"  {one_line(w['avoided'])[:100]}\n    -> {one_line(w['then'])[:100]}" for w in self.workarounds]
         if self.tools:
             lines.append("")
             lines.append("Tools: " + ", ".join(f"{name} {n}" for name, n in self.tools.most_common(12)))
@@ -671,10 +672,6 @@ def _miss_cause(before: dict[str, Any], turn: dict[str, Any]) -> str:
         return "unexplained"
     gap = float(turn["at"]) - float(before["at"]) - float(before.get("elapsed") or 0)
     return "the cache expired (a gap over 5 minutes)" if gap > CACHE_LIFETIME else "unexplained"
-
-
-def _one_line(text: str) -> str:
-    return " ".join(text.split())
 
 
 def _arguments(call: dict[str, Any]) -> dict[str, Any]:

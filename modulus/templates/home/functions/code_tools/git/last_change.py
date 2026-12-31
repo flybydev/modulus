@@ -39,6 +39,7 @@ def file_of(ctx) -> Path | None:
 
 
 def _clip(text: str, limit: int) -> str:
+    """Without secrets, and `limit` characters of the text itself: the mark comes on top, unlike clip() of a conversation."""
     text = scrub_secrets(text.strip())
     return text if len(text) <= limit else f"{text[:limit]} [cut: {len(text)} characters in all]"
 

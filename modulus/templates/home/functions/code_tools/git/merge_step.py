@@ -36,7 +36,6 @@ from code_tools.routing import APPROVALS
 from code_tools.state import (  # noqa: F401  (others import some of these from here)
     _after_request,
     _baseline,
-    _clip_middle,
     _is_git,
     _json,
     _run,
@@ -49,6 +48,7 @@ from code_tools.stopping import _merge_in_time, _stopping, _watch_step
 from modulus.core.git.branches import already_on, is_ancestor, landed_by_hand, merge_trees, work_start
 from modulus.core.git.run import git
 from modulus.core.resources.human import ask_user
+from modulus.core.text import clip_middle
 
 
 def merge(text: str, ctx) -> str:
@@ -637,7 +637,7 @@ def _merge_decision(branch: str, origin_branch: str, since: str) -> tuple[str, s
             f"{origin_branch}...{branch}`, and merge it with `git merge {branch}`.")
     yes, no = "merge", "keep it on its branch"
     try:
-        choice = ask_user(f"Merge these changes into {origin_branch}?\n\n{_clip_middle(stat, 3000)}", [yes, no])
+        choice = ask_user(f"Merge these changes into {origin_branch}?\n\n{clip_middle(stat, 3000)}", [yes, no])
     except NoOneToAsk:
         return ("kept", keep)
     picked = choice.strip().lower()

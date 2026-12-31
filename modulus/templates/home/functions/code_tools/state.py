@@ -19,7 +19,6 @@ from pathlib import Path
 from modulus.core.approvals.session_grants import granted
 from modulus.core.git.run import git, git_bytes
 from modulus.core.hooks import MAX_OUTPUT as MAX_OUTPUT
-from modulus.core.hooks import clip_middle as _clip_middle  # noqa: F401  (re-exported to the code_tools modules)
 from modulus.core.resources.human import NoOneToAsk, QuestionWithdrawn
 from modulus.core.resources.human import ask_user as ask_person
 

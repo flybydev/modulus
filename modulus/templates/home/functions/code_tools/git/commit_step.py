@@ -17,7 +17,8 @@ from code_tools.git import commit_message
 from code_tools.git.change_since import is_doc_file, is_test_file
 from code_tools.git.held_back import _held_back
 from code_tools.routing import PREFIXES
-from code_tools.state import _clip_middle, _is_git, _json, _run, _var, workspace
+from code_tools.state import _is_git, _json, _run, _var, workspace
+from modulus.core.text import clip_middle
 
 # What the commit agent sees of the diff (some 8,000 tokens): every changed file gets a share
 COMMIT_DIFF_CHARS = 24_000
@@ -84,7 +85,7 @@ def _commit_rules(root: Path) -> str:
             r"message|subject|imperative|prefix|conventional", b, re.IGNORECASE))]
         if mentions:
             snippets.append(f"From {name}:\n" + "\n\n".join(messages or mentions))
-    return _clip_middle("\n\n".join(snippets), COMMIT_RULES_CHARS) if snippets else ""
+    return clip_middle("\n\n".join(snippets), COMMIT_RULES_CHARS) if snippets else ""
 
 
 def _recent_subjects(count: int = 20) -> list[str]:

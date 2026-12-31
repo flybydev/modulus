@@ -1,0 +1,33 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+Shortening a text for a message, a log or a model. Scrub secrets before shortening: half a key doesn't look like one.
+What the terminal draws is cut to its width by `clip` and `clip_cells` in terminal/screen/formatting.py.
+"""
+
+
+def clip(text: str, limit: int) -> str:
+    """At most `limit` characters, the "..." of a text that was cut included."""
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+def one_line(text: str, limit: int | None = None) -> str:
+    """The text on one line, its line breaks and runs of spaces made single spaces, clipped to `limit`."""
+    line = " ".join(text.split())
+    return line if limit is None else clip(line, limit)
+
+
+def start_of(text: str, chars: int) -> str:
+    """The first `chars` characters whole, and a "..." after them when there are more."""
+    return text if len(text) <= chars else text[:chars] + "..."
+
+
+def clip_middle(text: str, limit: int) -> str:
+    """Long output with its middle cut: commands put what matters at the start and the end."""
+    if len(text) <= limit:
+        return text
+    head = limit // 4
+    tail = limit - head
+    return f"{text[:head]}\n[... {len(text) - limit} characters cut ...]\n{text[-tail:]}"

@@ -103,6 +103,7 @@ def split_purpose(arguments: dict[str, Any] | None, spec: ToolSpec | None) -> tu
     given = arguments[PURPOSE]
     text = given if isinstance(given, str) else ""
     text = " ".join("".join(c for c in text if c.isprintable() or c.isspace()).split())
+    # Shown among the terminal's own lines, so it ends as they do ("…"), and with no space before that
     if len(text) > PURPOSE_CHARS:
         text = text[:PURPOSE_CHARS - 1].rstrip() + "…"
     return {k: v for k, v in arguments.items() if k != PURPOSE}, text or None

@@ -24,6 +24,7 @@ from typing import Any, TypeVar
 
 from modulus.core.crash import scrub_secrets
 from modulus.core.resources.agent import CUT_SHORT
+from modulus.core.text import one_line
 
 # The room for all the earlier answers together, in bytes as JSON, when the outcome has that much left
 MAX_EARLIER_BYTES = 12 * 1024
@@ -110,8 +111,7 @@ def read_risks(said: Any) -> list[str]:
     """One line each, without secrets, and how many more there are when it's a long list."""
     if not isinstance(said, list) or not all(isinstance(one, str) for one in said):
         raise ValueError("it didn't return a list of texts")
-    risks = [line for one in said if (line := " ".join(scrub_secrets(one).split()))]
-    risks = [one if len(one) <= MAX_RISK_CHARS else f"{one[:MAX_RISK_CHARS - 3]}..." for one in risks]
+    risks = [line for one in said if (line := one_line(scrub_secrets(one), MAX_RISK_CHARS))]
     over = len(risks) - MAX_RISKS
     return risks if over <= 0 else [*risks[:MAX_RISKS], f"and {over} more"]
 

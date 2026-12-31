@@ -22,7 +22,6 @@ from code_tools.approvals.permissions import (
     _deny_rule,
     _matches,
     _named,
-    _one_line,
     _rules,
     permit,
     secrets_action,
@@ -43,8 +42,8 @@ from code_tools.shell.commands import (
 )
 from code_tools.shell.git_calls import CONNECT, CONNECTS
 from code_tools.state import (
+    MAX_OUTPUT,
     _approved,
-    _clip_middle,
     _rex_panes,
     _run,
     _stop_flag,
@@ -52,6 +51,7 @@ from code_tools.state import (
     workspace,
 )
 from modulus.core.resources.tool import function
+from modulus.core.text import clip_middle, one_line
 
 REX_DIRECTIONS = ("right", "left", "above", "below")
 _WATCH_POLL_INTERVAL = 0.5
@@ -297,7 +297,7 @@ def _pane_name(target: str, block: dict | None = None) -> str:
     """What a question about typing calls a pane, from what `_inspect` gave for it (nothing: only `target` is known)."""
     def plain(text: object, limit: int) -> str:
         # A program in the pane may have set the label: it mustn't pass for another part of the question
-        return _one_line("".join(c if c.isprintable() and c != "`" else " " for c in str(text or "")), limit)
+        return one_line("".join(c if c.isprintable() and c != "`" else " " for c in str(text or "")), limit)
 
     block = block or {}
     block_id = str(block.get("block_id") or (target if target.startswith("block:") else ""))
@@ -332,7 +332,7 @@ def _is_enter(key: str) -> bool:
 def _connects(line: str, unsure: bool) -> str | None:
     """Why only the person decides about what was typed: it has a /connect line, or can't be told not to have one."""
     if CONNECT.search(line):
-        return f"{CONNECTS}. The whole line: {_one_line(line, 300)}"
+        return f"{CONNECTS}. The whole line: {one_line(line, 300)}"
     if unsure and "/" in line:
         return f"This may be a `/connect` line: keys changed the text, so the tool can't tell. {CONNECTS}"
     return None
@@ -700,7 +700,7 @@ def read_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
     if code != 0:
         raise ValueError(f"rex capture failed (exit {code}): {output.strip() or 'no output'}")
     text = output.rstrip()
-    return _clip_middle(text) if text else "(no output)"
+    return clip_middle(text, MAX_OUTPUT) if text else "(no output)"
 
 
 @function("Close a Rex terminal pane. Panes opened in this session close straight away; closing any other pane asks first.")
@@ -841,7 +841,7 @@ def watch_terminal(block: Annotated[str, "The block ID or label of the Rex pane"
         if code != 0:
             raise ValueError(f"rex capture failed (exit {code}): {output.strip() or 'no output'}")
         text = output.rstrip()
-        tail = _clip_middle(text) if text else "(no output)"
+        tail = clip_middle(text, MAX_OUTPUT) if text else "(no output)"
         if compiled is not None and compiled.search(text):
             return f"Rex pane {target} matched /{until_pattern}/\n\n{tail}"
         now = time.monotonic()

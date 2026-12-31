@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 
 from modulus.core.git.hunks import Hunk, parse
+from modulus.core.text import start_of
 
 # ----------------------------
 # The changed files
@@ -253,14 +254,10 @@ def stat(files: list[Changed]) -> str:
     return "\n".join(lines)
 
 
-def _clipped(line: str) -> str:
-    return line if len(line) <= LINE_CHARS else line[:LINE_CHARS] + "..."
-
-
 def _excerpt(file: Changed, room: int) -> str:
     """A file's diff in `room` characters: whole when it fits, else its most telling hunks without their context."""
     head = f"--- {file.stat()}"
-    whole = "\n".join([head, *(_clipped(line) for h in file.hunks for line in (h.header, *h.lines))])
+    whole = "\n".join([head, *(start_of(line, LINE_CHARS) for h in file.hunks for line in (h.header, *h.lines))])
     if len(whole) <= room:
         return whole
     suffix = _suffix(file.path)
@@ -273,8 +270,8 @@ def _excerpt(file: Changed, room: int) -> str:
     kept: dict[int, str] = {}
     for at in sorted(range(len(file.hunks)), key=lambda n: telling(file.hunks[n]), reverse=True):
         hunk, allowed = file.hunks[at], min(share, left)
-        lines = [_clipped(line) for line in hunk.lines if line[:1] in "+-" and line[1:].strip()]
-        chosen, used = [_clipped(hunk.header)], len(_clipped(hunk.header)) + 1
+        lines = [start_of(line, LINE_CHARS) for line in hunk.lines if line[:1] in "+-" and line[1:].strip()]
+        chosen, used = [start_of(hunk.header, LINE_CHARS)], len(start_of(hunk.header, LINE_CHARS)) + 1
         for n, line in enumerate(lines):
             # Its first lines, then only what the rest defines
             if used + len(line) + 1 > allowed or used > allowed * 0.6 and not _defined(line[1:], suffix):

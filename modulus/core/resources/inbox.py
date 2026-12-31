@@ -25,7 +25,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
-from modulus.core.resources.background import MONITOR_KINDS, Monitor, Shell, clip_command, wait_for_exit
+from modulus.core.resources.background import COMMAND_CHARS, MONITOR_KINDS, Monitor, Shell, wait_for_exit
+from modulus.core.text import one_line
 
 AUTOMATIC_PREFIX = "[automatic]"
 SESSION_MESSAGE_PREFIX = "[from session "
@@ -416,7 +417,7 @@ class TaskInbox:
         elif entry.kind == "session":
             watches = {"session": meta.get("session")}
         else:
-            watches = {"process": meta.get("pid"), "command": clip_command(str(meta.get("command") or ""))}
+            watches = {"process": meta.get("pid"), "command": one_line(str(meta.get("command") or ""), COMMAND_CHARS)}
             if entry.kind == "notify_on":
                 watches["pattern"] = meta.get("pattern")
         return Monitor(entry.id, MONITOR_KINDS[entry.kind], watches, entry.since,

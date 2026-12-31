@@ -15,7 +15,7 @@ from collections.abc import Collection, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
-from code_tools.approvals.permissions import _folder, _one_line, _rules
+from code_tools.approvals.permissions import _folder, _rules
 from code_tools.shell.git_reach import reach
 from code_tools.shell.parsing import (
     _GIT_VALUES,
@@ -37,6 +37,7 @@ from code_tools.shell.parsing import (
     _take_substitutions,
     _unwrapped,
 )
+from modulus.core.text import one_line
 
 
 class _GitCall(NamedTuple):
@@ -189,7 +190,7 @@ def reaches_beyond(command: str) -> str | None:
         return None
     for call in _git_calls(command):
         how = reach(call.args, _folder())
-        shown = _one_line(call.written, 80)
+        shown = one_line(call.written, 80)
         if call.pointed:
             why = f"`{shown}` is pointed at another folder or repository, or given settings that can make it do anything"
         elif how == "beyond":

@@ -65,6 +65,7 @@ from modulus.core.resources.tool import (
     split_purpose,
     with_purpose,
 )
+from modulus.core.text import clip
 
 # Per-call workspace override (used by AgentTool/Flow isolation = "worktree") so concurrent workers don't share os.environ
 WORKSPACE_OVERRIDE: contextvars.ContextVar[str | None] = contextvars.ContextVar("modulus_workspace", default=None)
@@ -1577,9 +1578,7 @@ class Agent:
                         raise SignInExpired(f"the sign-in for {model_name} expired or was refused "
                                             f"({type(e).__name__}: {str(e)[:160]}): {hint}") from e
                     if can_ask():
-                        detail = str(e).strip()
-                        if len(detail) > 200:
-                            detail = detail[:197] + "..."
+                        detail = clip(str(e).strip(), 200)
                         model_name = llm.get_model() if hasattr(llm, "get_model") else self.name
                         question = (f"Model call failed ({model_name}: {type(e).__name__}: {detail}). "
                                     f"How would you like to proceed?")
@@ -2037,6 +2036,7 @@ def _accepts(fn, name: str) -> bool:
 
 
 def _clip(text: str, limit: int) -> str:
+    """Not start_of() from core/text.py: tool results end in line breaks, which would put the mark on a line of its own."""
     return text if len(text) <= limit else text[:limit].rstrip() + "…"
 
 
