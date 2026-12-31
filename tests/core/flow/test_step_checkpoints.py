@@ -9,9 +9,10 @@ import threading
 import pytest
 
 from modulus.core.models.flow import FlowConfig, StepConfig
+from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import Agent, current_request
 from modulus.core.resources.agent import checkpoint as agent_checkpoint
-from modulus.core.resources.flow import Flow
+from modulus.core.resources.flow import Flow, FlowError
 from modulus.core.resources.human import steering
 from modulus.core.resources.llm.messages import (
     Image,
@@ -24,7 +25,7 @@ from modulus.core.resources.llm.messages import (
 from modulus.core.resources.tool import Function
 from modulus.core.runs import Checkpoint, RunStore
 from tests.support.fakes import PricedLLM, tool_call
-from tests.support.projects import agents
+from tests.support.projects import agents, node_functions
 
 
 class Record:
@@ -72,6 +73,60 @@ def test_a_finished_run_gives_its_answer_again_without_running():
     second = Flow(both, team).run("go", checkpoint=checkpoint)
     assert second.output == first.output == "## a\n\nA\n\n## b\n\nB" and len(second.trace) == 2
     assert not team["a"].llm.messages and not team["b"].llm.messages
+
+
+GRANTS_MORE_ROUNDS = """
+[flow]
+start = ["work"]
+max_rounds = 2
+on_max_rounds = "ask"
+[node.work]
+type = "note"
+next = ["check"]
+[node.check]
+type = "note"
+next = ["work"]
+[node.ask]
+type = "note"
+next = [{ to = "work", if = { contains = "more" } }]
+"""
+GIVES_UP_ONCE = """
+[flow]
+start = ["work"]
+max_rounds = 2
+on_max_rounds = "report"
+[node.work]
+type = "note"
+next = ["work"]
+[node.report]
+type = "note"
+next = ["polish"]
+[node.polish]
+type = "note"
+next = ["polish"]
+"""
+
+
+def test_a_run_resumed_after_its_rounds_ran_out_goes_on_as_if_it_had_not_stopped(tmp_path):
+    for text, whole in ((GRANTS_MORE_ROUNDS, ["work", "check"] * 2 + ["ask"] + ["work", "check"] * 2 + ["ask"]),
+                        (GIVES_UP_ONCE, ["work"] * 2 + ["report"] + ["polish"] * 2)):
+        for stop_after in range(1, len(whole)):
+            ran, cancel = [], threading.Event()
+            checkpoint = RunStore(tmp_path, "d").create(f"{len(whole)}-{stop_after}", "chat", "go", None).checkpoint("flow")
+
+            def note(text, cfg, ctx, ran=ran, cancel=cancel, stop_after=stop_after):
+                ran.append(ctx.step)
+                if len(ran) == stop_after:
+                    cancel.set()
+                if ran.count("ask") == 1 and ctx.step == "ask":
+                    ctx.more_rounds()
+                    return "more"
+                return "done"
+            flow = Flow(TomlParser().parse_flow_text("f", text), {}, node_functions(note=note))
+            with pytest.raises(FlowError, match="Stopped before step"):
+                flow.run("go", cancel=cancel, checkpoint=checkpoint)
+            flow.run("go", checkpoint=checkpoint)
+            assert ran == whole, f"stopped after {stop_after} steps"
 
 
 def test_a_crashed_request_resumes_at_its_turn_and_is_not_charged_twice():
