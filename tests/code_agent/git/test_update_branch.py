@@ -308,33 +308,21 @@ def test_the_persons_files_in_conflict_with_main_stop_the_update_before_it_start
     assert request.state() == before
 
 
-def test_an_ignored_file_in_the_way_is_not_overwritten(make, repo):
-    request = make()
-    exclude = repo / ".git" / "info" / "exclude"
-    exclude.write_text(exclude.read_text() + "local.txt\n")
-    (request.wt / "local.txt").write_text("mine\n")
-    (repo / "local.txt").write_text("main's\n")
-    git(repo, "add", "-f", "local.txt")
-    git(repo, "commit", "-qm", "track it")
-    before = request.state()
-    with pytest.raises(ValueError, match="in the way: local.txt"):
-        request.update()
-    assert request.state() == before and (request.wt / "local.txt").read_text() == "mine\n"
-    assert request.check()["passed"]                              # and no update is left waiting
-
-
-def test_an_ignored_file_where_main_adds_a_folder_is_not_overwritten(make, repo):
+@pytest.mark.parametrize("theirs", ["local", "local/x.txt"], ids=["file", "folder"])
+def test_an_ignored_file_in_the_way_of_a_file_or_folder_of_main_is_not_overwritten(make, repo, theirs):
     request = make()
     exclude = repo / ".git" / "info" / "exclude"
     exclude.write_text(exclude.read_text() + "/local\n")
     (request.wt / "local").write_text("mine\n")
-    (repo / "local").mkdir()
-    (repo / "local" / "x.txt").write_text("main's\n")
-    git(repo, "add", "-f", "local/x.txt")
-    git(repo, "commit", "-qm", "add a folder")
+    (repo / theirs).parent.mkdir(exist_ok=True)
+    (repo / theirs).write_text("main's\n")
+    git(repo, "add", "-f", theirs)
+    git(repo, "commit", "-qm", "track it")
+    before = request.state()
     with pytest.raises(ValueError, match="in the way: local"):
         request.update()
-    assert (request.wt / "local").read_text() == "mine\n"
+    assert request.state() == before and (request.wt / "local").read_text() == "mine\n"
+    assert request.check()["passed"]                              # and no update is left waiting
 
 
 @pytest.mark.parametrize("failing", ["reset", "baseline"])

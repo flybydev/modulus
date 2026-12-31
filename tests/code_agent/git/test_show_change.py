@@ -112,7 +112,8 @@ def test_work_that_isnt_committed_yet_is_shown_and_left_as_it_is(repo):
     assert (git(folder, "status", "--porcelain"), git(repo, "for-each-ref")) == before
 
 
-def test_a_change_is_still_shown_once_it_has_landed_and_its_branch_is_gone(repo):
+def _landed(repo):
+    """A change of two commits, merged into a main that moved: its branch, gone now, and the commits it landed as."""
     folder, branch = _worktree(repo, "11112222")
     base = git(folder, "rev-parse", "HEAD")
     _edit(folder, commit="part 1")
@@ -121,6 +122,11 @@ def test_a_change_is_still_shown_once_it_has_landed_and_its_branch_is_gone(repo)
     landed = []
     ok, said = merge_flow_branch(str(repo), "main", branch, worktree=str(folder), base=base, on_landed=landed.append)
     assert ok and not git(repo, "branch", "--list", branch), said
+    return branch, landed
+
+
+def test_a_change_is_still_shown_once_it_has_landed_and_its_branch_is_gone(repo):
+    branch, landed = _landed(repo)
     _record("abcd12345678", branch, *landed)
     _on_main(repo, new="line 9, again\n", old="line nine\n")
     for name in (branch, "11112222", "abcd1234"):
@@ -130,14 +136,7 @@ def test_a_change_is_still_shown_once_it_has_landed_and_its_branch_is_gone(repo)
 
 
 def test_the_commit_a_change_landed_as_stands_for_all_of_it(repo):
-    folder, branch = _worktree(repo, "11112222")
-    base = git(folder, "rev-parse", "HEAD")
-    _edit(folder, commit="part 1")
-    _edit(folder, old="line 30\n", new="line thirty\n", commit="part 2")
-    _on_main(repo)
-    landed = []
-    ok, said = merge_flow_branch(str(repo), "main", branch, worktree=str(folder), base=base, on_landed=landed.append)
-    assert ok, said
+    branch, landed = _landed(repo)
     assert "only this one commit" in show(landed[0])     # no run is known to have landed as it
     _record("abcd12345678", branch, *landed)
     for name in (landed[0], landed[0][:10]):

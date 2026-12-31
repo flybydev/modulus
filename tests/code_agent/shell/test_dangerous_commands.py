@@ -70,17 +70,22 @@ DANGEROUS = [
 ]
 
 
-def test_dangerous_reason_detects_destructive_commands(repo):
+def _wrong_reasons(find, cases, right):
+    """The commands whose reason isn't `right(reason, expected)`, one a line."""
     wrong = []
-    for command, dangerous in DANGEROUS:
+    for command, expected in cases:
         try:
-            reason = code("dangerous_reason")(command)
-            right = bool(reason) is dangerous
+            reason = find(command)
+            if right(reason, expected):
+                continue
         except Exception as e:
-            reason, right = repr(e), False
-        if not right:
-            wrong.append(f"{command!r}: {reason}, expected {'a reason' if dangerous else 'none'}")
-    assert not wrong, "wrong reasons:\n" + "\n".join(wrong)
+            reason = repr(e)
+        wrong.append(f"{command!r}: {reason!r}, expected {expected!r}")
+    return "\n".join(wrong)
+
+
+def test_dangerous_reason_detects_destructive_commands(repo):
+    assert not _wrong_reasons(code("dangerous_reason"), DANGEROUS, lambda reason, dangerous: bool(reason) is dangerous)
 
 
 def test_dangerous_commands_force_one_time_prompt_even_when_allowed(repo, tmp_path, monkeypatch):
@@ -183,23 +188,15 @@ DESTRUCTIVE = [
     ("ssh h 'sudo -u x kill 1'", "on h: stops running"),
     ("sudo -u rm ls", None), ("command -v rm", None), ("timeout 60 make", None), ("xargs -n 1 echo", None),
     ("for rm in a b; do echo x; done", None), ("git reset --hard", "git reset"), ("find . -delete", "deletes"),
-    ("find build -delete", "deletes files (find)"),
+    ("find build -delete", "deletes files (find)"), ("git worktree remove x", "deletes a worktree"),
     ("ls", None), ("git restore --staged a.py", None), ("make install", None), ("git checkout main", None),
     ("echo 'rm -rf x'", None), ("git commit --trailer 'Co-authored-by: Modulus <modulus@flybyrobotics.com>' -m 'kill it'", None), ("kill -l", None), ("ssh h ls", None),
 ]
 
 
 def test_destructive_commands_say_what_they_do():
-    wrong = []
-    for command, words in DESTRUCTIVE:
-        try:
-            reason = code("destructive_reason")(command)
-            right = reason is None if words is None else reason and words in reason
-        except Exception as e:
-            reason, right = repr(e), False
-        if not right:
-            wrong.append(f"{command!r}: {reason!r}, expected {words!r}")
-    assert not wrong, "wrong reasons:\n" + "\n".join(wrong)
+    assert not _wrong_reasons(code("destructive_reason"), DESTRUCTIVE,
+                              lambda reason, words: reason is None if words is None else reason and words in reason)
 
 
 def test_a_destructive_approval_is_marked(repo):

@@ -15,6 +15,7 @@ from code_tools.editing import symbols
 
 from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 from tests.support.git_repos import git
+from tests.support.projects import write_files as make
 from tests.support.tool_parts import code
 
 
@@ -251,13 +252,6 @@ def test_unknown_files_and_bad_python_have_no_symbols(rm):
 def test_signatures_come_from_the_source_line(rm):
     [(depth, signature, name)] = rm.extract("a.py", "def add(a: int, b: int) -> int:\n    return a + b\n")
     assert signature == "def add(a: int, b: int) -> int:" and name == "add"
-
-
-def make(repo, files):
-    for name, text in files.items():
-        path = repo / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
 
 
 def test_ignore_rules(rm, repo):

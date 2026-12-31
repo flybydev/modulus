@@ -19,42 +19,33 @@ from tests.support.python_process import start_python
 T = TypeVar("T")
 
 
-def _apply_fault(
-    *,
-    hang: threading.Event | None = None,
-    started: threading.Event | None = None,
-    error: BaseException | None = None,
-    delay: float = 0.0,
-) -> None:
-    if started is not None:
-        started.set()
-    if hang is not None:
-        hang.wait()
-    if delay > 0:
-        time.sleep(delay)
-    if error is not None:
-        raise error
+class _Faulty:
+    """Can hang on an Event, raise, sleep, or return malformed output."""
 
-
-class FaultyLLM:
-    """Fake LLM that can hang on an Event, raise, sleep, or return malformed output."""
-
-    def __init__(
-        self,
-        response: LLMResponse | str = "ok",
-        *,
-        hang: threading.Event | None = None,
-        error: BaseException | None = None,
-        delay: float = 0.0,
-        malformed: bool = False,
-    ):
-        self.response = response
+    def __init__(self, *, hang: threading.Event | None = None, error: BaseException | None = None, delay: float = 0.0,
+                 malformed: bool = False):
         self.hang = hang
         self.error = error
         self.delay = delay
         self.malformed = malformed
         self.started = threading.Event()
         self.calls = 0
+
+    def _fail(self) -> None:
+        self.calls += 1
+        self.started.set()
+        if self.hang is not None:
+            self.hang.wait()
+        if self.delay > 0:
+            time.sleep(self.delay)
+        if self.error is not None:
+            raise self.error
+
+
+class FaultyLLM(_Faulty):
+    def __init__(self, response: LLMResponse | str = "ok", **faults: Any):
+        super().__init__(**faults)
+        self.response = response
 
     def get_model(self) -> str:
         return "faulty"
@@ -67,8 +58,7 @@ class FaultyLLM:
         on_delta: Any = None,
         timeout: float | None = None,
     ) -> Any:
-        self.calls += 1
-        _apply_fault(hang=self.hang, started=self.started, error=self.error, delay=self.delay)
+        self._fail()
         if self.malformed:
             return LLMResponse(
                 text="",
@@ -80,33 +70,15 @@ class FaultyLLM:
         return LLMResponse(text=self.response)
 
 
-class FaultyTool:
-    """Fake tool wrapper that can hang on an Event, raise, sleep, or return malformed output."""
-
-    def __init__(
-        self,
-        name: str = "faulty_tool",
-        result: Any = "ok",
-        *,
-        hang: threading.Event | None = None,
-        error: BaseException | None = None,
-        delay: float = 0.0,
-        malformed: bool = False,
-        read_only: bool = False,
-    ):
+class FaultyTool(_Faulty):
+    def __init__(self, name: str = "faulty_tool", result: Any = "ok", *, read_only: bool = False, **faults: Any):
+        super().__init__(**faults)
         self.name = name
         self.result = result
-        self.hang = hang
-        self.error = error
-        self.delay = delay
-        self.malformed = malformed
         self.read_only = read_only
-        self.started = threading.Event()
-        self.calls = 0
 
     def __call__(self, text: str = "") -> Any:
-        self.calls += 1
-        _apply_fault(hang=self.hang, started=self.started, error=self.error, delay=self.delay)
+        self._fail()
         if self.malformed:
             return object()
         return self.result
@@ -118,34 +90,6 @@ class FaultyTool:
         if self.read_only:
             _run._tool_read_only = True  # type: ignore[attr-defined]
         return Function(name=self.name, fn=_run, description="Fault-injecting test tool.")
-
-
-class FaultyNode:
-    """Fake flow node callable that can hang on an Event, raise, sleep, or return malformed output."""
-
-    def __init__(
-        self,
-        result: Any = "ok",
-        *,
-        hang: threading.Event | None = None,
-        error: BaseException | None = None,
-        delay: float = 0.0,
-        malformed: bool = False,
-    ):
-        self.result = result
-        self.hang = hang
-        self.error = error
-        self.delay = delay
-        self.malformed = malformed
-        self.started = threading.Event()
-        self.calls = 0
-
-    def __call__(self, value: Any, **kwargs: Any) -> Any:
-        self.calls += 1
-        _apply_fault(hang=self.hang, started=self.started, error=self.error, delay=self.delay)
-        if self.malformed:
-            return object()
-        return self.result
 
 
 def cancel_after(event: threading.Event, seconds: float) -> threading.Timer:

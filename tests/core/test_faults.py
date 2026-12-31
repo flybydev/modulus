@@ -17,7 +17,6 @@ from modulus.core.runs import RunRecord
 from modulus.terminal.screen.terminal_status import TerminalReports
 from tests.support.faults import (
     FaultyLLM,
-    FaultyNode,
     FaultyTool,
     assert_quits_within,
     assert_returns_within,
@@ -74,9 +73,6 @@ def test_faulty_fakes_hang_raise_delay_and_malformed():
     t0 = time.monotonic()
     assert tool.as_tool().run({"text": "x"}) == "done"
     assert time.monotonic() - t0 >= 0.008
-
-    with pytest.raises(RuntimeError, match="node fail"):
-        FaultyNode(error=RuntimeError("node fail"))("in")
 
 
 def test_terminal_reports_status_spawns_at_most_one_timer_thread():

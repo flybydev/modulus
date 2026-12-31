@@ -88,25 +88,19 @@ def _diverge(repo, tmp_path):
     return wt
 
 
-def test_moved_main_with_failing_checks_is_not_merged(repo, tmp_path, monkeypatch):
+@pytest.mark.parametrize("checks, tests, said", [
+    ("false", None, "fails on the merged tree"), ("[]", "false", "tests fail on the merged tree")], ids=["checks", "tests"])
+def test_moved_main_with_failing_checks_or_tests_is_not_merged(repo, tmp_path, monkeypatch, checks, tests, said):
     wt = _diverge(repo, tmp_path)
-    monkeypatch.setenv("CODE_CHECK_COMMANDS", "false")
+    monkeypatch.setenv("CODE_CHECK_COMMANDS", checks)
+    if tests:
+        monkeypatch.setenv("CODE_TEST_COMMAND", tests)
     before = git(repo, "rev-parse", "HEAD")
     result = merge_worktree(repo, wt)
-    assert "fails on the merged tree" in result, result
+    assert said in result, result
     assert git(repo, "rev-parse", "HEAD") == before
     assert not (repo / "b.txt").exists()
     assert git(repo, "branch", "--list", "flow")
-
-
-def test_moved_main_with_failing_tests_is_not_merged(repo, tmp_path, monkeypatch):
-    wt = _diverge(repo, tmp_path)
-    monkeypatch.setenv("CODE_CHECK_COMMANDS", "[]")
-    monkeypatch.setenv("CODE_TEST_COMMAND", "false")
-    before = git(repo, "rev-parse", "HEAD")
-    result = merge_worktree(repo, wt)
-    assert "tests fail on the merged tree" in result, result
-    assert git(repo, "rev-parse", "HEAD") == before
 
 
 @pytest.mark.parametrize("snapshot", [False, True])

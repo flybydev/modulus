@@ -125,27 +125,18 @@ def _is_local_address(sock, address) -> bool:
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch):
     """Tests must not open outbound network connections; loopback and Unix sockets are allowed."""
-    real_connect = socket.socket.connect
-    real_connect_ex = socket.socket.connect_ex
+    def guarded(connect):
+        def local_only(self, address):
+            if not _is_local_address(self, address):
+                raise RuntimeError(
+                    f"Tests must not make network connections (attempted {address!r}); "
+                    "use a fake or a local loopback server."
+                )
+            return connect(self, address)
+        return local_only
 
-    def guarded_connect(self, address):
-        if not _is_local_address(self, address):
-            raise RuntimeError(
-                f"Tests must not make network connections (attempted {address!r}); "
-                "use a fake or a local loopback server."
-            )
-        return real_connect(self, address)
-
-    def guarded_connect_ex(self, address):
-        if not _is_local_address(self, address):
-            raise RuntimeError(
-                f"Tests must not make network connections (attempted {address!r}); "
-                "use a fake or a local loopback server."
-            )
-        return real_connect_ex(self, address)
-
-    monkeypatch.setattr(socket.socket, "connect", guarded_connect)
-    monkeypatch.setattr(socket.socket, "connect_ex", guarded_connect_ex)
+    for name in ("connect", "connect_ex"):
+        monkeypatch.setattr(socket.socket, name, guarded(getattr(socket.socket, name)))
 
 
 @pytest.fixture(autouse=True)

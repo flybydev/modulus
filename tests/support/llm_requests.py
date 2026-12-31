@@ -17,57 +17,37 @@ from modulus.core.resources.llm.openai_llm import OpenAILLM
 from modulus.core.resources.tool import ToolSpec
 
 
-class FakeAnthropicProvider:
+class _FakeProvider:
+    """Keeps what the client it gives is called with, and answers each call with `response`."""
+
     def __init__(self, response: Any):
         self.requests: list[dict[str, Any]] = []
         self._response = response
 
-    def get_client(self) -> Any:
-        def create(**kwargs: Any) -> Any:
-            self.requests.append(kwargs)
-            return self._response
+    def _answer(self, **kwargs: Any) -> Any:
+        self.requests.append(kwargs)
+        return self._response
 
-        api = SimpleNamespace(create=create)
+
+class FakeAnthropicProvider(_FakeProvider):
+    def get_client(self) -> Any:
+        api = SimpleNamespace(create=self._answer)
         return SimpleNamespace(messages=api, beta=SimpleNamespace(messages=api))
 
 
-class FakeGeminiProvider:
-    def __init__(self, response: Any):
-        self.requests: list[dict[str, Any]] = []
-        self._response = response
-
+class FakeGeminiProvider(_FakeProvider):
     def get_client(self) -> Any:
-        def generate_content_stream(**kwargs: Any):
-            self.requests.append(kwargs)
-            return iter([self._response])
-
-        return SimpleNamespace(models=SimpleNamespace(generate_content_stream=generate_content_stream))
+        return SimpleNamespace(models=SimpleNamespace(generate_content_stream=lambda **kwargs: iter([self._answer(**kwargs)])))
 
 
-class FakeOllamaProvider:
-    def __init__(self, response: Any):
-        self.requests: list[dict[str, Any]] = []
-        self._response = response
-
+class FakeOllamaProvider(_FakeProvider):
     def get_client(self, timeout: Any = None, own: bool = False) -> Any:
-        def chat(**kwargs: Any) -> Any:
-            self.requests.append(kwargs)
-            return self._response
-
-        return SimpleNamespace(chat=chat)
+        return SimpleNamespace(chat=self._answer)
 
 
-class FakeOpenAIProvider:
-    def __init__(self, response: Any):
-        self.requests: list[dict[str, Any]] = []
-        self._response = response
-
+class FakeOpenAIProvider(_FakeProvider):
     def get_client(self) -> Any:
-        def create(**kwargs: Any) -> Any:
-            self.requests.append(kwargs)
-            return self._response
-
-        return SimpleNamespace(responses=SimpleNamespace(create=create))
+        return SimpleNamespace(responses=SimpleNamespace(create=self._answer))
 
 
 def anthropic_response(text="ok", call=None, tokens=(10, 2), read=0, written=0) -> Any:
