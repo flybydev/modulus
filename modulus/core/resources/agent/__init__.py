@@ -4,7 +4,6 @@
 
 from modulus.core.resources.agent.agent import (
     CLEARED,
-    CONTEXT_WARNING,
     CUT_SHORT,
     DEFAULT_MAX_ITER,
     HISTORY_NOTE,
@@ -14,10 +13,10 @@ from modulus.core.resources.agent.agent import (
     REPEAT_STOP,
     REPEAT_WARNING,
     Agent,
-    _accepts,
 )
 from modulus.core.resources.agent.budget import Budget
 from modulus.core.resources.agent.conversation import Conversation, _rebuild, _replay
+from modulus.core.resources.agent.model_call import CONTEXT_WARNING
 from modulus.core.resources.agent.model_errors import RETRYABLE_NAMES, RETRYABLE_STATUS, worth_retrying
 from modulus.core.resources.agent.records import (
     DIFF_CHARS,
@@ -81,7 +80,6 @@ __all__ = [
     "worth_retrying",
     "_rebuild",
     "_replay",
-    "_accepts",
     "_clip",
     "_event_arguments",
 ]

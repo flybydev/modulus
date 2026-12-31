@@ -79,7 +79,7 @@ TOML_WRITE_ALLOWLIST: dict[str, str] = {
 # (such as `token`) but refer to non-secret values (such as LLM token counts).
 SECRETS_LOG_ALLOWLIST: dict[tuple[str, str], str] = {
     ("modulus/core/resources/agent/agent.py", "tokens"): "LLM token count, not a secret",
-    ("modulus/core/resources/agent/agent.py", "input_tokens"): "LLM input token count, not a secret",
+    ("modulus/core/resources/agent/model_call.py", "input_tokens"): "LLM input token count, not a secret",
 }
 
 SENSITIVE_SUBSTRINGS = ("api_key", "token", "secret", "password")

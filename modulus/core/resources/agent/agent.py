@@ -6,8 +6,6 @@ import contextvars
 import copy
 import dataclasses
 import datetime
-import hashlib
-import inspect
 import json
 import threading
 import time
@@ -20,9 +18,9 @@ from modulus.core.hooks import MAX_STOP_CONTINUES
 from modulus.core.resources.agent import structured
 from modulus.core.resources.agent.budget import Budget, used_up
 from modulus.core.resources.agent.checkpoint import restore, save_checkpoint
-from modulus.core.resources.agent.conversation import Conversation, _check_tool_call_results, _rebuild, _replay
-from modulus.core.resources.agent.deferred import CALL_SPEC, unwrapped
-from modulus.core.resources.agent.model_errors import Attempts
+from modulus.core.resources.agent.conversation import Conversation, _rebuild, _replay
+from modulus.core.resources.agent.deferred import CALL_SPEC
+from modulus.core.resources.agent.model_call import reply_to, supported, system_for
 from modulus.core.resources.agent.records import (
     DIFF_CHARS,
     EVENT_CHARS,
@@ -36,7 +34,7 @@ from modulus.core.resources.agent.request import Request, _request, _running, _s
 from modulus.core.resources.agent.rounds import Rounds
 from modulus.core.resources.agent.run import AgentRun
 from modulus.core.resources.agent.stopping import Guard, Stopped, ToolLimit, ToolTimedOut
-from modulus.core.resources.agent.watchdog import StallError, StallWatchdog
+from modulus.core.resources.agent.watchdog import StallWatchdog
 from modulus.core.resources.agent.with_results import give_again
 from modulus.core.resources.attachments import take_images
 from modulus.core.resources.human import (
@@ -55,7 +53,6 @@ from modulus.core.resources.llm.messages import (
     Message,
     ToolCall,
     ToolResult,
-    join_system,
     message_from_dict,
 )
 from modulus.core.resources.llm.prices import cost, warn_unpriced
@@ -98,8 +95,6 @@ REPEAT_NOTE = ("\n\n[modulus: this is the {n}th time you've made exactly this ca
 # Why an agent had to answer before it was finished with its tools (Agent.last_cut_short), in words
 CUT_SHORT = {"rounds": "it reached its limit of rounds of tool calls", "budget": "its budget was used up",
              "repeats": "it kept making the same tool call with the same result"}
-# Warn once a model's request fills this much of its context window
-CONTEXT_WARNING = 0.8
 # How deep agents may hand tasks to agents (lead -> worker -> helper ...)
 MAX_AGENT_DEPTH = 4
 # Compacting a long request (compact_at): tool results older than the last few rounds are cleared first,
@@ -124,13 +119,6 @@ SUMMARY_REQUEST = (
     "that matter), every change made so far and where, commands and tests run and their results, decisions "
     "and why, and what's left to do. Be specific and complete; leave out what no longer matters. Don't call "
     "any tools: answer with the summary only.")
-
-
-def _prompt_key(system: str | None, tool_specs: list[Any]) -> str:
-    """A short key of what comes before the conversation in a model call: the system prompt and the tools."""
-    tools = sorted(json.dumps({"name": t.name, "description": t.description, "parameters": t.parameters},
-                              sort_keys=True, default=str) for t in tool_specs or [])
-    return hashlib.sha256(json.dumps([system or "", tools]).encode()).hexdigest()[:12]
 
 
 class Agent:
@@ -352,11 +340,6 @@ class Agent:
         if static and dynamic:
             return static + SYSTEM_BOUNDARY + dynamic
         return static or dynamic or None
-
-    @staticmethod
-    def _system_for(llm, system: str | None) -> str | None:
-        """The system prompt as this model takes it: with the boundary where it caches, else joined."""
-        return system if getattr(llm, "caches_system_prefix", False) else join_system(system)
 
     def _with_turn_context(self, text: str) -> str:
         """The new message, with what the turn_context function says about right now after it."""
@@ -798,12 +781,8 @@ class Agent:
         # Only called when the agent has a compact_llm (see _compact)
         assert compact_llm is not None
         guard.touch("compaction")
-        call: dict[str, Any] = {}
-        left = guard.time_left()
-        if left is not None and _accepts(compact_llm.chat, "timeout"):
-            call["timeout"] = left
-        if guard.cancel is not None and _accepts(compact_llm.chat, "cancel"):
-            call["cancel"] = guard.cancel
+        call = supported(compact_llm.chat, timeout=guard.time_left(), cancel=guard.cancel)
+
         def invoke():
             return compact_llm.chat(
                 [Message(role="user", content=SUMMARY_REQUEST + "\n\n" + "\n\n".join(lines))], **call
@@ -898,9 +877,6 @@ class Agent:
         emit, warn, guard, questions = run.emit, run.warn, run.guard, run.questions
         repeats: dict[str, int] = {}
 
-        class _SteerNow(Exception):
-            pass
-
         def tool_limit() -> ToolLimit | None:
             return ToolLimit(self.tool_timeout) if self.tool_timeout and self.tool_timeout > 0 else None
 
@@ -908,125 +884,11 @@ class Agent:
             return ToolResult(call.id, call.name, f"Error: tool '{call.name}' timed out after {self.tool_timeout:g}s",
                               is_error=True)
 
-        def chat(interruptible: bool = True) -> LLMResponse:
-            guard.check()
-            # `at` (when the call started) and `prompt` (a key of the tools and system prompt it was sent with) let
-            # `modulus insights` tell why a call missed the provider's prompt cache: a long gap, or a changed prefix
-            turn = {"turn": len(self.last_turns) + 1, "text": "", "calls": [], "at": round(time.time(), 3),
-                    "prompt": _prompt_key(system, tool_specs)}
-            self.last_turns.append(turn)
-            guard.touch(f"llm turn {turn['turn']}")
-            emit({"event": "turn", "turn": turn["turn"], "max": run.max_turns})
-            started = time.monotonic()
-            extra = {}
-            written: list[str] = []
-            deadline = self._deadline
-            if (left := guard.time_left()) is not None:
-                extra["timeout"] = left
-            # Stream when someone is watching (a chat with live progress), could stop the request,
-            # or a stall watchdog is tracking token progress: a streamed reply can be cut off between tokens
-            if self.on_event or self.cancel is not None or guard.watchdog is not None:
-                def on_delta(kind, text):
-                    guard.touch()
-                    if kind == "text":
-                        written.append(text)
-                    guard.check()
-                    if interruptible and steer_requested():
-                        raise _SteerNow()
-                    if deadline is not None and time.monotonic() > deadline:
-                        raise guard.out_of_time()
-                    if self.on_event:
-                        self.on_event({"event": "delta", "kind": kind, "text": text})
-                extra["on_delta"] = on_delta
-            _check_tool_call_results(messages)
-            attempts = Attempts(run, deadline)
-            while True:
-                llm = attempts.llm
-                written.clear()
-                call = dict(extra)
-                if guard.cancel is not None and _accepts(llm.chat, "cancel"):
-                    call["cancel"] = guard.cancel
-                if self.compact_at and _accepts(llm.chat, "compact_at"):
-                    call["compact_at"] = self.compact_at
-                try:
-                    response = guard.run(lambda: llm.chat(messages, system=self._system_for(llm, system), tools=tool_specs or None, **call))
-                    break
-                except (Stopped, StallError, _SteerNow):
-                    turn["text"] = "".join(written).strip()     # the person saw it
-                    raise
-                except Exception as e:
-                    questions.take_back()
-                    # Stopping closes the connection under the request, which surfaces as a network error
-                    if guard.stopped:
-                        turn["text"] = "".join(written).strip()
-                        raise Stopped() from e
-                    if (stall := guard.stall) is not None:
-                        raise stall from e
-                    if not attempts.again_after(e):
-                        raise
-            guard.touch("processing")
-            run.manages_context = getattr(llm, "manages_context", False)
-            if llm is not self.llm:
-                turn["model"] = llm.get_model()
-            asked_for = llm.get_model() if hasattr(llm, "get_model") else None
-            if response.model and asked_for and response.model != asked_for and not response.model.startswith(asked_for):
-                turn["served_by"] = response.model
-            if response.compacted is not None:
-                turn["compacted"] = response.compacted
-                at = f" at {response.compacted / 1000:.0f}k tokens" if response.compacted else ""
-                warn(f"Claude Code shortened the conversation{at}")
-            if response.thinking:
-                self.last_thinking.append(response.thinking)
-            response.tool_calls = [unwrapped(call) for call in response.tool_calls]
-            self.last_stop_reason = response.stop_reason
-            dollars = self._record_call_cost(llm, response)
-            turn.update(elapsed=round(time.monotonic() - started, 3), input_tokens=response.input_tokens,
-                        output_tokens=response.output_tokens, cached_input_tokens=response.cached_input_tokens,
-                        cache_write_tokens=response.cache_write_tokens, cost=dollars)
-            # What the model wrote next to its tool calls ("the test fails because..."): its reasoning, for
-            # models that don't think out loud. A final answer is the step's output instead.
-            if response.tool_calls and response.text.strip():
-                turn["text"] = response.text.strip()
-            emit({"event": "turn_done", "turn": turn["turn"], "max": run.max_turns, "elapsed": turn["elapsed"],
-                  "model": llm.get_model() if hasattr(llm, "get_model") else None,
-                  "input_tokens": response.input_tokens, "output_tokens": response.output_tokens, "context": run.context,
-                  "cached_input_tokens": response.cached_input_tokens,
-                  "cache_write_tokens": response.cache_write_tokens, "cost": dollars,
-                  "text": turn["text"] or None, "tools": [c.name for c in response.tool_calls]})
-            full = not any("of the model's context" in w for w in self.last_warnings)
-            if full and run.context and response.input_tokens and response.input_tokens >= CONTEXT_WARNING * run.context:
-                warn(f"the conversation fills {response.input_tokens * 100 // run.context}% of the model's context "
-                     f"({response.input_tokens} of num_ctx = {run.context} tokens): it may lose track of the start")
-            return response
-
-        def reply_to(results: list[ToolResult]) -> LLMResponse | None:
-            """
-            The model's reply to the messages, the newest of which are these results (if any). None when the person cut it
-            off with a message, which is the newest one then. Cut off for nothing (they selected that message, to edit it),
-            it's asked the same again.
-            """
-            interruptible = True
-            while True:
-                # Each time: a provider that was cut off can start over, and gets the results cut
-                questions.add(results, self.llm, self.tools if self.depth == 0 and not self._restate else ())
-                try:
-                    return chat(interruptible)
-                except _SteerNow:
-                    if run.interject():
-                        return None
-                    # Taking in clears the request to interrupt. One that's still there mustn't cut off every reply
-                    interruptible = not steer_requested()
-
         def chat_raw(history: list[Message]) -> LLMResponse:
             guard.check()
             guard.touch("compaction")
-            call: dict[str, Any] = {}
-            left = guard.time_left()
-            if left is not None and _accepts(self.llm.chat, "timeout"):
-                call["timeout"] = left
-            if guard.cancel is not None and _accepts(self.llm.chat, "cancel"):
-                call["cancel"] = guard.cancel
-            response = guard.run(lambda: self.llm.chat(history, system=self._system_for(self.llm, system), tools=tool_specs or None, **call))
+            call = supported(self.llm.chat, timeout=guard.time_left(), cancel=guard.cancel)
+            response = guard.run(lambda: self.llm.chat(history, system=system_for(self.llm, system), tools=tool_specs or None, **call))
             guard.touch("processing")
             dollars = self._record_call_cost(self.llm, response)
             emit({"event": "turn_done", "turn": len(self.last_turns), "max": run.max_turns, "elapsed": 0,
@@ -1056,7 +918,7 @@ class Agent:
             # Other sessions' questions go last (reply_to), because the end of a long result is never cut. The person's own
             # message goes first, and so does the request when it's given again
             newest, run.unsent = run.unsent if messages[-1].role == "tool" else [], []
-            response = reply_to(newest)
+            response = reply_to(run, newest)
             if response is None:
                 # Told with results that the interrupted call got (after a person's message, it goes on whole)
                 if self._restate == "told" and messages[-2].role == "tool":
@@ -1290,7 +1152,7 @@ class Agent:
             "You have reached the tool call limit. Do not call any more tools; "
             "answer now using the information you have, and say what is still open or wasn't checked."
         )))
-        while (response := reply_to([])) is None:
+        while (response := reply_to(run, [])) is None:
             pass        # the person's message is in: once more
         self.last_turns[-1]["text"] = ""    # it's the answer, also when it came with tool calls
         text = response.text or (f"[{self.name} stopped: it kept making the same {stuck} call]" if stuck else
@@ -1305,10 +1167,3 @@ class Agent:
                     f"{self.name}'s last answer didn't match its output schema: {problem}")
             return structured.as_text(value), True
         return text, bool(response.text)
-
-
-def _accepts(fn, name: str) -> bool:
-    try:
-        return name in inspect.signature(fn).parameters
-    except (TypeError, ValueError):
-        return False
