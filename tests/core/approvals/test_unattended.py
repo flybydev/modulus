@@ -150,7 +150,7 @@ def test_person_driven_turn_still_asks(tmp_path, monkeypatch):
 
 
 def test_classifier_policy_from_modulus_toml_vars_and_real_llm_builder(tmp_path, monkeypatch):
-    """Policy is read from modulus.toml [vars] when env is unset, and _get_classifier_llm uses build_providers/build_llms."""
+    """Policy is read from modulus.toml [vars] when env is unset, and get_classifier_llm uses build_providers/build_llms."""
     from typer.testing import CliRunner
 
     from modulus.cli.main import app as cli_app
