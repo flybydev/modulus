@@ -22,6 +22,7 @@ from textual import events
 from textual.app import App
 
 from modulus.core.resources.human import AGENT_SAYS
+from modulus.core.text import numbered
 from modulus.terminal.screen import listening
 from modulus.terminal.screen.activity import background_bar
 from modulus.terminal.screen.chrome import hint_line, input_chrome
@@ -113,16 +114,12 @@ class BottomDock(App[Any]):
         The answer a key gives: the choice with that digit, what was typed so far (Enter), or "" (Escape). None while
         there's none yet: the key changed what's typed, at most.
         """
-        def numbered(typed: str) -> str | None:
-            at = int(typed) - 1 if choices and typed.isdigit() else -1
-            return choices[at] if 0 <= at < len(choices) else None
-
         char = event.character
-        if char and len(choices) <= 9 and not self._question_buf and (choice := numbered(char)) is not None:
+        if char and len(choices) <= 9 and not self._question_buf and (choice := numbered(char, choices)) is not None:
             return choice
         if event.key == "enter":
             typed = self._question_buf.strip()
-            choice = numbered(typed)
+            choice = numbered(typed, choices)
             return typed if choice is None else choice
         if event.key == "escape":
             return ""

@@ -46,6 +46,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from modulus.core.text import whole_number
+
 PROTOCOL_VERSION = 1
 ADDRESS_PREFIX = "uds:"
 # A line above this is refused, so one bad sender can't make a listener hold a lot of memory.
@@ -226,8 +228,9 @@ def resolve_session(target: str, sessions: list[ClaudeSession] | None = None) ->
     query = re.sub(r"^pid\s+(?=\d+$)", "", query, flags=re.IGNORECASE)
     live = list_claude_sessions() if sessions is None else sessions
     path = query[len(ADDRESS_PREFIX):] if query.startswith(ADDRESS_PREFIX) else query
+    pid = whole_number(query)
     for s in live:
-        if path == s.socket_path or (query.isdigit() and int(query) == s.pid):
+        if path == s.socket_path or (pid is not None and pid == s.pid):
             return s
     if path.startswith("/"):
         raise ClaudePeerError(f"no live Claude session at {path}")

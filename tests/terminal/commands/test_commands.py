@@ -397,6 +397,31 @@ def test_task_new_and_parallel_list_and_focus():
     assert chat.tasks.focused == 1
 
 
+def test_a_digit_that_is_no_number_finds_nothing_in_a_command(tmp_path, monkeypatch):
+    """Python calls a superscript two a digit, and can't read it as a number."""
+    from modulus.core.runs import RunStore
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+    store = RunStore(tmp_path, "coder")
+    store.create("aaaa1111", "chat", "one", None).set(status="paused")
+    run_cmd.record_session("coder", str(tmp_path), "sess9")
+    wrong = {}
+    for command, says in {"/task ²": "Usage: /task <number>", "/runs delete ²": "No matching unfinished run",
+                          "/sessions ²": "No session matching '²'", "/resume ²": "No unfinished run '²'",
+                          "/parallel view ²": "started 'view ²'"}.items():
+        chat, buf = _chat()
+        chat.deployment.run_store = store
+        # What isn't a task's number is a request for a new one
+        monkeypatch.setattr(chat, "_start_task", lambda prompt, c=chat: c.console.print(f"started {prompt!r}"))
+        try:
+            chat.handle(command)
+        except ValueError as e:
+            buf.write(f"raised {e!r}")
+        if says not in buf.getvalue():
+            wrong[command] = buf.getvalue()
+    assert wrong == {} and store.get("aaaa1111") is not None
+
+
 def test_shell_command_output_goes_to_focused_task_transcript():
     chat, _ = _chat()
 

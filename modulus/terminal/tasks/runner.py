@@ -14,6 +14,7 @@ from typing import Any
 from rich.text import Text
 
 from modulus.core.resources.human import question_summary
+from modulus.core.text import whole_number
 from modulus.terminal.host import ChatHost
 from modulus.terminal.screen.formatting import ACCENT, clip, duration
 from modulus.terminal.sessions.reporting import next_queued
@@ -123,10 +124,10 @@ class TaskRunnerMixin(ChatHost):
             self._stop_tasks(parts[1].lstrip("#") if len(parts) > 1 else "")
         elif sub == "clear":
             self._clear_finished_tasks()
-        elif sub.startswith("#") and sub[1:].isdigit() and len(parts) == 1:
-            self._show_task(int(sub[1:]))
-        elif sub == "view" and len(parts) == 2 and parts[1].lstrip("#").isdigit():
-            self._show_task(int(parts[1].lstrip("#")))
+        elif sub.startswith("#") and len(parts) == 1 and (tid := whole_number(sub[1:])) is not None:
+            self._show_task(tid)
+        elif sub == "view" and len(parts) == 2 and (tid := whole_number(parts[1].lstrip("#"))) is not None:
+            self._show_task(tid)
         else:
             self._start_task(arg)
 

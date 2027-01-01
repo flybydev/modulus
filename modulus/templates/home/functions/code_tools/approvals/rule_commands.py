@@ -12,6 +12,7 @@ from code_tools.approvals.decision_log import decisions_file
 from code_tools.approvals.saved_rules import PERMISSIONS, permission_workspace, rules_in_force, save_rule
 from code_tools.state import approved_keys
 from modulus.core.approvals.allow_rules import Suggestion, matches, suggestions
+from modulus.core.text import numbered
 
 # What /permissions session and /permissions suggest listed last, by conversation and workspace, so a number means what
 # the person saw
@@ -45,10 +46,9 @@ def forget_approval(args: str) -> str:
     if listed is None:
         raise ValueError("/permissions forget takes a number from the list /permissions session shows (run that first), "
                          "or all")
-    if not args.strip().isdigit() or not 1 <= int(args) <= len(listed):
+    if (key := numbered(args.strip(), listed)) is None:
         raise ValueError(f"/permissions forget takes a number from 1 to {len(listed)}, or all: /permissions session "
                          "lists them" if listed else "nothing is allowed for this session (/permissions session)")
-    key = listed[int(args) - 1]
     approved_keys.discard(key)
     return f"Forgot `{key}`: it's asked about again, unless a rule in {PERMISSIONS} covers it"
 
@@ -86,10 +86,9 @@ def allow_suggested(args: str) -> str:
     listed = _listed.get(_list_key())
     if listed is None:
         raise ValueError("/permissions allow takes a number from the list /permissions suggest shows: run that first")
-    if not args.strip().isdigit() or not 1 <= int(args) <= len(listed):
+    if (chosen := numbered(args.strip(), listed)) is None:
         raise ValueError(f"/permissions allow takes a number from 1 to {len(listed)}: /permissions suggest lists them"
                          if listed else "there are no suggested rules (/permissions suggest)")
-    chosen = listed[int(args) - 1]
     file = save_rule(chosen.pattern, everywhere=chosen.workspace is None)
     where = f"in {chosen.where}" if chosen.where else "in every project"
     return f"Saved: `{chosen.pattern}` runs without asking {where} ({file})"

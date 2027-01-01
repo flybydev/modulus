@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from modulus.core.resources.inbox import KeptQuestion, current_inbox
-from modulus.core.text import clip
+from modulus.core.text import clip, numbered
 
 # (question, choices or None) -> the answer: one of the choices, or what the person typed instead
 Asker = Callable[[str, list[str] | None], str]
@@ -556,8 +556,8 @@ def pick(answer: str, choices: list[str] | None) -> str:
     text = answer.strip()
     if not choices:
         return text
-    if text.isdigit() and 1 <= int(text) <= len(choices):
-        return choices[int(text) - 1]
+    if (choice := numbered(text, choices)) is not None:
+        return choice
     lowered = text.lower()
     exact = [c for c in choices if c.lower() == lowered]
     if exact:

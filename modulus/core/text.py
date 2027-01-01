@@ -5,9 +5,15 @@
 """
 Shortening a text for a message, a log or a model. Scrub secrets before shortening: half a key doesn't look like one.
 What the terminal draws is cut to its width by `clip` and `clip_cells` in terminal/screen/formatting.py.
+
+And reading the number a person typed, alone or to choose from a list that was shown with numbers.
 """
 
 import json
+from collections.abc import Sequence
+from typing import TypeVar
+
+T = TypeVar("T")
 
 
 def clip(text: str, limit: int) -> str:
@@ -24,6 +30,17 @@ def one_line(text: str, limit: int | None = None) -> str:
 def start_of(text: str, chars: int) -> str:
     """The first `chars` characters whole, and a "..." after them when there are more."""
     return text if len(text) <= chars else text[:chars] + "..."
+
+
+def whole_number(typed: str) -> int | None:
+    """The number in `typed`, or None. Not by isdigit(): it takes characters like "²", which int() refuses."""
+    return int(typed) if typed.isdecimal() else None
+
+
+def numbered(typed: str, shown: Sequence[T]) -> T | None:
+    """The one of `shown` with the number in `typed`, counted from 1. None when it's no number, or none has it."""
+    number = whole_number(typed)
+    return shown[number - 1] if number is not None and 1 <= number <= len(shown) else None
 
 
 def json_size(text: str) -> int:

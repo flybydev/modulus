@@ -35,6 +35,7 @@ from modulus.core.sessions.store import (
     session_for,
     session_label,
 )
+from modulus.core.text import numbered
 
 colorama_init()
 
@@ -303,8 +304,8 @@ def pick_session(deployment: str, workspace: str) -> str | None:
         chosen = None
         if not choice:
             chosen = shown[0]["id"]
-        elif choice.isdigit() and 1 <= int(choice) <= len(shown):
-            chosen = shown[int(choice) - 1]["id"]
+        elif (entry := numbered(choice, shown)) is not None:
+            chosen = entry["id"]
         else:
             chosen = next((e["id"] for e in entries if e["id"].startswith(choice)), None)
         if chosen is not None:

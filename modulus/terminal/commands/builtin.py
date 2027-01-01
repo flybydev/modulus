@@ -19,6 +19,7 @@ from modulus.core.models.flow import clean_title
 from modulus.core.resources.agent.budget import NO_LIMIT
 from modulus.core.resources.llm.prices import money
 from modulus.core.resources.memory import NotesMemory
+from modulus.core.text import numbered, whole_number
 from modulus.terminal.commands import connect, settings_commands
 from modulus.terminal.host import ChatHost
 from modulus.terminal.screen.formatting import ACCENT, HELP, clip, duration, safe_profile_value, short_args, tokens
@@ -218,8 +219,7 @@ class CommandsMixin(ChatHost):
             self._save_session_tasks()
             focus(new_task.id)
             self._task_console(new_task).print(Text(f"  Created task #{new_task.id}: {new_task.title}", style="dim"))
-        elif arg.lstrip("#").isdigit():
-            tid = int(arg.lstrip("#"))
+        elif (tid := whole_number(arg.lstrip("#"))) is not None:
             if not focus(tid):
                 self.console.print(Text(f"  No task #{tid}", style="yellow"))
         else:
@@ -554,10 +554,8 @@ class CommandsMixin(ChatHost):
             doomed = runs
         else:
             wanted = args[0]
-            if wanted.isdigit() and 1 <= int(wanted) <= len(runs) and len(wanted) < 4:
-                doomed = [runs[int(wanted) - 1]]
-            else:
-                doomed = [r for r in runs if r.id.startswith(wanted)][:1]
+            by_number = numbered(wanted, runs) if len(wanted) < 4 else None
+            doomed = [by_number] if by_number else [r for r in runs if r.id.startswith(wanted)][:1]
         if not doomed:
             self.console.print(Text("  No matching unfinished run: /runs lists them", style="yellow"))
             return

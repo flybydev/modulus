@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from modulus.core.text import clip, clip_middle, cut_to, one_line, start_of
+from modulus.core.text import clip, clip_middle, cut_to, numbered, one_line, start_of
 
 
 def test_a_text_is_cut_only_past_the_limit_and_says_so():
@@ -25,6 +25,11 @@ def test_a_text_is_cut_only_past_the_limit_and_says_so():
         (clip_middle("abcdefghijkl", 8), "ab\n[... 4 characters cut ...]\nghijkl"),
     ]
     assert [got for got, _ in cases] == [wanted for _, wanted in cases]
+
+
+def test_only_a_number_that_was_shown_chooses_from_a_list():
+    typed = {"1": "a", "2": "b", "02": "b", "0": None, "3": None, "-1": None, "": None, "a": None, "²": None, "①": None}
+    assert {one: numbered(one, ["a", "b"]) for one in typed} == typed
 
 
 @pytest.mark.parametrize("letter", ["a", "\u00e9", "\u4e16", '"'])

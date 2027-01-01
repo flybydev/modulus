@@ -23,7 +23,7 @@ from modulus.core.crash import scrub_value
 from modulus.core.project import load_project
 from modulus.core.resources.llm.prices import money
 from modulus.core.runs import RESUMABLE, RunRecord, RunStore
-from modulus.core.text import start_of
+from modulus.core.text import start_of, whole_number
 
 if TYPE_CHECKING:
     from modulus.core.serving.live import LiveDeployment
@@ -234,7 +234,7 @@ def runs(deployment: str | None = None, run_id: str | None = None, all_: bool = 
         assert deployment is not None
         store = _store(project, deployment)
         record = store.lookup(run_id, _listed(store, all_, failed))
-        if record is None and not (run_id.isdigit() and len(run_id) < 4):
+        if record is None and (whole_number(run_id) is None or len(run_id) >= 4):
             record = store.lookup(run_id)
         if record is None:
             print_error(f"No run {run_id!r} in {deployment}: `modulus runs {deployment} --all` lists them")

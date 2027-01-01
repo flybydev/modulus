@@ -26,6 +26,7 @@ from modulus.core.sessions.bus import (
 )
 from modulus.core.sessions.messages import PRIORITIES, UNKNOWN, WITHDRAWN, valid_id
 from modulus.core.sessions.reports import chain_above
+from modulus.core.text import numbered
 
 
 def _describe(entry: dict) -> str:
@@ -49,8 +50,8 @@ def pick_session(ask: Callable[[str], str] = input, interactive: bool | None = N
     if not interactive:
         return None
     answer = ask("Attach to (number or id): ").strip()
-    if answer.isdigit() and 1 <= int(answer) <= len(sessions):
-        return str(sessions[int(answer) - 1]["session_id"])
+    if (chosen := numbered(answer, sessions)) is not None:
+        return str(chosen["session_id"])
     return answer or None
 
 

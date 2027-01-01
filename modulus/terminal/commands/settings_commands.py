@@ -21,6 +21,7 @@ from typing import Any
 from rich.text import Text
 
 from modulus.core import settings
+from modulus.core.text import whole_number
 
 DEFAULT_WORDS = ("default", "reset", "unset")
 
@@ -117,7 +118,7 @@ def _taken(command: str, spec: dict[str, Any], word: str) -> str | None:
     if word == "off" and "off" in spec:
         word = str(spec["off"])
     if spec.get("number") and not allowed:
-        if not word.isdigit():
+        if whole_number(word) is None:
             raise ValueError(f"{command} takes a number{', off' if 'off' in spec else ''}, or default")
     elif allowed and word not in allowed:
         raise ValueError(f"{command} takes {', '.join(allowed)} or default")

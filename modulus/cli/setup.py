@@ -37,6 +37,7 @@ from modulus.core.setup_detect import (
     save_secret,
     setup_config,
 )
+from modulus.core.text import numbered
 
 
 class Ask:
@@ -55,7 +56,7 @@ class Ask:
             answer = self.read(f"  [{default}] ").strip()
             if not answer:
                 return default
-            if answer.isdigit() and 1 <= int(answer) <= len(options):
+            if numbered(answer, options) is not None:
                 return int(answer)
             self.say(f"  Type a number from 1 to {len(options)}")
 
@@ -69,7 +70,7 @@ class Ask:
             answer = self.read(f"  [{shown}] ").replace(",", " ").split()
             if not answer and default:
                 return default
-            if answer and all(a.isdigit() and 1 <= int(a) <= len(options) for a in answer):
+            if answer and all(numbered(a, options) is not None for a in answer):
                 return list(dict.fromkeys(int(a) for a in answer))
             self.say(f"  Type one or more numbers from 1 to {len(options)}, like 1,3")
 

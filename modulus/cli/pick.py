@@ -12,6 +12,7 @@ from collections.abc import Callable
 from colorama import Fore, Style
 
 from modulus.cli.output import print_error
+from modulus.core.text import numbered
 
 
 def describe(project, name: str) -> str:
@@ -79,8 +80,8 @@ def choose_flow(project, name: str | None, command: str,
             return None
         if not answer and default:
             return default
-        if answer.isdigit() and 1 <= int(answer) <= len(names):
-            return names[int(answer) - 1]
+        if (name := numbered(answer, names)) is not None:
+            return name
         if answer in names:
             return answer
         print(f"  Type a number from 1 to {len(names)}, or a flow's name")

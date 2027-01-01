@@ -33,6 +33,7 @@ from modulus.core.approvals.scope import persons_words
 from modulus.core.invariants import invariant
 from modulus.core.process import is_pid_alive
 from modulus.core.state.store import ANY, Conflict, LocalStateStore, StateStore
+from modulus.core.text import numbered
 
 RUNS_DIR = Path(".modulus") / "runs"
 # Statuses: "running" (in this or another process), "waiting" (asked a question via a sink),
@@ -384,8 +385,8 @@ class RunStore:
     def lookup(self, wanted: str, records: builtins.list[RunRecord] | None = None) -> RunRecord | None:
         """Any run by id, the start of one, or its number in `records` (every run, newest first, by default)."""
         records = self.list() if records is None else records
-        if wanted.isdigit() and 1 <= int(wanted) <= len(records) and len(wanted) < 4:
-            return records[int(wanted) - 1]
+        if len(wanted) < 4 and (record := numbered(wanted, records)) is not None:
+            return record
         return next((r for r in records if r.id.startswith(wanted)), None)
 
     def find(self, wanted: str | None = None) -> RunRecord | None:

@@ -12,6 +12,7 @@ from datetime import UTC
 from pathlib import Path
 
 from modulus.core.state.files import hold_file, write_atomic
+from modulus.core.text import numbered
 
 # The last conversation of each deployment in each folder, for --continue
 SESSIONS = Path(".modulus") / "sessions"
@@ -165,8 +166,8 @@ def session_label(entry: dict) -> str:
 
 def find_session(entries: list, wanted: str) -> dict | None:
     """A session by its number in `entries`, or by its id, its address, its chat's name, or the start of its id."""
-    if wanted.isdigit() and 1 <= int(wanted) <= len(entries) and len(wanted) < 4:
-        return entries[int(wanted) - 1]
+    if len(wanted) < 4 and (entry := numbered(wanted, entries)) is not None:
+        return entry
     ways = (lambda e: e["id"] == wanted, lambda e: address_of(e) == wanted, lambda e: e.get("chat_name") == wanted,
             lambda e: e["id"].startswith(wanted), lambda e: address_of(e).startswith(wanted))
     return next((e for way in ways if wanted for e in entries if way(e)), None)

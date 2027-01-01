@@ -153,9 +153,10 @@ def test_a_question_withdrawn_as_it_was_answered_starts_the_pause(long_pause):
     asyncio.run(run())
 
 
-def test_a_digit_that_is_no_number_is_text_in_an_answer_without_choices():
+@pytest.mark.parametrize("choices", [None, ["a", "b"]])
+def test_a_digit_that_is_no_number_is_text_in_an_answer(choices):
     """The key for a superscript two: Python calls it a digit, and can't read it as a number."""
-    conn = FakeConn(attach_snapshot([_question("q1")]))
+    conn = FakeConn(attach_snapshot([_question("q1", choices)]))
 
     async def run():
         app = AttachApp(conn, read_only=False)
