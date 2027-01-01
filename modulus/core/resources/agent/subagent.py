@@ -15,7 +15,7 @@ from typing import Any
 
 from modulus.core.crash import scrub_secrets, scrub_value
 from modulus.core.git.run import git, git_bytes
-from modulus.core.git.worktree import _WORKTREE_APPLY_LOCK, _snapshot_working_tree
+from modulus.core.git.worktree import snapshot_working_tree
 from modulus.core.resources.agent.agent import MAX_AGENT_DEPTH, Agent
 from modulus.core.resources.agent.helpers import HelperHandle, next_helper_id, register_helper
 from modulus.core.resources.agent.loop import CUT_SHORT
@@ -24,6 +24,9 @@ from modulus.core.resources.agent.workspace import WORKSPACE_OVERRIDE
 from modulus.core.resources.human import asking_as, steering
 from modulus.core.resources.inbox import current_inbox
 from modulus.core.resources.tool import Tool, ToolSpec, validate_arguments
+
+# Helpers in worktrees of their own run at the same time, but take and change the files here one at a time
+_APPLY_LOCK = threading.Lock()
 
 # Folders tools fill on their own (caches, environments): not the helper's work, so not worth reporting
 _NOISE = ("__pycache__/", ".pytest_cache/", ".ruff_cache/", ".mypy_cache/", "node_modules/", ".venv/", "venv/")
@@ -272,8 +275,8 @@ class AgentTool(Tool):
                 raise ValueError(f"{self.name} needs a git repository: without one it would change the files here")
             return _with_cut(agent.message(task, save=False, timeout=remaining), agent)
         repo_root = top.stdout.strip()
-        with _WORKTREE_APPLY_LOCK:
-            snap_oid = _snapshot_working_tree(repo_root)
+        with _APPLY_LOCK:
+            snap_oid = snapshot_working_tree(repo_root)
         wt_dir = tempfile.mkdtemp(prefix="modulus-worktree-")
         added = git(repo_root, "worktree", "add", "--detach", wt_dir, snap_oid, timeout=git_timeout)
         if added.returncode != 0:
@@ -307,7 +310,7 @@ class AgentTool(Tool):
             shown = (f"The helper's patch:\n```diff\n{patch}\n```" if len(patch) <= MAX_ANSWER else
                      f"The helper's patch isn't shown: it has {len(patch)} characters, and at most {MAX_ANSWER} are.")
             return _with_result(reply, {"status": "patch", **result}) + f"\nNothing was applied. {shown}"
-        with _WORKTREE_APPLY_LOCK:
+        with _APPLY_LOCK:
             applied = git_bytes(repo_root, "apply", "--binary", input=diff_bytes, timeout=git_timeout)
         if applied.returncode == 0:
             return _with_result(reply, {"status": "applied", **result})

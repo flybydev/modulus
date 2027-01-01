@@ -32,7 +32,7 @@ AGENT_COMMANDS: dict[str, tuple[str, str]] = {
 COMMANDS = ("/settings", "/set", "/effort", *AGENT_COMMANDS)
 
 
-def _chat_node(chat: Any) -> dict[str, Any]:
+def chat_node_settings(chat: Any) -> dict[str, Any]:
     """The flow's terminal.chat node's settings (its params), or {}."""
     deployment = getattr(chat, "deployment", None)
     nodes = getattr(getattr(deployment, "config", None), "nodes", None) or {}
@@ -54,7 +54,7 @@ def flow_commands(chat: Any) -> dict[str, dict[str, Any]]:
     takes something): each gets what was typed after it, and returns what to print. `note`: a function of the flow's whose
     text, if any, is shown with the setting's values.
     """
-    declared = _chat_node(chat).get("settings")
+    declared = chat_node_settings(chat).get("settings")
     commands: dict[str, dict[str, Any]] = {}
     longer: dict[str, dict[str, Any]] = {}
     for name, spec in (declared.items() if isinstance(declared, dict) else []):
@@ -182,7 +182,7 @@ def run(chat: Any, command: str, args: list[str]) -> None:
         out.print(Text(f"  {e}", style="yellow"))
 
 
-def _rebuild(chat: Any) -> bool:
+def rebuild_flow(chat: Any) -> bool:
     """Rebuild the flow with the changed settings, so the next request uses them. False when it couldn't."""
     apply = getattr(chat.source, "apply_settings", None)
     if apply is None:
@@ -219,9 +219,9 @@ def _effort(chat: Any, args: list[str]) -> None:
         return
     word = args[0].lower()
     level = None if word in DEFAULT_WORDS else word
-    extra = _chat_node(chat).get("effort")
+    extra = chat_node_settings(chat).get("effort")
     applied = settings.set_effort(level, extra if isinstance(extra, dict) else None)
-    if _rebuild(chat):
+    if rebuild_flow(chat):
         parts = [f"{k}={v}" for k, v in [*applied["vars"].items(), *applied["agents"].items()]]
         _done(chat, f"Effort {level or 'medium'}", live=False)
         if parts:
@@ -265,7 +265,7 @@ def cycle_mode(chat: Any) -> bool:
     settings.set_var(spec["var"], values[(values.index(now) + 1) % len(values)] if now in values else values[0])
     _done(chat, _mode_text(chat, spec), live=True)
     # Tools read the new value from here on; the rebuild, for what's built from it, mustn't hold up the keyboard
-    threading.Thread(target=_rebuild, args=(chat,), name="modulus-apply-mode", daemon=True).start()
+    threading.Thread(target=rebuild_flow, args=(chat,), name="modulus-apply-mode", daemon=True).start()
     return True
 
 
@@ -323,7 +323,7 @@ def _var_command(chat: Any, command: str, args: list[str]) -> None:
                                           + " | default)", "dim")))
         return
     settings.set_var(name, _taken(command, spec, args[0].lower()))
-    if _rebuild(chat):
+    if rebuild_flow(chat):
         _done(chat, f"{name} = {_value(chat, spec) or '(not set)'}", live=True)
 
 
@@ -350,7 +350,7 @@ def _folders_command(chat: Any, command: str, name: str, given: str) -> None:
             raise ValueError(f"{folder} can't be added: its name has a {os.pathsep!r} in it")
         listed = [*(f for f in listed if f != str(folder)), str(folder)]
     settings.set_var(name, os.pathsep.join(listed) or None)
-    if _rebuild(chat):
+    if rebuild_flow(chat):
         _done(chat, f"{name} = {', '.join(listed) or '(none)'}", live=True)
 
 
@@ -365,7 +365,7 @@ def _agent_command(chat: Any, command: str, args: list[str]) -> None:
     else:
         value = settings.parse_size(word, zero=param == "compact_at")
         settings.set_agent_param(param, value)
-    if _rebuild(chat):
+    if rebuild_flow(chat):
         value = settings.all_agent_params().get(param)
         shown = (_size(value) if param == "compact_at" else str(value)) if value is not None else "each agent's own"
         _done(chat, f"{param} = {shown}{_managed_limit(chat, param, value)}", live=False)
@@ -393,7 +393,7 @@ def _set(chat: Any, args: list[str]) -> None:
             chat.console.print(Text.assemble((f"  {name}: ", "dim"), (_var_value(chat, name) or "(not set)", "bold")))
             return
         settings.set_var(name, None if value.lower() in DEFAULT_WORDS else value)
-        if _rebuild(chat):
+        if rebuild_flow(chat):
             _done(chat, f"{name} = {_var_value(chat, name) or '(not set)'}", live=True)
         return
     agent, _, param = name.rpartition(".")
@@ -402,7 +402,7 @@ def _set(chat: Any, args: list[str]) -> None:
         return
     parsed = None if value.lower() in DEFAULT_WORDS else 0 if param == "compact_at" and value == "0" else _parse_value(value)
     settings.set_agent_param(param, parsed, agent or None)
-    if _rebuild(chat):
+    if rebuild_flow(chat):
         _done(chat, f"{name} = {value}{_managed_limit(chat, param, parsed)}", live=False)
 
 

@@ -15,7 +15,7 @@ from code_tools.coordination.sending import message_action
 from code_tools.editing import files
 
 from modulus.core.approvals import session_grants
-from modulus.core.git.flow_worktree import _flow_worktree
+from modulus.core.git.flow_worktree import open_flow_worktree
 from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 from modulus.core.resources.human import asking, unattended
 from modulus.core.resources.inbox import TaskInbox, with_inbox
@@ -87,7 +87,7 @@ def test_a_grant_from_one_flow_worktree_is_used_in_the_next(repo, monkeypatch):
     person, asked = answers(SESSION)
     seen = []
     for ask in (person, never_asked):
-        with _flow_worktree("coding"), asking(ask):
+        with open_flow_worktree("coding"), asking(ask):
             seen.append(state.workspace())
             assert shell._approve(f"python3 {state.workspace()}/tools/x.py") is None
     assert len(asked) == 1 and seen[0] != seen[1]

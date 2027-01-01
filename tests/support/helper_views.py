@@ -9,7 +9,7 @@ from typing import Any
 
 from modulus.terminal.screen.activity import Activity
 from modulus.terminal.screen.attach_app import AttachApp
-from modulus.terminal.tasks.task import _TaskConsole
+from modulus.terminal.tasks.task import TaskConsole
 from tests.support.tui import FakeConn, make_demo_chat, run_with_timeout
 
 
@@ -44,7 +44,7 @@ def start_helpers(chat) -> Activity:
     """The focused task's request, as run_request sets it up, with the lead and two helpers of one tool working."""
     task = chat.tasks.current
     task.status = "running"
-    task.activity = activity = Activity(_TaskConsole(chat, task))
+    task.activity = activity = Activity(TaskConsole(chat, task))
     activity.on_event({"event": "step", **LEAD})
     call(activity, LEAD, "lead_tool", "lead result")
     for who, n in ((FIRST, "one"), (SECOND, "two")):

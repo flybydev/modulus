@@ -7,13 +7,7 @@ The terminal chat: what `modulus run` shows for a deployment with a terminal nod
 put together there from the parts in the folders beside it.
 """
 
-import time
-
 from modulus.terminal.chat import TerminalChat
-from modulus.terminal.input.paste import (
-    PASTE_MIN_CHARS,
-    _PasteStore,
-)
 from modulus.terminal.screen.activity import Activity
 from modulus.terminal.screen.formatting import (
     ACCENT,
@@ -26,11 +20,6 @@ from modulus.terminal.screen.formatting import (
     NODE,
     REMOVED,
     TOOL,
-    _format_live_line,
-    _match_slash_commands,
-    _safe_profile_value,
-    _segments_to_text,
-    _workspace_files,
     append_log,
     clip,
     diff_lines,
@@ -52,24 +41,16 @@ __all__ = [
     "LIVE_LINES",
     "NEW_FILE_LINES",
     "NODE",
-    "PASTE_MIN_CHARS",
     "REMOVED",
     "Running",
     "TOOL",
     "TerminalChat",
-    "_PasteStore",
-    "_format_live_line",
-    "_match_slash_commands",
-    "_safe_profile_value",
-    "_segments_to_text",
-    "_workspace_files",
     "append_log",
     "clip",
     "diff_lines",
     "duration",
     "short_args",
     "shorten_home",
-    "time",
     "tokens",
     "without_route",
 ]

@@ -246,8 +246,8 @@ def test_dashboard_graphs_cpu_gpu_battery_and_network(monkeypatch):
     from modulus.terminal.dashboard import telemetry, view
 
     # Sparkline helper: empty, partial, and full-range
-    assert telemetry._sparkline([], width=6) == "······"
-    s = telemetry._sparkline([0.0, 50.0, 100.0], width=6, min_val=0.0, max_val=100.0)
+    assert telemetry.sparkline([], width=6) == "······"
+    s = telemetry.sparkline([0.0, 50.0, 100.0], width=6, min_val=0.0, max_val=100.0)
     assert len(s) == 6
     assert s.startswith("···")
     assert s[3] == "▁"

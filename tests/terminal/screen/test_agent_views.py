@@ -17,7 +17,7 @@ from modulus.core.resources.tool import Function
 from modulus.terminal.screen.activity import Activity
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from modulus.terminal.screen.views import AgentLine, trim, whole
-from modulus.terminal.tasks.task import _TaskConsole
+from modulus.terminal.tasks.task import TaskConsole
 from tests.support.fakes import ScriptedLLM, tool_call
 from tests.support.helper_views import FIRST, LEAD, SECOND, SIZE, attached, call, helper, start_helpers, transcript_text
 from tests.support.tui import make_demo_chat, run_with_timeout, screen_text, until
@@ -101,7 +101,7 @@ def test_the_view_outlasts_the_request_and_down_shows_its_answer():
         await pilot.press("down")
         await pilot.pause(0.05)
         _end(chat)
-        _TaskConsole(chat, chat.tasks.current).print("the lead's answer")
+        TaskConsole(chat, chat.tasks.current).print("the lead's answer")
         await pilot.pause(0.2)
         assert "tool_one" in transcript_text(app) and "the lead's answer" not in transcript_text(app)
         await pilot.press("down")
@@ -143,7 +143,7 @@ def test_each_task_keeps_the_view_it_was_left_in():
         start_helpers(chat)
         await pilot.press("down")
         other = chat.tasks.new("another task")
-        _TaskConsole(chat, other).print("other task's line")
+        TaskConsole(chat, other).print("other task's line")
         await pilot.press("alt+right")
         await pilot.pause(0.05)
         assert transcript_text(app) == "other task's line" and "explore (h1)" not in screen_text(app)
@@ -158,7 +158,7 @@ def test_with_nobody_beside_the_lead_down_leaves_the_transcript_alone():
     async def check(chat, app, pilot):
         task = chat.tasks.current
         task.status = "running"
-        task.activity = activity = Activity(_TaskConsole(chat, task))
+        task.activity = activity = Activity(TaskConsole(chat, task))
         activity.on_event({"event": "step", **LEAD})
         call(activity, LEAD, "lead_tool", "lead result")
         await pilot.pause(0.05)
@@ -189,7 +189,7 @@ def test_an_entry_that_isnt_an_agent_can_show_lines_of_its_own():
             return Text("  shell p1")
 
     async def check(chat, app, pilot):
-        console = _TaskConsole(chat, chat.tasks.current)
+        console = TaskConsole(chat, chat.tasks.current)
         console.print("the request")
         chat.tasks.current.view = Output("building")
         await until(lambda: "building" in transcript_text(app) and "shell p1" in screen_text(app),
@@ -244,7 +244,7 @@ def _views_of(background: bool, nested: bool = False) -> tuple[str, dict[str, st
     chat = make_demo_chat(*SIZE)
     chat.console = SimpleNamespace(width=SIZE[0], height=SIZE[1], is_terminal=True, print=lambda *a, **k: None)
     task = chat.tasks.current
-    activity = Activity(_TaskConsole(chat, task))
+    activity = Activity(TaskConsole(chat, task))
     ids: dict[str, int] = {}
 
     def on_event(event: dict[str, Any]) -> None:
@@ -379,7 +379,7 @@ def test_a_viewer_sees_a_background_helpers_view_from_before_it_attached_and_wha
 def test_down_does_nothing_in_a_viewer_with_nobody_beside_the_lead(monkeypatch):
     def start(chat) -> Activity:
         task = chat.tasks.current
-        task.activity = activity = Activity(_TaskConsole(chat, task))
+        task.activity = activity = Activity(TaskConsole(chat, task))
         activity.on_event({"event": "step", **LEAD})
         return activity
 

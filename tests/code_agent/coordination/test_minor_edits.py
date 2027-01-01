@@ -19,7 +19,7 @@ from code_tools.coordination import minor_edits
 
 from modulus.core import settings
 from modulus.core.git.merge_queue import QueuedMerge
-from modulus.core.git.merging import _git_merge_lock, merge_flow_branch
+from modulus.core.git.merging import git_merge_lock, merge_flow_branch
 from tests.support.fakes import tool_call
 from tests.support.git_repos import git
 from tests.support.tool_parts import code
@@ -150,7 +150,7 @@ def test_a_link_is_judged_by_what_it_leads_to(project, tmp_path):
 def test_notes_git_ignores_are_edited_in_place_with_a_backup(project):
     head, long = git(project, "rev-parse", "HEAD"), "\n".join(f"{n}. Item" for n in range(60))
     # Also while a merge runs: it doesn't touch files git ignores
-    with _git_merge_lock(str(project)):
+    with git_merge_lock(str(project)):
         said = edit("design/ROADMAP.md", "1. Parser", long, "")
     assert (project / "design/ROADMAP.md").read_text() == long + "\n"
     assert git(project, "rev-parse", "HEAD") == head and git(project, "status", "--porcelain") == ""
@@ -342,7 +342,7 @@ def test_a_queued_merge_refuses_the_edit(unchanged):
 
 def test_a_running_merge_refuses_the_edit(unchanged):
     fcntl = pytest.importorskip("fcntl")
-    with _git_merge_lock(str(unchanged)), pytest.raises(ValueError, match="a merge is running"):
+    with git_merge_lock(str(unchanged)), pytest.raises(ValueError, match="a merge is running"):
         edit("README.md", "Adds.", "Better")
     # One of another process
     with open(unchanged / ".git/modulus-merge.lock", "a+") as lock:

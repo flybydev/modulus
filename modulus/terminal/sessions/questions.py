@@ -20,7 +20,7 @@ from rich.text import Text
 from modulus.core.resources.human import batch_answers, batch_question, question_summary
 from modulus.core.text import clip
 from modulus.terminal.host import ChatHost
-from modulus.terminal.tasks.task import Task, _TaskConsole
+from modulus.terminal.tasks.task import Task, TaskConsole
 
 # How long the first of several tools run side by side waits for the others' approvals, in seconds: too short to feel
 GATHER_SECONDS = 0.25
@@ -70,7 +70,7 @@ class QuestionsMixin(ChatHost):
         with self._input_lock:
             kept.request = task.requests[-1]["text"] if task.requests else ""
         line = f"waiting for your answer: {question_summary(kept.question, 120)}"
-        _TaskConsole(self, task).print(Text(f"  {line} (it shows here once the task is idle and the prompt is empty)",
+        TaskConsole(self, task).print(Text(f"  {line} (it shows here once the task is idle and the prompt is empty)",
                                             style="yellow"))
         self._get_notifier().notify_auto(task.id, line, urgency="high")
 
@@ -184,7 +184,7 @@ class QuestionsMixin(ChatHost):
             self._textual_app.cancel_task_questions(task.id)
 
     def _kept_answered(self, task: Task, kept: Any, answer: str) -> None:
-        console = _TaskConsole(self, task)
+        console = TaskConsole(self, task)
         if not answer.strip():
             kept.put_off = True
             console.print(Text("  Left waiting: /watchers ask shows it again", style="dim"))

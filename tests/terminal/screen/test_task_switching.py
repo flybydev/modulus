@@ -28,7 +28,7 @@ def test_textual_task_switching_repaints_transcript_and_restores_exact_text():
     """Switching to task 2 shows only task 2's transcript; switching back restores task 1 exactly."""
     from rich.text import Text
 
-    from modulus.terminal.tasks.task import _TaskConsole
+    from modulus.terminal.tasks.task import TaskConsole
 
     async def _run():
         chat = make_demo_chat(120, 28)
@@ -38,8 +38,8 @@ def test_textual_task_switching_repaints_transcript_and_restores_exact_text():
 
             t1 = chat.tasks.tasks[1]
             t2 = chat.tasks.new("audit auth module")
-            c1 = _TaskConsole(chat, t1)
-            c2 = _TaskConsole(chat, t2)
+            c1 = TaskConsole(chat, t1)
+            c2 = TaskConsole(chat, t2)
 
             c1.print(Text("> fix login bug"))
             c1.print(Text("  ✓ read_file auth.py"))
@@ -83,7 +83,7 @@ def test_textual_unfocused_task_output_never_reaches_richlog_until_focused():
     from rich.text import Text
     from textual.widgets import RichLog
 
-    from modulus.terminal.tasks.task import _TaskConsole
+    from modulus.terminal.tasks.task import TaskConsole
 
     async def _run():
         chat = make_demo_chat(120, 28)
@@ -92,7 +92,7 @@ def test_textual_unfocused_task_output_never_reaches_richlog_until_focused():
             await pilot.pause(0.05)
 
             t2 = chat.tasks.new("background stream")
-            c2 = _TaskConsole(chat, t2)
+            c2 = TaskConsole(chat, t2)
 
             log = app.query_one("#transcript", RichLog)
             writes_while_unfocused = 0
@@ -128,7 +128,7 @@ def test_textual_dock_shows_focused_task_activity_spinner_and_status():
     """The bottom dock renders the focused task's Activity spinner/status, not another task's."""
     from textual.widgets import Static
 
-    from modulus.terminal.tasks.task import _TaskConsole
+    from modulus.terminal.tasks.task import TaskConsole
 
     async def _run():
         chat = make_demo_chat(120, 28)
@@ -138,7 +138,7 @@ def test_textual_dock_shows_focused_task_activity_spinner_and_status():
 
             t2 = chat.tasks.new("run tests")
             t2.status = "running"
-            act2 = Activity(_TaskConsole(chat, t2), show_thinking=False, input_box=app._snapshot_input)
+            act2 = Activity(TaskConsole(chat, t2), show_thinking=False, input_box=app._snapshot_input)
             act2.on_event({"event": "tool", "tool": "run_tests", "detail": "pytest -q"})
             t2.activity = act2
 
@@ -231,7 +231,7 @@ def test_focus_task_while_streaming_shows_every_line_exactly_once():
     """Streaming into a task from a worker thread while switching to it neither drops nor duplicates lines."""
     from rich.text import Text
 
-    from modulus.terminal.tasks.task import _TaskConsole
+    from modulus.terminal.tasks.task import TaskConsole
 
     async def _run():
         chat = make_demo_chat(120, 28)
@@ -240,7 +240,7 @@ def test_focus_task_while_streaming_shows_every_line_exactly_once():
             await pilot.pause(0.05)
 
             t2 = chat.tasks.new("streaming task")
-            c2 = _TaskConsole(chat, t2)
+            c2 = TaskConsole(chat, t2)
             # Deterministic race: a worker prints to focused task 2 (appending to
             # task.transcript and queuing _TranscriptWrite on Textual's message queue),
             # then focus_task repaints BEFORE the queued _TranscriptWrite is handled.

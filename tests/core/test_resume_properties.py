@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from modulus.cli.commands.runs import resume as cli_resume
-from modulus.core.git.flow_worktree import _flow_worktree
+from modulus.core.git.flow_worktree import open_flow_worktree
 from modulus.core.git.merging import merge_flow_branch
 from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE
@@ -932,9 +932,9 @@ def test_an_isolated_flow_doesnt_start_on_anothers_unmerged_branch(tmp_path, mon
     init_repo(repo)
     monkeypatch.setenv("MODULUS_CWD", str(repo))
     record = RunStore(tmp_path, "d").create("r", "chat", "go", "s")
-    with _flow_worktree("a", checkpoint=record.checkpoint("a")):
+    with open_flow_worktree("a", checkpoint=record.checkpoint("a")):
         (Path(WORKSPACE_OVERRIDE.get()) / "rejected.txt").write_text("x")
-    with _flow_worktree("b", checkpoint=record.checkpoint("b")):
+    with open_flow_worktree("b", checkpoint=record.checkpoint("b")):
         assert not (Path(WORKSPACE_OVERRIDE.get()) / "rejected.txt").exists()
 
 
@@ -952,11 +952,11 @@ def test_leftover_work_that_cant_be_committed_stops_the_request_and_is_kept(tmp_
             "origin_branch": "main", "carried": True}
     record = RunStore(tmp_path, "d").create("r", "chat", "go", "s")
     record.set(worktree=left)
-    with pytest.raises(RuntimeError, match="earlier request left"), _flow_worktree("main", record.checkpoint("main")):
+    with pytest.raises(RuntimeError, match="earlier request left"), open_flow_worktree("main", record.checkpoint("main")):
         pytest.fail("the request ran")
     assert (kept / "draft.txt").read_text() == "half done"
     assert record.data["worktree"]["path"] == str(kept)
     lock.unlink()
     record.set(worktree=left)
-    with _flow_worktree("main", record.checkpoint("main")):
+    with open_flow_worktree("main", record.checkpoint("main")):
         assert _git_out(kept, "status", "--porcelain") == ""

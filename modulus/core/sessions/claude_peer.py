@@ -373,10 +373,10 @@ def _peer_uid(conn: socket.socket) -> int | None:
 
 def _private_dir() -> Path:
     """A short 0700 folder for listener sockets (socket paths are limited to about 100 bytes)."""
-    from modulus.core.sessions.bus import _ensure_secure_dir, _short_socket_dir
+    from modulus.core.sessions.bus import ensure_secure_dir, short_socket_dir
 
-    path = _short_socket_dir()
-    _ensure_secure_dir(path)
+    path = short_socket_dir()
+    ensure_secure_dir(path)
     return path
 
 

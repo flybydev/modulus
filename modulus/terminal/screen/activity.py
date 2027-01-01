@@ -26,15 +26,15 @@ from modulus.terminal.screen.formatting import (
     LIVE_LINES,
     NODE,
     TOOL,
-    _format_live_line,
-    _segments_to_text,
     append_log,
     clip,
     clip_cells,
     diff_lines,
     duration,
     first_rows,
+    format_live_line,
     inline_markdown,
+    segments_to_text,
     short_args,
     tokens,
     without_route,
@@ -861,7 +861,7 @@ class Activity:
                 for idx, t in enumerate(tail):
                     if idx > 0:
                         formatted.append("\n")
-                    formatted.append_text(_format_live_line(clip(t, w), style))
+                    formatted.append_text(format_live_line(clip(t, w), style))
                 parts.append(Padding(formatted, (0, 0, 0, state.depth * 2 + 2)))
         trail = self._trail()
         if trail is not None:
@@ -900,16 +900,16 @@ class Activity:
         bottom_lines = self.console.render_lines(Group(*bottom_parts), opts, pad=False) if bottom_parts else []
         if len(bottom_lines) >= max_h:
             # Hard-cap to console.height even if chrome alone reaches or exceeds terminal height
-            return Group(*(_segments_to_text(ln) for ln in bottom_lines[-max_h:]))
+            return Group(*(segments_to_text(ln) for ln in bottom_lines[-max_h:]))
         avail = max_h - len(bottom_lines)
         body_lines = self.console.render_lines(Group(*body_parts), opts, pad=False) if body_parts else []
         if len(body_lines) > avail:
             if avail > 1:
                 omitted = len(body_lines) - (avail - 1)
                 clipped: list[Any] = [Text(f"  … {omitted} earlier lines", style="dim")]
-                clipped.extend(_segments_to_text(ln) for ln in body_lines[-(avail - 1):])
+                clipped.extend(segments_to_text(ln) for ln in body_lines[-(avail - 1):])
             else:
-                clipped = [_segments_to_text(body_lines[-1])]
+                clipped = [segments_to_text(body_lines[-1])]
             return Group(*(clipped + bottom_parts))
         return Group(*(body_parts + bottom_parts))
 

@@ -26,17 +26,17 @@ from typing import Any
 
 from modulus.core.sessions import protocol
 from modulus.core.sessions.bus import (
-    _CLIENT_TIMEOUT_SECONDS,
     ATTACH_QUEUE_SIZE,
+    CLIENT_TIMEOUT_SECONDS,
     MAX_MESSAGE_BYTES,
     MAX_OUTPUT_LINES,
     MAX_STREAM_BYTES,
-    _ensure_secure_dir,
-    _read_json_line,
-    _send_json_line,
-    _short_socket_dir,
-    _unlink_quiet,
+    ensure_secure_dir,
     live_dir,
+    read_json_line,
+    send_json_line,
+    short_socket_dir,
+    unlink_quiet,
 )
 from modulus.core.state.files import write_atomic
 
@@ -111,7 +111,7 @@ class SessionBusServer:
         # Every home's sockets share the short folder, so the name says which home: a session with the same id in another
         # one would replace this socket, and remove it when it ends
         home_key = hashlib.sha256(os.fsencode(self._dir.absolute())).hexdigest()[:8]
-        self.socket_path = (_short_socket_dir() / f"{session_id}-{home_key}.sock") if self._use_short_dir else default_sock
+        self.socket_path = (short_socket_dir() / f"{session_id}-{home_key}.sock") if self._use_short_dir else default_sock
         self.registry_path = self._dir / f"{session_id}.json"
         self.max_bytes = max_bytes
         self.started_at = time.time()
@@ -174,7 +174,7 @@ class SessionBusServer:
         self.publish({"type": "conversation", "conversation": conversation})
 
     def _listen(self) -> socket.socket:
-        _unlink_quiet(self.socket_path)
+        unlink_quiet(self.socket_path)
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             sock.bind(str(self.socket_path))
@@ -183,7 +183,7 @@ class SessionBusServer:
             sock.settimeout(_ACCEPT_POLL_SECONDS)
         except Exception:
             sock.close()
-            _unlink_quiet(self.socket_path)
+            unlink_quiet(self.socket_path)
             raise
         return sock
 
@@ -191,7 +191,7 @@ class SessionBusServer:
         self._dir.mkdir(parents=True, exist_ok=True)
         os.chmod(self._dir, 0o700)
         if self._use_short_dir:
-            _ensure_secure_dir(self.socket_path.parent)
+            ensure_secure_dir(self.socket_path.parent)
         sock = self._listen()
         try:
             self._sock = sock
@@ -201,8 +201,8 @@ class SessionBusServer:
                 sock.close()
             except OSError:
                 pass
-            _unlink_quiet(self.socket_path)
-            _unlink_quiet(self.registry_path)
+            unlink_quiet(self.socket_path)
+            unlink_quiet(self.registry_path)
             self._sock = None
             raise
         self._stop.clear()
@@ -387,7 +387,7 @@ class SessionBusServer:
                 try:
                     snap = self._snapshot()
                 except Exception as exc:
-                    _send_json_line(conn, {"ok": False, "error": f"snapshot failed: {exc}"})
+                    send_json_line(conn, {"ok": False, "error": f"snapshot failed: {exc}"})
                     return
             snap = {"ok": True, "type": "snapshot", "session_id": self.session_id, "conversation": self.conversation,
                     **({"name": self.name} if self.name else {}), **protocol.spoken(self._keeps),
@@ -396,7 +396,7 @@ class SessionBusServer:
                     **snap}
             if not self._send(conn, (json.dumps(snap, default=str) + "\n").encode("utf-8")):
                 return
-            conn.settimeout(_CLIENT_TIMEOUT_SECONDS)
+            conn.settimeout(CLIENT_TIMEOUT_SECONDS)
             if interactive:
                 threading.Thread(target=self._read_client, args=(conn, client), daemon=True,
                                  name=f"attach-read-{self.session_id[:8]}").start()
@@ -482,8 +482,8 @@ class SessionBusServer:
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=1.0)
         self._thread = None
-        _unlink_quiet(self.socket_path)
-        _unlink_quiet(self.registry_path)
+        unlink_quiet(self.socket_path)
+        unlink_quiet(self.registry_path)
 
     def _serve(self) -> None:
         while not self._stop.is_set():
@@ -508,56 +508,56 @@ class SessionBusServer:
             ).start()
 
     def _handle_client(self, conn: socket.socket) -> None:
-        conn.settimeout(_CLIENT_TIMEOUT_SECONDS)
+        conn.settimeout(CLIENT_TIMEOUT_SECONDS)
         try:
-            raw, err = _read_json_line(conn, max_bytes=self.max_bytes)
+            raw, err = read_json_line(conn, max_bytes=self.max_bytes)
             if err is not None:
-                _send_json_line(conn, {"ok": False, "error": err})
+                send_json_line(conn, {"ok": False, "error": err})
                 return
             assert raw is not None
             try:
                 req = json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, ValueError) as exc:
-                _send_json_line(conn, {"ok": False, "error": f"invalid JSON: {exc}"})
+                send_json_line(conn, {"ok": False, "error": f"invalid JSON: {exc}"})
                 return
             if not isinstance(req, dict):
-                _send_json_line(conn, {"ok": False, "error": "request must be a JSON object"})
+                send_json_line(conn, {"ok": False, "error": "request must be a JSON object"})
                 return
             kind = req.get("type")
             if kind not in protocol.REQUESTS:
                 # Also with a text: what a later version means by it isn't a message
-                _send_json_line(conn, {"ok": False, "error": protocol.unknown("request", kind)})
+                send_json_line(conn, {"ok": False, "error": protocol.unknown("request", kind)})
                 return
             if kind == "attach":
                 self._serve_attach(conn, interactive=req.get("interactive") is True)
                 return
             if kind == "output":
-                _send_json_line(conn, self._handle_output(req.get("output")))
+                send_json_line(conn, self._handle_output(req.get("output")))
                 return
             if kind == "message_status":
-                _send_json_line(conn, self._message_status(req.get("id")))
+                send_json_line(conn, self._message_status(req.get("id")))
                 return
             if kind == "withdraw":
-                _send_json_line(conn, self._withdraw(req.get("id"), req.get("from")))
+                send_json_line(conn, self._withdraw(req.get("id"), req.get("from")))
                 return
             to_task = req.get("to_task")
             if to_task is not None and (not isinstance(to_task, int) or isinstance(to_task, bool) or to_task < 1):
-                _send_json_line(conn, {"ok": False, "error": f"invalid to_task: {to_task!r}"})
+                send_json_line(conn, {"ok": False, "error": f"invalid to_task: {to_task!r}"})
                 return
             text = req.get("text")
             if not isinstance(text, str) or not text.strip():
-                _send_json_line(conn, {"ok": False, "error": "text must be a non-empty string"})
+                send_json_line(conn, {"ok": False, "error": "text must be a non-empty string"})
                 return
             sender = req.get("from")
             if sender is not None and not isinstance(sender, dict):
-                _send_json_line(conn, {"ok": False, "error": "'from' must be an object"})
+                send_json_line(conn, {"ok": False, "error": "'from' must be an object"})
                 return
             try:
                 taken = self.on_message(to_task, sender, text, **self._message_fields(req))
             except Exception as exc:
-                _send_json_line(conn, {"ok": False, "error": str(exc)})
+                send_json_line(conn, {"ok": False, "error": str(exc)})
                 return
-            _send_json_line(conn, {"ok": True, **(taken if isinstance(taken, dict) else {"task": taken})})
+            send_json_line(conn, {"ok": True, **(taken if isinstance(taken, dict) else {"task": taken})})
         except OSError:
             pass
         finally:

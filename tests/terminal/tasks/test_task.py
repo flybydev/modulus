@@ -23,7 +23,7 @@ from modulus.core.sessions.store import list_sessions, record_session, session_f
 from modulus.terminal.chat import TerminalChat
 from modulus.terminal.screen.chrome import input_chrome
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
-from modulus.terminal.tasks.task import Task, TaskManager, _TaskConsole
+from modulus.terminal.tasks.task import Task, TaskConsole, TaskManager
 from tests.support.deployments import source_with
 from tests.support.fakes import ScriptedLLM, tool_call
 from tests.support.faults import assert_returns_within
@@ -631,7 +631,7 @@ def test_the_focused_task_gets_its_history_back_after_the_banner(tmp_path, monke
                                                               started=1000.0, finished=1001.0, cost=0.5)
     store.create("run-2", "chat", "other question", "sess-p2").set(status="done", output="other answer",
                                                                    started=1002.0, finished=1003.0, cost=0.25)
-    _TaskConsole(chat, chat.tasks.tasks[1]).print(Text("Code banner"))
+    TaskConsole(chat, chat.tasks.tasks[1]).print(Text("Code banner"))
 
     chat._restore_tasks()
 

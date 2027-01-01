@@ -27,7 +27,7 @@ from modulus.terminal.screen.formatting import ACCENT, clip
 from modulus.terminal.sessions import addressing
 from modulus.terminal.sessions.reporting import answering_workers
 from modulus.terminal.sessions.sent import MAX_TRIES, RESUMED_STATUSES, gave_up, put
-from modulus.terminal.tasks.task import Task, _clip_title, _TaskConsole
+from modulus.terminal.tasks.task import Task, TaskConsole, clip_title
 
 
 def _saved(item: dict[str, Any], key: str, kind: type) -> Any:
@@ -72,7 +72,7 @@ class RestoreMixin(ChatHost):
         # What automatic turns asked and the person never saw. Only its text is saved, not what a yes would allow
         for task in tasks:
             for question in _saved(saved.get(task.id, {}), "questions", list):
-                _TaskConsole(self, task).print(Text(
+                TaskConsole(self, task).print(Text(
                     f"  Asked while you were away, and not answered before modulus closed: {question_summary(str(question))}"
                     "\n  Tell the agent if it should still go ahead: it asks again.", style="yellow"))
         if not self._piped and any([self._restore_automatic_work(task, saved.get(task.id, {})) for task in tasks]):
@@ -158,7 +158,7 @@ class RestoreMixin(ChatHost):
                 self.tasks.next_id = max(self.tasks.next_id, task_id + 1)
                 dismissed = bool(saved) and task_id not in saved and records[0].status not in RESUMED_STATUSES
                 if task_id not in self.tasks.tasks and not dismissed:
-                    title = _clip_title(records[0].describe().get("text") or "")
+                    title = clip_title(records[0].describe().get("text") or "")
                     self.tasks.tasks[task_id] = Task(task_id, title=title, session_id=conversation)
 
     def _rebuild_task_transcript(self, task: Task, records: list[Any]) -> None:
@@ -173,7 +173,7 @@ class RestoreMixin(ChatHost):
             ordered = sorted(records, key=lambda r: float(r.data.get("started") or r.data.get("created") or 0.0))
             exchanges = [(str(r.data.get("text") or ""), str(r.data.get("output") or "") if r.status == "done" else "")
                          for r in ordered]
-        console = _TaskConsole(self, task)
+        console = TaskConsole(self, task)
         for asked, reply in exchanges:
             if asked := persons_words(asked):
                 console.print(Text.assemble(("> ", "bold " + ACCENT), (asked, "")))
@@ -226,10 +226,10 @@ class RestoreMixin(ChatHost):
         if record.status == "interrupted":
             record.set(restarts=int(record.data.get("restarts") or 0) + 1)
         asked = record.describe().get("text") or task.title
-        activity = Activity(_TaskConsole(self, task), show_thinking=self.show_thinking)
+        activity = Activity(TaskConsole(self, task), show_thinking=self.show_thinking)
         with self._input_lock:
             if not task.title and asked:
-                task.title = _clip_title(asked)
+                task.title = clip_title(asked)
             task.status = "running"
             task.event = event
             task.started = time.monotonic()

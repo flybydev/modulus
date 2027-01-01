@@ -79,7 +79,7 @@ def local_models(provider: str, url: str, timeout: float = 2.0) -> list[str]:
 # Checks: does a key or sign-in work? (Listing models costs nothing.)
 # ---------------------------------------------------------------------------
 
-def _safe_error(error: Exception, *secrets: str | None) -> str:
+def error_without_secrets(error: Exception, *secrets: str | None) -> str:
     """An error's message in one line, with the key (or another secret) taken out if a library put it in."""
     from modulus.core.crash import scrub_secrets
 
@@ -102,7 +102,7 @@ def check_provider(provider: str, key: str | None, project: str | None = None,
         next(list_models(provider, get_backend(provider).provider(key, settings), 20), None)  # type: ignore[call-arg]  # backend.provider factory
         return None
     except Exception as e:
-        return _safe_error(e, key)
+        return error_without_secrets(e, key)
 
 
 def _check_claude_code() -> str | None:

@@ -31,15 +31,15 @@ from modulus.terminal.screen import listening
 from modulus.terminal.screen.activity import Activity
 from modulus.terminal.screen.background_pane import BackgroundView
 from modulus.terminal.screen.bottom_dock import EXPECTED_SECONDS
-from modulus.terminal.screen.console import _TextualConsoleProxy
-from modulus.terminal.screen.formatting import _match_slash_commands, chat_theme
+from modulus.terminal.screen.console import TextualConsoleProxy
+from modulus.terminal.screen.formatting import chat_theme, match_slash_commands
 from modulus.terminal.screen.keys import ChatKeys
-from modulus.terminal.screen.selectable import _copy, _SelectableRichLog, _SelectableStatic
+from modulus.terminal.screen.selectable import SelectableRichLog, SelectableStatic, put_on_clipboard
 from modulus.terminal.screen.views import View, trim, whole
 from modulus.terminal.sessions import addressing
 from modulus.terminal.sessions.reporting import Reporting, next_queued
 from modulus.terminal.sessions.sent import AttachedText
-from modulus.terminal.tasks.task import TRANSCRIPT_MAX_ITEMS, _TaskConsole
+from modulus.terminal.tasks.task import TRANSCRIPT_MAX_ITEMS, TaskConsole
 
 try:
     from textual.drivers.linux_driver import LinuxDriver as _LinuxDriver
@@ -78,7 +78,7 @@ class ModulusTerminalApp(ChatKeys):
 
     def copy_to_clipboard(self, text: str) -> None:
         # Every copy (Ctrl+C or Cmd+C on a selection, Textual's own included) also reaches the system clipboard
-        _copy(self, text)
+        put_on_clipboard(self, text)
 
     def get_driver_class(self):
         driver = super().get_driver_class()
@@ -132,7 +132,7 @@ class ModulusTerminalApp(ChatKeys):
         super().__init__(ansi_color=True)
         self.chat = chat
         self._orig_console = chat.console
-        self._proxy_console = _TextualConsoleProxy(self, chat.console)
+        self._proxy_console = TextualConsoleProxy(self, chat.console)
         self._interrupted_at = float("-inf")
         self._question_lock = getattr(chat, "_input_lock", None) or threading.RLock()
         self._question_buf = ""
@@ -172,7 +172,7 @@ class ModulusTerminalApp(ChatKeys):
     # ---------- starting and ending ----------
 
     def compose(self) -> ComposeResult:
-        log = _SelectableRichLog(
+        log = SelectableRichLog(
             id="transcript",
             highlight=False,
             markup=False,
@@ -186,7 +186,7 @@ class ModulusTerminalApp(ChatKeys):
         yield Static("", id="view-line")
         yield log
         with Vertical(id="bottom-dock"):
-            yield _SelectableStatic("", id="live-area")
+            yield SelectableStatic("", id="live-area")
 
     def on_mount(self) -> None:
         self._main_thread_id = threading.get_ident()
@@ -626,7 +626,7 @@ class ModulusTerminalApp(ChatKeys):
     def _take_queued(self, task: Any, text: str) -> str:
         """Write a queued message that starts now to its task's transcript, and return it with its pastes in full."""
         if text.strip():
-            _TaskConsole(self.chat, task).print(self._format_queued_transcript(text))
+            TaskConsole(self.chat, task).print(self._format_queued_transcript(text))
         return self.chat._pastes.expand(text).strip()
 
     class _InboxDeliver(Message):
@@ -692,7 +692,7 @@ class ModulusTerminalApp(ChatKeys):
                 and not chat._slash_dismissed
                 and chat._draft.strip().lower() not in ("/q", "/dash")
             ):
-                matches = _match_slash_commands(chat._draft)
+                matches = match_slash_commands(chat._draft)
                 if matches and chat._draft.strip() != matches[chat._slash_idx % len(matches)][0]:
                     chosen = matches[chat._slash_idx % len(matches)][0]
                     chat._draft = chosen + " "

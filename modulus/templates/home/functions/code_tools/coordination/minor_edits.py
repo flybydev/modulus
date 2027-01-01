@@ -30,7 +30,7 @@ from code_tools.git.commit_step import commit_rules, recent_subjects, usable_com
 from code_tools.git.held_back import secret_line
 from code_tools.state import files_read, git_ignores, is_git, project_var, run_program, workspace
 from code_tools.stopping import stop_flag
-from modulus.core.git.merging import _git_merge_lock, _git_until_stopped
+from modulus.core.git.merging import git_merge_lock, git_until_stopped
 from modulus.core.git.run import git
 from modulus.core.resources.agent import Stopped
 from modulus.core.resources.llm.messages import ToolOutput
@@ -247,7 +247,7 @@ def _commit(file: Path, message: str, new: bool) -> tuple[int, str]:
     stop, deadline = stop_flag(), time.monotonic() + COMMIT_TIMEOUT
     try:
         # --only: what the person has staged stays staged, and out of this commit
-        done = _git_until_stopped(
+        done = git_until_stopped(
             str(workspace()), *author_args(), "commit", "-q", *coauthor_trailer_args(message), "-m", message, "--only",
             "--", _pathspec(file), stopped=lambda: time.monotonic() > deadline or stop is not None and stop())
     except Stopped:
@@ -362,7 +362,7 @@ def make(path: str, subject: str, updated: Callable[[str | None], str], write: C
     with ExitStack() as held:
         try:
             # Stopped from the start, so it only tries: a merge holds the lock for as long as its tests take
-            held.enter_context(_git_merge_lock(str(workspace()), stopped=lambda: True))
+            held.enter_context(git_merge_lock(str(workspace()), stopped=lambda: True))
         except Stopped:
             raise ValueError("a merge is running. Nothing was changed: make the edit once it has ended") from None
         return _edit_and_commit(path, file, kind, subject, updated, write)

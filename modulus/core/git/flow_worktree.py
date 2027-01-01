@@ -20,20 +20,20 @@ from dataclasses import dataclass
 from typing import IO, Any
 
 from modulus.core.git.run import git
-from modulus.core.git.tidying import _tidy_in_background
+from modulus.core.git.tidying import tidy_in_background
 from modulus.core.git.worktree import (
     LEFTOVER_MESSAGE,
-    _hold_worktree,
-    _making_worktree,
-    _snapshot_working_tree,
     has_work,
+    hold_worktree,
+    making_worktree,
+    snapshot_working_tree,
     uncommitted_files,
 )
 
 # Set while a flow runs in its own worktree: a flow it runs as a node works in the same one
 _IN_FLOW_WORKTREE: ContextVar[bool] = ContextVar("modulus_in_flow_worktree", default=False)
 # The record of the run whose flow worktree this is, for merge_flow_branch to note the commit it landed
-_FLOW_RUN: ContextVar[Any] = ContextVar("modulus_flow_run", default=None)
+FLOW_RUN: ContextVar[Any] = ContextVar("modulus_flow_run", default=None)
 
 
 class FlowWorktree:
@@ -57,7 +57,7 @@ class FlowWorktree:
 
         values: list[tuple[ContextVar[Any], Any]] = [
             (WORKSPACE_OVERRIDE, self.path), (ORIGIN_WORKSPACE, self._origin), (ORIGIN_BRANCH, self._origin_branch),
-            (ORIGIN_BASE, self._base), (_FLOW_RUN, self._run)]
+            (ORIGIN_BASE, self._base), (FLOW_RUN, self._run)]
         tokens = [(var, var.set(value)) for var, value in values]
         try:
             yield
@@ -84,7 +84,7 @@ def in_read_only_checkout() -> bool:
 
 
 @contextmanager
-def _read_only_checkout(checkpoint=None):
+def read_only_checkout(checkpoint=None):
     """
     Run the nodes of an isolated flow that don't need its worktree in the person's checkout, read-only. They work
     from the repository's root, as they would in the worktree, wherever in it Modulus was started.
@@ -106,7 +106,7 @@ def _read_only_checkout(checkpoint=None):
 
 
 def in_flow_worktree() -> bool:
-    """Whether the current run is already inside a flow's worktree (see _flow_worktree)."""
+    """Whether the current run is already inside a flow's worktree (see open_flow_worktree)."""
     return _IN_FLOW_WORKTREE.get()
 
 
@@ -142,7 +142,7 @@ class _Place:
     repo_root: str
     origin_branch: str
     base: str | None = None             # the snapshot of the person's files it started from
-    held: IO[bytes] | None = None       # see _hold_worktree
+    held: IO[bytes] | None = None       # see hold_worktree
 
     def recorded(self) -> dict[str, str]:
         """The branch as the run's record keeps it."""
@@ -163,7 +163,7 @@ def _saved_place(saved: dict, flow_name: str) -> _Place | None:
     root, branch, path = saved["repo_root"], saved["branch"], saved.get("path")
     origin_branch, base = saved.get("origin_branch") or "HEAD", saved.get("base")
     if path and os.path.isdir(path):
-        held = _hold_worktree(path)     # first: a flow that starts now may be removing it
+        held = hold_worktree(path)     # first: a flow that starts now may be removing it
         place = _Place(path, branch, root, origin_branch, base, held)
         current = git(path, "rev-parse", "--abbrev-ref", "HEAD")
         if current.returncode == 0 and current.stdout.strip() == branch:
@@ -171,7 +171,7 @@ def _saved_place(saved: dict, flow_name: str) -> _Place | None:
         place.release()
     if not os.path.isdir(root):
         return None
-    with _making_worktree(root):
+    with making_worktree(root):
         if git(root, "rev-parse", "--verify", f"refs/heads/{branch}").returncode != 0:
             return None
         git(root, "worktree", "prune")
@@ -202,16 +202,16 @@ def _new_place(flow_name: str, took: dict[str, float], store: Any) -> tuple[_Pla
     files = uncommitted_files(root)
     if files:
         try:
-            place.base = _snapshot_working_tree(root)
+            place.base = snapshot_working_tree(root)
         except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
             files = []
             print(f"[modulus] warning: couldn't include the uncommitted files in the worktree: {exc}", file=sys.stderr)
     took["snapshot"] = time.monotonic() - snapshotting
-    with _making_worktree(root):
+    with making_worktree(root):
         added = git(root, "worktree", "add", "-b", place.branch, place.path, place.base or "HEAD")
     if added.returncode != 0:
         shutil.rmtree(place.path, ignore_errors=True)
-        _tidy_in_background(root, place.origin_branch, store)
+        tidy_in_background(root, place.origin_branch, store)
         return None, []
     return place, files
 
@@ -265,7 +265,7 @@ def _forget_worktree(record: Any, kept: dict[str, str] | None = None) -> None:
 
 
 @contextmanager
-def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], None] | None = None):
+def open_flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], None] | None = None):
     """
     Run a flow in its own git worktree and branch so concurrent flow runs (or multiple terminal
     instances) don't collide on the working tree. Subagents with isolation = "worktree" inherit
@@ -317,9 +317,9 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
             record.data["worktree_seconds"] = {k: round(v, 3) for k, v in took.items()}
         record.set(worktree={"path": place.path, **place.recorded()})
     if place.held is None:
-        place.held = _hold_worktree(place.path)
+        place.held = hold_worktree(place.path)
     if made_new:
-        _tidy_in_background(place.repo_root, place.origin_branch, store)
+        tidy_in_background(place.repo_root, place.origin_branch, store)
     if carried:
         _commit_earlier_work(place)
     if on_event is not None:

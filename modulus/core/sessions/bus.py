@@ -43,7 +43,7 @@ from modulus.core.sessions import protocol
 MAX_MESSAGE_BYTES = 32 * 1024
 # How far apart in seconds the clocks may be that say when a process, a session and its socket started
 _START_SLACK = 5.0
-_CLIENT_TIMEOUT_SECONDS = 5.0
+CLIENT_TIMEOUT_SECONDS = 5.0
 _MAYBE_SENT = "the message may have been delivered, so check `modulus events` before sending it again"
 # How long to wait for a session to say how a message stands, before its file is read instead
 _STATUS_SECONDS = 2.0
@@ -101,13 +101,13 @@ def agent_session() -> str:
     return str((current_session_context() or {}).get("session_id") or os.environ.get(SESSION_ENV) or "")
 
 
-def _short_socket_dir() -> Path:
+def short_socket_dir() -> Path:
     """Return a short per-user directory for AF_UNIX sockets when live_dir() is too long."""
     uid = os.getuid() if hasattr(os, "getuid") else 0
     return Path("/tmp") / f"modulus-{uid}"
 
 
-def _ensure_secure_dir(path: Path) -> None:
+def ensure_secure_dir(path: Path) -> None:
     """Create ``path`` with 0700 permissions and verify it is a real directory owned by this user."""
     uid = os.getuid() if hasattr(os, "getuid") else None
     try:
@@ -197,14 +197,14 @@ def _connects(sock_path: Path, timeout: float = 0.5) -> bool | None:
             pass
 
 
-def _unlink_quiet(path: Path) -> None:
+def unlink_quiet(path: Path) -> None:
     try:
         path.unlink()
     except OSError:
         pass
 
 
-def _read_json_line(conn: socket.socket, max_bytes: int = MAX_MESSAGE_BYTES) -> tuple[bytes | None, str | None]:
+def read_json_line(conn: socket.socket, max_bytes: int = MAX_MESSAGE_BYTES) -> tuple[bytes | None, str | None]:
     """Read one newline-terminated line up to ``max_bytes``. Returns ``(data, error)``."""
     chunks: list[bytes] = []
     total = 0
@@ -230,7 +230,7 @@ def _read_json_line(conn: socket.socket, max_bytes: int = MAX_MESSAGE_BYTES) -> 
     return data, None
 
 
-def _send_json_line(conn: socket.socket, payload: dict[str, Any]) -> None:
+def send_json_line(conn: socket.socket, payload: dict[str, Any]) -> None:
     raw = (json.dumps(payload) + "\n").encode("utf-8")
     try:
         conn.sendall(raw)
@@ -249,10 +249,10 @@ def list_live_sessions(home: Path | None = None) -> list[dict[str, Any]]:
         try:
             entry = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            _unlink_quiet(path)
+            unlink_quiet(path)
             continue
         if not isinstance(entry, dict):
-            _unlink_quiet(path)
+            unlink_quiet(path)
             continue
         sid = str(entry.get("session_id") or path.stem)
         sock_path = Path(entry.get("socket") or (directory / f"{sid}.sock"))
@@ -260,14 +260,14 @@ def list_live_sessions(home: Path | None = None) -> list[dict[str, Any]]:
             # What it was doing is only in this entry. Imported here: reports builds on this module
             from modulus.core.sessions.reports import tell_if_died
             if tell_if_died(entry, home):
-                _unlink_quiet(path)
-            _unlink_quiet(sock_path)
+                unlink_quiet(path)
+            unlink_quiet(sock_path)
             continue
         seen_socks.add(sock_path)
         live.append(entry)
     for sock_path in directory.glob("*.sock"):
         if sock_path not in seen_socks and not _socket_alive(sock_path) and not _just_made(sock_path):
-            _unlink_quiet(sock_path)
+            unlink_quiet(sock_path)
     live.sort(key=lambda e: float(e.get("started_at") or 0.0))
     return live
 
@@ -287,7 +287,7 @@ class Coordinator(NamedTuple):
     live: bool
 
 
-def _registry_entry(session_id: str, home: Path | None = None) -> dict[str, Any]:
+def registry_entry(session_id: str, home: Path | None = None) -> dict[str, Any]:
     """A session's registry entry as it was last written, or {} without one."""
     try:
         entry = json.loads((live_dir(home) / f"{session_id}.json").read_text(encoding="utf-8"))
@@ -306,10 +306,10 @@ def coordinator_of(session_id: str | None = None, home: Path | None = None) -> C
     same id (`--resume`), so False means "not now", and the link stays.
     """
     session_id = session_id or str((current_session_context() or {}).get("session_id") or "")
-    link = str(_registry_entry(session_id, home).get("reports_to") or "") if session_id else ""
+    link = str(registry_entry(session_id, home).get("reports_to") or "") if session_id else ""
     if not link:
         return None
-    return Coordinator(link, session_alive(_registry_entry(link, home)))
+    return Coordinator(link, session_alive(registry_entry(link, home)))
 
 
 def workers_of(session_id: str | None = None, home: Path | None = None) -> list[dict[str, Any]]:
@@ -344,7 +344,7 @@ def send_session_message(
     to_task: int | None = None,
     from_info: dict[str, Any] | None = None,
     home: Path | None = None,
-    timeout: float = _CLIENT_TIMEOUT_SECONDS,
+    timeout: float = CLIENT_TIMEOUT_SECONDS,
     id: str = "",
     priority: str = "",
 ) -> dict[str, Any]:
@@ -364,7 +364,7 @@ def send_session_message(
         "from": from_info or {},
         "text": text,
     }
-    speaks = _registry_entry(session_id, home).get("capabilities") or []
+    speaks = registry_entry(session_id, home).get("capabilities") or []
     keeps = protocol.MESSAGE_KEPT in speaks
     if keeps:
         payload["id"] = id = id or new_id()
@@ -408,7 +408,7 @@ def message_state(session_id: str, message_id: str, home: Path | None = None,
 
 
 def withdraw_message(session_id: str, message_id: str, sender: str = "", home: Path | None = None,
-                     timeout: float = _CLIENT_TIMEOUT_SECONDS) -> dict[str, Any]:
+                     timeout: float = CLIENT_TIMEOUT_SECONDS) -> dict[str, Any]:
     """
     Take back a message that `sender` (a session, or "" for the person) sent, and say how it stands (messages.withdraw):
     asked of the session that has it now, or done in its file when that has closed. OSError or ValueError when it can't be.
@@ -416,7 +416,7 @@ def withdraw_message(session_id: str, message_id: str, sender: str = "", home: P
     from modulus.core.sessions import messages
 
     session_id = messages.holder(session_id, message_id, home)
-    entry = _registry_entry(session_id, home)
+    entry = registry_entry(session_id, home)
     if not entry or not session_alive(entry):
         return messages.withdraw(session_id, message_id, sender, home)
     if "withdraw" not in (entry.get("capabilities") or []):
@@ -450,7 +450,7 @@ def _ask(sock_path: Path, raw: bytes, timeout: float) -> tuple[dict[str, Any], b
         try:
             s.sendall(raw)
         except (BrokenPipeError, ConnectionResetError):
-            reply_raw, err = _read_json_line(s, max_bytes=MAX_MESSAGE_BYTES)
+            reply_raw, err = read_json_line(s, max_bytes=MAX_MESSAGE_BYTES)
             if err is None and reply_raw is not None:
                 try:
                     data = json.loads(reply_raw.decode("utf-8"))
@@ -463,7 +463,7 @@ def _ask(sock_path: Path, raw: bytes, timeout: float) -> tuple[dict[str, Any], b
             s.shutdown(socket.SHUT_WR)
         except OSError:
             pass
-        reply_raw, err = _read_json_line(s, max_bytes=MAX_MESSAGE_BYTES)
+        reply_raw, err = read_json_line(s, max_bytes=MAX_MESSAGE_BYTES)
         if err is not None:
             return {"ok": False, "error": err}, True
         assert reply_raw is not None
@@ -484,10 +484,10 @@ def shell_output(session_id: str, task: int, shell: str, lines: int, home: Path 
     whose read-only clients send nothing. OSError when the session doesn't give it.
     """
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-        s.settimeout(_CLIENT_TIMEOUT_SECONDS)
+        s.settimeout(CLIENT_TIMEOUT_SECONDS)
         s.connect(str(_resolve_socket_path(session_id, home=home)))
-        _send_json_line(s, {"type": "output", "output": {"task": task, "shell": shell, "lines": lines}})
-        raw, err = _read_json_line(s, max_bytes=MAX_STREAM_BYTES)
+        send_json_line(s, {"type": "output", "output": {"task": task, "shell": shell, "lines": lines}})
+        raw, err = read_json_line(s, max_bytes=MAX_STREAM_BYTES)
     if err is not None or raw is None:
         raise OSError(err or "the session closed the connection")
     reply = json.loads(raw.decode("utf-8"))
@@ -515,7 +515,7 @@ class _Unconfirmed(OSError):
 class AttachConnection:
     """A read-only client of a live session: ``snapshot`` first, then ``messages()`` until it closes."""
 
-    def __init__(self, session_id: str, home: Path | None = None, timeout: float = _CLIENT_TIMEOUT_SECONDS,
+    def __init__(self, session_id: str, home: Path | None = None, timeout: float = CLIENT_TIMEOUT_SECONDS,
                  interactive: bool = True) -> None:
         sock_path = _resolve_socket_path(session_id, home=home)
         self._session_id, self._home = session_id, home
@@ -586,7 +586,7 @@ class AttachConnection:
         """Type `text` into a task as the person's own input (plain text or an allowed command)."""
         self._send(self._input(task_id, text))
 
-    def send_and_wait(self, task_id: int, text: str, timeout: float = _CLIENT_TIMEOUT_SECONDS,
+    def send_and_wait(self, task_id: int, text: str, timeout: float = CLIENT_TIMEOUT_SECONDS,
                       id: str = "", priority: str = "", brief: dict[str, Any] | None = None) -> dict[str, Any]:
         """
         Send `text` to a task and wait for the session to take it: {"queued", "output"?}, and from a session that keeps
@@ -667,7 +667,7 @@ class AttachConnection:
         sender = agent_session()
         self._send({"type": "answer", "id": question_id, "text": text, **({"from_session": sender} if sender else {})})
 
-    def answer_and_wait(self, question_id: str, text: str, timeout: float = _CLIENT_TIMEOUT_SECONDS) -> bool:
+    def answer_and_wait(self, question_id: str, text: str, timeout: float = CLIENT_TIMEOUT_SECONDS) -> bool:
         """Answer a pending question and wait for the session to say whether this answer won."""
         deadline = time.monotonic() + timeout
         self._sock.settimeout(timeout)

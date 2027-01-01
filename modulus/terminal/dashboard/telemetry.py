@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from typing import Any
 
 
-def _fmt_bytes(num: float | None) -> str:
+def format_bytes(num: float | None) -> str:
     if num is None or num < 0:
         return "n/a"
     units = ("B", "KB", "MB", "GB", "TB")
@@ -29,16 +29,16 @@ def _fmt_bytes(num: float | None) -> str:
     return f"{val:.1f} TB"
 
 
-def _fmt_rate(bps: float | None) -> str:
+def format_rate(bps: float | None) -> str:
     if bps is None or bps < 0:
         return "—"
-    return f"{_fmt_bytes(bps)}/s"
+    return f"{format_bytes(bps)}/s"
 
 
 _SPARK_BLOCKS = "▁▂▃▄▅▆▇█"
 
 
-def _bar(pct: float | None, width: int = 10) -> str:
+def percent_bar(pct: float | None, width: int = 10) -> str:
     if pct is None:
         return ""
     clamped = max(0.0, min(100.0, pct))
@@ -46,7 +46,7 @@ def _bar(pct: float | None, width: int = 10) -> str:
     return "[" + ("#" * filled) + ("-" * (width - filled)) + f"] {clamped:3.0f}%"
 
 
-def _sparkline(
+def sparkline(
     values: Sequence[float],
     width: int = 36,
     min_val: float = 0.0,
@@ -74,7 +74,7 @@ def _output(*command: str, timeout: float = 0.5) -> str:
     return subprocess.check_output(command, stderr=subprocess.DEVNULL, timeout=timeout).decode(errors="replace")
 
 
-def _memory_stats() -> tuple[int | None, int | None]:
+def memory_stats() -> tuple[int | None, int | None]:
     """Return (used_bytes, total_bytes) using OS-native probes with no third-party deps."""
     if sys.platform == "darwin":
         try:
@@ -283,7 +283,7 @@ def collect_machine_info() -> dict[str, Any]:
         load1 = load5 = load15 = None
         cpu_pct = None
 
-    ram_used, ram_total = _memory_stats()
+    ram_used, ram_total = memory_stats()
     ram_pct = (ram_used / ram_total * 100.0) if (ram_used is not None and ram_total) else None
 
     try:

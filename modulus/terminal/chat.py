@@ -32,7 +32,7 @@ from modulus.terminal.commands.builtin import CommandsMixin
 from modulus.terminal.commands.changes import ChangesMixin
 from modulus.terminal.input.ask import AskMixin
 from modulus.terminal.input.draft import InputMixin
-from modulus.terminal.input.paste import _PasteStore
+from modulus.terminal.input.paste import PasteStore
 from modulus.terminal.screen.background_pane import BackgroundPane
 from modulus.terminal.screen.formatting import ACCENT, shorten_home
 from modulus.terminal.screen.listening import Listening
@@ -48,7 +48,7 @@ from modulus.terminal.sessions.viewers import ViewersMixin
 from modulus.terminal.tasks.request import RequestMixin
 from modulus.terminal.tasks.restore import RestoreMixin
 from modulus.terminal.tasks.runner import TaskRunnerMixin
-from modulus.terminal.tasks.task import REQUEST_STOPPED, Task, TaskManager, _TaskConsole
+from modulus.terminal.tasks.task import REQUEST_STOPPED, Task, TaskConsole, TaskManager
 
 # The most of a background shell's output its view is given: a line can be megabytes
 MAX_OUTPUT_CHARS = 20_000
@@ -147,7 +147,7 @@ class TerminalChat(InputMixin, RequestMixin, TaskRunnerMixin, RestoreMixin, Deli
         self._view = TerminalViewState()
         self._draft: str = ""
         self._saved_draft: str = ""
-        self._pastes = _PasteStore()
+        self._pastes = PasteStore()
         self._images = ImageStore()
         self._in_paste = False
         self._paste_buf = ""
@@ -497,7 +497,7 @@ class TerminalChat(InputMixin, RequestMixin, TaskRunnerMixin, RestoreMixin, Deli
 
     def _monitor_ended(self, task: Task, monitor: Monitor) -> None:
         reason = monitor.ended["reason"] if monitor.ended else ""
-        _TaskConsole(self, task).print(Text(f"  {monitor.name} ended: {reason}", style="dim"))
+        TaskConsole(self, task).print(Text(f"  {monitor.name} ended: {reason}", style="dim"))
 
     def _listen_for_claude(self, task: Task) -> None:
         """

@@ -434,7 +434,7 @@ def _machine_note() -> str:
         from modulus.terminal.dashboard import telemetry
         cpus = os.cpu_count() or 1
         load = os.getloadavg()[0]
-        used, total = telemetry._memory_stats()
+        used, total = telemetry.memory_stats()
     except (OSError, AttributeError, ImportError):
         return ""
     busy = []

@@ -246,7 +246,7 @@ def _merge_main_in(repo, wt):
 def _branch_that_merged_main(repo, tmp_path, monkeypatch, snapshot):
     """
     A flow branch with one commit of work and a merge of main, which had moved. With `snapshot`, the branch started
-    from the person's checkout with an untracked file in it, as _flow_worktree makes it.
+    from the person's checkout with an untracked file in it, as open_flow_worktree makes it.
     """
     from modulus.core.git.worktree import SNAPSHOT_MESSAGE
 

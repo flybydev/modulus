@@ -8,7 +8,7 @@ _PASTE_PLACEHOLDER_RE = re.compile(r"\[Pasted text #(\d+)[^\]]*\]")
 PASTE_MIN_CHARS = 150
 
 
-class _PasteStore:
+class PasteStore:
     """
     Holds large or multiline pasted blocks behind compact placeholders so pasting code does not
     flood the terminal input box, then expands the placeholders back before sending the prompt.

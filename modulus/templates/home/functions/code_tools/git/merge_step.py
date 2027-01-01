@@ -287,7 +287,7 @@ def _conflicting_files(change: CommittedChange) -> list[str]:
     The files in which a committed change conflicts with the origin branch as it is now, for the lead to settle. None
     when that can't be told, or when it isn't the lead's to settle: then the merge finds out, and says so.
     """
-    from modulus.core.git.merging import _flatten_merges, _replay_after
+    from modulus.core.git.merging import flatten_merges, replay_after
 
     folder, branch, base = change.orig_ws, change.branch, change.base
     try:
@@ -302,9 +302,9 @@ def _conflicting_files(change: CommittedChange) -> list[str]:
             if persons is None or persons.conflicts:
                 return []       # update_branch refuses: only the person can settle their own uncommitted files
             # What lands is the work without those files, so it's replayed as the merge does it
-            start, target, problem = _flatten_merges(folder, change.orig_br, head, branch, base)
+            start, target, problem = flatten_merges(folder, change.orig_br, head, branch, base)
             if not problem:
-                files = _replay_after(folder, head, target, start or base, None)[2]
+                files = replay_after(folder, head, target, start or base, None)[2]
         return [] if not files or already_on(folder, head, branch, base) else files
     except Exception as exc:
         print(f"[modulus] warning: couldn't tell whether {branch} conflicts with {change.orig_br}, so its merge will: "

@@ -143,7 +143,7 @@ def test_what_a_viewer_sent_before_it_left_is_handled_when_a_send_to_it_fails(sh
 
 def test_a_viewer_that_stays_but_stops_reading_is_let_go_while_its_message_is_still_handled(short_home: Path, monkeypatch):
     monkeypatch.setattr("modulus.core.sessions.server._DRAIN_SECONDS", 0.1, raising=False)
-    monkeypatch.setattr("modulus.core.sessions.server._CLIENT_TIMEOUT_SECONDS", 0.5)     # how long a send may block
+    monkeypatch.setattr("modulus.core.sessions.server.CLIENT_TIMEOUT_SECONDS", 0.5)     # how long a send may block
     reading, go_on = threading.Event(), threading.Event()
 
     def on_input(_task: int, _text: str, **_from) -> None:

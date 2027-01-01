@@ -78,7 +78,7 @@ class Listening:
 
 def start(chat: Any) -> Listening | None:
     """Start asking, when the chat's flow says who listens."""
-    if not settings_commands._chat_node(chat).get("listening"):
+    if not settings_commands.chat_node_settings(chat).get("listening"):
         return None
     listening = Listening(chat)
     listening.start()

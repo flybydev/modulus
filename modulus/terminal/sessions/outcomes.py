@@ -59,7 +59,7 @@ from modulus.terminal.sessions.rounds import (
     read_rounds,
     told,
 )
-from modulus.terminal.tasks.task import Task, _TaskConsole
+from modulus.terminal.tasks.task import Task, TaskConsole
 
 # What a flow's `merge` event says of a request's work, passed on in `task_done`
 MERGE_FIELDS = ("merged", "queued", "commit", "branch", "worktree", "why_not_merged", "tests", "files")
@@ -411,7 +411,7 @@ class OutcomesMixin(ChatHost):
         """What the flow's function `name` says of a request's run. Without it, `what` is missing, and the chat says so."""
         found, problem = ask_flow(lambda: self._hook(name), trace, read=read) if trace else ([], "")
         if problem:
-            _TaskConsole(self, task).print(Text(
+            TaskConsole(self, task).print(Text(
                 f"  Session {str(self.reports_to)[:8]} was told without {what}: the flow's `{name}` function failed: {problem}",
                 style="yellow"))
         return found
@@ -432,7 +432,7 @@ class OutcomesMixin(ChatHost):
             with self._input_lock:
                 return self._not_in_outcomes(task, jobs.notes(task))
         except Exception as exc:
-            _TaskConsole(self, task).print(Text(f"  What task #{task.id} said meanwhile can't be read: {exc}", style="yellow"))
+            TaskConsole(self, task).print(Text(f"  What task #{task.id} said meanwhile can't be read: {exc}", style="yellow"))
             return []
 
     def _not_in_outcomes(self, task: Task, notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -456,7 +456,7 @@ class OutcomesMixin(ChatHost):
             return self.reporting.job_at_end(task, handled)
         except Exception as exc:
             # A full disk or the flow's own function, say: the outcome matters more
-            _TaskConsole(self, task).print(Text(f"  How the job of task #{task.id} stands isn't known: {exc}", style="yellow"))
+            TaskConsole(self, task).print(Text(f"  How the job of task #{task.id} stands isn't known: {exc}", style="yellow"))
             return None
 
     def _job_told(self, task: Task) -> str:
@@ -584,7 +584,7 @@ class OutcomesMixin(ChatHost):
             if problem and not again:
                 self._unsent = tuple(one for one in self._unsent if one is not outcome)
         if line:
-            _TaskConsole(self, outcome.task).print(Text(line, style="yellow"))
+            TaskConsole(self, outcome.task).print(Text(line, style="yellow"))
         return problem is None
 
     def push_unsent(self) -> str | None:

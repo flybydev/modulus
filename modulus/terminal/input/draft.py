@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Optional
 from rich.text import Text
 
 from modulus.terminal.host import ChatHost
-from modulus.terminal.screen.formatting import _match_slash_commands
+from modulus.terminal.screen.formatting import match_slash_commands
 from modulus.terminal.sessions.reporting import taken_in
 
 if TYPE_CHECKING:
@@ -390,7 +390,7 @@ class InputMixin(ChatHost):
         if ch in ("\r", "\n"):
             self._enter_key()
         elif ch == "\t":
-            matches = _match_slash_commands(self._draft) if self._selected_queued is None else []
+            matches = match_slash_commands(self._draft) if self._selected_queued is None else []
             if matches:
                 command = matches[self._slash_idx % len(matches)][0]
                 self._edit_draft(command, len(command))
@@ -517,7 +517,7 @@ class InputMixin(ChatHost):
     def _in_command_menu(self) -> bool:
         """Whether the menu of matching commands is open under the draft."""
         return (self._history_idx is None and self._selected_queued is None and not self._slash_dismissed
-                and bool(_match_slash_commands(self._draft)))
+                and bool(match_slash_commands(self._draft)))
 
     def _up_key(self) -> None:
         """Up: in the task list, the command menu or the queued messages, else back through the history."""

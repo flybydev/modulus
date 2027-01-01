@@ -20,7 +20,7 @@ import pytest
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core import settings
 from modulus.core.git.branches import CheckUnfinished
-from modulus.core.git.worktree import _snapshot_working_tree
+from modulus.core.git.worktree import snapshot_working_tree
 from modulus.core.insights import Report, load_runs
 from modulus.core.project import load_project
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE
@@ -341,7 +341,7 @@ def test_the_snapshot_keeps_tracked_files_git_ignores_but_not_untracked_ones(rep
     git(repo, "add", "-f", ".modulus/staged.md")
     before = git(repo, "status", "--porcelain")
 
-    snapshot = _snapshot_working_tree(str(repo))
+    snapshot = snapshot_working_tree(str(repo))
 
     files = git(repo, "ls-tree", "-r", "--name-only", snapshot).splitlines()
     assert [f for f in files if f.startswith(".modulus/")] == [edited, skill, ".modulus/staged.md"]

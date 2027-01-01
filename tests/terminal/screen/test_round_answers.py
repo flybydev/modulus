@@ -28,7 +28,7 @@ from modulus.core.runs import RunStore
 from modulus.terminal.screen import formatting
 from modulus.terminal.screen.activity import Activity
 from modulus.terminal.sessions import rounds
-from modulus.terminal.tasks.task import _TaskConsole
+from modulus.terminal.tasks.task import TaskConsole
 from tests.support.coding_flow import APPROVED, REVISE, three_rounds, write_in_worktree
 from tests.support.helper_views import SIZE, attached, transcript_text
 from tests.support.projects import agents
@@ -49,7 +49,7 @@ def chat_with(hook=None):
 
 
 def activity_of(chat):
-    return Activity(_TaskConsole(chat, chat.tasks.current))
+    return Activity(TaskConsole(chat, chat.tasks.current))
 
 
 def printed(chat):

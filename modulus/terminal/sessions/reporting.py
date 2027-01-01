@@ -43,13 +43,13 @@ from modulus.core.approvals import scope
 from modulus.core.resources.human import answering, question_summary
 from modulus.core.resources.inbox import is_automatic
 from modulus.core.sessions import messages, protocol, reports
-from modulus.core.sessions.bus import _registry_entry, session_alive
+from modulus.core.sessions.bus import registry_entry, session_alive
 from modulus.core.sessions.reports import Report
 from modulus.terminal.screen.formatting import clip
 from modulus.terminal.sessions import addressing
 from modulus.terminal.sessions.jobs import Job, Jobs
 from modulus.terminal.sessions.sent import SentText, next_index, take_off
-from modulus.terminal.tasks.task import _TaskConsole
+from modulus.terminal.tasks.task import TaskConsole
 
 # How often a mailbox is looked at, in seconds. A question that opens or closes here is handled at once
 POLL_SECONDS = 0.5
@@ -398,7 +398,7 @@ class Reporting:
 
     def _is_away(self, session: str) -> bool:
         """Whether a session has been gone for so long that it won't be back in a moment."""
-        entry = _registry_entry(session)
+        entry = registry_entry(session)
         if entry and session_alive(entry):
             self._away.pop(session, None)
             self._links[session] = str(entry.get("reports_to") or "")
@@ -445,7 +445,7 @@ class Reporting:
         self._skipped.add(key)
         with self.chat._input_lock:
             task = self.chat.tasks.tasks[min(self.chat.tasks.tasks)]
-        _TaskConsole(self.chat, task).print(Text(
+        TaskConsole(self.chat, task).print(Text(
             f"  A report to this session was skipped, and its agent wasn't told: {why}. It's in "
             f"{reports.folder() / key}", style="yellow"))
 
@@ -556,7 +556,7 @@ class Reporting:
     def _say_waiting(self, task: Any) -> None:
         at = time.strftime("%H:%M", time.localtime(time.time() + RETRY_SECONDS))
         why = clip(task.error or "no reason given", 200)
-        _TaskConsole(self.chat, task).print(Text(
+        TaskConsole(self.chat, task).print(Text(
             f"  Your workers' reports are waiting: the turn that was given them failed ({why}). They're tried again at {at}, "
             "then less and less often while it keeps failing, and at once after a message of yours that goes well.",
             style="yellow"))

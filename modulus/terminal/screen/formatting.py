@@ -117,7 +117,7 @@ def first_rows(text: str, width: int, most: int) -> tuple[str, int]:
 _LIVE_INLINE_RE = re.compile(r"\*\*([^\n*]+?)\*\*|`([^\n`]+?)`")
 
 
-def _format_live_line(line: str, base_style: str) -> Text:
+def format_live_line(line: str, base_style: str) -> Text:
     """Format inline **bold** (removing markers, without dim) and `code` spans in a live line."""
     out = Text()
     pos = 0
@@ -134,7 +134,7 @@ def _format_live_line(line: str, base_style: str) -> Text:
     return out
 
 
-def _match_slash_commands(prefix: str) -> list[tuple[str, str, int, int]]:
+def match_slash_commands(prefix: str) -> list[tuple[str, str, int, int]]:
     """Return (cmd, desc, match_start, match_end) for HELP commands starting with '/'."""
     if not prefix.startswith("/") or " " in prefix:
         return []
@@ -303,7 +303,7 @@ def diff_lines(diff: str, width: int, limit: int = DIFF_LINES) -> tuple[list[Tex
 
 
 
-def _segments_to_text(line) -> Text:
+def segments_to_text(line) -> Text:
     """Rebuild a Rich Text line from rendered Segments, preserving styles."""
     t = Text()
     for seg in line:
@@ -329,7 +329,7 @@ def _workspace_files(root: str) -> list[str]:
     return files
 
 
-def _safe_profile_value(key: str, value: str) -> str:
+def safe_profile_value(key: str, value: str) -> str:
     """Mask raw secret-like values in /profile output while leaving @env:/@file: references readable."""
     upper = key.upper()
     if value and not value.startswith(("@env:", "@file:", "@var:")) and upper.endswith(

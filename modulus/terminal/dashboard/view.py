@@ -22,11 +22,11 @@ from modulus.terminal.dashboard.inspector import (
     collect_provider_model_info,
 )
 from modulus.terminal.dashboard.telemetry import (
-    _bar,
-    _fmt_bytes,
-    _fmt_rate,
-    _sparkline,
     collect_machine_info,
+    format_bytes,
+    format_rate,
+    percent_bar,
+    sparkline,
 )
 from modulus.terminal.screen.formatting import (
     clip as _clip,
@@ -157,22 +157,22 @@ class DashboardState:
         tbl.add_row("OS", m["os"], "")
         if m["load"] is not None:
             l1, l5, l15 = m["load"]
-            tbl.add_row("CPU", f"{m['cpus']} cores · load {l1:.2f} {l5:.2f} {l15:.2f}", _bar(m["cpu_pct"]))
+            tbl.add_row("CPU", f"{m['cpus']} cores · load {l1:.2f} {l5:.2f} {l15:.2f}", percent_bar(m["cpu_pct"]))
         else:
             tbl.add_row("CPU", f"{m['cpus']} cores", "")
         if m.get("gpu_pct") is not None:
-            tbl.add_row("GPU", _clip(m.get("gpu_name") or "GPU", 28), _bar(m["gpu_pct"]))
+            tbl.add_row("GPU", _clip(m.get("gpu_name") or "GPU", 28), percent_bar(m["gpu_pct"]))
         if m["ram_total"] is not None:
-            tbl.add_row("RAM", f"{_fmt_bytes(m['ram_used'])} / {_fmt_bytes(m['ram_total'])}", _bar(m["ram_pct"]))
+            tbl.add_row("RAM", f"{format_bytes(m['ram_used'])} / {format_bytes(m['ram_total'])}", percent_bar(m["ram_pct"]))
         else:
             tbl.add_row("RAM", "n/a", "")
         if m["disk_total"] is not None:
-            tbl.add_row("Disk", f"{_fmt_bytes(m['disk_used'])} / {_fmt_bytes(m['disk_total'])}", _bar(m["disk_pct"]))
+            tbl.add_row("Disk", f"{format_bytes(m['disk_used'])} / {format_bytes(m['disk_total'])}", percent_bar(m["disk_pct"]))
         else:
             tbl.add_row("Disk", "n/a", "")
         if m.get("battery_pct") is not None:
             b_status = m.get("battery_status") or ("chg" if m.get("battery_charging") else "batt")
-            tbl.add_row("Battery", b_status, _bar(m["battery_pct"]))
+            tbl.add_row("Battery", b_status, percent_bar(m["battery_pct"]))
 
         ip = m["ip"]
         online = ip not in ("127.0.0.1", "n/a", "")
@@ -184,15 +184,15 @@ class DashboardState:
         if m.get("rx_bytes") is not None and m.get("tx_bytes") is not None:
             net_right = Text.assemble(
                 ("↓ ", "green"),
-                (_fmt_rate(m.get("rx_bps")), ""),
+                (format_rate(m.get("rx_bps")), ""),
                 ("  ↑ ", "cyan"),
-                (_fmt_rate(m.get("tx_bps")), ""),
+                (format_rate(m.get("tx_bps")), ""),
             )
             tbl.add_row("Net", net_left, net_right)
             tbl.add_row(
                 "",
                 Text("Total", style="dim"),
-                Text(f"RX {_fmt_bytes(m['rx_bytes'])} · TX {_fmt_bytes(m['tx_bytes'])}", style="dim"),
+                Text(f"RX {format_bytes(m['rx_bytes'])} · TX {format_bytes(m['tx_bytes'])}", style="dim"),
             )
         else:
             tbl.add_row("Net", net_left, Text("n/a", style="dim"))
@@ -238,9 +238,9 @@ class DashboardState:
             ("Net ↑", "cyan", self._history["net_tx"], m.get("tx_bps")),
         ):
             peak = max(hist, default=0.0)
-            rate = _fmt_rate(now)
+            rate = format_rate(now)
             if peak > 0:
-                rate = f"{rate} (pk {_fmt_rate(peak)})"
+                rate = f"{rate} (pk {format_rate(peak)})"
             rows_spec.append((label, f"bold {color}", hist, 0.0, max(peak, 1024.0), color,
                               rate, color if now is not None else "dim"))
 
@@ -257,7 +257,7 @@ class DashboardState:
         for label, label_style, hist, lo, hi, spark_style, val_text, val_style in rows_spec:
             tbl.add_row(
                 Text(label, style=label_style),
-                Text(_sparkline(hist, width=graph_width, min_val=lo, max_val=hi), style=spark_style),
+                Text(sparkline(hist, width=graph_width, min_val=lo, max_val=hi), style=spark_style),
                 Text(val_text, style=val_style),
             )
 

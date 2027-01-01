@@ -18,13 +18,13 @@ from modulus.core.git.branches import already_on, is_ancestor, work_start
 from modulus.core.git.run import git
 from modulus.core.git.runs import Runs
 from modulus.core.git.worktree import (
-    _BRANCHES_LOCK,
+    BRANCHES_LOCK,
     SNAPSHOT_MESSAGE,
-    _hold_worktree,
-    _in_use_file,
-    _repo_lock,
-    _snapshot_at_start,
-    _worktrees,
+    hold_worktree,
+    in_use_file,
+    list_worktrees,
+    repo_lock,
+    snapshot_at_start,
 )
 from modulus.core.state.files import write_atomic
 
@@ -37,7 +37,7 @@ TIDY_SECONDS = 1.0
 LANDED_WITHIN_COMMITS = 500
 LANDED_TRIES = 5
 
-# A branch _flow_worktree made, modulus/<flow>-<8 hex digits>, or one a merge step put a detached HEAD on,
+# A branch open_flow_worktree made, modulus/<flow>-<8 hex digits>, or one a merge step put a detached HEAD on,
 # modulus/detached-<short commit>. Any other name under modulus/ is the person's
 _FLOW_BRANCH = re.compile(r"modulus/([A-Za-z0-9._-]+-[0-9a-f]{8}|detached-[0-9a-f]{4,40})")
 # In the repository's git folder: the tips whose work wasn't on the origin branch, and where that was then
@@ -132,7 +132,7 @@ class _Landed:
 
     def _look(self, folder: str, ref: str, tip: str) -> tuple[bool, set[str]]:
         """Whether it landed, and the files it changes."""
-        base = _snapshot_at_start(folder, ref)
+        base = snapshot_at_start(folder, ref)
         try:
             start = work_start(self._repo, self.origin, base, tip)
         except RuntimeError:
@@ -179,7 +179,7 @@ def _remove_left_worktrees(repo_root: str, landed: _Landed, runs: Runs, queued: 
     temp = os.path.realpath(tempfile.gettempdir()) + os.sep
     # Untracked files count whatever the person's git is set to hide, and looking doesn't make a worktree seem used
     all_files = ["--no-optional-locks", "-c", "status.showUntrackedFiles=normal"]
-    for tree in sorted(_worktrees(repo_root)[1:], key=lambda t: landed.last_looked(t.get("HEAD", ""))):
+    for tree in sorted(list_worktrees(repo_root)[1:], key=lambda t: landed.last_looked(t.get("HEAD", ""))):
         path, tip, branch = tree["worktree"], tree.get("HEAD", ""), tree.get("branch")
         real = os.path.realpath(path)
         if not real.startswith(temp) or not os.path.basename(path).startswith("modulus-flow-") or real in queued:
@@ -187,10 +187,10 @@ def _remove_left_worktrees(repo_root: str, landed: _Landed, runs: Runs, queued: 
         name = branch or _detached_from(path)
         if not name or not name.startswith("modulus/") or name in queued:
             continue
-        place = _in_use_file(path)
+        place = in_use_file(path)
         # Flows of an older Modulus don't mark the worktree they use: theirs has to be idle first
         marked = place is not None and place.exists()
-        held = _hold_worktree(path, only_if_free=True) if marked else None
+        held = hold_worktree(path, only_if_free=True) if marked else None
         if marked and held is None:
             continue
         try:
@@ -233,7 +233,7 @@ def tidy_flow_branches(repo_root: str, origin_branch: str, store: Any = None) ->
     landed, runs = _Landed(repo_root, origin_branch), Runs([store, machine_store()])
     _remove_left_worktrees(repo_root, landed, runs, queued)
 
-    kept = {tree.get("branch") for tree in _worktrees(repo_root)} | queued | {origin_branch}
+    kept = {tree.get("branch") for tree in list_worktrees(repo_root)} | queued | {origin_branch}
     kept |= set(git(repo_root, "for-each-ref", "--format=%(refname:lstrip=3)", "refs/modulus/update").stdout.splitlines())
     listed = [line.split(" ", 3) for line in git(
         repo_root, "for-each-ref", "--format=%(refname:lstrip=2) %(objectname) %(committerdate:unix) %(contents:subject)",
@@ -248,12 +248,12 @@ def tidy_flow_branches(repo_root: str, origin_branch: str, store: Any = None) ->
         if name not in merged:
             if not landed.origin:       # on a detached HEAD there's no origin branch for the work to be on
                 continue
-            if subject == SNAPSHOT_MESSAGE and tip == _snapshot_at_start(repo_root, ref):
+            if subject == SNAPSHOT_MESSAGE and tip == snapshot_at_start(repo_root, ref):
                 if time.time() - int(made) < IDLE_WORKTREE_SECONDS or runs.can_go_on_from(name):
                     continue
             elif not landed(repo_root, ref, tip) or runs.at_work_on(name):
                 continue
-        with _repo_lock(repo_root, _BRANCHES_LOCK) as alone:
+        with repo_lock(repo_root, BRANCHES_LOCK) as alone:
             # A commit may have been made since it was listed. A worktree may have been too: git keeps its branch then
             if (alone and git(repo_root, "rev-parse", ref).stdout.strip() == tip
                     and git(repo_root, "branch", "-D", name).returncode == 0):
@@ -265,14 +265,14 @@ def tidy_flow_branches(repo_root: str, origin_branch: str, store: Any = None) ->
 _TIDY_THREAD = "modulus-tidy"
 
 
-def _tidy_in_background(repo_root: str, origin_branch: str, store: Any = None) -> None:
+def tidy_in_background(repo_root: str, origin_branch: str, store: Any = None) -> None:
     """
     Tidy up after earlier flows (see tidy_flow_branches) while this one goes on, unless another process already is.
     Nothing waits for it, and nothing is said when it fails or the process ends first: the next flow tidies again.
     """
     def work() -> None:
         try:
-            with _repo_lock(repo_root, _TIDY_LOCK, wait=False) as mine:
+            with repo_lock(repo_root, _TIDY_LOCK, wait=False) as mine:
                 if mine:
                     tidy_flow_branches(repo_root, origin_branch, store)
         except Exception:

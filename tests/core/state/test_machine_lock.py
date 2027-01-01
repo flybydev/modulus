@@ -321,15 +321,15 @@ def test_a_commands_timeout_does_not_count_the_wait(repo, said, monkeypatch):
 
 
 def test_waiting_for_another_merge_does_not_count_against_a_time_limit(repo):
-    from modulus.core.git.merging import _git_merge_lock
+    from modulus.core.git.merging import git_merge_lock
     from modulus.core.resources.human import PausableClock, pause_on_ask
 
     clock, merged = PausableClock(), []
 
     def merge():
-        with pause_on_ask(clock), _git_merge_lock(str(repo)):
+        with pause_on_ask(clock), git_merge_lock(str(repo)):
             merged.append(True)
-    with _git_merge_lock(str(repo)):
+    with git_merge_lock(str(repo)):
         thread, _ = in_thread(merge)
         wait_until(lambda: clock.waited > 0.2)
         assert not merged

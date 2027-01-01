@@ -29,7 +29,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import IO, Any
 
-from modulus.core.sessions.bus import _registry_entry, list_live_sessions, live_dir, session_alive
+from modulus.core.sessions.bus import list_live_sessions, live_dir, registry_entry, session_alive
 from modulus.core.state.files import hold_file
 
 # Without the characters that are taken for each other
@@ -108,7 +108,7 @@ def claim_unlocked(address: str, home: Path | None = None) -> Claim | None:
 
 
 def is_live(address: str, home: Path | None = None) -> bool:
-    entry = _registry_entry(address, home)
+    entry = registry_entry(address, home)
     return bool(entry) and session_alive(entry)
 
 

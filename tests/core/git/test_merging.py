@@ -14,7 +14,7 @@ import pytest
 from modulus.core.git import merging
 from modulus.core.git.branches import CheckUnfinished
 from modulus.core.git.merging import merge_flow_branch
-from modulus.core.git.worktree import _snapshot_working_tree
+from modulus.core.git.worktree import snapshot_working_tree
 from modulus.core.resources.agent import Stopped
 from tests.support.git_repos import commit_texts, git
 
@@ -97,7 +97,7 @@ def test_a_change_no_worktree_can_be_made_to_check_is_refused(checkout, monkeypa
                                          (True, "with your uncommitted files and without them: a test fails")])
 def test_a_change_that_fails_with_the_persons_files_too_isnt_applied_to_them(checkout, moved, said):
     checkout.edit()
-    base = _snapshot_working_tree(str(checkout.repo))
+    base = snapshot_working_tree(str(checkout.repo))
     checkout.start(on=base)
     if moved:
         commit_texts(checkout.repo, "meanwhile", other="other\n")
@@ -109,7 +109,7 @@ def test_a_change_that_fails_with_the_persons_files_too_isnt_applied_to_them(che
 
 def test_a_change_that_only_passes_with_the_persons_files_is_applied_uncommitted(checkout):
     checkout.edit()
-    base = _snapshot_working_tree(str(checkout.repo))
+    base = snapshot_working_tree(str(checkout.repo))
     checkout.start(on=base)
     head = git(checkout.repo, "rev-parse", "HEAD")
     applied, said = checkout.merge(
@@ -121,7 +121,7 @@ def test_a_change_that_only_passes_with_the_persons_files_is_applied_uncommitted
 
 def test_the_snapshot_of_the_persons_files_a_branch_started_from_doesnt_land_with_it(checkout):
     checkout.edit()
-    checkout.start(on=_snapshot_working_tree(str(checkout.repo)))
+    checkout.start(on=snapshot_working_tree(str(checkout.repo)))
     merged, said = checkout.merge()
     assert merged, said
     assert git(checkout.repo, "ls-files", "feature.txt", "notes.txt") == "feature.txt"

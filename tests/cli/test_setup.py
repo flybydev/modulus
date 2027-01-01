@@ -84,8 +84,8 @@ def test_a_key_that_fails_its_check_is_asked_again(tmp_path, monkeypatch):
 
 
 def test_errors_never_show_the_key():
-    assert "[key]" in setup_detect._safe_error(ValueError(f"bad key {KEY}"), KEY)
-    assert KEY not in setup_detect._safe_error(ValueError(KEY), KEY)
+    assert "[key]" in setup_detect.error_without_secrets(ValueError(f"bad key {KEY}"), KEY)
+    assert KEY not in setup_detect.error_without_secrets(ValueError(KEY), KEY)
 
 
 def test_vars_can_point_at_vars_and_files(tmp_path):

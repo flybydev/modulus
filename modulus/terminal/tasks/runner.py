@@ -17,7 +17,7 @@ from modulus.core.resources.human import question_summary
 from modulus.terminal.host import ChatHost
 from modulus.terminal.screen.formatting import ACCENT, clip, duration
 from modulus.terminal.sessions.reporting import next_queued
-from modulus.terminal.tasks.task import Task, _clip_title, _TaskConsole
+from modulus.terminal.tasks.task import Task, TaskConsole, clip_title
 
 
 class TaskRunnerMixin(ChatHost):
@@ -175,12 +175,12 @@ class TaskRunnerMixin(ChatHost):
     def _start_task(self, prompt: str) -> None:
         """Start a task with this request, in a thread of its own."""
         with self._input_lock:
-            task = self.tasks.new(_clip_title(prompt))
+            task = self.tasks.new(clip_title(prompt))
             task.status = "running"
             task.started = time.monotonic()
             task.doing = "starting"
         self._save_session_tasks()
-        _TaskConsole(self, task).print(Text.assemble(("> ", "bold " + ACCENT), (prompt, "")))
+        TaskConsole(self, task).print(Text.assemble(("> ", "bold " + ACCENT), (prompt, "")))
         thread = threading.Thread(target=self._run_task, args=(task, prompt, contextvars.copy_context()),
                                   name=f"modulus-task-{task.id}", daemon=True)
         with self._input_lock:
@@ -225,7 +225,7 @@ class TaskRunnerMixin(ChatHost):
             shown = Text("auto> " + "\n      ".join(text.splitlines()), style="dim cyan")
         else:
             shown = Text("> " + "\n  ".join(text.splitlines()), style="bold")
-        _TaskConsole(self, task).print(shown)
+        TaskConsole(self, task).print(shown)
 
     # ---------- /hooks and /watchers ----------
 

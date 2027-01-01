@@ -42,7 +42,7 @@ def output_is_captured() -> bool:
     return bool(_captured.get())
 
 
-class _TextualConsoleProxy:
+class TextualConsoleProxy:
     """Routes TerminalChat.console.print() into Textual's RichLog transcript."""
 
     def __init__(self, app: ModulusTerminalApp, base: Console) -> None:

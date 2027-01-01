@@ -24,7 +24,7 @@ from modulus.terminal.screen.attach_app import AttachApp
 from modulus.terminal.screen.background_pane import BackgroundPane, Entry, PolledOutput
 from modulus.terminal.screen.running import Running
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
-from modulus.terminal.tasks.task import _TaskConsole
+from modulus.terminal.tasks.task import TaskConsole
 from tests.support.background import collect, in_a_chat
 from tests.support.helper_views import transcript_text
 from tests.support.sessions import make_chat
@@ -308,7 +308,7 @@ def _with_keys(scenario: Callable[[Any, Any, Any], Any]) -> None:
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(120, 30)) as pilot:
             chat._ensure_task_inbox(chat.tasks.current)
-            _TaskConsole(chat, chat.tasks.current).print(REQUEST)
+            TaskConsole(chat, chat.tasks.current).print(REQUEST)
             await scenario(chat, app, pilot)
 
     asyncio.run(run())
@@ -321,7 +321,7 @@ def test_down_goes_through_the_agents_the_shells_and_the_monitors_and_back(live_
             shell.run_command("echo from the shell; sleep 60", background=True)
         task.inbox.schedule_wakeup(60, "check the build")
         [running], [monitor] = chat.background().shells, chat.background().monitors
-        task.status, task.activity = "running", Activity(_TaskConsole(chat, task))
+        task.status, task.activity = "running", Activity(TaskConsole(chat, task))
         lead = {"flow": "coding", "step": "lead", "agent": "code", "type": "agent", "depth": 0}
         task.activity.on_event({"event": "step", **lead})
         task.activity.on_event({"event": "step", **lead, "step": "explore", "agent": "explore", "depth": 1, "helper": "h1",
@@ -351,7 +351,7 @@ def test_what_the_lead_is_writing_isnt_drawn_under_the_monitor_that_is_shown(liv
     async def scenario(chat, app, pilot) -> None:
         task = chat.tasks.current
         task.inbox.schedule_wakeup(60, "check the build")
-        task.status, task.activity = "running", Activity(_TaskConsole(chat, task))
+        task.status, task.activity = "running", Activity(TaskConsole(chat, task))
         lead = {"flow": "coding", "step": "lead", "agent": "code", "type": "agent", "depth": 0}
         task.activity.on_event({"event": "step", **lead})
         task.activity.on_event({"event": "delta", **lead, "kind": "text", "text": "half an answer"})
@@ -370,7 +370,7 @@ def test_opening_an_agent_or_the_session_in_the_dashboard_leaves_the_monitor_tha
     async def scenario(chat, app, pilot) -> None:
         task = chat.tasks.current
         task.inbox.schedule_wakeup(60, "check the build")
-        task.status, task.activity = "running", Activity(_TaskConsole(chat, task))
+        task.status, task.activity = "running", Activity(TaskConsole(chat, task))
         lead = {"flow": "coding", "step": "lead", "agent": "code", "type": "agent", "depth": 0}
         task.activity.on_event({"event": "step", **lead})
         task.activity.on_event({"event": "step", **lead, "step": "explore", "agent": "explore", "depth": 1, "helper": "h1",
@@ -404,7 +404,7 @@ def test_with_only_a_shell_down_shows_it_as_it_prints_and_down_again_is_the_whol
         assert await wait_for(lambda: transcript_text(app).endswith("\nfirst"))
         assert transcript_text(app).startswith("$ echo first; while") and f"shell {running.id} · running · since" in screen_text(app)
         # What the task prints meanwhile isn't in the shell's view, and is there afterwards
-        _TaskConsole(chat, chat.tasks.current).print("printed meanwhile")
+        TaskConsole(chat, chat.tasks.current).print("printed meanwhile")
         (tmp_path / "go").touch()
         assert await wait_for(lambda: transcript_text(app).endswith("\nfirst\nsecond"))
         assert "printed meanwhile" not in transcript_text(app)

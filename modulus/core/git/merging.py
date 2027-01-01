@@ -27,7 +27,7 @@ from modulus.core.git.branches import (
     merge_trees,
     without_empty_commits,
 )
-from modulus.core.git.flow_worktree import _FLOW_RUN
+from modulus.core.git.flow_worktree import FLOW_RUN
 from modulus.core.git.run import git, git_bytes
 from modulus.core.git.worktree import SNAPSHOT_MESSAGE
 from modulus.core.state.files import hold_file
@@ -39,7 +39,7 @@ _MERGE_THREAD_LOCK = threading.Lock()
 
 
 @contextmanager
-def _git_merge_lock(repo_root: str, stopped: Callable[[], bool] | None = None):
+def git_merge_lock(repo_root: str, stopped: Callable[[], bool] | None = None):
     """
     Serialize merges into `repo_root` across both threads and separate OS processes. `stopped()` turning true ends the
     wait for it with Stopped.
@@ -148,20 +148,20 @@ def _check_applied_result(origin_workspace: str, base: str, target: str, verify)
         return _problem_in(path, base, target, verify)
 
 
-# How _replay_after starts its reason when the change applied, and then a check of it failed
+# How replay_after starts its reason when the change applied, and then a check of it failed
 _CHECK_FAILED = "a check failed on the change applied without your uncommitted files"
 
 
 def _on_moved_origin(origin_workspace: str, head: str, branch: str, base: str, target: str) -> tuple[str, str] | None:
     """
     The person's files and then the change, as two commits on `head`, when the origin branch got commits that `branch`
-    was checked without: `base` and `target` (see _flatten_merges) merged onto it. None when it didn't, or when git can't
+    was checked without: `base` and `target` (see flatten_merges) merged onto it. None when it didn't, or when git can't
     merge them without a conflict.
     """
     if is_ancestor(origin_workspace, head, branch):
         return None
     if is_ancestor(origin_workspace, head, base):
-        return base, target     # _flatten_merges put them there
+        return base, target     # flatten_merges put them there
     persons = merge_trees(origin_workspace, head, base)
     if persons is None or persons.conflicts:
         return None
@@ -172,7 +172,7 @@ def _on_moved_origin(origin_workspace: str, head: str, branch: str, base: str, t
     return start, commit_tree(origin_workspace, whole.tree, [start, target], "The change to check")
 
 
-def _replay_after(origin_workspace: str, head: str, branch: str, base: str,
+def replay_after(origin_workspace: str, head: str, branch: str, base: str,
                   verify: Callable[[str, list[str]], str | None] | None) -> tuple[str | None, str | None, list[str]]:
     """
     The commits on `branch` after `base` (a snapshot of the person's uncommitted files), replayed onto `head`
@@ -229,7 +229,7 @@ def _replay_after(origin_workspace: str, head: str, branch: str, base: str,
 _MERGE_SUBJECT = re.compile(r"Merge\b(.*\binto\b|( remote-tracking)? (branch|branches|commit|commits|tag|tags)\b)")
 
 
-def _flatten_merges(origin_workspace: str, origin_branch: str, head: str, branch: str,
+def flatten_merges(origin_workspace: str, origin_branch: str, head: str, branch: str,
                     base: str | None) -> tuple[str | None, str, str | None]:
     """
     `branch` as one commit on `head` when it has merge commits (the origin branch merged into it): (base, tip, None)
@@ -311,9 +311,9 @@ def apply_flow_branch(origin_workspace: str, origin_branch: str, branch: str,
     files it changes, None), or ([], why it couldn't) with nothing changed. Only the branch's own work: not the
     snapshot it started from (`base`), and not what it merged from the origin branch, which the checkout already has.
     """
-    with _git_merge_lock(origin_workspace):
+    with git_merge_lock(origin_workspace):
         head = git(origin_workspace, "rev-parse", "HEAD").stdout.strip()
-        start, target, problem = _flatten_merges(origin_workspace, origin_branch, head, branch, base)
+        start, target, problem = flatten_merges(origin_workspace, origin_branch, head, branch, base)
         if problem:
             return [], problem.removesuffix(f". Kept branch {branch}.")
         start = start or git(origin_workspace, "merge-base", head, target).stdout.strip() or head
@@ -323,7 +323,7 @@ def apply_flow_branch(origin_workspace: str, origin_branch: str, branch: str,
 
 
 def _snapshot_on(origin_workspace: str, origin_head: str, branch: str) -> str | None:
-    """The snapshot commit (see _snapshot_working_tree) among `branch`'s commits not on the origin, if there is one."""
+    """The snapshot commit (see snapshot_working_tree) among `branch`'s commits not on the origin, if there is one."""
     out = git(origin_workspace, "log", "--format=%H %s", f"{origin_head}..{branch}")
     if out.returncode != 0:
         return None
@@ -334,7 +334,7 @@ def _snapshot_on(origin_workspace: str, origin_head: str, branch: str) -> str | 
     return None
 
 
-def _git_until_stopped(folder: str, *args: str, stopped: Callable[[], bool] | None) -> subprocess.CompletedProcess[str]:
+def git_until_stopped(folder: str, *args: str, stopped: Callable[[], bool] | None) -> subprocess.CompletedProcess[str]:
     """Run git in `folder`; when `stopped()` turns true, end it and what it started (a hook), and raise Stopped."""
     from modulus.core.resources.agent import Stopped
 
@@ -517,7 +517,7 @@ def _merge_into_checkout(origin_workspace: str, origin_branch: str, head: str, b
         return f"Could not stash uncommitted changes in {origin_workspace}: {error}. Kept branch {branch}."
     try:
         _end_if_stopped(stopped)
-        merge = _git_until_stopped(origin_workspace, "merge", "--no-edit", target, stopped=stopped)
+        merge = git_until_stopped(origin_workspace, "merge", "--no-edit", target, stopped=stopped)
         if merge.returncode == 0:
             _end_if_stopped(stopped)
     except Stopped:
@@ -559,7 +559,7 @@ def merge_flow_branch(
     without `verify` having passed: the origin branch did not move, or the change is applied uncommitted (see below).
     Without it such a change lands as it was checked.
 
-    With `base` (the branch started from a snapshot of the person's uncommitted files, see _flow_worktree), only
+    With `base` (the branch started from a snapshot of the person's uncommitted files, see open_flow_worktree), only
     the work after it lands. Replayed onto the origin branch without the snapshot, and passing `verify` there, it
     is merged like any change; when it needs those files, it's applied to the person's working tree, uncommitted,
     for them to commit with their own work. A change that fails `verify` there needs them only if it passes with them:
@@ -567,7 +567,7 @@ def merge_flow_branch(
     made to the origin branch since, that is reported as a merge conflict and the working tree is left alone, whether or
     not it needs those files too.
 
-    A branch the origin branch was merged into lands as one commit holding its net change, see _flatten_merges; any
+    A branch the origin branch was merged into lands as one commit holding its net change, see flatten_merges; any
     other keeps its own commits.
 
     When `stopped()` turns true (the request was stopped, or the merge ran out of time) before the change has landed,
@@ -581,7 +581,7 @@ def merge_flow_branch(
     `on_landed` is given the commit at the origin branch's tip once the change is merged there; it isn't called for a
     change applied to the working tree uncommitted.
     """
-    with _git_merge_lock(origin_workspace, stopped):
+    with git_merge_lock(origin_workspace, stopped):
         _end_if_stopped(stopped)
         cur = git(origin_workspace, "rev-parse", "--abbrev-ref", "HEAD")
         current_branch = cur.stdout.strip() if cur.returncode == 0 else ""
@@ -608,12 +608,12 @@ def merge_flow_branch(
             return (True, f"Everything on {branch} is already on {origin_branch}: there was nothing left to merge.")
         target = branch
         if pre_merge_head:
-            base, target, problem = _flatten_merges(origin_workspace, origin_branch, pre_merge_head, branch, base)
+            base, target, problem = flatten_merges(origin_workspace, origin_branch, pre_merge_head, branch, base)
             if problem:
                 return (False, problem)
         try:
             if base and pre_merge_head:
-                tip, why, conflicts = _replay_after(origin_workspace, pre_merge_head, target, base, verify)
+                tip, why, conflicts = replay_after(origin_workspace, pre_merge_head, target, base, verify)
                 if conflicts:
                     return (False, f"Merge conflict merging {branch} into {origin_branch}: commits made to "
                                    f"{origin_branch} since conflict with the change in {', '.join(conflicts)}. "
@@ -652,7 +652,7 @@ def merge_flow_branch(
         if refused is not None:
             return False, refused
 
-        run = _FLOW_RUN.get()
+        run = FLOW_RUN.get()
         landed = git(origin_workspace, "rev-parse", "HEAD")
         if on_landed is not None and landed.returncode == 0:
             on_landed(landed.stdout.strip())

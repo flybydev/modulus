@@ -34,7 +34,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
-from modulus.core.git.flow_worktree import _flow_worktree, _read_only_checkout, in_flow_worktree
+from modulus.core.git.flow_worktree import in_flow_worktree, open_flow_worktree, read_only_checkout
 from modulus.core.invariants import invariant
 from modulus.core.models.flow import FlowConfig, StepConfig
 from modulus.core.nodes import NodeTypes
@@ -163,13 +163,13 @@ class Flow:
         """
         def enter() -> None:
             workspaces.close()
-            workspaces.enter_context(_flow_worktree(self.name, checkpoint=checkpoint, on_event=on_event))
+            workspaces.enter_context(open_flow_worktree(self.name, checkpoint=checkpoint, on_event=on_event))
 
         has_one = checkpoint is not None and checkpoint.record.data.get("worktree")
         if has_one or all(step.isolation != "none" for step in self.config.steps.values()):
             enter()
             return None
-        workspaces.enter_context(_read_only_checkout(checkpoint))
+        workspaces.enter_context(read_only_checkout(checkpoint))
         return enter
 
     def _check_can_run(self, depth: int) -> None:

@@ -19,11 +19,11 @@ import pytest
 
 from modulus.core.git import flow_worktree, tidying, worktree
 from modulus.core.git.branches import already_on
-from modulus.core.git.flow_worktree import _flow_worktree
+from modulus.core.git.flow_worktree import open_flow_worktree
 from modulus.core.git.merge_queue import QueuedMerge
 from modulus.core.git.merging import merge_flow_branch
 from modulus.core.git.tidying import IDLE_WORKTREE_SECONDS, tidy_flow_branches, wait_for_tidying
-from modulus.core.git.worktree import _snapshot_working_tree
+from modulus.core.git.worktree import snapshot_working_tree
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE
 from modulus.core.runs import RunStore
 from modulus.core.state.machine_lock import machine_store
@@ -51,10 +51,10 @@ def origin(repo):
 
 @pytest.fixture
 def flow(origin, tmp_path):
-    """Make a flow's branch and worktree as _flow_worktree does: flow("0000000a", snapshot=True)."""
+    """Make a flow's branch and worktree as open_flow_worktree does: flow("0000000a", snapshot=True)."""
     def make(digits, snapshot=False):
         path = tmp_path / f"modulus-flow-coding-{digits}"
-        start = _snapshot_working_tree(str(origin)) if snapshot else "HEAD"
+        start = snapshot_working_tree(str(origin)) if snapshot else "HEAD"
         git(origin, "worktree", "add", "-q", "-b", f"modulus/coding-{digits}", str(path), start)
         return path
     return make
@@ -93,7 +93,7 @@ def _age(path):
 
 def _mark(path):
     """A flow used this worktree, and its process has let go of it."""
-    held = worktree._hold_worktree(str(path))
+    held = worktree.hold_worktree(str(path))
     assert held is not None
     held.close()
 
@@ -343,7 +343,7 @@ def test_a_landed_branch_is_kept_while_a_run_is_at_work_on_it_or_its_runs_cant_b
 
 def test_no_branch_is_deleted_without_the_lock_that_keeps_new_worktrees_out(origin, flow):
     name = _landed_branch(origin, flow, "0000000a")
-    lock = origin / ".git" / worktree._BRANCHES_LOCK
+    lock = origin / ".git" / worktree.BRANCHES_LOCK
     lock.mkdir()        # so it can't be opened
     assert _tidy(origin) == []
     lock.rmdir()
@@ -483,13 +483,13 @@ def test_a_worktree_with_landed_work_goes_with_its_branch_once_no_run_waits_in_i
 
 def test_a_flow_at_work_keeps_its_worktree_whatever_it_looks_like(origin, monkeypatch):
     monkeypatch.setenv("MODULUS_CWD", str(origin))
-    with _flow_worktree("coding"):
+    with open_flow_worktree("coding"):
         path = Path(WORKSPACE_OVERRIDE.get())
         assert _tidy(origin) == [] and path.is_dir()                # nothing on it yet
         _squash(origin, commit_texts(path, "work", new="1\n"))
         _age(path)
         assert _tidy(origin) == [] and path.is_dir()
-        with pytest.raises(KeyboardInterrupt), _flow_worktree("coding"):
+        with pytest.raises(KeyboardInterrupt), open_flow_worktree("coding"):
             other = Path(WORKSPACE_OVERRIDE.get())
             _squash(origin, commit_texts(other, "more", more="1\n"))
             raise KeyboardInterrupt
@@ -508,7 +508,7 @@ def test_a_merge_that_lands_after_its_flow_failed_leaves_a_folder_the_next_flow_
     def merge(path, branch):
         flow_ended.wait(30)
         landed.append(merge_flow_branch(str(origin), _main(origin), branch, worktree=str(path)))
-    with pytest.raises(TimeoutError), _flow_worktree("coding", record.checkpoint("coding")):
+    with pytest.raises(TimeoutError), open_flow_worktree("coding", record.checkpoint("coding")):
         path = Path(WORKSPACE_OVERRIDE.get())
         commit_texts(path, "work", new="1\n")
         thread = threading.Thread(target=merge, args=(path, git(path, "branch", "--show-current")))
@@ -521,10 +521,10 @@ def test_a_merge_that_lands_after_its_flow_failed_leaves_a_folder_the_next_flow_
     assert not git(path, "branch", "--show-current")
     again = runs.get("r1")
     again.set(status="running")
-    with _flow_worktree("coding", again.checkpoint("coding")):
+    with open_flow_worktree("coding", again.checkpoint("coding")):
         # The resumed run finds its work: it's on the origin branch, which its new worktree starts from
         assert (Path(WORKSPACE_OVERRIDE.get()) / "new.txt").read_text() == "1\n"
-    with _flow_worktree("coding"):
+    with open_flow_worktree("coding"):
         wait_for_tidying()
         assert not path.exists()
 
@@ -534,7 +534,7 @@ def test_a_stopped_run_still_finds_work_that_did_not_land(origin, tmp_path, monk
     monkeypatch.setenv("MODULUS_CWD", str(origin))
     runs = RunStore(tmp_path / "project", "code")
     record = runs.create("r1", "n", "do it", "s")
-    with pytest.raises(KeyboardInterrupt), _flow_worktree("coding", record.checkpoint("coding")):
+    with pytest.raises(KeyboardInterrupt), open_flow_worktree("coding", record.checkpoint("coding")):
         path = Path(WORKSPACE_OVERRIDE.get())
         (path / "new.txt").write_text("work\n")
         raise KeyboardInterrupt
@@ -545,7 +545,7 @@ def test_a_stopped_run_still_finds_work_that_did_not_land(origin, tmp_path, monk
     _tidy(origin, runs.store)
     assert path.is_dir() == folder_left
     record.set(status="running")
-    with _flow_worktree("coding", record.checkpoint("coding")):
+    with open_flow_worktree("coding", record.checkpoint("coding")):
         assert (Path(WORKSPACE_OVERRIDE.get()) / "new.txt").read_text() == "work\n"
 
 
@@ -568,12 +568,12 @@ def test_a_flow_starts_without_waiting_for_tidying_and_only_one_tidies_at_a_time
         assert go_on.wait(30)
     monkeypatch.setattr(tidying, "tidy_flow_branches", tidy)
     try:
-        with _flow_worktree("coding"):
+        with open_flow_worktree("coding"):
             assert Path(WORKSPACE_OVERRIDE.get() or "").name.startswith("modulus-flow-")
             deadline = time.monotonic() + 30
             while not began and time.monotonic() < deadline:
                 time.sleep(0.01)
-            with _flow_worktree("coding"):
+            with open_flow_worktree("coding"):
                 others = [t for t in threading.enumerate() if t.name == tidying._TIDY_THREAD]
                 while sum(t.is_alive() for t in others) > 1 and time.monotonic() < deadline:
                     time.sleep(0.01)
@@ -586,18 +586,18 @@ def test_tidying_that_fails_says_nothing_and_the_next_flow_tidies(origin, flow, 
     monkeypatch.setenv("MODULUS_CWD", str(origin))
     name = _landed_branch(origin, flow, "0000000a")
     with monkeypatch.context() as broken:
-        broken.setattr(tidying, "_worktrees", lambda repo_root: 1 / 0)
-        with _flow_worktree("coding"):
+        broken.setattr(tidying, "list_worktrees", lambda repo_root: 1 / 0)
+        with open_flow_worktree("coding"):
             wait_for_tidying()
     assert name in _branches(origin) and capfd.readouterr() == ("", "")
-    with _flow_worktree("coding"):
+    with open_flow_worktree("coding"):
         wait_for_tidying()
         assert name not in _branches(origin)
 
 
 def test_a_branch_is_not_deleted_while_a_worktree_is_made_on_it(origin, flow, tmp_path, monkeypatch):
     """git makes the branch first: until the worktree is there, nothing else says that it's in use."""
-    name, real, at_the_lock = _landed_branch(origin, flow, "0000000a"), tidying._repo_lock, threading.Event()
+    name, real, at_the_lock = _landed_branch(origin, flow, "0000000a"), tidying.repo_lock, threading.Event()
 
     def lock(repo_root, lock_name, **how):
         if threading.current_thread() is thread:
@@ -605,8 +605,8 @@ def test_a_branch_is_not_deleted_while_a_worktree_is_made_on_it(origin, flow, tm
         return real(repo_root, lock_name, **how)
     removed = []
     thread = threading.Thread(target=lambda: removed.extend(_tidy(origin)))
-    monkeypatch.setattr(tidying, "_repo_lock", lock)
-    with worktree._making_worktree(str(origin)):
+    monkeypatch.setattr(tidying, "repo_lock", lock)
+    with worktree.making_worktree(str(origin)):
         thread.start()
         assert at_the_lock.wait(30)
         thread.join(0.3)
@@ -623,27 +623,27 @@ def test_a_worktree_just_made_survives_tidying_before_its_flow_holds_it(origin, 
     monkeypatch.setenv("MODULUS_CWD", str(origin))
     runs = RunStore(tmp_path / "project", "code")
     record = runs.create("r1", "n", "do it", "s")
-    monkeypatch.setattr(flow_worktree, "_tidy_in_background", lambda *args: None)
+    monkeypatch.setattr(flow_worktree, "tidy_in_background", lambda *args: None)
     if kind == "resumed":       # its work landed another way meanwhile, so only the run says it's in use
-        with pytest.raises(KeyboardInterrupt), _flow_worktree("coding", record.checkpoint("coding")):
+        with pytest.raises(KeyboardInterrupt), open_flow_worktree("coding", record.checkpoint("coding")):
             path = Path(WORKSPACE_OVERRIDE.get() or "")
             _squash(origin, commit_texts(path, "work", new="1\n"))
             raise KeyboardInterrupt
         _drop_folder(origin, path)
     if kind == "snapshot":
         (origin / "ideas.txt").write_text("the person's\n")
-    real, tidied = flow_worktree._hold_worktree, []
+    real, tidied = flow_worktree.hold_worktree, []
 
     def hold(path, only_if_free=False):
         if not only_if_free:
-            place = worktree._in_use_file(path)
+            place = worktree.in_use_file(path)
             assert place is not None and not place.exists()
             if marked:
                 place.touch()
             tidied.append(_tidy(origin, runs.store))
         return real(path, only_if_free)
-    monkeypatch.setattr(flow_worktree, "_hold_worktree", hold)
-    with _flow_worktree("coding", record.checkpoint("coding")):
+    monkeypatch.setattr(flow_worktree, "hold_worktree", hold)
+    with open_flow_worktree("coding", record.checkpoint("coding")):
         path = Path(WORKSPACE_OVERRIDE.get() or "")
         assert tidied == [[]] and (path / "shared.txt").is_file()
         assert git(path, "branch", "--show-current") in _branches(origin)
@@ -656,18 +656,18 @@ def test_flows_make_their_worktrees_under_the_lock_tidying_waits_for(origin, tmp
 
     def run(args, *rest, **options):
         if "worktree" in args and "add" in args:
-            with worktree._repo_lock(str(origin), worktree._BRANCHES_LOCK, wait=False) as alone:
+            with worktree.repo_lock(str(origin), worktree.BRANCHES_LOCK, wait=False) as alone:
                 free.append(alone)
         return real(args, *rest, **options)
     record = RunStore(tmp_path / "project", "code").create("r1", "n", "do it", "s")
-    monkeypatch.setattr(flow_worktree, "_tidy_in_background", lambda *args: None)
+    monkeypatch.setattr(flow_worktree, "tidy_in_background", lambda *args: None)
     monkeypatch.setattr(subprocess, "run", run)
-    with pytest.raises(KeyboardInterrupt), _flow_worktree("coding", record.checkpoint("coding")):
+    with pytest.raises(KeyboardInterrupt), open_flow_worktree("coding", record.checkpoint("coding")):
         path = Path(WORKSPACE_OVERRIDE.get())
         commit_texts(path, "work", new="1\n")
         raise KeyboardInterrupt
     _drop_folder(origin, path)
-    with _flow_worktree("coding", record.checkpoint("coding")):
+    with open_flow_worktree("coding", record.checkpoint("coding")):
         assert (Path(WORKSPACE_OVERRIDE.get()) / "new.txt").exists()
     assert free == [False, False]
 

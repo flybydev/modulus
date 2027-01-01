@@ -44,7 +44,7 @@ from modulus.terminal.screen.activity import Activity
 from modulus.terminal.screen.formatting import ACCENT, duration, tokens
 from modulus.terminal.sessions.outcomes import quoted
 from modulus.terminal.sessions.reporting import answering_workers
-from modulus.terminal.tasks.task import Task, _clip_title, _TaskConsole
+from modulus.terminal.tasks.task import Task, TaskConsole, clip_title
 
 # How a message starts that the person (or, in a worker, the session it reports to) didn't send. Up to 0.74
 # agents could start tasks: saved conversations still have those messages
@@ -82,7 +82,7 @@ class RequestMixin(ChatHost):
         work.follows(before)
         task.brief = work
         if limits := work.brief.as_prose():
-            _TaskConsole(self, task).print(Text(f"  Brief from session {str(self.reports_to)[:8]}: "
+            TaskConsole(self, task).print(Text(f"  Brief from session {str(self.reports_to)[:8]}: "
                                                 f"{' · '.join(limits.splitlines())}", style="dim"))
 
     @contextmanager
@@ -141,7 +141,7 @@ class RequestMixin(ChatHost):
         text, granted, problems = scope.take(text, Path(os.environ.get("MODULUS_CWD") or os.getcwd()))
         before, task.scope = task.scope, granted
         self._person_said(task, text)
-        console = _TaskConsole(self, task)
+        console = TaskConsole(self, task)
         for problem in problems:
             console.print(Text(f"  @scope: not granted: {problem}", style="yellow"))
         if granted is not None:
@@ -153,10 +153,10 @@ class RequestMixin(ChatHost):
 
     def _run_request(self, task: Task, text: str):
         text = self._take_scope(task, text)
-        console = _TaskConsole(self, task)
+        console = TaskConsole(self, task)
         with self._input_lock:
             if not task.title:
-                task.title = _clip_title(text)
+                task.title = clip_title(text)
         self._save_session_tasks(snippet=text if task.id == 1 else None)
         self._reload_files(console)
         deployment = self.deployment
@@ -205,7 +205,7 @@ class RequestMixin(ChatHost):
         from modulus.core.serving.deployment import Event
         return Event(origin=self.node, cancel=threading.Event())
 
-    def _reload_files(self, console: _TaskConsole) -> None:
+    def _reload_files(self, console: TaskConsole) -> None:
         """Every request, in any task, starts with the files as they are now."""
         reload = getattr(self.source, "reload", None)
         if reload is None:
@@ -247,7 +247,7 @@ class RequestMixin(ChatHost):
         # --continue, /undo and /diff
         self._save_session_tasks()
 
-    def _limit_automatic(self, task: Task, event: Any, console: _TaskConsole) -> bool:
+    def _limit_automatic(self, task: Task, event: Any, console: TaskConsole) -> bool:
         """Put the limits of automatic turns on one. False, and the message is dropped, when they're used up."""
         inbox = self._ensure_task_inbox(task)
         reason = inbox.check_auto_limit()
@@ -271,7 +271,7 @@ class RequestMixin(ChatHost):
         return False
 
     def _run_in_task(self, task: Task, event: Any, push: Callable[[Callable[[dict[str, Any]], None]], None],
-                     console: _TaskConsole) -> Activity:
+                     console: TaskConsole) -> Activity:
         """Run a request in its task's thread with `push(on_event)`, and return its progress when it has ended."""
         app = self._textual_app
         is_focused = task.id == self.tasks.focused
@@ -328,7 +328,7 @@ class RequestMixin(ChatHost):
 
         return on_event
 
-    def _finish(self, task: Task, event: Any, activity: Activity, automatic: bool, console: _TaskConsole) -> None:
+    def _finish(self, task: Task, event: Any, activity: Activity, automatic: bool, console: TaskConsole) -> None:
         """Count what a request in its task's thread cost, tell who waits for it, and show its reply."""
         task.last = event
         self._settle(task, event)
@@ -394,7 +394,7 @@ class RequestMixin(ChatHost):
         # The task this request runs in, held on to: the person can focus another task while it runs, and clearing
         # whichever task is focused at the end would wipe that one's status line and leave this one's behind
         owner = self.tasks.current
-        console = _TaskConsole(self, owner)
+        console = TaskConsole(self, owner)
         activity = Activity(console, self.show_thinking, self.reports, input_box=app._snapshot_input)
         owner.activity = activity
         app._active_event = event

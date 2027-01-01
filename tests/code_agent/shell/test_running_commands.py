@@ -213,12 +213,12 @@ def test_starting_a_background_job_on_a_busy_machine_says_so(repo, monkeypatch):
     printer = f"{sys.executable} -c \"import time; time.sleep(5)\""
     monkeypatch.setattr(os, "cpu_count", lambda: 4)
     monkeypatch.setattr(os, "getloadavg", lambda: (1.0, 1.0, 1.0))
-    monkeypatch.setattr(telemetry, "_memory_stats", lambda: (4_000_000_000, 16_000_000_000))
+    monkeypatch.setattr(telemetry, "memory_stats", lambda: (4_000_000_000, 16_000_000_000))
     with asking(lambda q, c: "yes"):
         calm = code("run_command")(printer, background=True)
         assert "busy" not in calm
         monkeypatch.setattr(os, "getloadavg", lambda: (7.5, 6.0, 5.0))
-        monkeypatch.setattr(telemetry, "_memory_stats", lambda: (15_200_000_000, 16_000_000_000))
+        monkeypatch.setattr(telemetry, "memory_stats", lambda: (15_200_000_000, 16_000_000_000))
         busy = code("run_command")(printer, background=True)
     assert "this machine is busy" in busy and "load 7.5 on 4 cores" in busy and "0.8 GB of 16 GB memory free" in busy
     assert "2 of your background commands are running" in busy

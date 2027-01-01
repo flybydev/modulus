@@ -7,7 +7,6 @@
 import os
 import shutil
 import tempfile
-import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import IO
@@ -25,12 +24,10 @@ LEFTOVER_MESSAGE = "modulus: uncommitted work from run"
 # In a flow worktree's own git folder: a file its flow holds a lock on for as long as it uses the worktree
 _IN_USE = "modulus-in-use"
 # In the repository's git folder: held (shared) while a worktree is made on a flow branch, and alone while tidying deletes one
-_BRANCHES_LOCK = "modulus-branches.lock"
-
-_WORKTREE_APPLY_LOCK = threading.Lock()
+BRANCHES_LOCK = "modulus-branches.lock"
 
 
-def _snapshot_working_tree(repo_root: str) -> str:
+def snapshot_working_tree(repo_root: str) -> str:
     """Create a temporary commit of the working tree (tracked + untracked) without touching the real index."""
     fd, tmp_idx = tempfile.mkstemp(prefix="modulus-idx-")
     os.close(fd)
@@ -70,7 +67,7 @@ def _snapshot_working_tree(repo_root: str) -> str:
             os.unlink(tmp_idx)
 
 
-def _snapshot_at_start(folder: str, ref: str) -> str | None:
+def snapshot_at_start(folder: str, ref: str) -> str | None:
     """
     The snapshot of the person's files the flow branch `ref` (or a worktree's HEAD) was made from. Its reflog says so, not
     a commit's subject: a snapshot an agent amended has its work in it, under the same subject.
@@ -113,7 +110,7 @@ def has_work(info: dict) -> bool:
     return ahead != "0" or bool(path and os.path.isdir(path) and said(path, "status", "--porcelain"))
 
 
-def _worktrees(repo_root: str) -> list[dict[str, str]]:
+def list_worktrees(repo_root: str) -> list[dict[str, str]]:
     """The repository's worktrees as git lists them, the main one first: `worktree`, `HEAD`, and `branch` if on one."""
     listed = git(repo_root, "worktree", "list", "--porcelain").stdout
     trees: list[dict[str, str]] = []
@@ -126,19 +123,19 @@ def _worktrees(repo_root: str) -> list[dict[str, str]]:
     return trees
 
 
-def _in_use_file(path: str) -> Path | None:
+def in_use_file(path: str) -> Path | None:
     """The file that says a flow uses the worktree at `path`; None when that isn't a linked worktree."""
     found = git(path, "rev-parse", "--absolute-git-dir")
     own = Path(found.stdout.strip())
     return own / _IN_USE if found.returncode == 0 and own.parent.name == "worktrees" else None
 
 
-def _hold_worktree(path: str, only_if_free: bool = False) -> IO[bytes] | None:
+def hold_worktree(path: str, only_if_free: bool = False) -> IO[bytes] | None:
     """
     Mark the worktree at `path` as in use until what this returns is closed, or its process ends, however it ends. Flows
     share the mark. `only_if_free` is for removing the worktree: None when a flow uses it.
     """
-    place = _in_use_file(path)
+    place = in_use_file(path)
     if place is None:
         return None
     try:
@@ -148,7 +145,7 @@ def _hold_worktree(path: str, only_if_free: bool = False) -> IO[bytes] | None:
 
 
 @contextmanager
-def _repo_lock(repo_root: str, name: str, *, shared: bool = False, wait: bool = True):
+def repo_lock(repo_root: str, name: str, *, shared: bool = False, wait: bool = True):
     """
     Hold the lock file `name` in the repository's git folder, across processes and threads (see hold_file). Yields
     whether it's held: not without `wait` when another has it, or when the file can't be opened.
@@ -163,12 +160,12 @@ def _repo_lock(repo_root: str, name: str, *, shared: bool = False, wait: bool = 
         yield True
 
 
-def _making_worktree(repo_root: str):
+def making_worktree(repo_root: str):
     """
     Keep tidying from deleting a branch while `git worktree add` runs: git makes or looks up the branch first, and
     protects it from deletion only once the worktree is there. Others can make worktrees at the same time.
     """
-    return _repo_lock(repo_root, _BRANCHES_LOCK, shared=True)
+    return repo_lock(repo_root, BRANCHES_LOCK, shared=True)
 
 
 def remove_worktree(wt_info: dict | None) -> None:

@@ -41,7 +41,7 @@ from modulus.terminal.screen.background_pane import (
 )
 from modulus.terminal.screen.bottom_dock import EXPECTED_SECONDS, BottomDock
 from modulus.terminal.screen.keys import key_sequence
-from modulus.terminal.screen.selectable import _SelectableRichLog
+from modulus.terminal.screen.selectable import SelectableRichLog
 from modulus.terminal.screen.views import AgentLine, AgentView, View, trim, whole
 
 MAX_LINES = 2000
@@ -125,7 +125,7 @@ class AttachApp(BottomDock):
     def compose(self) -> ComposeResult:
         yield Static("", id="tasks")
         yield Static("", id="view-line")
-        yield _SelectableRichLog(id="transcript", wrap=True, markup=False, highlight=False, max_lines=MAX_LINES)
+        yield SelectableRichLog(id="transcript", wrap=True, markup=False, highlight=False, max_lines=MAX_LINES)
         yield Static("", id="agents")
         yield Static("", id="status")
         yield Static("", id="live-area")
@@ -196,10 +196,10 @@ class AttachApp(BottomDock):
             asked["put_at"] = now
 
     def _write(self, ansi: str) -> None:
-        self.query_one("#transcript", _SelectableRichLog).write(Text.from_ansi(ansi))
+        self.query_one("#transcript", SelectableRichLog).write(Text.from_ansi(ansi))
 
     def _redraw(self) -> None:
-        log = self.query_one("#transcript", _SelectableRichLog)
+        log = self.query_one("#transcript", SelectableRichLog)
         lines, view = self.lines.get(self.focus_task, []), self._view(self.focus_task)
         before, self._drawn = self._drawn, view if isinstance(view, BackgroundView) else None
         # More output of the shell that's shown: someone who scrolled back in it stays there

@@ -39,7 +39,7 @@ from modulus.terminal.screen import activity as activity_mod
 from modulus.terminal.screen.activity import Activity, Running
 from modulus.terminal.screen.formatting import HELP
 from modulus.terminal.screen.keys import _KEY_TO_SEQ
-from modulus.terminal.screen.selectable import _SelectableRichLog
+from modulus.terminal.screen.selectable import SelectableRichLog
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from modulus.terminal.tasks import task as task_mod
 from tests.support.golden import SIZES, assert_golden
@@ -698,7 +698,7 @@ def test_key_binding_behaviors():
             # mouse scroll does not trigger input history
             chat._history = ["old command"]
             chat._draft = ""
-            log = app.query_one("#transcript", _SelectableRichLog)
+            log = app.query_one("#transcript", SelectableRichLog)
             for idx in range(40):
                 log.write(f"line {idx}")
             await pilot.pause(0.05)
@@ -707,7 +707,7 @@ def test_key_binding_behaviors():
             assert chat._draft == ""
             assert chat._history_idx is None
 
-            # text selection hook on _SelectableRichLog
+            # text selection hook on SelectableRichLog
             from textual.geometry import Offset
             from textual.selection import Selection
 

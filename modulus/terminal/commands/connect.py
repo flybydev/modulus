@@ -309,7 +309,7 @@ def _clash(chat: Any, connection: Any, tools: list[dict[str, Any]], others: dict
 def _applied(chat: Any, task: Any, what: str, name: str) -> None:
     """Rebuild the flow, and say which agents have the connection now."""
     from modulus.core.connections import ConnectionTool
-    if not settings_commands._rebuild(chat):
+    if not settings_commands.rebuild_flow(chat):
         _say(chat, task, f"{what}, but this chat couldn't take it up: start it again", "yellow")
         return
     using = [agent for agent, built in _agents(chat).items()
@@ -357,6 +357,6 @@ def _remove(chat: Any, task: Any, name: str) -> None:
     if "" in problems or name not in {**found, **problems}:
         _named(name)        # says why
     connections.remove(name)
-    settings_commands._rebuild(chat)
+    settings_commands.rebuild_flow(chat)
     _say(chat, task, f"Removed {name}, and the keys you typed for it. What you allowed its tools counts again only if you "
                      f"add the same server by the same name")

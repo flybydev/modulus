@@ -46,7 +46,7 @@ def _with_selection(widget: Any, line: Strip, y: int) -> Strip:
     return line.apply_offsets(0, y)
 
 
-def _copy(app: Any, text: str) -> None:
+def put_on_clipboard(app: Any, text: str) -> None:
     """
     Put text on the clipboard. The terminal is asked (OSC 52, which reaches the person's machine over SSH too), and
     on this machine the system's own tool does it as well, since many terminals ignore OSC 52.
@@ -66,7 +66,7 @@ def _copy(app: Any, text: str) -> None:
             return
 
 
-class _SelectableStatic(Static):
+class SelectableStatic(Static):
     """The input area: what it shows can be selected with the mouse and copied, like the transcript."""
 
     def update(self, content: Any = "", *, layout: bool = True) -> None:
@@ -91,7 +91,7 @@ class _SelectableStatic(Static):
         return _with_selection(self, super().render_line(y), y)
 
 
-class _SelectableRichLog(RichLog):
+class SelectableRichLog(RichLog):
     """RichLog with Textual text selection and highlight support."""
 
     # Whether the view follows new output. Only scrolling changes it, so a burst

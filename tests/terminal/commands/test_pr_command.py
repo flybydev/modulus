@@ -15,7 +15,7 @@ import pytest
 from colorama import Fore, Style
 
 from modulus.cli.commands.pr import pr_command
-from modulus.core.git.flow_worktree import _flow_worktree
+from modulus.core.git.flow_worktree import open_flow_worktree
 from modulus.core.git.github_pr import CheckFailure, PRError, PRInfo, commits_ahead_of_upstream
 from modulus.core.git.merging import merge_flow_branch
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE
@@ -99,7 +99,7 @@ class World:
     def merge(self, run_id, into, text="a + b + 2\n"):
         """A request whose flow really merges its work into `into`, the branch checked out."""
         record = self.store.create(run_id, "chat", "fix add", "sess1")
-        with _flow_worktree("coding", checkpoint=record.checkpoint("coding")):
+        with open_flow_worktree("coding", checkpoint=record.checkpoint("coding")):
             folder, branch = WORKSPACE_OVERRIDE.get(), record.data["worktree"]["branch"]
             with open(f"{folder}/calc.py", "w") as f:
                 f.write(text)

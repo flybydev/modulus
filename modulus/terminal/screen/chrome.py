@@ -17,15 +17,15 @@ from rich.rule import Rule
 from rich.text import Text
 
 from modulus.core.resources.llm.prices import money
-from modulus.terminal.screen.formatting import ACCENT, _match_slash_commands, _segments_to_text, clip, duration
+from modulus.terminal.screen.formatting import ACCENT, clip, duration, match_slash_commands, segments_to_text
 
 if TYPE_CHECKING:
-    from modulus.terminal.screen.console import _TextualConsoleProxy
-    from modulus.terminal.tasks.task import _TaskConsole
+    from modulus.terminal.screen.console import TextualConsoleProxy
+    from modulus.terminal.tasks.task import TaskConsole
 
 # The console may be a stand-in that forwards to a rich Console: a task's (it keeps the task's transcript) or
 # the Textual app's
-AnyConsole: TypeAlias = "Console | _TaskConsole | _TextualConsoleProxy"
+AnyConsole: TypeAlias = "Console | TaskConsole | TextualConsoleProxy"
 
 # Supplies what's in the input box: (draft, queued), optionally followed by the selected queued message and a dict
 # of the rest of the chrome's state (cursor, tasks, /btw ...)
@@ -107,7 +107,7 @@ def _draft_rows(draft: str, queued: list[str], selected: int | None, meta: dict[
 def _command_rows(console: AnyConsole, draft: str, chosen: int) -> list[Any]:
     """The commands that match the draft, with the part that matches in bold."""
     rows: list[Any] = []
-    matches = _match_slash_commands(draft)
+    matches = match_slash_commands(draft)
     for idx, (command, what, start, end) in enumerate(matches[:COMMAND_ROWS]):
         row = Text.assemble(("  ▸ ", f"bold {ACCENT}") if idx == chosen % len(matches) else ("    ", "dim"),
                             command[:start], (command[start:end], "bold"), command[end:])
@@ -192,7 +192,7 @@ def _btw_box(console: AnyConsole, btw: dict[str, Any], above: list[Any]) -> tupl
             lines = lines[top:top + most]
             subtitle = f"lines {top + 1}-{top + len(lines)} of {total} · wheel or shift+↑/↓ to scroll · esc to dismiss"
             layout = {"total": total, "window": most, "rows": most + 2}
-        body = Group(*(_segments_to_text(line) for line in lines)) if lines else Text("")
+        body = Group(*(segments_to_text(line) for line in lines)) if lines else Text("")
     border = {"running": "cyan", "done": "green"}.get(status, "red")
     return Panel(body, title=title, subtitle=subtitle, border_style=border, padding=(0, 1)), layout
 

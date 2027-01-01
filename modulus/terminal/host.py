@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
     from modulus.core.resources.attachments import ImageStore
     from modulus.core.resources.background import Background
-    from modulus.terminal.input.paste import _PasteStore
+    from modulus.terminal.input.paste import PasteStore
     from modulus.terminal.screen.activity import Activity
     from modulus.terminal.screen.listening import Listening
     from modulus.terminal.screen.terminal_status import TerminalReports
@@ -52,7 +52,7 @@ class ChatHost:
     tasks: TaskManager
     _input_lock: threading.RLock
     _view: TerminalViewState
-    _pastes: _PasteStore
+    _pastes: PasteStore
     _images: ImageStore
     _immediate_commands: deque[str]
     _history: list[str]

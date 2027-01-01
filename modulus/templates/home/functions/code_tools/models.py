@@ -51,7 +51,7 @@ class _Provider:
 
     def ask(self) -> None:
         from modulus.core.build import build_providers
-        from modulus.core.setup_detect import UNLISTED, _safe_error, list_models
+        from modulus.core.setup_detect import UNLISTED, error_without_secrets, list_models
 
         kind = self.config.type
         if kind in UNLISTED:
@@ -64,7 +64,7 @@ class _Provider:
             provider = build_providers({"provider": {"asked": config}})["asked"]
             self.answer = list(dict.fromkeys(list_models(kind, provider, WAIT)))
         except Exception as e:
-            self.answer = _safe_error(e, *self.secrets())
+            self.answer = error_without_secrets(e, *self.secrets())
 
 
 def _set_up() -> tuple[list[_Provider], dict[str, dict[str, float]]]:

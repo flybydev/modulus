@@ -21,7 +21,7 @@ from modulus.core.resources.llm.prices import money
 from modulus.core.resources.memory import NotesMemory
 from modulus.terminal.commands import connect, settings_commands
 from modulus.terminal.host import ChatHost
-from modulus.terminal.screen.formatting import ACCENT, HELP, _safe_profile_value, clip, duration, short_args, tokens
+from modulus.terminal.screen.formatting import ACCENT, HELP, clip, duration, safe_profile_value, short_args, tokens
 from modulus.terminal.sessions import addressing
 from modulus.terminal.sessions.sent import put
 
@@ -33,8 +33,8 @@ class CommandsMixin(ChatHost):
     def _task_console(self, task: Any = None) -> Any:
         target = self._active_task(task)
         if self._textual_app is not None:
-            from modulus.terminal.tasks.task import _TaskConsole
-            return _TaskConsole(self, target)
+            from modulus.terminal.tasks.task import TaskConsole
+            return TaskConsole(self, target)
         return self.console
 
     # Set by /restart: the command line that starts this chat again once it has closed (see restart_argv)
@@ -274,7 +274,7 @@ class CommandsMixin(ChatHost):
                 return
             label = active if active is not None else "default"
             self.console.print(Text(f"  Active profile: {label}", style="dim"))
-            summaries = {name: ", ".join(f"{k}={_safe_profile_value(k, v)}" for k, v in profiles[name].items())
+            summaries = {name: ", ".join(f"{k}={safe_profile_value(k, v)}" for k, v in profiles[name].items())
                          for name in sorted(profiles)}
             if not self.interactive or self._in_watch or self._sent_by_program():
                 for name, summary in summaries.items():

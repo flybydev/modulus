@@ -23,7 +23,7 @@ from modulus.terminal.host import ChatHost
 from modulus.terminal.sessions import jobs
 from modulus.terminal.sessions.reporting import ReportNotice
 from modulus.terminal.sessions.sent import AttachedText, SentText, put, take_off, with_id
-from modulus.terminal.tasks.task import Task, _TaskConsole
+from modulus.terminal.tasks.task import Task, TaskConsole
 
 
 class DeliveryMixin(ChatHost):
@@ -55,7 +55,7 @@ class DeliveryMixin(ChatHost):
     def say_paused(self, task: Task, reason: str, save: bool = True) -> None:
         """Say once that a task's automatic turns are paused, and (with `save`) save what waits for them."""
         if task.inbox.mark_paused_notified():
-            _TaskConsole(self, task).print(Text(
+            TaskConsole(self, task).print(Text(
                 f"  automatic wake-ups paused: {reason}; they wait until the limit allows them or you write; "
                 "/watchers to see them", style="yellow"))
             self._get_notifier().notify_auto(task.id, f"automatic wake-ups paused: {reason}", urgency="high")
@@ -220,7 +220,7 @@ class DeliveryMixin(ChatHost):
             return {**({"id": kept, "state": state, **when} if id else {}), **unknown}
 
         if live:
-            _TaskConsole(self, task).print(app._format_queued_transcript(AttachedText(text)))
+            TaskConsole(self, task).print(app._format_queued_transcript(AttachedText(text)))
             with self.sent.at_once(kept), capture_output() as printed:
                 self.handle(text, task=task)
             return {"queued": False, "output": printed.getvalue().strip(), **stands("done")}
@@ -228,7 +228,7 @@ class DeliveryMixin(ChatHost):
             self.wake(task)
             self._notify_session_bus_tasks()
             return {"queued": True, **stands("queued")}
-        _TaskConsole(self, task).print(app._format_queued_transcript(AttachedText(text)))
+        TaskConsole(self, task).print(app._format_queued_transcript(AttachedText(text)))
         app._dispatch_text(text, task=task)
         # Before the sender hears that it's taken: a coordinator that ends its request next sees this session at work
         self._notify_session_bus_tasks()

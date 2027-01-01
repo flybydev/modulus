@@ -20,7 +20,7 @@ run_cmd = importlib.import_module("modulus.cli.commands.run")
 def test_workspace_files_respects_gitignore_and_keeps_names_with_accents_and_spaces(tmp_path):
     import subprocess
 
-    from modulus.terminal import _workspace_files
+    from modulus.terminal.screen.formatting import _workspace_files
 
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     # git's default, whatever the machine's own configuration says
@@ -254,9 +254,9 @@ def test_an_interruption_with_nothing_to_take_in_asks_the_model_again(why):
 
 
 def test_paste_store_collapses_and_expands():
-    from modulus.terminal import PASTE_MIN_CHARS, _PasteStore
+    from modulus.terminal.input.paste import PASTE_MIN_CHARS, PasteStore
 
-    store = _PasteStore()
+    store = PasteStore()
     assert store.store("short text") == "short text"
 
     multi = "line1\nline2\nline3"
@@ -325,27 +325,27 @@ def test_feed_key_runs_non_interfering_commands_immediately_and_queues_rest():
 
 
 def test_format_live_line_bold_and_inline_code():
-    from modulus.terminal import _format_live_line
+    from modulus.terminal.screen.formatting import format_live_line
 
-    t1 = _format_live_line("**Adding input history**", "dim italic")
+    t1 = format_live_line("**Adding input history**", "dim italic")
     assert t1.plain == "Adding input history"
     assert any("bold" in str(s.style) and "dim" not in str(s.style) for s in t1.spans)
 
-    t2 = _format_live_line("run `pytest -q` now", "dim")
+    t2 = format_live_line("run `pytest -q` now", "dim")
     assert t2.plain == "run pytest -q now"
     code_spans = [s for s in t2.spans if t2.plain[s.start:s.end] == "pytest -q"]
     assert code_spans and "bold cyan" in str(code_spans[0].style)
 
 
 def test_slash_autocomplete_matching_popup_and_tab_completion():
-    from modulus.terminal import _match_slash_commands
+    from modulus.terminal.screen.formatting import match_slash_commands
 
-    matches = _match_slash_commands("/he")
+    matches = match_slash_commands("/he")
     assert matches
     assert matches[0][0] == "/help"
     assert (matches[0][2], matches[0][3]) == (0, 3)
 
-    sub_matches = _match_slash_commands("/ew")
+    sub_matches = match_slash_commands("/ew")
     assert any(cmd == "/new" for cmd, _, _, _ in sub_matches)
 
     chat, _ = _chat()

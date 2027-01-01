@@ -43,7 +43,7 @@ from typing import Any
 
 from modulus.core.process import is_pid_alive
 from modulus.core.sessions import protocol
-from modulus.core.sessions.bus import _registry_entry, live_dir, owner_gone, session_alive
+from modulus.core.sessions.bus import live_dir, owner_gone, registry_entry, session_alive
 from modulus.core.state.files import is_held
 from modulus.core.state.store import Conflict, LocalStateStore
 
@@ -446,12 +446,12 @@ def note_link(session: str, up: str, restarting: bool = False, home: Path | None
 
 
 def _pane_of(session: str, home: Path | None) -> str:
-    return str(_registry_entry(session, home).get("rex_block") or link_note(session, home).get("pane") or "")
+    return str(registry_entry(session, home).get("rex_block") or link_note(session, home).get("pane") or "")
 
 
 def link_of(session: str, home: Path | None = None) -> str:
     """The session that `session` reports to, also when it's closed; "" for none."""
-    return str((_registry_entry(session, home) or {"reports_to": link_note(session, home).get("up")}).get("reports_to") or "")
+    return str((registry_entry(session, home) or {"reports_to": link_note(session, home).get("up")}).get("reports_to") or "")
 
 
 def chain_above(session: str, home: Path | None = None) -> list[str]:

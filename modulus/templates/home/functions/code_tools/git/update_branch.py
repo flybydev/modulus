@@ -244,7 +244,7 @@ def update_branch(action: Annotated[str, "\"update\", or for an update with conf
 
 
 def _update(origin_folder: str, origin_branch: str, base: str | None) -> str:
-    from modulus.core.git.worktree import _snapshot_working_tree
+    from modulus.core.git.worktree import snapshot_working_tree
 
     root = workspace()
     for name, what in UNDER_WAY.items():
@@ -267,7 +267,7 @@ def _update(origin_folder: str, origin_branch: str, base: str | None) -> str:
                              f"your answer")
 
     state = tree_state()
-    work = _snapshot_working_tree(str(root))            # a child of HEAD, with the uncommitted and new files
+    work = snapshot_working_tree(str(root))            # a child of HEAD, with the uncommitted and new files
     merged, committed = merge_trees(root, work, origin), merge_trees(root, head, origin)
     if merged is None or committed is None:
         raise ValueError("git couldn't merge them without touching the files (that needs git 2.38 or later, and a "
@@ -297,7 +297,7 @@ def _update(origin_folder: str, origin_branch: str, base: str | None) -> str:
         told = _move_baseline(origin, state)
         _remember({**waiting, "ready": True})
     except RuntimeError as e:
-        files = _out("rev-parse", f"{_snapshot_working_tree(str(root))}^{{tree}}")
+        files = _out("rev-parse", f"{snapshot_working_tree(str(root))}^{{tree}}")
         if _out("rev-parse", "HEAD") != head or files != _out("rev-parse", f"{work}^{{tree}}"):
             raise ValueError(f"the update was cut off ({e}). {CUT_OFF}") from e
         rewind.give_back(work)
@@ -356,10 +356,10 @@ def _put_baseline_back(origin_branch: str, base: str | None, state: str) -> None
 
 
 def _put_back(waiting: dict[str, Any], origin_branch: str, base: str | None) -> str:
-    from modulus.core.git.worktree import _snapshot_working_tree
+    from modulus.core.git.worktree import snapshot_working_tree
 
     root, state = workspace(), tree_state()
-    now, head = _snapshot_working_tree(str(root)), _out("rev-parse", "HEAD")
+    now, head = snapshot_working_tree(str(root)), _out("rev-parse", "HEAD")
     aside = ""
     if _out("rev-parse", f"{now}^{{tree}}") not in (waiting["tree"], _out("rev-parse", f"{waiting['work']}^{{tree}}")):
         _out("update-ref", f"{SET_ASIDE}{_branch() or 'detached'}/{now[:10]}", now)

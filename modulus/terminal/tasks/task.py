@@ -32,7 +32,7 @@ TITLE_MAX_LEN = 60
 REQUEST_STOPPED = "its request was stopped"
 
 
-def _clip_title(text: str) -> str:
+def clip_title(text: str) -> str:
     """Not one_line() with a limit from core/text.py: a title has no space before its dots."""
     line = " ".join(text.strip().split())
     if len(line) <= TITLE_MAX_LEN:
@@ -220,7 +220,7 @@ class TaskManager:
             tid = self.next_id
             self.next_id += 1
             session_id = self._chat_session_id if tid == 1 else f"{self._chat_session_id}-p{tid}"
-            title = _clip_title(prompt) if prompt else ""
+            title = clip_title(prompt) if prompt else ""
             task = Task(id=tid, title=title, session_id=session_id)
             self.tasks[tid] = task
             if self.focused not in self.tasks:
@@ -370,7 +370,7 @@ def _to_renderable(objects: tuple[Any, ...], sep: str = " ", style: str | None =
     return renderable
 
 
-class _TaskConsole:
+class TaskConsole:
     """Per-task console proxy: always appends to task.transcript, and writes to screen when focused."""
 
     def __init__(self, chat: Any, task: Task) -> None:

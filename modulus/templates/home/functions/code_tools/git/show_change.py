@@ -24,7 +24,7 @@ from code_tools.approvals.secret_names import SENSITIVE
 from code_tools.state import workspace
 from modulus.core.git.branches import is_ancestor, merge_trees, work_start
 from modulus.core.git.run import git
-from modulus.core.git.worktree import _snapshot_at_start, _snapshot_working_tree, _worktrees, uncommitted_files
+from modulus.core.git.worktree import list_worktrees, snapshot_at_start, snapshot_working_tree, uncommitted_files
 from modulus.core.resources.tool import function
 from modulus.core.runs import RUNS_DIR
 
@@ -143,13 +143,13 @@ def _landed(root: Path, commit: str, name: str) -> _Change:
 def _on_branch(root: Path, branch: str, landed: str = "") -> _Change:
     """A change on a branch that's still here, with what isn't committed yet in its worktree."""
     origin = _origin(root)
-    start = work_start(root, origin, _snapshot_at_start(str(root), branch), branch)
-    folder = next((tree["worktree"] for tree in _worktrees(str(root))
+    start = work_start(root, origin, snapshot_at_start(str(root), branch), branch)
+    folder = next((tree["worktree"] for tree in list_worktrees(str(root))
                    if tree.get("branch") == branch and Path(tree["worktree"]).is_dir()), None)
     open_files = uncommitted_files(folder) if folder else []
     if folder and open_files:
         return _Change(branch, f"not merged into {origin}; {len(open_files)} of its files aren't committed yet", start,
-                       _snapshot_working_tree(folder))
+                       snapshot_working_tree(folder))
     if landed and not git(root, "diff", "--quiet", start, branch).returncode:
         return _landed(root, landed, branch)
     return _Change(branch, f"committed on its branch, not merged into {origin}", start, _commit(root, branch))

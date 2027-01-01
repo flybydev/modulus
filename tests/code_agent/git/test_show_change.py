@@ -21,7 +21,7 @@ from rich.console import Console
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
 from modulus.core.git.merging import merge_flow_branch
-from modulus.core.git.worktree import _snapshot_working_tree
+from modulus.core.git.worktree import snapshot_working_tree
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE, Agent
 from modulus.core.runs import RunStore
 from modulus.core.sessions import bus
@@ -61,7 +61,7 @@ def repo(tmp_path, monkeypatch):
 def _worktree(repo, name):
     """A worker's worktree and branch, started from the checkout as it is, uncommitted files included."""
     folder, branch = repo.parent / name, f"modulus/coding-{name}"
-    git(repo, "worktree", "add", "-q", "-b", branch, str(folder), _snapshot_working_tree(str(repo)))
+    git(repo, "worktree", "add", "-q", "-b", branch, str(folder), snapshot_working_tree(str(repo)))
     return folder, branch
 
 

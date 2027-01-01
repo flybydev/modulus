@@ -29,7 +29,7 @@ from modulus.core.sessions.brief import Brief
 from modulus.core.sessions.bus import format_session_message
 from modulus.core.sessions.messages import DONE, DROPPED, IDLE, MOVED, NEXT, NOW, QUEUED, STARTED, WITHDRAWN, Message
 from modulus.terminal.screen.formatting import clip
-from modulus.terminal.tasks.task import Task, _TaskConsole
+from modulus.terminal.tasks.task import Task, TaskConsole
 
 # Runs that restoring a session carries on
 RESUMED_STATUSES = ("interrupted", "paused", "failed")
@@ -460,5 +460,5 @@ class SentMessages:
     def _drop(self, task: Task, message: Message, why: str) -> None:
         self._try(messages.settle, self.chat.session_id, message.id, DROPPED, why)
         told = f'The message "{clip(" ".join(message.text.split()), 200)}" won\'t run: {why}.'
-        _TaskConsole(self.chat, task).print(Text(f"  {told}", style="yellow"))
+        TaskConsole(self.chat, task).print(Text(f"  {told}", style="yellow"))
         self.chat._push(task, told)
