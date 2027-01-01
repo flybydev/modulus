@@ -379,6 +379,29 @@ def test_import_boundaries():
     assert not problems, "\n".join(problems)
 
 
+def _check_private_names(rel: str, src: str) -> list[str]:
+    nodes = list(ast.walk(ast.parse(src, filename=rel)))
+    used, ours = [], set()
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            ours.update(alias.asname or alias.name for alias in node.names if alias.name.startswith(("modulus.", "code_tools.")))
+        elif isinstance(node, ast.ImportFrom) and (node.level or f"{node.module}.".startswith(("modulus.", "code_tools."))):
+            ours.update(alias.asname or alias.name for alias in node.names)
+            used += [(node.lineno, alias.name) for alias in node.names]
+    used += [(node.lineno, node.attr) for node in nodes if isinstance(node, ast.Attribute) and ast.unparse(node.value) in ours]
+    return [f"{rel}:{line} uses '{name}' of another module: a name with an underscore is its own module's. Make it public "
+            "there, or use what the module has for others." for line, name in used if re.match("_[^_]", name)]
+
+
+def test_no_module_uses_a_private_name_of_another():
+    problems = [problem for rel, src in _package_sources().items() for problem in _check_private_names(rel, src)]
+    assert not problems, "\n".join(problems)
+    problems = _check_private_names("a.py", "from modulus.core.b import _x\nfrom .b import _x as x\nfrom modulus.core import b\n"
+                                            "b._x\nimport modulus.core.c\nmodulus.core.c._x\nfrom code_tools import d as e\ne._x\n"
+                                            "from modulus import __version__\nimport os\nos._exit\nself._x\nb.x._y\n")
+    assert [problem.split(" ")[0] for problem in problems] == ["a.py:1", "a.py:2", "a.py:4", "a.py:6", "a.py:8"]
+
+
 def _check_test_imports(rel: str, src: str) -> list[str]:
     problems: list[str] = []
     for node in ast.walk(ast.parse(src, filename=rel)):
