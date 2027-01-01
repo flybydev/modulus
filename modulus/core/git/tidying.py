@@ -225,13 +225,12 @@ def tidy_flow_branches(repo_root: str, origin_branch: str, store: Any = None) ->
     Any other branch is kept: it may be work to carry on. Returns the branches deleted.
     """
     from modulus.core.git import merge_queue
-    from modulus.core.runs import RunRecord
     from modulus.core.state.machine_lock import machine_store
 
     git(repo_root, "worktree", "prune")
     queue = merge_queue.queued(repo_root)
     queued = {os.path.realpath(str(e.get("worktree"))) for e in queue} | {str(e.get("branch")) for e in queue}
-    landed, runs = _Landed(repo_root, origin_branch), Runs([store, machine_store()], RunRecord)
+    landed, runs = _Landed(repo_root, origin_branch), Runs([store, machine_store()])
     _remove_left_worktrees(repo_root, landed, runs, queued)
 
     kept = {tree.get("branch") for tree in _worktrees(repo_root)} | queued | {origin_branch}

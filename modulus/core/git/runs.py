@@ -9,15 +9,13 @@ import os
 from collections.abc import Callable, Iterable
 from typing import Any
 
+from modulus.core.runs import RunRecord
+
 
 class Runs:
-    """
-    The runs that name a worktree or a branch as theirs. Their files are read once, when first asked about, as the
-    `record` they're made into (RunRecord, which this module can't import: runs.py removes worktrees itself).
-    """
+    """The runs that name a worktree or a branch as theirs. Their files are read once, when first asked about."""
 
-    def __init__(self, stores: Iterable[Any], record: Callable[[str, dict, Any], Any]):
-        self._record = record
+    def __init__(self, stores: Iterable[Any]):
         self._stores = {str(getattr(store, "root", id(store))): store for store in stores if store is not None}
         # What each names, its status, and whether it says which commit is the snapshot
         self._found: list[tuple[set[str], str, bool]] | None = None
@@ -46,7 +44,7 @@ class Runs:
                     if isinstance(left, dict):
                         named = {str(left["branch"])} if left.get("branch") else set()
                         named |= {os.path.realpath(left["path"])} if left.get("path") else set()
-                        found.append((named, self._record(name, data, store).status, bool(left.get("base"))))
+                        found.append((named, RunRecord(name, data, store).status, bool(left.get("base"))))
         return found
 
     def _any(self, wanted: tuple[str, ...], uses: Callable[[str, bool], bool]) -> bool:
