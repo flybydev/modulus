@@ -170,7 +170,7 @@ def _on_moved_origin(origin_workspace: str, head: str, branch: str, base: str, t
 
 
 def replay_after(origin_workspace: str, head: str, branch: str, base: str,
-                  verify: Callable[[str, list[str]], str | None] | None) -> tuple[str | None, str | None, list[str]]:
+                 verify: Callable[[str, list[str]], str | None] | None) -> tuple[str | None, str | None, list[str]]:
     """
     The commits on `branch` after `base` (a snapshot of the person's uncommitted files), replayed onto `head`
     without the snapshot, in a throwaway worktree: (the new tip, None, []) when they apply there and `verify` finds
@@ -227,7 +227,7 @@ _MERGE_SUBJECT = re.compile(r"Merge\b(.*\binto\b|( remote-tracking)? (branch|bra
 
 
 def flatten_merges(origin_workspace: str, origin_branch: str, head: str, branch: str,
-                    base: str | None) -> tuple[str | None, str, str | None]:
+                   base: str | None) -> tuple[str | None, str, str | None]:
     """
     `branch` as one commit on `head` when it has merge commits (the origin branch merged into it): (base, tip, None)
     to land instead of the branch's own, or (base, branch, why) when it can't be. A branch without merge commits is

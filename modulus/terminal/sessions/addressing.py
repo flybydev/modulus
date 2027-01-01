@@ -149,7 +149,7 @@ def remember(chat: Any, of: str = "", **saved: Any) -> None:
         if of and conversation != of:
             saved = {}
         session_store.record_session(name, folder, conversation, address=address, chat_name=chat.name or None,
-                                left_at=list(chat.sent.behind) if address else None, **saved)
+                                     left_at=list(chat.sent.behind) if address else None, **saved)
         with chat._input_lock:
             if now == (chat.conversation, chat.session_id if chat.owns_address else None):
                 return

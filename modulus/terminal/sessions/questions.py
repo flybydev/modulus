@@ -71,7 +71,7 @@ class QuestionsMixin(ChatHost):
             kept.request = task.requests[-1]["text"] if task.requests else ""
         line = f"waiting for your answer: {question_summary(kept.question, 120)}"
         TaskConsole(self, task).print(Text(f"  {line} (it shows here once the task is idle and the prompt is empty)",
-                                            style="yellow"))
+                                           style="yellow"))
         self._get_notifier().notify_auto(task.id, line, urgency="high")
 
     def put_kept_questions(self, task: Task, again: bool = False) -> int:

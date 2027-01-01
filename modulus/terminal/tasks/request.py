@@ -516,8 +516,8 @@ class RequestMixin(ChatHost):
             if during and activity.at_work:
                 during = f"{activity.at_work}  (flow {event.error['flow']}, step {during})"
             out.print(Text.assemble(("⏺ ", "yellow"), ("Paused", "bold yellow"),
-                                     (f" during {during}" if during else "", "dim"),
-                                     ("  /resume carries on from there", "dim")))
+                                    (f" during {during}" if during else "", "dim"),
+                                    ("  /resume carries on from there", "dim")))
         elif event.error:
             where = f"  (flow {event.error['flow']}, step {event.error['step']})" if event.error.get("step") else ""
             out.print(Text.assemble(("⏺ ", "red"), (event.error["message"], "red"), (where, "dim")))
