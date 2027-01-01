@@ -13,7 +13,7 @@ from typing import Any
 from modulus.core.resources.llm.prices import price_for
 
 
-def _agent_model(agent: Any) -> str:
+def agent_model(agent: Any) -> str:
     llm = getattr(agent, "llm", None)
     if llm is None:
         return "unknown"
@@ -25,7 +25,7 @@ def _agent_model(agent: Any) -> str:
     return str(getattr(llm, "model", "unknown"))
 
 
-def _iter_deployment_agents(deployment: Any) -> list[tuple[str, Any]]:
+def agents_of(deployment: Any) -> list[tuple[str, Any]]:
     """Collect all agents across flows, nested subflows, and AgentTool subagents."""
     found: list[tuple[str, Any]] = []
     seen_agents = set()
@@ -63,12 +63,12 @@ def on_subscription(deployment: Any) -> bool:
     price, so its calls would have shown. An agent with no known price (or a free model) could have made them instead.
     """
     covered = False
-    for _, agent in _iter_deployment_agents(deployment):
+    for _, agent in agents_of(deployment):
         llm = getattr(agent, "llm", None)
         if getattr(llm, "subscription", False) is True:
             covered = True
             continue
-        price = price_for(_agent_model(agent), getattr(llm, "params", None) or {}, getattr(deployment, "prices", None))
+        price = price_for(agent_model(agent), getattr(llm, "params", None) or {}, getattr(deployment, "prices", None))
         if not any((price or {}).values()):
             return False
     return covered

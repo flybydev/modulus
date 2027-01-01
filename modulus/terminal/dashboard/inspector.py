@@ -10,7 +10,7 @@ import time
 from typing import Any, Protocol
 
 from modulus.core.resources.llm.prices import price_for
-from modulus.core.serving.deployment_agents import _agent_model, _iter_deployment_agents
+from modulus.core.serving.deployment_agents import agent_model, agents_of
 from modulus.terminal.screen.formatting import clip as _clip
 
 
@@ -102,10 +102,10 @@ def collect_provider_model_info(chat: DashboardChatProtocol | Any) -> dict[str, 
 
     rows: list[dict[str, Any]] = []
     seen_agents = set()
-    for agent_name, agent in _iter_deployment_agents(deployment):
+    for agent_name, agent in agents_of(deployment):
         seen_agents.add(agent_name)
         provider = _provider_name(agent)
-        model = _agent_model(agent)
+        model = agent_model(agent)
         llm = getattr(agent, "llm", None)
         params = getattr(llm, "params", None) or {}
         price = price_for(model, params, prices_table)

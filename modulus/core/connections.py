@@ -64,7 +64,8 @@ INHERITED = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TZ", "TMPDIR",
              "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA")
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,30}")
 _KEY_NAME = re.compile(r"[A-Za-z0-9_-]+")
-_KEPT = ("name", "title", "description", "inputSchema", "annotations")
+# What is kept of a tool as the person saw it, and compared with what the server says later
+TOOL_FIELDS = ("name", "title", "description", "inputSchema", "annotations")
 
 
 @dataclass(frozen=True)
@@ -233,7 +234,7 @@ def save(connection: Connection, tools: list[dict[str, Any]]) -> None:
     """Keep a connection, with its tools as the person saw them."""
     if problem := problem_of(connection):
         raise ValueError(problem)
-    kept = [{key: tool[key] for key in _KEPT if key in tool} for tool in tools]
+    kept = [{key: tool[key] for key in TOOL_FIELDS if key in tool} for tool in tools]
     _write(home() / TOOLS_DIR / f"{connection.name}.json",
            json.dumps({"definition": connection.definition, "tools": kept}, indent=1, ensure_ascii=False))
     if load()[0].get(connection.name) == connection:

@@ -17,7 +17,7 @@ from rich.text import Text
 
 from modulus.core.resources.provider import Provider
 from modulus.core.resources.provider.provider import PlanLimit, PlanUsage
-from modulus.core.serving.deployment_agents import _iter_deployment_agents
+from modulus.core.serving.deployment_agents import agents_of
 from modulus.terminal.screen.formatting import ACCENT, clip, duration
 
 BAR = 20
@@ -29,7 +29,7 @@ def providers_in_use(deployment: Any) -> list[Provider]:
     """One provider of each account the deployment's agents use, those of agents that are tools of others included."""
     found: dict[Any, Provider] = {}
     seen: set[int] = set()
-    waiting = [agent for _, agent in _iter_deployment_agents(deployment)]
+    waiting = [agent for _, agent in agents_of(deployment)]
     while waiting:
         agent = waiting.pop(0)
         if agent is None or id(agent) in seen:

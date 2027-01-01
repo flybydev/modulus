@@ -323,7 +323,7 @@ def _test(chat: Any, task: Any, connection: Any) -> None:
         _say(chat, task, left_out, "yellow")
     kept = connections.used_tools(connection, tools)
     before = connections.seen_tools(connection)
-    old, new = ({tool["name"]: {k: v for k, v in tool.items() if k in connections._KEPT} for tool in some}
+    old, new = ({tool["name"]: {k: v for k, v in tool.items() if k in connections.TOOL_FIELDS} for tool in some}
                 for some in (before or [], kept))
     if before is not None and old == new:
         _say(chat, task, f"{connection.name} works: {len(kept)} tools, as you saw them" if kept else
