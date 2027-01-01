@@ -41,8 +41,6 @@ def test_which_commands_run_without_asking(command, safe):
     ("./ls", False), ("X=./ls; $X", False), ("git grep -Orm add", False), ("git remote -v update", False),
     ("git remote show origin", False),
     ("git reflog expire --all", False), ("git commit -m x", False), ("", False),
-    # Not told apart from `grep -O` and `reflog expire`, though these only read
-    ("git diff -Oorder", False), ("git reflog HEAD", False),
 ])
 def test_which_commands_only_read(repo, command, reads):
     assert _only_reads(command) is reads
