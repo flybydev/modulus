@@ -153,7 +153,7 @@ routes = [
 ]
 ```
 
-For a router that should be cheap and still safe, have it answer with a route and a confidence as JSON, and let a function node decide: take the router's choice when it's sure, and the most capable route otherwise. A misroute then costs a little money instead of a wrong answer. The coder does exactly this (`route` in its `functions/code.py`).
+For a router that should be cheap and still safe, have it answer with a route and a confidence as JSON, and let a function node decide: take the router's choice when it's sure, and the most capable route otherwise. A misroute then costs a little money instead of a wrong answer. The coder does exactly this (`route` in its `functions/code_tools/routing.py`).
 
 ## A lead and its helpers
 
