@@ -24,7 +24,8 @@ from collections.abc import Callable
 from importlib import metadata
 from pathlib import Path
 
-PACKAGE = "flyby-modulus"
+from modulus.core.version import PACKAGE, version_in
+
 PYPI_URL = f"https://pypi.org/pypi/{PACKAGE}/json"
 CHECK_EVERY = 24 * 3600
 TIMEOUT = 3
@@ -58,15 +59,7 @@ def installed() -> tuple[str | None, Path | None]:
             checkout = Path(info["url"][len("file://"):])
     except (OSError, ValueError):
         checkout = None
-    if checkout is not None:
-        # An editable install's metadata keeps the version it was installed at: the checkout's file is current
-        try:
-            import tomllib
-            version = tomllib.loads((checkout / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-            return str(version), checkout
-        except (OSError, ValueError, KeyError):
-            pass
-    return dist.version, checkout
+    return (checkout and version_in(checkout)) or dist.version, checkout
 
 
 def latest_known() -> str | None:

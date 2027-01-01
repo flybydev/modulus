@@ -188,10 +188,10 @@ def _reply(request: dict) -> dict | None:
         return None     # a notification
     params = request.get("params") or {}
     if method == "initialize":
-        from modulus.core.crash import modulus_version
+        from modulus.core.version import modulus_version
         result: Any = {"protocolVersion": params.get("protocolVersion") or PROTOCOL_VERSION,
                        "capabilities": {"tools": {}},
-                       "serverInfo": {"name": "modulus", "version": modulus_version()}}
+                       "serverInfo": {"name": "modulus", "version": modulus_version() or "unknown"}}
     elif method == "ping":
         result = {}
     elif method == "tools/list":

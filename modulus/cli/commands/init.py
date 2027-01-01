@@ -14,6 +14,8 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
+from modulus.core.version import modulus_version
+
 # The files the home project is created with, and `modulus update` refreshes: Modulus Flow and code
 HOME_TEMPLATE = Path(__file__).resolve().parents[2] / "templates" / "home"
 
@@ -510,22 +512,6 @@ def _live_sessions_on(root: Path) -> int:
 TEMPLATE_VERSION = Path(".modulus") / "template-version"
 
 
-def _package_version() -> str:
-    from importlib import metadata
-
-    try:
-        import tomllib
-        pyproject = Path(__file__).resolve().parents[3] / "pyproject.toml"
-        if pyproject.is_file():
-            return str(tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"])
-    except (OSError, ValueError, KeyError):
-        pass
-    try:
-        return metadata.version("flyby-modulus")
-    except metadata.PackageNotFoundError:
-        return ""
-
-
 def refresh_home(root: Path) -> list[str]:
     """
     Bring a home project's template files up to this version without losing the person's edits: a file they
@@ -543,7 +529,7 @@ def refresh_home(root: Path) -> list[str]:
 
     modulus.toml is the person's: only a value that is still an old default changes (move_defaults).
     """
-    version = _package_version()
+    version = modulus_version()
     stamp = root / TEMPLATE_VERSION
     installed = stamp.read_text(encoding="utf-8").strip() if stamp.is_file() else ""
     if _live_sessions_on(root):
@@ -624,10 +610,10 @@ def init_home(root=None, ollama_url=None, update: bool = False, quiet: bool = Fa
             continue
         _update_file(root, rel, source.read_bytes(), source.read_bytes(), updated)
         added.append(rel)
-    if (not existed or update) and _package_version():
+    if (not existed or update) and modulus_version():
         # Which version's files these are, for refresh_home to tell an out-of-date home from a current one
         (root / TEMPLATE_VERSION).parent.mkdir(parents=True, exist_ok=True)
-        (root / TEMPLATE_VERSION).write_text(_package_version() + "\n", encoding="utf-8")
+        (root / TEMPLATE_VERSION).write_text(modulus_version() + "\n", encoding="utf-8")
     if not existed:
         # Written with today's defaults, so an old one found there later is the person's choice
         _save_moved_record(root, _moved_record(root) | {moved.key: "" for moved in moved_defaults()})

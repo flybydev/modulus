@@ -30,6 +30,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from modulus.core.version import modulus_version
+
 PACKS_DIR = "packs"
 PACK_MANIFEST = "pack.toml"
 LOCK_FILE = "modulus.lock"
@@ -125,22 +127,6 @@ def default_range(version: str) -> str:
     if v.major == 0 and v.minor > 0:
         return f"^{v.major}.{v.minor}"
     return f"^{v}"
-
-
-def modulus_version() -> str:
-    """The running Modulus version (from package metadata, falling back to pyproject.toml)."""
-    for dist in ("flyby-modulus", "modulus"):
-        try:
-            return importlib.metadata.version(dist)
-        except importlib.metadata.PackageNotFoundError:
-            continue
-    pyproject = Path(__file__).resolve().parents[3] / "pyproject.toml"
-    if pyproject.is_file():
-        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-        version = data.get("project", {}).get("version")
-        if isinstance(version, str):
-            return version
-    return "0.0.0"
 
 
 @dataclass
@@ -429,7 +415,7 @@ def _install_python_deps(requirements: list[str]) -> None:
 def _check_modulus_compat(manifest: PackManifest) -> None:
     if not manifest.modulus:
         return
-    current = modulus_version()
+    current = modulus_version() or "0.0.0"
     if not matches_range(current, manifest.modulus):
         raise PackError(
             f"Pack '{manifest.name}' {manifest.version} requires Modulus {manifest.modulus}, "
@@ -533,7 +519,7 @@ def verify_packs(project_root: Path) -> list[str]:
     except PackError as e:
         return [str(e)]
 
-    current_modulus = modulus_version()
+    current_modulus = modulus_version() or "0.0.0"
     for name in sorted(declared):
         folder = project_root / PACKS_DIR / name
         if not folder.is_dir():

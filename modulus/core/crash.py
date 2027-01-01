@@ -11,7 +11,6 @@ and evaluate what went wrong.
 
 from __future__ import annotations
 
-import importlib.metadata
 import json
 import os
 import platform
@@ -25,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from modulus.core.project import PROJECT_FILE, home
+from modulus.core.version import modulus_version
 
 CRASHES_SUBDIR = Path(".modulus") / "crashes"
 MAX_CRASHES = 20
@@ -96,19 +96,6 @@ def crashes_dir(project_root: Path | None = None) -> Path:
     return home() / CRASHES_SUBDIR
 
 
-def modulus_version() -> str:
-    """The installed version: the distribution is flyby-modulus on PyPI."""
-    for name in ("flyby-modulus", "modulus"):
-        try:
-            return importlib.metadata.version(name)
-        except importlib.metadata.PackageNotFoundError:
-            continue
-    return "unknown"
-
-
-_modulus_version = modulus_version
-
-
 def _prune(directory: Path) -> None:
     files = sorted(directory.glob("*.json"))
     for old in files[:-MAX_CRASHES]:
@@ -146,7 +133,7 @@ def record_crash(
             "command": [scrub_secrets(arg) for arg in cmd],
             "cwd": os.environ.get("MODULUS_CWD") or str(Path.cwd()),
             "project": str(Path(project_root) if project_root is not None else Path.cwd()),
-            "version": _modulus_version(),
+            "version": modulus_version() or "unknown",
             "python": platform.python_version(),
             "platform": platform.platform(),
             "thread": thread_name or threading.current_thread().name,
