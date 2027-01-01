@@ -188,6 +188,27 @@ def test_a_suite_that_doesnt_start_passes_neither_the_check_nor_a_merge(repo, mo
         assert git_and_checks._baseline[repo]["merge_tests"]["status"] == "failed"
 
 
+def test_a_suite_without_tests_passes_the_check_and_the_merge_but_is_told_as_no_tests_ran(repo, monkeypatch):
+    (repo / "tests/test_calc.py").unlink()
+    commit_all(repo, "Remove the only test")
+    monkeypatch.setenv("CODE_TEST_COMMAND", f"{sys.executable} -m pytest -p no:cacheprovider")
+    settings.set_var("TEST_SCOPE", "full")
+    ctx = SimpleNamespace(outputs={"route": '{"route": "task"}', "lead": "done"}, step="check", stopped=lambda: False,
+                          log=lambda line: None)
+    code("baseline")("add notes", ctx)
+    (repo / "pkg/more.py").write_text("x = 1\n")
+    checked = json.loads(code("check")("", ctx))
+    info = git_and_checks._baseline[repo]
+    assert checked["passed"] is True and checked["summary"] == "no tests ran"
+    assert info["tests_run"] == {"scope": "none"}
+    commit_all(repo, "Add more")
+    info["full_run_due"] = True
+    for verify in (git_and_checks._verify_merged, git_and_checks._verify_rest):
+        assert verify(str(repo), ["pkg/more.py"]) is None
+        assert info["merge_tests"] == {"scope": "none"}
+        assert info["merge_run"].endswith(": no tests ran")
+
+
 def test_a_change_that_keeps_the_suite_from_starting_is_told_so_though_the_origin_branch_has_failures(repo, monkeypatch):
     # tests/test_calc.py fails there, but its tests do run
     monkeypatch.setenv("CODE_TEST_COMMAND", f"{sys.executable} -m pytest -q -p no:cacheprovider")

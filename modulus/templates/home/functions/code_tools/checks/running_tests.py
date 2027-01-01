@@ -232,9 +232,9 @@ def _tests_fact(scope: str, result: dict | None = None, passed: bool | None = No
     """
     A test run as the `merge` event has it: its `scope` ("full", "related", or "none" when none ran), its `status`, and
     how many tests passed, failed and were skipped in it, when that's known. `passed`: it's a pass for the change, though
-    tests that failed before too may be among the failed ones.
+    tests that failed before too may be among the failed ones. A pass in which pytest found no tests is one where none ran.
     """
-    if result is None:
+    if result is None or passed and no_tests_ran(result):
         return {"scope": "none"}
     stopped = result.get("unfinished") or result.get("cut") or result.get("code") == 124
     good = result["ok"] if passed is None else passed
@@ -293,6 +293,11 @@ def failures(output: str) -> list[str]:
     for pattern in OTHER_FAILED:
         found += [name for name in pattern.findall(output) if not name.startswith("Console")]
     return found
+
+
+def no_tests_ran(result: dict) -> bool:
+    """Whether pytest found no tests to run (exit code 5), which is neither a pass nor a failure of any."""
+    return result["code"] == 5 and "pytest" in result["command"] and not result["ok"] and not result["failing"]
 
 
 def _never_ran(result: dict) -> str:
@@ -414,11 +419,14 @@ def _run_tests_now(folder: Path, command: str, label: str | None, limit: float |
     failing = sorted(set(failures(output)))
     summaries = PYTEST_SUMMARY.findall(output)
     summary = summaries[-1] if summaries else unnamed
-    return {"command": command, "ok": code == 0, "code": code, "failing": failing, "summary": summary,
-            "test_count": _pytest_test_count(summary), "counts": _counts(summary) if "pytest" in command else {},
-            "output": clip_middle(output, 6000),
-            "ending": _ending(output) if code not in (0, 124) else "",
-            "stopped_early": bool(PYTEST_STOPPED_EARLY.search(output)), "not_found": PYTEST_NOT_FOUND.findall(output)}
+    result = {"command": command, "ok": code == 0, "code": code, "failing": failing, "summary": summary,
+              "test_count": _pytest_test_count(summary), "counts": _counts(summary) if "pytest" in command else {},
+              "output": clip_middle(output, 6000),
+              "ending": _ending(output) if code not in (0, 124) else "",
+              "stopped_early": bool(PYTEST_STOPPED_EARLY.search(output)), "not_found": PYTEST_NOT_FOUND.findall(output)}
+    if no_tests_ran(result):
+        result["summary"] = "no tests ran" + (f" ({summary})" if summaries else "")
+    return result
 
 
 # Tests that fail are run once more by name, when there are at most this many: one that passes then failed by

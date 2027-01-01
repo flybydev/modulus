@@ -22,6 +22,7 @@ from code_tools.checks.running_tests import (
     _run_tests_in,
     _tests_fact,
     _why_not_compared,
+    no_tests_ran,
     test_command,
 )
 from code_tools.checks.static_checks import _parse_check_findings, _run_check, check_commands
@@ -143,7 +144,7 @@ def _test_merged(root: Path, origin_tree: Callable[[], Path | None]) -> str | No
     info["merge_tests"] = _tests_fact("full", result, passed=problem is None)
     info.pop("merge_run", None)
     if problem is None:
-        old = "" if result["ok"] else " (nothing that fails is new, or it passed when run again)"
+        old = "" if result["ok"] or no_tests_ran(result) else " (nothing that fails is new, or it passed when run again)"
         info["merge_run"] = f"Checked at the merge, the whole suite on the result: `{tests}`: {result['summary']}{old}"
     return problem
 
