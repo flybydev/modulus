@@ -18,11 +18,10 @@ from collections import deque
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from rich.text import Text
-
 from modulus.core.approvals.scope import Scope
 from modulus.core.sessions.brief import Work
 from modulus.terminal.screen.background_pane import BackgroundPane, Entry
+from modulus.terminal.screen.console import to_renderable
 from modulus.terminal.screen.views import AgentLine, AgentView, View, is_quiet, trim, unwrap, whole
 from modulus.terminal.tasks.held import Held
 
@@ -350,26 +349,6 @@ class TaskManager:
             return rows
 
 
-def _to_renderable(objects: tuple[Any, ...], sep: str = " ", style: str | None = None) -> Any:
-    """Convert console.print() arguments to a single Rich renderable."""
-    if not objects:
-        return Text("")
-    if len(objects) == 1:
-        obj = objects[0]
-        if isinstance(obj, str):
-            return Text(obj, style=style or "")
-        return obj
-    parts: list[Any] = []
-    for i, obj in enumerate(objects):
-        if i > 0 and sep:
-            parts.append(sep)
-        parts.append(obj if isinstance(obj, (str, Text)) else str(obj))
-    renderable = Text.assemble(*parts)
-    if style:
-        renderable.stylize(style)
-    return renderable
-
-
 class TaskConsole:
     """Per-task console proxy: always appends to task.transcript, and writes to screen when focused."""
 
@@ -378,12 +357,12 @@ class TaskConsole:
         self._task = task
 
     def print(self, *objects: Any, sep: str = " ", end: str = "\n", style: str | None = None, **kwargs: Any) -> None:
-        if self._add(_to_renderable(objects, sep=sep, style=style)):
+        if self._add(to_renderable(objects, sep=sep, style=style)):
             self._chat.console.print(*objects, sep=sep, end=end, style=style, **kwargs)
 
     def print_from(self, agents: tuple[int, ...], *objects: Any, quiet: bool = False) -> None:
         """Print a line that belongs to `agents`; a `quiet` one is only for their own views."""
-        if self._add(AgentLine(_to_renderable(objects), agents, quiet)) and not quiet:
+        if self._add(AgentLine(to_renderable(objects), agents, quiet)) and not quiet:
             self._chat.console.print(*objects)
 
     def hook(self, name: str) -> Any:

@@ -24,6 +24,26 @@ if TYPE_CHECKING:
 _captured: contextvars.ContextVar[list[io.StringIO] | None] = contextvars.ContextVar("modulus_captured", default=None)
 
 
+def to_renderable(objects: tuple[Any, ...], sep: str = " ", style: str | None = None) -> Any:
+    """Convert console.print() arguments to a single Rich renderable."""
+    if not objects:
+        return Text("")
+    if len(objects) == 1:
+        obj = objects[0]
+        if isinstance(obj, str):
+            return Text(obj, style=style or "")
+        return obj
+    parts: list[Any] = []
+    for i, obj in enumerate(objects):
+        if i > 0 and sep:
+            parts.append(sep)
+        parts.append(obj if isinstance(obj, (str, Text)) else str(obj))
+    renderable = Text.assemble(*parts)
+    if style:
+        renderable.stylize(style)
+    return renderable
+
+
 @contextmanager
 def capture_output() -> Iterator[io.StringIO]:
     """Also collect, as plain text, what the code inside prints to the chat's console."""
@@ -78,23 +98,7 @@ class TextualConsoleProxy:
         return self._base.file
 
     def print(self, *objects: Any, sep: str = " ", end: str = "\n", style: str | None = None, **kwargs: Any) -> None:
-        if not objects:
-            renderable: Any = Text("")
-        elif len(objects) == 1:
-            obj = objects[0]
-            if isinstance(obj, str):
-                renderable = Text(obj, style=style or "")
-            else:
-                renderable = obj
-        else:
-            parts: list[Any] = []
-            for i, obj in enumerate(objects):
-                if i > 0 and sep:
-                    parts.append(sep)
-                parts.append(obj if isinstance(obj, (str, Text)) else str(obj))
-            renderable = Text.assemble(*parts)
-            if style:
-                renderable.stylize(style)
+        renderable = to_renderable(objects, sep=sep, style=style)
         for captured in _captured.get() or []:
             Console(file=captured, force_terminal=False, color_system=None, width=200).print(renderable)
         self._app.write_transcript(renderable)
