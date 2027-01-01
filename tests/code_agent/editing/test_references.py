@@ -260,6 +260,8 @@ def test_every_language_asks_its_server(server, repo, name, definer, code, user)
     assert f"\n{user}:1: greet()\n" in out + "\n"
     [asked] = sent(server.log(), "textDocument/references")
     lineno = next(n for n, line in enumerate(code.splitlines()) if "greet" in line)
+    # Where the index has it: a name it doesn't have is asked about at a place a search finds
+    assert out.splitlines()[0].endswith(f", defined at {definer}:{lineno + 1}")
     assert asked["textDocument"]["uri"].endswith(definer)
     assert asked["position"] == {"line": lineno, "character": code.splitlines()[lineno].index("greet")}
 
