@@ -3,7 +3,6 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import json
-import os
 import re
 from pathlib import Path
 from typing import Any
@@ -12,9 +11,6 @@ from rich.console import Console
 from rich.text import Text
 
 from modulus.core.resources.flow import ROUTE_LINE
-
-# Directories skipped when walking the workspace for @file autocomplete
-_COMPLETER_SKIP = {".git", ".venv", "venv", "node_modules", "__pycache__", ".modulus"}
 
 # Colors, chosen to read on dark and light terminals alike: agents in the accent, steps without a model in
 # blue, tools in green; added and removed lines with their own background (and foreground, so the text stays
@@ -310,23 +306,6 @@ def segments_to_text(line) -> Text:
         if not seg.control:
             t.append(seg.text, style=seg.style or "")
     return t
-
-
-def _workspace_files(root: str) -> list[str]:
-    """List workspace files for @file completion, preferring git ls-files (respects .gitignore)."""
-    from modulus.core.git.run import git
-    try:
-        res = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", timeout=2.0)
-        if res.returncode == 0:
-            return [line.replace(os.sep, "/") for line in res.stdout.split("\0") if line]
-    except Exception:
-        pass
-    files: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in _COMPLETER_SKIP and not d.startswith("."))
-        for name in sorted(filenames):
-            files.append(os.path.relpath(os.path.join(dirpath, name), root).replace(os.sep, "/"))
-    return files
 
 
 def safe_profile_value(key: str, value: str) -> str:
