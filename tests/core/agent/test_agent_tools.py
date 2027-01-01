@@ -11,6 +11,7 @@ import pytest
 from modulus.core.resources.agent import Agent, AgentTool, Stopped
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 from tests.support.fakes import ScriptedLLM, tool_call
+from tests.support.git_repos import commit_all, commit_texts, init_repo
 from tests.support.projects import AGENT, project_problems
 from tests.support.traces import delegate_result
 
@@ -194,20 +195,14 @@ def test_an_agent_can_hand_a_task_to_an_agent_that_is_busy_elsewhere_but_not_up_
 
 
 def test_worktree_isolation_runs_in_parallel_and_returns_patches(tmp_path, monkeypatch):
-    import subprocess
     from pathlib import Path
 
     from modulus.core.resources.agent import WORKSPACE_OVERRIDE
     from modulus.core.resources.tool import Function
 
     repo = tmp_path / "repo"
-    repo.mkdir()
-    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.name", "T"], check=True)
-    (repo / "a.txt").write_text("hello\n")
-    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+    init_repo(repo)
+    commit_texts(repo, "Add a", a="hello\n")
     monkeypatch.setenv("MODULUS_CWD", str(repo))
 
     def edit_in_ws(filename: str, text: str) -> str:
@@ -243,20 +238,14 @@ def test_worktree_isolation_runs_in_parallel_and_returns_patches(tmp_path, monke
 
 
 def test_worktree_sees_uncommitted_and_untracked_and_reports_conflicts(tmp_path, monkeypatch):
-    import subprocess
     from pathlib import Path
 
     from modulus.core.resources.agent import WORKSPACE_OVERRIDE
     from modulus.core.resources.tool import Function
 
     repo = tmp_path / "repo"
-    repo.mkdir()
-    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.name", "T"], check=True)
-    (repo / "a.txt").write_text("line1\n")
-    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+    init_repo(repo)
+    commit_texts(repo, "Add a", a="line1\n")
     # Uncommitted edit and untracked file in the workspace before delegation
     (repo / "a.txt").write_text("line1-uncommitted\n")
     (repo / "untracked.txt").write_text("draft\n")
@@ -617,17 +606,11 @@ def test_a_background_helper_that_fails_after_the_reply_does_not_wake_the_task()
 
 
 def test_background_worktree_delegate_waited_for_and_applied_at_step_end(tmp_path):
-    import subprocess
-
     from modulus.core.resources.agent import WORKSPACE_OVERRIDE
     from modulus.core.resources.tool import Function
 
-    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.email", "t@e.com"], cwd=tmp_path, check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.name", "T"], cwd=tmp_path, check=True, capture_output=True)
-    (tmp_path / "a.txt").write_text("before\n")
-    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, check=True, capture_output=True)
+    init_repo(tmp_path)
+    commit_texts(tmp_path, "Add a", a="before\n")
 
     def edit_file_in_ws() -> str:
         ws = WORKSPACE_OVERRIDE.get()
@@ -697,19 +680,15 @@ def test_background_helper_costs_land_in_caller_budget():
 
 
 def test_a_worktree_helper_says_plainly_when_nothing_reached_the_workspace(tmp_path, monkeypatch):
-    import subprocess
     from pathlib import Path
 
     from modulus.core.resources.agent import WORKSPACE_OVERRIDE
     from modulus.core.resources.tool import Function
 
     repo = tmp_path / "repo"
-    repo.mkdir()
-    for args in (["init", "-q"], ["config", "user.email", "t@example.com"], ["config", "user.name", "T"]):
-        subprocess.run(["git", "-C", str(repo), *args], check=True)
+    init_repo(repo)
     (repo / ".gitignore").write_text("build/\n*.log\n")
-    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+    commit_all(repo, "Ignore what a build leaves")
     monkeypatch.setenv("MODULUS_CWD", str(repo))
 
     def write(filename: str) -> str:
@@ -733,7 +712,6 @@ def test_a_worktree_helper_says_plainly_when_nothing_reached_the_workspace(tmp_p
 
 
 def test_a_helper_that_isnt_to_apply_its_changes_only_hands_back_a_patch(tmp_path, monkeypatch):
-    import subprocess
     from pathlib import Path
 
     from modulus.core.resources.agent import WORKSPACE_OVERRIDE
@@ -761,9 +739,8 @@ def test_a_helper_that_isnt_to_apply_its_changes_only_hands_back_a_patch(tmp_pat
     assert refused.is_error and "needs a git repository" in refused.result
     assert (folder / "a.txt").read_text() == "one\n"
 
-    for args in (["init", "-q"], ["config", "user.email", "t@example.com"], ["config", "user.name", "T"],
-                 ["add", "."], ["commit", "-q", "-m", "init"]):
-        subprocess.run(["git", "-C", str(folder), *args], check=True)
+    init_repo(folder)
+    commit_all(folder, "Add a")
     result = delegate("two\n").result
     assert '"status": "patch"' in result and '"files_changed": ["a.txt"]' in result and "+two" in result
     assert (folder / "a.txt").read_text() == "one\n"

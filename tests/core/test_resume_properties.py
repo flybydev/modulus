@@ -22,7 +22,7 @@ from modulus.core.resources.agent import WORKSPACE_OVERRIDE
 from modulus.core.resources.flow import Flow, FlowError
 from modulus.core.runs import Checkpoint, RunStore
 from modulus.core.serving.live import LiveDeployment
-from tests.support.git_repos import init_repo
+from tests.support.git_repos import flow_branches, git, init_repo
 from tests.support.projects import node_functions
 
 
@@ -504,19 +504,9 @@ template = "gave up cleanly"
         err = capsys.readouterr().err
         assert "[modulus] warning: preserved uncommitted work on branch " in err
 
-        branches = subprocess.run(
-            ["git", "-C", str(repo), "branch", "--list", "modulus/main-*", "--format=%(refname:short)"],
-            capture_output=True, text=True, check=True,
-        ).stdout.strip().splitlines()
-        assert len(branches) == 1
-        branch = branches[0]
+        [branch] = flow_branches(repo)
         assert branch in err
-
-        content = subprocess.run(
-            ["git", "-C", str(repo), "show", f"{branch}:wip.txt"],
-            capture_output=True, text=True, check=True,
-        ).stdout
-        assert content == "uncommitted work from give_up run"
+        assert git(repo, "show", f"{branch}:wip.txt") == "uncommitted work from give_up run"
     finally:
         _cleanup_worktrees(repo)
 
@@ -583,12 +573,9 @@ def test_worktree_merge_deleted_branch_clean_and_dirty(tmp_path, monkeypatch, ca
         ws = Path(WORKSPACE_OVERRIDE.get() or repo)
         fname = cfg.get("file", "merged.txt")
         (ws / fname).write_text(f"{fname}\n", encoding="utf-8")
-        subprocess.run(["git", "-C", str(ws), "add", fname], check=True, capture_output=True)
-        subprocess.run(["git", "-C", str(ws), "commit", "-m", f"add {fname}"], check=True, capture_output=True)
-        br = subprocess.run(
-            ["git", "-C", str(ws), "rev-parse", "--abbrev-ref", "HEAD"],
-            check=True, capture_output=True, text=True,
-        ).stdout.strip()
+        git(ws, "add", fname)
+        git(ws, "commit", "-m", f"add {fname}")
+        br = git(ws, "rev-parse", "--abbrev-ref", "HEAD")
         ok, msg = merge_flow_branch(str(repo), "main", br, worktree=str(ws), delete_branch=True)
         assert ok, msg
         return br
@@ -626,11 +613,7 @@ type = "merge_dirty"
         assert "preserved uncommitted" not in err_clean
         reloaded = store.get("run-merge-clean")
         assert reloaded is not None and "worktree" not in reloaded.data
-        branch_check = subprocess.run(
-            ["git", "-C", str(repo), "show-ref", "--verify", "--quiet", f"refs/heads/{res_clean.output}"],
-            capture_output=True,
-        )
-        assert branch_check.returncode != 0
+        assert res_clean.output.startswith("modulus/") and res_clean.output not in flow_branches(repo)
 
         # (b) Dirty file written after merge_flow_branch deleted the branch: reattached and committed.
         rec_dirty = store.create("run-merge-dirty", "chat", "go", None)
@@ -638,11 +621,7 @@ type = "merge_dirty"
         res_dirty = flow_dirty.run("go", checkpoint=rec_dirty.checkpoint("wt_dirty"))
         err_dirty = capsys.readouterr().err
         assert f"preserved uncommitted work on branch {res_dirty.output}" in err_dirty
-        content = subprocess.run(
-            ["git", "-C", str(repo), "show", f"{res_dirty.output}:leftover.txt"],
-            check=True, capture_output=True, text=True,
-        ).stdout
-        assert content == "dirty after merge"
+        assert git(repo, "show", f"{res_dirty.output}:leftover.txt") == "dirty after merge"
     finally:
         _cleanup_worktrees(repo)
 
@@ -887,10 +866,6 @@ type = "join"
     assert "coop-ok" in resumed.output
 
 
-def _git_out(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
-
-
 def _killed_run(repo: Path, project_dir: Path, kept: Path):
     """A deployment whose session "s" has a run that was killed with an uncommitted file in its worktree."""
     subprocess.run(["git", "worktree", "add", "-q", "-b", "modulus/main-dead", str(kept)], cwd=repo, check=True)
@@ -921,8 +896,8 @@ def test_a_killed_requests_work_waits_while_the_person_is_on_another_branch_and_
         subprocess.run(["git", "checkout", "-q", "main"], cwd=repo, check=True)
         assert dep.push("chat", "carry on", "s").error is None
         # Kept for the request after that one too, since it still isn't merged
-        assert _git_out(repo, "show", "modulus/main-dead:draft.txt") == "half done"
-        assert _git_out(repo, "branch", "--list", "modulus/*", "--format=%(refname:short)") == "modulus/main-dead"
+        assert git(repo, "show", "modulus/main-dead:draft.txt") == "half done"
+        assert flow_branches(repo) == ["modulus/main-dead"]
     finally:
         _cleanup_worktrees(repo)
 
@@ -946,7 +921,7 @@ def test_leftover_work_that_cant_be_committed_stops_the_request_and_is_kept(tmp_
     kept = tmp_path / "kept"
     subprocess.run(["git", "worktree", "add", "-q", "-b", "modulus/main-dead", str(kept)], cwd=repo, check=True)
     (kept / "draft.txt").write_text("half done")
-    lock = Path(_git_out(kept, "rev-parse", "--absolute-git-dir")) / "index.lock"
+    lock = Path(git(kept, "rev-parse", "--absolute-git-dir")) / "index.lock"
     lock.write_text("")
     left = {"path": str(kept), "branch": "modulus/main-dead", "repo_root": str(repo.resolve()),
             "origin_branch": "main", "carried": True}
@@ -959,4 +934,4 @@ def test_leftover_work_that_cant_be_committed_stops_the_request_and_is_kept(tmp_
     lock.unlink()
     record.set(worktree=left)
     with open_flow_worktree("main", record.checkpoint("main")):
-        assert _git_out(kept, "status", "--porcelain") == ""
+        assert git(kept, "status", "--porcelain") == ""
