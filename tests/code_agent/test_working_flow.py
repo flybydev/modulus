@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from code_tools.approvals import classifier
 from rich.console import Console
 
 from modulus.cli.commands.init import HOME_TEMPLATE
@@ -337,7 +338,7 @@ def in_worktrees(working_flow, repo, tmp_path, monkeypatch):
             shown = json.loads(messages[0].content)
             merges = not shown["earlier_work"] or "merge" in shown["request"]
             return LLMResponse(text=json.dumps({"change": "merge" if merges else "hold", "leave_out": []}))
-    monkeypatch.setattr("code_tools.approvals.classifier._get_classifier_llm", Reader)
+    monkeypatch.setattr(classifier, "_get_classifier_llm", Reader)
     monkeypatch.setenv("MODULUS_CWD", str(repo))
     script, agents = working_flow
     store = RunStore(tmp_path / "home", "modulus")

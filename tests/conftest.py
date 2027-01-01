@@ -317,6 +317,7 @@ def no_cheap_model(monkeypatch):
     The code agent's own questions to the cheap model (whether to merge, whether to allow an action) find none unless a
     test scripts one. no_network doesn't stop a model that's reached through a program, such as Claude Code.
     """
+    # By its path: code_tools can't be imported at the top of this file, which is what puts its folder on sys.path
     monkeypatch.setattr("code_tools.approvals.classifier._get_classifier_llm", lambda: None)
 
 

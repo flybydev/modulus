@@ -20,7 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from code_tools.approvals import saved_rules
+from code_tools.approvals import classifier, saved_rules
 from code_tools.approvals.secret_names import SENSITIVE, SENSITIVE_GLOBS
 from code_tools.editing import files
 from code_tools.state import git_ignores
@@ -714,7 +714,7 @@ def test_only_what_git_ignores_counts_as_ignored(repo, design, tmp_path):
 @pytest.mark.parametrize("away", [True, False])
 def test_an_ignored_credentials_file_is_never_read_from_a_worktree_without_a_question(
         repo, tmp_path, monkeypatch, name, away):
-    monkeypatch.setattr("code_tools.approvals.classifier.classify", lambda action: pytest.fail("the classifier was asked"))
+    monkeypatch.setattr(classifier, "classify", lambda action: pytest.fail("the classifier was asked"))
     (repo / ".gitignore").write_text(f"{name}\nkept/\n")
     (repo / "kept").mkdir()
     for file in (repo / name, repo / "kept" / name):

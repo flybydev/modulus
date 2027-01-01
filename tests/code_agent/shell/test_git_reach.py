@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 from code_tools import state
-from code_tools.approvals import actions, permissions
+from code_tools.approvals import actions, classifier, permissions
 from code_tools.coordination import rex
 from code_tools.shell import git_reach
 
@@ -451,7 +451,7 @@ def test_a_yes_counts_once_and_the_question_says_why(tree, ran):
 @pytest.mark.parametrize("sandbox", [False, True])
 def test_neither_the_model_nor_the_sandbox_lets_it_through(tree, monkeypatch, sandbox):
     monkeypatch.setenv("CODE_APPROVALS", "auto")
-    monkeypatch.setattr("code_tools.approvals.classifier.classify", unjudged)
+    monkeypatch.setattr(classifier, "classify", unjudged)
     monkeypatch.setattr(shell, "sandbox_on", lambda: sandbox)
     with asking(lambda question, choices: "no"), refused("declined"):
         shell.run_command("git update-ref refs/heads/main HEAD")

@@ -12,7 +12,7 @@ import subprocess
 import time
 
 import pytest
-from code_tools.approvals import saved_rules
+from code_tools.approvals import classifier, saved_rules
 from code_tools.coordination import rex
 from code_tools.editing import files
 from code_tools.git import rewind
@@ -101,7 +101,7 @@ def test_the_question_shows_all_of_a_long_change(project, asked):
 ], ids=["write", "edit", "multi_edit", "letter case", "link", "dots"])
 def test_no_file_tool_changes_them_in_any_mode(project, asked, monkeypatch, mode, change):
     monkeypatch.setenv("CODE_APPROVALS", mode)
-    monkeypatch.setattr("code_tools.approvals.classifier.classify", lambda action: pytest.fail("the classifier was asked"))
+    monkeypatch.setattr(classifier, "classify", lambda action: pytest.fail("the classifier was asked"))
     (project / "link.toml").symlink_to("modulus.toml")
     if not (project / "Modulus.TOML").exists():
         (project / "Modulus.TOML").write_text(ASK)    # where letter case tells files apart
@@ -297,7 +297,7 @@ def test_without_a_person_it_is_refused_with_what_to_do_instead(allowed):
 
 def test_an_automatic_turn_doesnt_leave_it_to_the_classifier(allowed, monkeypatch):
     monkeypatch.setenv("CODE_APPROVALS", "auto")
-    monkeypatch.setattr("code_tools.approvals.classifier.classify", lambda action: pytest.fail("the classifier was asked"))
+    monkeypatch.setattr(classifier, "classify", lambda action: pytest.fail("the classifier was asked"))
     with unattended():
         for change in (lambda: files.edit_file("modulus.toml", '"ask"', '"allow"'),
                        lambda: shell.run_command("rm modulus.toml")):

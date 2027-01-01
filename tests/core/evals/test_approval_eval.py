@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from code_tools.approvals import approval_eval, decision_log, permissions, saved_rules
+from code_tools.approvals import classifier as classifier_module
 from code_tools.approvals.classifier import _conversation
 from code_tools.shell.commands import command_is_safe
 from code_tools.shell.named_files import _scripts_outside
@@ -59,7 +60,7 @@ class Classifier:
 def classifier(monkeypatch):
     def use(decide, price=None):
         fake = Classifier(decide, price)
-        monkeypatch.setattr("code_tools.approvals.classifier._get_classifier_llm", lambda: fake)
+        monkeypatch.setattr(classifier_module, "_get_classifier_llm", lambda: fake)
         return fake
     return use
 

@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from code_tools.approvals import classifier
 
 from modulus.core.approvals.allow_rules import matches
 from modulus.core.evals.runner import function_runner, load_eval, run_eval
@@ -40,7 +41,7 @@ class Reader:
 @pytest.fixture
 def reader(monkeypatch):
     model = Reader()
-    monkeypatch.setattr("code_tools.approvals.classifier._get_classifier_llm", lambda: model)
+    monkeypatch.setattr(classifier, "_get_classifier_llm", lambda: model)
     git_and_checks._baseline.clear()
     yield model
     git_and_checks._baseline.clear()

@@ -14,9 +14,9 @@ from types import SimpleNamespace
 
 import pytest
 from code_tools import processes, state, web
+from code_tools.approvals import classifier as classifier_module
 from code_tools.approvals import permissions, saved_rules
 from code_tools.approvals.actions import Action
-from code_tools.approvals.classifier import _get_classifier_llm
 from code_tools.approvals.paths import path_action
 from code_tools.coordination import minor_edits, rex
 from code_tools.git import coauthor
@@ -40,7 +40,7 @@ from tests.support.fakes import ScriptedLLM, tool_call
 from tests.support.tool_parts import code, git_and_checks, refused, shell
 
 # The real one: tests find none (no_cheap_model in conftest.py)
-get_classifier_llm = _get_classifier_llm
+real_classifier_llm = classifier_module._get_classifier_llm
 
 
 @pytest.mark.parametrize("value", ["allow", "auto", "ask"])
@@ -203,7 +203,7 @@ def test_the_home_templates_commented_out_defaults_are_the_ones_the_code_uses(tm
 
 
 def test_auto_without_a_classifier_model_asks(repo, monkeypatch):
-    monkeypatch.setattr("code_tools.approvals.classifier._get_classifier_llm", lambda: None)
+    monkeypatch.setattr(classifier_module, "_get_classifier_llm", lambda: None)
     person = Person("yes")
     with asking(person):
         assert "exit code 0" in code("run_command")(ORDINARY)
@@ -288,12 +288,12 @@ def test_the_classifier_uses_the_profile_in_use(tmp_path, monkeypatch):
     monkeypatch.setattr(project, "load_project", load)
     monkeypatch.setattr(build, "build_providers", lambda config: {})
     monkeypatch.setattr(build, "build_llms", lambda config, providers: {"cheap": object()})
-    monkeypatch.setattr("code_tools.approvals.classifier._CLASSIFIER_CACHE", None)
+    monkeypatch.setattr(classifier_module, "_CLASSIFIER_CACHE", None)
     try:
-        first = get_classifier_llm()
-        assert get_classifier_llm() is first
+        first = real_classifier_llm()
+        assert real_classifier_llm() is first
         settings.use_profile("local")
-        assert get_classifier_llm() is not first     # switched in the chat: not the cached one
+        assert real_classifier_llm() is not first     # switched in the chat: not the cached one
     finally:
         settings.use_profile(None)
     assert loaded == [None, "local"]

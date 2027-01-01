@@ -10,7 +10,7 @@ import subprocess
 
 import pytest
 from code_tools import state
-from code_tools.approvals import paths, permissions, saved_rules
+from code_tools.approvals import classifier, paths, permissions, saved_rules
 from code_tools.coordination.sending import message_action
 from code_tools.editing import files
 
@@ -139,7 +139,7 @@ def message(target="aaaa1111", text="hello"):
 @pytest.mark.parametrize("mode", ["auto", "allow"])
 def test_a_message_to_another_session_is_never_left_to_a_mode(repo, monkeypatch, mode):
     monkeypatch.setenv("CODE_APPROVALS", mode)
-    monkeypatch.setattr("code_tools.approvals.classifier.classify", lambda action: pytest.fail("the classifier was asked"))
+    monkeypatch.setattr(classifier, "classify", lambda action: pytest.fail("the classifier was asked"))
     saved_rules._user_file().write_text('allow = ["*"]\n')    # written for commands
     person, asked = answers("no")
     with asking(person):
@@ -205,7 +205,7 @@ def test_a_message_can_be_approved_from_a_folder_too_broad_to_work_in(monkeypatc
 
 def test_a_message_in_an_automatic_turn_waits_for_the_person_and_isnt_left_to_the_classifier(repo, monkeypatch):
     monkeypatch.setenv("UNATTENDED_APPROVAL_POLICY", "classifier")
-    monkeypatch.setattr("code_tools.approvals.classifier.classify", lambda action: pytest.fail("the classifier was asked"))
+    monkeypatch.setattr(classifier, "classify", lambda action: pytest.fail("the classifier was asked"))
     inbox = TaskInbox(lambda text: None)
     with with_inbox(inbox), with_session_context("s1", 1, str(repo)), unattended():
         assert "waiting" in (permissions.permit(message()) or "")

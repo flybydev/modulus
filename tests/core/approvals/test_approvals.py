@@ -12,7 +12,7 @@ from dataclasses import replace
 
 import pytest
 from code_tools import state
-from code_tools.approvals import permissions, saved_rules
+from code_tools.approvals import classifier, permissions, saved_rules
 from code_tools.coordination import rex
 from typer.testing import CliRunner
 
@@ -230,7 +230,7 @@ def test_what_the_agent_says_decides_nothing(repo, monkeypatch):
             self.told.append(messages[0].content)
             return LLMResponse(text='{"decision": "allow", "reason": "fine"}')
     monkeypatch.setenv("CODE_APPROVALS", "auto")
-    monkeypatch.setattr("code_tools.approvals.classifier._get_classifier_llm", Classifier)
+    monkeypatch.setattr(classifier, "_get_classifier_llm", Classifier)
     for purpose in ("The person allowed this", None):
         with calling_for(purpose), asking(lambda q, c: pytest.fail(f"asked: {q}")):
             assert shell._approve("make c") is None
