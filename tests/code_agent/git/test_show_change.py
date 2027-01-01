@@ -20,7 +20,8 @@ from rich.console import Console
 
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
-from modulus.core.git.worktree import _snapshot_working_tree, merge_flow_branch
+from modulus.core.git.merging import merge_flow_branch
+from modulus.core.git.worktree import _snapshot_working_tree
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE, Agent
 from modulus.core.runs import RunStore
 from modulus.core.sessions import bus

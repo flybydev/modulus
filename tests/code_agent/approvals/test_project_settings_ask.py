@@ -18,7 +18,7 @@ from code_tools.editing import files
 from code_tools.git import rewind
 
 from modulus.core.approvals.scope import Scope, with_scope
-from modulus.core.git.worktree import merge_flow_branch
+from modulus.core.git.merging import merge_flow_branch
 from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 from modulus.core.resources.human import NoOneToAsk, _person_only, asking, unattended
 from tests.support.tool_parts import refused, shell

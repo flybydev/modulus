@@ -19,7 +19,7 @@ from code_tools.coordination import minor_edits
 
 from modulus.core import settings
 from modulus.core.git.merge_queue import QueuedMerge
-from modulus.core.git.worktree import _git_merge_lock, merge_flow_branch
+from modulus.core.git.merging import _git_merge_lock, merge_flow_branch
 from tests.support.fakes import tool_call
 from tests.support.git_repos import git
 from tests.support.tool_parts import code

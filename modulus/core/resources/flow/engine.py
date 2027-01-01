@@ -34,7 +34,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
-from modulus.core.git.worktree import _flow_worktree, _read_only_checkout, in_flow_worktree
+from modulus.core.git.flow_worktree import _flow_worktree, _read_only_checkout, in_flow_worktree
 from modulus.core.invariants import invariant
 from modulus.core.models.flow import FlowConfig, StepConfig
 from modulus.core.nodes import NodeTypes

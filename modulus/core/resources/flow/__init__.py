@@ -2,7 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-from modulus.core.git.worktree import merge_flow_branch
+from modulus.core.git.merging import merge_flow_branch
 from modulus.core.resources.flow.arrivals import INPUT, Arrival, plain_text
 from modulus.core.resources.flow.engine import Flow
 from modulus.core.resources.flow.graph import (

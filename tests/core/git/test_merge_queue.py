@@ -26,7 +26,7 @@ from code_tools.git.update_branch import update_branch
 from modulus.core import process, settings
 from modulus.core.git import merge_queue
 from modulus.core.git.merge_queue import QueuedMerge
-from modulus.core.git.worktree import IDLE_WORKTREE_SECONDS, tidy_flow_branches
+from modulus.core.git.tidying import IDLE_WORKTREE_SECONDS, tidy_flow_branches
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE
 from modulus.core.resources.flow import FlowError
 from modulus.core.resources.human import asking
@@ -76,7 +76,7 @@ def test_a_worker_takes_its_next_part_while_its_last_one_waits_to_merge(gated, h
     old = time.time() - 2 * IDLE_WORKTREE_SECONDS
     for path in [places[0], *places[0].rglob("*")]:
         os.utime(path, (old, old))
-    monkeypatch.setattr("modulus.core.git.worktree._last_touched", lambda _path: old)
+    monkeypatch.setattr("modulus.core.git.tidying._last_touched", lambda _path: old)
     tidy_flow_branches(str(healthy), git(healthy, "branch", "--show-current"))
     assert places[0].is_dir() and flow_branches(healthy) == [branch]
 

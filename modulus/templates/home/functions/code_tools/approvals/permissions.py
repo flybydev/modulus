@@ -73,7 +73,7 @@ from code_tools.approvals.secret_names import SENSITIVE
 from code_tools.state import approved_keys, in_session_folder, plans, readable_outside, session_folder, workspace
 from modulus.core.approvals.allow_rules import matches_pane
 from modulus.core.approvals.scope import current_scope
-from modulus.core.git.worktree import in_read_only_checkout
+from modulus.core.git.flow_worktree import in_read_only_checkout
 from modulus.core.resources.human import (
     BatchedAnswer,
     BatchItem,

@@ -118,7 +118,7 @@ def leave_uncommitted(answer: str, branch: str, orig_ws: str, orig_br: str, base
     Apply the branch's change to the person's working tree, uncommitted, as the request asked (or may have: `why`): the
     answer, and what became of the work (see not_merged).
     """
-    from modulus.core.git.worktree import apply_flow_branch
+    from modulus.core.git.merging import apply_flow_branch
 
     files, error = apply_flow_branch(orig_ws, orig_br, branch, base)
     if error:

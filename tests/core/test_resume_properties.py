@@ -15,7 +15,8 @@ from pathlib import Path
 import pytest
 
 from modulus.cli.commands.runs import resume as cli_resume
-from modulus.core.git.worktree import _flow_worktree, merge_flow_branch
+from modulus.core.git.flow_worktree import _flow_worktree
+from modulus.core.git.merging import merge_flow_branch
 from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE
 from modulus.core.resources.flow import Flow, FlowError

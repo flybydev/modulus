@@ -142,7 +142,7 @@ def test_with_no_one_to_ask_a_write_outside_is_declined_with_what_would_allow_it
 
 
 def test_a_read_only_checkout_refuses_a_write_outside(repo, outside):
-    from modulus.core.git.worktree import _READ_ONLY_CHECKOUT
+    from modulus.core.git.flow_worktree import _READ_ONLY_CHECKOUT
     settings.set_var("CODE_ADDED_DIRS", str(outside.parent))
     token = _READ_ONLY_CHECKOUT.set(True)
     try:

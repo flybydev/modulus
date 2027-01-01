@@ -30,8 +30,8 @@ from code_tools.git.commit_step import commit_rules, recent_subjects, usable_com
 from code_tools.git.held_back import secret_line
 from code_tools.state import files_read, git_ignores, is_git, project_var, run_program, workspace
 from code_tools.stopping import stop_flag
+from modulus.core.git.merging import _git_merge_lock, _git_until_stopped
 from modulus.core.git.run import git
-from modulus.core.git.worktree import _git_merge_lock, _git_until_stopped
 from modulus.core.resources.agent import Stopped
 from modulus.core.resources.llm.messages import ToolOutput
 

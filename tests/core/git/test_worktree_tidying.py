@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-Tests for what the start of a flow clears of earlier ones (tidy_flow_branches in modulus/core/git/worktree.py): worktrees and
+Tests for what the start of a flow clears of earlier ones (tidy_flow_branches in modulus/core/git/tidying.py): worktrees and
 branches go once their work is proved to be on the origin branch, and anything else stays.
 """
 import json
@@ -17,17 +17,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from modulus.core.git import worktree
+from modulus.core.git import flow_worktree, tidying, worktree
 from modulus.core.git.branches import already_on
+from modulus.core.git.flow_worktree import _flow_worktree
 from modulus.core.git.merge_queue import QueuedMerge
-from modulus.core.git.worktree import (
-    IDLE_WORKTREE_SECONDS,
-    _flow_worktree,
-    _snapshot_working_tree,
-    merge_flow_branch,
-    tidy_flow_branches,
-    wait_for_tidying,
-)
+from modulus.core.git.merging import merge_flow_branch
+from modulus.core.git.tidying import IDLE_WORKTREE_SECONDS, tidy_flow_branches, wait_for_tidying
+from modulus.core.git.worktree import _snapshot_working_tree
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE
 from modulus.core.runs import RunStore
 from modulus.core.state.machine_lock import machine_store
@@ -44,7 +40,7 @@ def _with(**changes):
 @pytest.fixture(autouse=True)
 def time_enough(monkeypatch):
     """On a busy machine git can take longer than tidying has, and what should go would wait for the next flow."""
-    monkeypatch.setattr(worktree, "TIDY_SECONDS", 3600.0)
+    monkeypatch.setattr(tidying, "TIDY_SECONDS", 3600.0)
 
 
 @pytest.fixture
@@ -320,14 +316,14 @@ def test_the_branch_a_merge_puts_a_detached_head_on_is_modulus_own(origin):
 def test_a_commit_made_on_a_branch_while_it_is_looked_at_is_kept(origin, monkeypatch):
     git(origin, "branch", "modulus/coding-0000000a")
     work = git(origin, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "just now")
-    real = worktree.git
+    real = tidying.git
 
     def commits_meanwhile(folder, *args, **options):
         done = real(folder, *args, **options)
         if any(arg.startswith("--merged=") for arg in args):
             git(origin, "update-ref", "refs/heads/modulus/coding-0000000a", work)
         return done
-    monkeypatch.setattr(worktree, "git", commits_meanwhile)
+    monkeypatch.setattr(tidying, "git", commits_meanwhile)
     assert _tidy(origin) == [] and git(origin, "rev-parse", "modulus/coding-0000000a") == work
 
 
@@ -436,7 +432,7 @@ def test_a_flow_branch_in_a_folder_modulus_did_not_make_keeps_it_though_its_work
         _squash(origin, commit_texts(path, "work", **{path.name: "1\n"}))
         _mark(path)
     with monkeypatch.context() as moved:
-        moved.setattr(worktree.tempfile, "tempdir", str(tmp_path / "another-temporary-folder"))
+        moved.setattr(tidying.tempfile, "tempdir", str(tmp_path / "another-temporary-folder"))
         assert _tidy(origin) == [] and elsewhere.is_dir()
     assert _tidy(origin) == ["modulus/coding-0000000b"] and named.is_dir() and not elsewhere.exists()
 
@@ -446,14 +442,14 @@ def test_a_commit_made_in_a_detached_worktree_while_it_is_looked_at_is_kept(orig
     _squash(origin, commit_texts(path, "work", new="1\n"))
     git(path, "checkout", "-q", "--detach")
     _mark(path)
-    real = worktree.git
+    real = tidying.git
 
     def commits_meanwhile(folder, *args, **options):
         done = real(folder, *args, **options)
         if "status" in args:
             commit_texts(path, "just now", more="1\n")
         return done
-    monkeypatch.setattr(worktree, "git", commits_meanwhile)
+    monkeypatch.setattr(tidying, "git", commits_meanwhile)
     _tidy(origin)
     assert (path / "more.txt").is_file()
 
@@ -570,7 +566,7 @@ def test_a_flow_starts_without_waiting_for_tidying_and_only_one_tidies_at_a_time
     def tidy(*args):
         began.append(args)
         assert go_on.wait(30)
-    monkeypatch.setattr(worktree, "tidy_flow_branches", tidy)
+    monkeypatch.setattr(tidying, "tidy_flow_branches", tidy)
     try:
         with _flow_worktree("coding"):
             assert Path(WORKSPACE_OVERRIDE.get() or "").name.startswith("modulus-flow-")
@@ -578,7 +574,7 @@ def test_a_flow_starts_without_waiting_for_tidying_and_only_one_tidies_at_a_time
             while not began and time.monotonic() < deadline:
                 time.sleep(0.01)
             with _flow_worktree("coding"):
-                others = [t for t in threading.enumerate() if t.name == worktree._TIDY_THREAD]
+                others = [t for t in threading.enumerate() if t.name == tidying._TIDY_THREAD]
                 while sum(t.is_alive() for t in others) > 1 and time.monotonic() < deadline:
                     time.sleep(0.01)
                 assert len(began) == 1 and sum(t.is_alive() for t in others) == 1
@@ -590,7 +586,7 @@ def test_tidying_that_fails_says_nothing_and_the_next_flow_tidies(origin, flow, 
     monkeypatch.setenv("MODULUS_CWD", str(origin))
     name = _landed_branch(origin, flow, "0000000a")
     with monkeypatch.context() as broken:
-        broken.setattr(worktree, "_worktrees", lambda repo_root: 1 / 0)
+        broken.setattr(tidying, "_worktrees", lambda repo_root: 1 / 0)
         with _flow_worktree("coding"):
             wait_for_tidying()
     assert name in _branches(origin) and capfd.readouterr() == ("", "")
@@ -601,22 +597,22 @@ def test_tidying_that_fails_says_nothing_and_the_next_flow_tidies(origin, flow, 
 
 def test_a_branch_is_not_deleted_while_a_worktree_is_made_on_it(origin, flow, tmp_path, monkeypatch):
     """git makes the branch first: until the worktree is there, nothing else says that it's in use."""
-    name, real, at_the_lock = _landed_branch(origin, flow, "0000000a"), worktree._repo_lock, threading.Event()
+    name, real, at_the_lock = _landed_branch(origin, flow, "0000000a"), tidying._repo_lock, threading.Event()
 
     def lock(repo_root, lock_name, **how):
-        if threading.current_thread() is tidying:
+        if threading.current_thread() is thread:
             at_the_lock.set()
         return real(repo_root, lock_name, **how)
     removed = []
-    tidying = threading.Thread(target=lambda: removed.extend(_tidy(origin)))
-    monkeypatch.setattr(worktree, "_repo_lock", lock)
+    thread = threading.Thread(target=lambda: removed.extend(_tidy(origin)))
+    monkeypatch.setattr(tidying, "_repo_lock", lock)
     with worktree._making_worktree(str(origin)):
-        tidying.start()
+        thread.start()
         assert at_the_lock.wait(30)
-        tidying.join(0.3)
-        assert tidying.is_alive() and name in _branches(origin)
+        thread.join(0.3)
+        assert thread.is_alive() and name in _branches(origin)
         git(origin, "worktree", "add", "-q", str(tmp_path / "resumed"), name)
-    tidying.join(30)
+    thread.join(30)
     assert removed == [] and name in _branches(origin)
 
 
@@ -627,7 +623,7 @@ def test_a_worktree_just_made_survives_tidying_before_its_flow_holds_it(origin, 
     monkeypatch.setenv("MODULUS_CWD", str(origin))
     runs = RunStore(tmp_path / "project", "code")
     record = runs.create("r1", "n", "do it", "s")
-    monkeypatch.setattr(worktree, "_tidy_in_background", lambda *args: None)
+    monkeypatch.setattr(flow_worktree, "_tidy_in_background", lambda *args: None)
     if kind == "resumed":       # its work landed another way meanwhile, so only the run says it's in use
         with pytest.raises(KeyboardInterrupt), _flow_worktree("coding", record.checkpoint("coding")):
             path = Path(WORKSPACE_OVERRIDE.get() or "")
@@ -636,7 +632,7 @@ def test_a_worktree_just_made_survives_tidying_before_its_flow_holds_it(origin, 
         _drop_folder(origin, path)
     if kind == "snapshot":
         (origin / "ideas.txt").write_text("the person's\n")
-    real, tidied = worktree._hold_worktree, []
+    real, tidied = flow_worktree._hold_worktree, []
 
     def hold(path, only_if_free=False):
         if not only_if_free:
@@ -646,7 +642,7 @@ def test_a_worktree_just_made_survives_tidying_before_its_flow_holds_it(origin, 
                 place.touch()
             tidied.append(_tidy(origin, runs.store))
         return real(path, only_if_free)
-    monkeypatch.setattr(worktree, "_hold_worktree", hold)
+    monkeypatch.setattr(flow_worktree, "_hold_worktree", hold)
     with _flow_worktree("coding", record.checkpoint("coding")):
         path = Path(WORKSPACE_OVERRIDE.get() or "")
         assert tidied == [[]] and (path / "shared.txt").is_file()
@@ -664,8 +660,8 @@ def test_flows_make_their_worktrees_under_the_lock_tidying_waits_for(origin, tmp
                 free.append(alone)
         return real(args, *rest, **options)
     record = RunStore(tmp_path / "project", "code").create("r1", "n", "do it", "s")
-    monkeypatch.setattr(worktree, "_tidy_in_background", lambda *args: None)
-    monkeypatch.setattr(worktree.subprocess, "run", run)
+    monkeypatch.setattr(flow_worktree, "_tidy_in_background", lambda *args: None)
+    monkeypatch.setattr(subprocess, "run", run)
     with pytest.raises(KeyboardInterrupt), _flow_worktree("coding", record.checkpoint("coding")):
         path = Path(WORKSPACE_OVERRIDE.get())
         commit_texts(path, "work", new="1\n")
@@ -679,8 +675,8 @@ def test_flows_make_their_worktrees_under_the_lock_tidying_waits_for(origin, tmp
 # ---------- how long it takes ----------
 
 def _count_looks(monkeypatch):
-    asked, real = [], worktree._Landed._look
-    monkeypatch.setattr(worktree._Landed, "_look", lambda self, *args: asked.append(args[2]) or real(self, *args))
+    asked, real = [], tidying._Landed._look
+    monkeypatch.setattr(tidying._Landed, "_look", lambda self, *args: asked.append(args[2]) or real(self, *args))
     return asked
 
 
@@ -709,7 +705,7 @@ def test_out_of_time_the_rest_waits_for_the_next_flow_and_none_is_passed_over_fo
     asked = _count_looks(monkeypatch)
     real = time.monotonic
     # Each look takes all the time there is
-    monkeypatch.setattr(worktree.time, "monotonic", lambda: real() + len(asked) * worktree.TIDY_SECONDS * 2)
+    monkeypatch.setattr(tidying.time, "monotonic", lambda: real() + len(asked) * tidying.TIDY_SECONDS * 2)
     for turn in range(3):
         # Each move of main touches a file of every branch
         commit_texts(origin, "main moves", **{f"n{digits}": f"main {turn}\n" for digits in ("0000000a", "0000000b", "0000000c")})
@@ -721,7 +717,7 @@ def test_out_of_time_the_rest_waits_for_the_next_flow_and_none_is_passed_over_fo
 # ---------- with the code flow ----------
 
 def test_merged_flow_branches_and_dead_worktrees_are_tidied_but_unmerged_work_is_kept(repo, tmp_path):
-    from modulus.core.git.worktree import tidy_flow_branches
+    from modulus.core.git.tidying import tidy_flow_branches
 
     git(repo, "branch", "modulus/code-0000000a")
     git(repo, "checkout", "-q", "-b", "modulus/code-unmerged")
@@ -745,7 +741,7 @@ def test_merged_flow_branches_and_dead_worktrees_are_tidied_but_unmerged_work_is
 
 
 def test_a_flow_worktree_idle_for_a_day_is_removed_but_its_branch_kept(repo, tmp_path):
-    from modulus.core.git.worktree import IDLE_WORKTREE_SECONDS, tidy_flow_branches
+    from modulus.core.git.tidying import IDLE_WORKTREE_SECONDS, tidy_flow_branches
 
     def flow_worktree(name, idle):
         path = tmp_path / f"modulus-flow-coding-{name}"

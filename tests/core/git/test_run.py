@@ -8,8 +8,8 @@ import subprocess
 
 import pytest
 
+from modulus.core.git.merging import _git_until_stopped
 from modulus.core.git.run import git, git_bytes
-from modulus.core.git.worktree import _git_until_stopped
 
 
 @pytest.fixture

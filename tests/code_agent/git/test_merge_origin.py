@@ -169,7 +169,7 @@ def test_a_static_check_that_finishes_the_second_time_lets_the_merge_go_on(repo,
 
 
 def test_fast_forward_skips_the_check(repo, tmp_path):
-    from modulus.core.git.worktree import merge_flow_branch
+    from modulus.core.git.merging import merge_flow_branch
     wt = add_worktree(repo, tmp_path)
     (wt / "b.txt").write_text("b\n")
     commit_all(wt, "branch")
@@ -186,7 +186,8 @@ def test_fast_forward_skips_the_check(repo, tmp_path):
 @pytest.mark.parametrize("snapshot", [False, True])
 def test_what_the_check_left_is_verified_against_the_origin_branch_without_its_hooks(repo, tmp_path, snapshot):
     """However many commits the change has, its first one must not pass for the origin branch's own state."""
-    from modulus.core.git.worktree import SNAPSHOT_MESSAGE, merge_flow_branch
+    from modulus.core.git.merging import merge_flow_branch
+    from modulus.core.git.worktree import SNAPSHOT_MESSAGE
 
     wt, base = add_worktree(repo, tmp_path), None
     if snapshot:
@@ -212,7 +213,7 @@ def test_what_the_check_left_is_verified_against_the_origin_branch_without_its_h
 
 
 def test_a_merge_stopped_while_git_writes_the_files_leaves_none_of_them(repo, tmp_path):
-    from modulus.core.git.worktree import merge_flow_branch
+    from modulus.core.git.merging import merge_flow_branch
     from modulus.core.resources.agent import Stopped
 
     (repo / ".gitattributes").write_text("*.slow filter=slow\n")
@@ -393,7 +394,8 @@ def test_saved_program_name_matches_the_path_it_is_invoked_by():
 
 def test_a_snapshot_commit_is_never_merged_even_when_no_base_is_given(repo, tmp_path):
     """A home project's code from before snapshots passes no base: the person's untracked files stay uncommitted."""
-    from modulus.core.git.worktree import SNAPSHOT_MESSAGE, merge_flow_branch
+    from modulus.core.git.merging import merge_flow_branch
+    from modulus.core.git.worktree import SNAPSHOT_MESSAGE
 
     (repo / "IDEAS.md").write_text("my notes\n")            # untracked in the person's checkout
     wt = add_worktree(repo, tmp_path)
@@ -409,7 +411,8 @@ def test_a_snapshot_commit_is_never_merged_even_when_no_base_is_given(repo, tmp_
 
 
 def test_a_commit_main_has_already_leaves_no_empty_one_when_the_branch_is_replayed(repo, tmp_path):
-    from modulus.core.git.worktree import SNAPSHOT_MESSAGE, merge_flow_branch
+    from modulus.core.git.merging import merge_flow_branch
+    from modulus.core.git.worktree import SNAPSHOT_MESSAGE
 
     git(repo, "config", "user.name", "t")
     git(repo, "config", "user.email", "t@t")
@@ -566,7 +569,8 @@ def test_a_change_left_uncommitted_that_conflicts_with_main_stays_on_its_branch(
 def test_the_flow_lands_only_the_branchs_work_when_it_merged_main(repo, tmp_path, monkeypatch, snapshot, conflict,
                                                                   left_over):
     """`left_over`: the run stopped before the merge of main was committed, so its worktree's closing did that."""
-    from modulus.core.git.worktree import LEFTOVER_MESSAGE, _commit_leftovers
+    from modulus.core.git.flow_worktree import _commit_leftovers
+    from modulus.core.git.worktree import LEFTOVER_MESSAGE
 
     wt, base = _started(repo, tmp_path, monkeypatch, snapshot)
     # A new dotfile of the change's own would be left out of the commit: main's isn't new

@@ -6,7 +6,7 @@
 Merges that go on after the request that made the change: each waits on a thread of its session's process until the
 merges queued before it have ended, also those of other sessions on this machine that merge into the same repository.
 
-The locks a merge takes on its way (worktree._git_merge_lock, machine_lock) go to whoever asks at the right moment. So
+The locks a merge takes on its way (merging._git_merge_lock, machine_lock) go to whoever asks at the right moment. So
 the order is kept here, in one list per repository in the home project's state folder
 (~/.modulus/.modulus/merges/<repository>.json). A merge joins at the end of the list, and its turn comes when it's the
 first; every change is a compare-and-swap of the whole list, so two that join at once have an order too.

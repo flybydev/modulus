@@ -405,9 +405,7 @@ def test_no_file_imports_a_test_module():
 LINE_LIMIT = 1000
 # The files that had more when the limit came, with the most each may have. Lower one in any change; raise one only when
 # the request asks for it
-LINES_OVER_LIMIT: dict[str, int] = {
-    "modulus/core/git/worktree.py": 1426,
-}
+LINES_OVER_LIMIT: dict[str, int] = {}
 
 
 def _check_file_sizes(lines: dict[str, int], over: dict[str, int]) -> list[str]:

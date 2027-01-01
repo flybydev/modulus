@@ -291,7 +291,7 @@ def no_sweeper_left_running():
 def no_tidying_left_running(monkeypatch, isolated_modulus_home):
     """A flow tidies up after earlier ones in the background: it ends with the test, while the test's settings hold."""
     yield
-    from modulus.core.git.worktree import wait_for_tidying
+    from modulus.core.git.tidying import wait_for_tidying
 
     wait_for_tidying(timeout=30)
 

@@ -287,7 +287,7 @@ def _conflicting_files(change: CommittedChange) -> list[str]:
     The files in which a committed change conflicts with the origin branch as it is now, for the lead to settle. None
     when that can't be told, or when it isn't the lead's to settle: then the merge finds out, and says so.
     """
-    from modulus.core.git.worktree import _flatten_merges, _replay_after
+    from modulus.core.git.merging import _flatten_merges, _replay_after
 
     folder, branch, base = change.orig_ws, change.branch, change.base
     try:
@@ -335,7 +335,7 @@ def _queue_merge(change: CommittedChange, ctx) -> str | None:
     worktree of its own to leave it, MERGE_APPROVAL = "ask", or a queue that can't be written.
     """
     from modulus.core.git import merge_queue
-    from modulus.core.git.worktree import current_flow_worktree
+    from modulus.core.git.flow_worktree import current_flow_worktree
     from modulus.core.sessions.bus import coordinator_of, current_session_context, with_session_context
 
     session, tree = current_session_context(), current_flow_worktree()

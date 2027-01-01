@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-Tests for what keeps a merge (merge_flow_branch in modulus/core/git/worktree.py) from landing what it shouldn't, and from
+Tests for what keeps a merge (merge_flow_branch in modulus/core/git/merging.py) from landing what it shouldn't, and from
 losing the person's own work or the branch's.
 """
 import subprocess
@@ -11,9 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from modulus.core.git import worktree
+from modulus.core.git import merging
 from modulus.core.git.branches import CheckUnfinished
-from modulus.core.git.worktree import _snapshot_working_tree, merge_flow_branch
+from modulus.core.git.merging import merge_flow_branch
+from modulus.core.git.worktree import _snapshot_working_tree
 from modulus.core.resources.agent import Stopped
 from tests.support.git_repos import commit_texts, git
 
@@ -49,13 +50,13 @@ def checkout(repo, tmp_path):
 
 def _git_failing(monkeypatch, *failing):
     """Git as it is, except that the command starting with these words fails."""
-    run_git = worktree.git
+    run_git = merging.git
 
     def run(folder, *args, **options):
         if args[:len(failing)] == failing:
             return subprocess.CompletedProcess(args, 1, "", "error: no space left")
         return run_git(folder, *args, **options)
-    monkeypatch.setattr(worktree, "git", run)
+    monkeypatch.setattr(merging, "git", run)
 
 
 def _raising(error):

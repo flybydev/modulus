@@ -31,7 +31,7 @@ from code_tools.shell.suite_turn import turn_for
 from code_tools.shell.watching import ExitWatch, PatternWatch
 from code_tools.state import background_processes, files_read, output_file, resolve_in_workspace, with_origin, workspace
 from code_tools.stopping import stop_flag
-from modulus.core.git.worktree import in_read_only_checkout
+from modulus.core.git.flow_worktree import in_read_only_checkout
 from modulus.core.hooks import MAX_OUTPUT
 from modulus.core.resources.tool import function
 from modulus.core.state.machine_lock import FULL_TEST_RUN, MachineLock

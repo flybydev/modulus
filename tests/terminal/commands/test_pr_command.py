@@ -15,8 +15,9 @@ import pytest
 from colorama import Fore, Style
 
 from modulus.cli.commands.pr import pr_command
+from modulus.core.git.flow_worktree import _flow_worktree
 from modulus.core.git.github_pr import CheckFailure, PRError, PRInfo, commits_ahead_of_upstream
-from modulus.core.git.worktree import _flow_worktree, merge_flow_branch
+from modulus.core.git.merging import merge_flow_branch
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE
 from modulus.core.runs import RunStore
 from tests.support.tui import _chat

@@ -11,7 +11,8 @@ import pytest
 from code_tools.git import rewind, update_branch
 from code_tools.state import baselines
 
-from modulus.core.git.worktree import LEFTOVER_MESSAGE, SNAPSHOT_MESSAGE, _commit_leftovers
+from modulus.core.git.flow_worktree import _commit_leftovers
+from modulus.core.git.worktree import LEFTOVER_MESSAGE, SNAPSHOT_MESSAGE
 from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 from tests.support.git_repos import commit_texts, git
 from tests.support.tool_parts import code
