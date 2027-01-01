@@ -19,7 +19,7 @@ import pytest
 
 from modulus.core.git import flow_worktree, tidying, worktree
 from modulus.core.git.branches import already_on
-from modulus.core.git.flow_worktree import open_flow_worktree
+from modulus.core.git.flow_worktree import current_flow_worktree, open_flow_worktree
 from modulus.core.git.merge_queue import QueuedMerge
 from modulus.core.git.merging import merge_flow_branch
 from modulus.core.git.tidying import IDLE_WORKTREE_SECONDS, tidy_flow_branches, wait_for_tidying
@@ -497,6 +497,27 @@ def test_a_flow_at_work_keeps_its_worktree_whatever_it_looks_like(origin, monkey
         wait_for_tidying()
         _tidy(origin)
         assert not other.exists() and path.is_dir()
+
+
+def test_a_worktree_a_step_handed_over_is_left_as_it_is(origin, tmp_path, monkeypatch):
+    monkeypatch.setenv("MODULUS_CWD", str(origin))
+    record = RunStore(tmp_path / "project", "code").create("r1", "n", "do it", "s")
+    with open_flow_worktree("coding", record.checkpoint("coding")):
+        here = current_flow_worktree()
+        assert here is not None
+        (Path(here.path) / "new.txt").write_text("1\n")
+        here.hand_over()
+    assert git(here.path, "status", "--porcelain") == "?? new.txt"
+    assert _branches(origin) == {git(here.path, "branch", "--show-current")}
+    assert here.released.is_set() and "worktree" not in record.data
+
+
+def test_a_branch_stays_when_git_cant_tell_whether_it_has_work(origin, monkeypatch):
+    monkeypatch.setenv("MODULUS_CWD", str(origin))
+    with open_flow_worktree("coding"):
+        commit_texts(Path(WORKSPACE_OVERRIDE.get()), "work", new="1\n")
+        git(origin, "branch", "-m", "renamed")       # what the flow's work would be counted from
+    assert len(_branches(origin)) == 1
 
 
 def test_a_merge_that_lands_after_its_flow_failed_leaves_a_folder_the_next_flow_removes(origin, tmp_path, monkeypatch):

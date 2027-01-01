@@ -84,11 +84,16 @@ def test_a_merge_that_is_refused_changes_nothing(checkout, options, said):
     assert checkout.state() == before
 
 
-def test_a_change_no_worktree_can_be_made_to_check_is_refused(checkout, monkeypatch):
-    checkout.start()
+@pytest.mark.parametrize("needs_the_persons_files", [False, True])
+def test_a_change_no_worktree_can_be_made_to_check_is_refused(checkout, monkeypatch, needs_the_persons_files):
+    base = None
+    if needs_the_persons_files:
+        checkout.edit()
+        base = snapshot_working_tree(str(checkout.repo))
+    checkout.start(on=base or "HEAD")
     before = checkout.state()
     _git_failing(monkeypatch, "worktree", "add")
-    merged, why = checkout.merge(verify_rest=lambda folder, changed: None)
+    merged, why = checkout.merge(base=base, verify_rest=lambda folder, changed: None)
     assert not merged and "couldn't make a worktree to check it in: error: no space left" in why
     assert checkout.state() == before
 
