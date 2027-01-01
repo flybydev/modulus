@@ -26,7 +26,7 @@ When running inside Rex, use the built-in Rex tools (or `rex` CLI equivalents):
 
 1. **Launch**: `open_terminal(command="...", direction="right", label="tui-test", keep_open=True)` (CLI: `rex split`).
 2. **Drive input**: `send_terminal(block="tui-test", text="...", enter=True)` or `send_terminal(block="tui-test", key="ctrl-c")` (CLI: `rex send` / `rex send-key`).
-3. **Wait / settle**: `wait_terminal(block="tui-test", timeout=30)` for commands that exit, or poll `read_terminal(block="tui-test")` until expected text appears (CLI: `rex wait` / `rex capture`).
+3. **Wait / settle**: `watch_terminal(block="tui-test", until_pattern="...", timeout=30)` until the expected text appears, or `watch_terminal(block="tui-test", until_idle_seconds=2)` until the screen settles (CLI: `rex wait` / `rex capture`).
 4. **Capture & inspect**: `read_terminal(block="tui-test")` to inspect the visible screen and scrollback for layout glitches, overlapping logs, or broken borders.
 5. **Clean up**: Always call `close_terminal(block="tui-test")` when finished so stray panes aren't left open.
 

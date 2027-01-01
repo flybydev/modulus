@@ -1,6 +1,8 @@
 # Modulus recipes
 
-Step-by-step recipes for the common kinds of change. AGENTS.md keeps a one-line pointer to each.
+Step-by-step recipes for the common kinds of change. AGENTS.md keeps a one-line pointer to each. Paths are relative to
+`modulus/`, unless they start with `modulus/`, `tests/`, `docs/` or `evals/`; in the recipes for the code agent, `functions/`,
+`flows/`, `agents/` and `prompts/` are in `modulus/templates/home/`, and `code_tools/` in its `functions/`.
 
 ## Add a provider backend
 
@@ -31,38 +33,40 @@ the home project (`tests/cli/test_home.py` checks this). When the code agent nee
 add a general feature any project can use (an agent setting, a node hook, a `modulus run` option),
 then use it from the template.
 
-They live in `modulus/templates/home/`, and `modulus update` (`cli/commands/update.py`, `sync_home_files`) copies them into a home project
-(adding new `[vars]` to its modulus.toml without touching the user's values). The code agent's tools,
-permissions and test comparison are in `functions/code_tools/` (re-exported by `functions/code.py`); its routing is
-`flows/coding.toml` plus `route_rules` / `route` in `code.py`; its behavior is mostly in `prompts/code*.prompt`. Test changes
-with the tests in `tests/code_agent/` (scripted models against a temporary git repository, from `tests/support/coding_flow.py`). Prompt changes also
-need a live run on a copy of a repository. It costs money, so say it's needed and run it only when the
+They live in `modulus/templates/home/`, and `modulus update` (`cli/commands/update.py`, `sync_home_files`) copies them into
+a home project (adding new `[vars]` to its modulus.toml without touching the user's values). The code agent's tools and the
+steps of its flow are in `functions/code_tools/`, whose `__init__.py` says what is where; `functions/code.py` lists the names
+that agents and flows use, so a new tool or step is added there too. Its routing is `flows/coding.toml` plus `route_rules` and
+`route` in `code_tools/routing.py`; its behavior is mostly in `prompts/code*.prompt`. Test changes with the tests in
+`tests/code_agent/` (scripted models against a temporary git repository, from `tests/support/coding_flow.py`). Prompt changes
+also need a live run on a copy of a repository. It costs money, so say it's needed and run it only when the
 owner asks: `modulus eval evals/code.toml` runs the benchmark
 tasks in fresh clones and compares with the last run, and `modulus --print "..." --output-format json` against a
 clone (with `MODULUS_HOME` pointing at a scratch home project) prints the answer, cost and full trace,
 so turns, context sizes and tool calls can be checked. Flow's tools are `functions/flow.py`;
 it writes agents on the `[vars]` model tiers and can run what it built with `try_flow`.
 
-Things the code agent relies on, so keep them working: tools from one file share module state (`files_read`,
-`approved_keys`, `baselines`); `run_process` runs commands in their own process group and polls the
-request's stop flag; the lead's flow step has `keep_context = true`, so a round after a failed check
-continues its conversation; `modulus` (`cli/commands/code.py`) creates or updates the home
-project and hands over to `modulus run modulus`, which runs the setup (`cli/setup.py`, driven by `[setup]` in
-the template's modulus.toml) and keeps the last session per folder for `--continue`.
-Flows also support `isolation = "worktree"` (`core/models/flow.py`, `core/resources/flow/engine.py`),
-running top-level flows in a temporary git worktree/branch and setting `WORKSPACE_OVERRIDE`,
-`ORIGIN_WORKSPACE`, and `ORIGIN_BRANCH` contextvars (used by `flows/coding.toml`). In `functions/code.py`,
-`merge_to_origin` serializes merges from flow worktrees back into the origin branch and safely
-stashes/restores dirty origin checkouts, `read_crash_log` inspects crash logs from `core/crash.py`,
-`dangerous_reason` forces one-time approval for destructive commands even when allowed by
-`permissions.toml`, and `open_terminal`/`send_terminal`/`watch_terminal`/`read_terminal`/`close_terminal`
-manage Rex terminal panes. The code agent's `deferred_tools` setting (`agents/code.toml`) keeps rarely
-used tools out of every call; the agent loads them with `load_tools`, so a prompt that names one must say to load it first.
-`tests/conftest.py` clears `MODULUS_CWD` in an autouse fixture so tests started from inside
-`modulus` never create worktrees of the parent repository. A tool call that runs in a thread of its own
-(`core/resources/agent/tool_calls.py` and `stopping.py`) must get a `contextvars.copy_context()` made on the
-calling thread, so that it inherits `WORKSPACE_OVERRIDE`, `Budget`, and
-`asking()`.
+Things the code agent relies on, so keep them working:
+
+- Its tools share module state (`files_read`, `approved_keys` and `baselines` in `code_tools/state.py`).
+- `run_process` (`code_tools/processes.py`) runs commands in their own process group and polls the request's stop flag.
+- The lead's flow step has `keep_context = true`, so a round after a failed check continues its conversation.
+- `modulus` (`cli/commands/code.py`) creates or updates the home project and hands over to `modulus run modulus`, which runs
+  the setup (`cli/setup.py`, driven by `[setup]` in the template's modulus.toml) and keeps the last session per folder for
+  `--continue`.
+- `isolation = "worktree"` in `flows/coding.toml` runs the flow in a git worktree on a branch of its own
+  (`core/git/flow_worktree.py`) and sets `WORKSPACE_OVERRIDE`, `ORIGIN_WORKSPACE` and `ORIGIN_BRANCH`
+  (`core/resources/agent/workspace.py`).
+- `merge_to_origin` (`code_tools/git/land.py`) merges that branch into the origin branch, one session at a time, and puts
+  aside and back what the person hasn't committed there.
+- `dangerous_reason` (`code_tools/shell/dangers.py`) makes a destructive command ask each time, also when `permissions.toml`
+  allows it.
+- `deferred_tools` in `agents/code.toml` keeps rarely used tools out of every call. The agent loads them with `load_tools`, so
+  a prompt that names one must say to load it first.
+- `tests/conftest.py` clears `MODULUS_CWD` for every test, so tests started from inside `modulus` never create worktrees of
+  the parent repository.
+- A tool call that runs in a thread of its own (`core/resources/agent/tool_calls.py` and `stopping.py`) must get a
+  `contextvars.copy_context()` made on the calling thread, so that it inherits `WORKSPACE_OVERRIDE`, `Budget` and `asking()`.
 
 ## Tune the code agent
 

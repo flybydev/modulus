@@ -11,7 +11,7 @@ All unit and integration tests in Modulus run offline. Never call a real LLM API
 
 - While iterating: `.venv/bin/python -m pytest -q tests/<folder>/test_<module>.py`, or `-k "<pattern>"`
 - Without the slow subprocess and UI tests: `.venv/bin/python -m pytest -q -m "not slow"`
-- Before finishing: `scripts/check.sh` (ruff, pyright, the code pack check and the full suite)
+- Before finishing: `scripts/check.sh` (ruff, pyright and the full suite). Inside a flow, run only the related tests, ruff and pyright: the flow runs the full suite on the merged result.
 - Project config check (no model calls): `cd examples/memory && modulus verify`
 
 ## Fakes to Use (Never Call Real Models)
