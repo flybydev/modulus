@@ -246,7 +246,7 @@ def listing(result):
     (listing({"tools": TOOLS, "nextCursor": "again"}), "has no end"),
 ])
 def test_a_server_that_answers_wrongly_adds_no_tools_and_warns(serve, capsys, monkeypatch, reply, why):
-    monkeypatch.setattr(mcp, "MAX_PAGES", 3, raising=False)
+    monkeypatch.setattr(mcp, "MAX_PAGES", 3)
     asked = []
 
     def limited(message):

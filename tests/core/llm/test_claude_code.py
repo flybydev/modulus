@@ -35,8 +35,8 @@ CALL_COST = (10 * 4.0 + 1000 * 0.2 + 100 * 5.0 + 20 * 20.0) / 1_000_000
 
 @pytest.fixture(autouse=True)
 def no_program_refused_yet(monkeypatch):
-    monkeypatch.setattr(claude_code_llm, "_without_partial", set(), raising=False)
-    monkeypatch.setattr(claude_code_llm, "_unreported", {}, raising=False)
+    monkeypatch.setattr(claude_code_llm, "_without_partial", set())
+    monkeypatch.setattr(claude_code_llm, "_unreported", {})
 
 
 def adder():

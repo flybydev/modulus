@@ -463,7 +463,7 @@ class Watched:
 def watching(live, monkeypatch):
     """watch_session as the coordinator's task calls it: (the call, its inbox, what woke it)."""
     monkeypatch.setattr(rex, "rex_panes", set())
-    monkeypatch.setattr(sessions, "REATTACH_AFTER", (0.05, 0.05), raising=False)
+    monkeypatch.setattr(sessions, "REATTACH_AFTER", (0.05, 0.05))
     woken = []
 
     def withdraw(text):

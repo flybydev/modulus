@@ -524,7 +524,7 @@ def test_permissions_lists_the_jobs_scope(job, tmp_path, monkeypatch):
     job.ask(f"{job.scope} Do it")
     printed: list[str] = []
     monkeypatch.setattr(job.chat, "console", SimpleNamespace(print=lambda *a, **k: printed.extend(map(str, a))))
-    monkeypatch.setattr(job.chat.deployment, "config", SimpleNamespace(nodes={job.chat.node: node}), raising=False)
+    monkeypatch.setattr(job.chat.deployment, "config", SimpleNamespace(nodes={job.chat.node: node}))
     job.chat.handle("/permissions", task=job.chat.tasks.current)
     assert any("Task #1's job may, without asking (@scope): read " in line for line in printed)
 

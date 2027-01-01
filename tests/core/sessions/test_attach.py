@@ -107,7 +107,7 @@ def _serving() -> list[threading.Thread]:
 
 
 def test_what_a_viewer_sent_before_it_left_is_handled_when_a_send_to_it_fails(short_home: Path, monkeypatch):
-    monkeypatch.setattr("modulus.core.sessions.server._DRAIN_SECONDS", 60, raising=False)
+    monkeypatch.setattr("modulus.core.sessions.server._DRAIN_SECONDS", 60)
     got: list[str] = []
     reading, go_on, failed = threading.Event(), threading.Event(), threading.Event()
 
@@ -142,7 +142,7 @@ def test_what_a_viewer_sent_before_it_left_is_handled_when_a_send_to_it_fails(sh
 
 
 def test_a_viewer_that_stays_but_stops_reading_is_let_go_while_its_message_is_still_handled(short_home: Path, monkeypatch):
-    monkeypatch.setattr("modulus.core.sessions.server._DRAIN_SECONDS", 0.1, raising=False)
+    monkeypatch.setattr("modulus.core.sessions.server._DRAIN_SECONDS", 0.1)
     monkeypatch.setattr("modulus.core.sessions.server.CLIENT_TIMEOUT_SECONDS", 0.5)     # how long a send may block
     reading, go_on = threading.Event(), threading.Event()
 
@@ -305,8 +305,7 @@ def test_attached_input_is_own_input_with_marker(short_home: Path, monkeypatch: 
     chat = make_chat(responder=lambda t: (seen.append(t), "ok")[1])
     attach_live(chat, short_home, monkeypatch, "live-chat-input")
     calls: list[object] = []
-    monkeypatch.setattr(chat, "deliver_session_message",
-                        lambda *a, **k: calls.append(a), raising=False)
+    monkeypatch.setattr(chat, "deliver_session_message", lambda *a, **k: calls.append(a))
 
     async def _run():
         app = ModulusTerminalApp(chat)

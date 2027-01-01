@@ -60,7 +60,7 @@ def diagnostics(servers, monkeypatch):
     monkeypatch.setattr(module, "WAIT", 60.0)
     module._jobs.clear()
     module._found.clear()
-    monkeypatch.setattr(module, "_logged", set(), raising=False)
+    monkeypatch.setattr(module, "_logged", set())
     yield module
     finish(module)
     module._jobs.clear()
