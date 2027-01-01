@@ -32,6 +32,7 @@ from typing import Any
 
 from modulus.core.git.branches import commit_tree, is_ancestor, merge_trees, work_start
 from modulus.core.git.run import git
+from modulus.core.resources.agent import Stopped
 from modulus.core.state.files import hold_file, is_held
 from modulus.core.state.machine_lock import machine_store
 from modulus.core.state.store import Conflict
@@ -177,8 +178,6 @@ class QueuedMerge:
         self._thread.start()
 
     def _wait_for_turn(self) -> None:
-        from modulus.core.resources.agent import Stopped
-
         while not self._ready.wait(POLL):
             if self._stop.is_set():
                 raise Stopped()
@@ -192,8 +191,6 @@ class QueuedMerge:
         raise Stopped()
 
     def _run(self) -> None:
-        from modulus.core.resources.agent import Stopped
-
         try:
             self._wait_for_turn()
             outcome = self._land(self._stop.is_set)

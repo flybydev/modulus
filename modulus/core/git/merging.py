@@ -30,6 +30,8 @@ from modulus.core.git.branches import (
 from modulus.core.git.flow_worktree import FLOW_RUN
 from modulus.core.git.run import git, git_bytes
 from modulus.core.git.worktree import SNAPSHOT_MESSAGE
+from modulus.core.resources.agent import Stopped
+from modulus.core.resources.human import clocks_paused
 from modulus.core.state.files import hold_file
 
 # Who makes the commits and merges that never leave a throwaway worktree
@@ -49,14 +51,11 @@ def git_merge_lock(repo_root: str, stopped: Callable[[], bool] | None = None):
     if not lock_dir.is_absolute():
         lock_dir = Path(repo_root) / lock_dir
     lock_path = lock_dir / "modulus-merge.lock"
-    from modulus.core.resources.human import clocks_paused
 
     def wait_for(take: Callable[[bool], Any]) -> Any:
         """
         What `take` got. `take(True)` waits by itself; `take(False)` only tries, so a stop is seen between two tries.
         """
-        from modulus.core.resources.agent import Stopped
-
         # Another merge can hold this for as long as it waits its turn to run the tests: that's not this one's time
         with clocks_paused():
             while not (taken := take(stopped is None)):
@@ -99,8 +98,6 @@ def _problem_in(path: str, before: str, after: str, verify: Callable[[str, list[
     What `verify` finds wrong in the worktree `path` with the files changed from `before` to `after`, or None. One that
     was stopped or didn't finish says nothing about the change, so that goes on to the caller.
     """
-    from modulus.core.resources.agent import Stopped
-
     changed = git(path, "diff", "--name-only", before, after).stdout.split("\n")
     try:
         return verify(path, [name for name in changed if name])
@@ -336,8 +333,6 @@ def _snapshot_on(origin_workspace: str, origin_head: str, branch: str) -> str | 
 
 def git_until_stopped(folder: str, *args: str, stopped: Callable[[], bool] | None) -> subprocess.CompletedProcess[str]:
     """Run git in `folder`; when `stopped()` turns true, end it and what it started (a hook), and raise Stopped."""
-    from modulus.core.resources.agent import Stopped
-
     if stopped is None:
         return git(folder, *args)
     command = ["git", "-C", folder, *args]
@@ -392,8 +387,6 @@ def _put_back(origin_workspace: str, head: str, new_files: list[Path], stashed: 
 
 
 def _end_if_stopped(stopped: Callable[[], bool] | None) -> None:
-    from modulus.core.resources.agent import Stopped
-
     if stopped is not None and stopped():
         raise Stopped()
 
@@ -411,8 +404,6 @@ def _apply_with_persons_files(origin_workspace: str, origin_branch: str, head: s
     Apply a change that needs the person's uncommitted files (`why`) to their working tree, once it passes its check
     together with them: whether it was applied, and what to say.
     """
-    from modulus.core.resources.human import clocks_paused
-
     files = git(origin_workspace, "diff", "--name-only", base, target).stdout.split()
     _end_if_stopped(stopped)
     # The check may have failed for what the origin branch got since, not for want of those files
@@ -444,8 +435,6 @@ def _apply_with_persons_files(origin_workspace: str, origin_branch: str, head: s
 
 def _stash(origin_workspace: str, branch: str) -> tuple[bool, str | None]:
     """Put the person's uncommitted work in git's stash: whether there was any, and git's error if that failed."""
-    from modulus.core.resources.human import clocks_paused
-
     status = git(origin_workspace, "status", "--porcelain")
     if status.returncode != 0 or not status.stdout.strip():
         return False, None
@@ -484,8 +473,6 @@ def _unstash(origin_workspace: str, head: str, branch: str) -> str | None:
     Put the person's work back after the merge. When it conflicts with the change, the merge is undone to `head` and why
     is returned; else None.
     """
-    from modulus.core.resources.human import clocks_paused
-
     # The change has landed: a time limit can't end it here, with the person's own work still in the stash
     with clocks_paused():
         pop = git(origin_workspace, "stash", "pop")
@@ -508,9 +495,6 @@ def _merge_into_checkout(origin_workspace: str, origin_branch: str, head: str, b
     Merge `target` (`branch`, or its change as other commits) into the person's checkout, with their uncommitted work in
     the stash meanwhile. Why it couldn't, with the checkout as it was at `head`; None when it's merged.
     """
-    from modulus.core.resources.agent import Stopped
-    from modulus.core.resources.human import clocks_paused
-
     new_files = files_added(origin_workspace, head, target) if stopped is not None else []
     stashed, error = _stash(origin_workspace, branch)
     if error is not None:

@@ -18,6 +18,8 @@ import os
 import threading
 from typing import Any
 
+from rich.padding import Padding
+from rich.table import Table
 from rich.text import Text
 
 from modulus.core import settings
@@ -272,9 +274,6 @@ def cycle_mode(chat: Any) -> bool:
 
 def _show_values(chat: Any, command: str, spec: dict[str, Any]) -> None:
     """A setting's value now, and a line on each value it takes."""
-    from rich.padding import Padding
-    from rich.table import Table
-
     now = _value(chat, spec)
     keys = "; shift+tab cycles them" if spec.get("status") else ""
     chat.console.print(Text.assemble((f"  {spec.get('help') or spec['var']}: ", "dim"), (now or "(not set)", "bold"),
@@ -463,9 +462,6 @@ def _show_agent_param(chat: Any, param: str, what: str, only: str | None = None)
 
 def show(chat: Any) -> None:
     """/settings: each setting command with what's in force, and what this chat changed."""
-    from rich.padding import Padding
-    from rich.table import Table
-
     # A grid, so long values wrap under their own column instead of at the left edge
     grid = Table.grid(padding=(0, 2))
     grid.add_column(no_wrap=True, style="bold")

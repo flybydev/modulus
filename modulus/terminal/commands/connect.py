@@ -17,6 +17,8 @@ from typing import Any
 
 from rich.text import Text
 
+from modulus.core import connections
+from modulus.core.connections import Connection, ConnectionTool
 from modulus.terminal.commands import settings_commands
 from modulus.terminal.screen.formatting import clip, tokens
 
@@ -61,7 +63,6 @@ def _say(chat: Any, task: Any, text: str, style: str = "") -> None:
 
 
 def _named(name: str) -> Any:
-    from modulus.core import connections
     found, problems = connections.load()
     if name in problems or "" in problems:
         raise ValueError(problems.get("") or f"{name}: {problems[name]} ({connections.home() / connections.FILE})")
@@ -120,7 +121,6 @@ def _config(chat: Any) -> dict[str, Any]:
 
 
 def _list(chat: Any, task: Any) -> None:
-    from modulus.core import connections
     found, problems = connections.load()
     folder = connections.here()
     for connection in found.values():
@@ -144,7 +144,6 @@ def _list(chat: Any, task: Any) -> None:
 
 def _parsed(words: list[str]) -> tuple[Any, list[str]]:
     """The connection `add`'s words describe, and the names of the keys to ask for."""
-    from modulus.core.connections import Connection
     from modulus.core.crash import scrub_secrets
     if scrub_secrets(" ".join(words)) != " ".join(words):
         raise ValueError("that line has a key in it, and it's on the screen now. Leave the key out: --header NAME or "
@@ -176,7 +175,6 @@ def _parsed(words: list[str]) -> tuple[Any, list[str]]:
 
 
 def _add(chat: Any, task: Any, words: list[str]) -> None:
-    from modulus.core import connections
     from modulus.core.crash import register_secret
     from modulus.core.setup_detect import SECRETS_DIR, save_secret
 
@@ -273,7 +271,6 @@ def _left_out(server: Any, usable: int) -> str:
 
 
 def _show_tools(chat: Any, task: Any, connection: Any, tools: list[dict[str, Any]]) -> None:
-    from modulus.core.connections import ConnectionTool
     from modulus.core.resources.agent.deferred import purpose
     offered = [ConnectionTool(connection, tool) for tool in tools]
     for tool in offered:
@@ -292,7 +289,6 @@ def _agents(chat: Any) -> dict[str, Any]:
 
 def _clash(chat: Any, connection: Any, tools: list[dict[str, Any]], others: dict[str, Any]) -> str:
     """What to say when a tool would get the name another has, or ""."""
-    from modulus.core import connections
     offered = [(connection.name, tool["name"]) for tool in tools]
     offered += [(other.name, tool["name"]) for other in others.values() for tool in connections.seen_tools(other) or []]
     taken = {name for agent in _agents(chat).values() for name, tool in (getattr(agent, "tools", None) or {}).items()
@@ -308,7 +304,6 @@ def _clash(chat: Any, connection: Any, tools: list[dict[str, Any]], others: dict
 
 def _applied(chat: Any, task: Any, what: str, name: str) -> None:
     """Rebuild the flow, and say which agents have the connection now."""
-    from modulus.core.connections import ConnectionTool
     if not settings_commands.rebuild_flow(chat):
         _say(chat, task, f"{what}, but this chat couldn't take it up: start it again", "yellow")
         return
@@ -321,7 +316,6 @@ def _applied(chat: Any, task: Any, what: str, name: str) -> None:
 
 
 def _test(chat: Any, task: Any, connection: Any) -> None:
-    from modulus.core import connections
     _say(chat, task, f"Trying {connection.target} ...", "dim")
     server = connections.ConnectionServer(connection, *connections.values_of(connection, _config(chat)))
     tools = _listed(server)
@@ -352,7 +346,6 @@ def _test(chat: Any, task: Any, connection: Any) -> None:
 
 
 def _remove(chat: Any, task: Any, name: str) -> None:
-    from modulus.core import connections
     found, problems = connections.load()
     if "" in problems or name not in {**found, **problems}:
         _named(name)        # says why

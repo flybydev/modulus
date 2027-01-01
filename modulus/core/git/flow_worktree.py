@@ -29,6 +29,7 @@ from modulus.core.git.worktree import (
     snapshot_working_tree,
     uncommitted_files,
 )
+from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 
 # Set while a flow runs in its own worktree: a flow it runs as a node works in the same one
 _IN_FLOW_WORKTREE: ContextVar[bool] = ContextVar("modulus_in_flow_worktree", default=False)
@@ -53,8 +54,6 @@ class FlowWorktree:
     @contextmanager
     def entered(self):
         """Work in it as the flow did, on a thread that has none of the flow's context."""
-        from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
-
         values: list[tuple[ContextVar[Any], Any]] = [
             (WORKSPACE_OVERRIDE, self.path), (ORIGIN_WORKSPACE, self._origin), (ORIGIN_BRANCH, self._origin_branch),
             (ORIGIN_BASE, self._base), (FLOW_RUN, self._run)]
@@ -89,8 +88,6 @@ def read_only_checkout(checkpoint=None):
     Run the nodes of an isolated flow that don't need its worktree in the person's checkout, read-only. They work
     from the repository's root, as they would in the worktree, wherever in it Modulus was started.
     """
-    from modulus.core.resources.agent import WORKSPACE_OVERRIDE
-
     if checkpoint is not None:
         # A run that ends without a worktree spent nothing on one; making one replaces this
         checkpoint.record.data.setdefault("worktree_seconds", {"total": 0.0, "snapshot": 0.0})
@@ -187,8 +184,6 @@ def _new_place(flow_name: str, took: dict[str, float], store: Any) -> tuple[_Pla
     A new worktree and branch from the person's checkout as it is, and their uncommitted files that are in it. No place
     outside a repository, or when git can't make one. `took` gets how long the snapshot took.
     """
-    from modulus.core.resources.agent import WORKSPACE_OVERRIDE
-
     folder = WORKSPACE_OVERRIDE.get() or os.environ.get("MODULUS_CWD") or os.getcwd()
     top = git(folder, "rev-parse", "--show-toplevel")
     if top.returncode != 0:

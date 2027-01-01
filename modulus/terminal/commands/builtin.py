@@ -14,6 +14,7 @@ from rich.rule import Rule
 from rich.text import Text
 
 from modulus.core import settings
+from modulus.core.approvals import session_grants
 from modulus.core.approvals.scope import with_scope
 from modulus.core.models.flow import clean_title
 from modulus.core.resources.agent.budget import NO_LIMIT
@@ -230,14 +231,12 @@ class CommandsMixin(ChatHost):
         What was changed for this chat, as JSON values, for the chat a /restart starts: /set, /effort and the like,
         /thinking, what was allowed for the session, and /budget with what was spent, so a session budget doesn't start over.
         """
-        from modulus.core.approvals import session_grants
         return {"settings": settings.snapshot(), "show_thinking": self.show_thinking, "spent": self.spent,
                 "request_limit": self.request_limit, "session_limit": self.session_limit,
                 "allowed": session_grants.snapshot()}
 
     def restore_session_settings(self, saved: dict[str, Any]) -> None:
         """Carry on with the chat's own part of `session_settings` (the rest is restored before the flow is built)."""
-        from modulus.core.approvals import session_grants
         session_grants.restore(saved.get("allowed"))
         self.show_thinking = saved.get("show_thinking", self.show_thinking)
         self.spent.update(saved.get("spent") or {})

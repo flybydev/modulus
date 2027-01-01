@@ -29,6 +29,7 @@ from collections.abc import Callable
 from contextvars import ContextVar, Token
 
 from modulus.core.process import ancestors, is_pid_alive
+from modulus.core.resources.agent.stopping import Stopped
 from modulus.core.resources.human import clocks_paused
 from modulus.core.state import leases
 from modulus.core.state.store import LocalStateStore, StateStore
@@ -199,8 +200,6 @@ def hold(name: str, on_wait: Callable[[], None] | None = None, stopped: Callable
     Take the lock `name`, waiting for as long as another session holds it. `on_wait` is called once if there's a
     wait, and `stopped()` turning true ends it with Stopped.
     """
-    from modulus.core.resources.agent.stopping import Stopped
-
     store, owner, stale = machine_store(), _new_owner(), _Stale(TTL)
 
     def take() -> leases.Lease | None:
@@ -273,8 +272,6 @@ def share(wanted: int, least: int = 1, on_wait: Callable[[bool], None] | None = 
     it with Stopped. Inside another test run's share, here or in a process above, it's part of that one and never
     waits. When the shared state can't be read or written there's nothing to share by, and it gets what it wants.
     """
-    from modulus.core.resources.agent.stopping import Stopped
-
     wanted = max(1, wanted)
     around = _sharing.get()
     if around:
