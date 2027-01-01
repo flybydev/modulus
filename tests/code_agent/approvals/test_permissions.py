@@ -354,7 +354,9 @@ def test_a_folder_outside_the_workspace_is_remembered_with_whats_in_it(repo, tmp
         assert permissions.permit(ask("write", tmp_path / "notes2/a.md"))
         assert permissions.permit(ask("write", folder / "../outside.md"))
         write_rules(f'allow = ["write: {folder}"]\ndeny = ["read: {folder}/deep"]\n')
-        assert "forbids this action" in (permissions.permit(ask("write", folder / "deep/b.md")) or "")
+        for value in ("ask", "allow"):
+            mode(monkeypatch, value)
+            assert "forbids this action" in (permissions.permit(ask("write", folder / "deep/b.md")) or ""), value
 
 
 def test_a_secret_path_asks_whatever_was_allowed(repo, tmp_path, monkeypatch, classifier):
