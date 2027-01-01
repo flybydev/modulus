@@ -8,8 +8,11 @@ through its session socket, without reading or typing into its terminal."""
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
+import signal
 import socket
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -20,8 +23,21 @@ from typer.testing import CliRunner
 
 import modulus.cli.commands  # noqa: F401
 from modulus.cli import main as cli_main
-from modulus.core.resources.human import question_kind, question_summary
+from modulus.core.models import FlowConfig, StepConfig
+from modulus.core.resources import notify
+from modulus.core.resources.agent import Agent, AgentTool
+from modulus.core.resources.flow import Flow
+from modulus.core.resources.human import ask_user, asking_as, question_kind, question_summary, worker_info
+from modulus.core.resources.tool import Function
+from modulus.core.sessions.bus import AttachConnection
 from modulus.core.sessions.server import SessionBusServer
+from modulus.terminal.screen.textual_app import ModulusTerminalApp
+from tests.support.fakes import ScriptedLLM, tool_call
+from tests.support.sessions import attach_live, make_chat
+from tests.support.tui import _chat
+from tests.support.waiting import wait_for
+
+attach = importlib.import_module("modulus.cli.commands.attach")     # the package has a command by this name
 
 APPROVAL = {"id": "q1", "task_id": 1, "question": "Run this command?\n$ rm -rf build",
             "choices": ["Yes", "Yes, and always allow", "No"], "kind": "approval"}
@@ -189,19 +205,9 @@ def test_answering_a_question_that_isnt_pending_or_was_answered_already_fails():
         assert list(session.answers) == [("q1", "Yes")]
 
 
-def test_a_live_chat_streams_the_question_kind_and_task_done(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    import asyncio
-
-    from modulus.core.resources.human import ask_user
-    from modulus.core.sessions.bus import AttachConnection
-    from modulus.terminal.screen.textual_app import ModulusTerminalApp
-    from tests.support.sessions import attach_live, make_chat
-    from tests.support.waiting import wait_for
-
-    home = Path("/tmp") / f"mev-{tmp_path.name[-8:]}"
-    home.mkdir(exist_ok=True)
+def test_a_live_chat_streams_the_question_kind_and_task_done(short_home: Path, monkeypatch: pytest.MonkeyPatch):
     chat = make_chat(responder=lambda text: f"you said {ask_user('Run it?', ['Yes', 'No'])}")
-    attach_live(chat, home, monkeypatch, "live-events")
+    attach_live(chat, short_home, monkeypatch, "live-events")
     fake_push = chat.deployment.push
 
     def push(node, text, session_id=None, on_event=None, event=None):
@@ -215,13 +221,13 @@ def test_a_live_chat_streams_the_question_kind_and_task_done(tmp_path: Path, mon
     async def run() -> list[dict[str, Any]]:
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(100, 30)):
-            conn = AttachConnection("live-events", home=home, interactive=False)
+            conn = AttachConnection("live-events", home=short_home, interactive=False)
             seen: list[dict[str, Any]] = []
             try:
                 app._dispatch_text("go")
                 assert await wait_for(lambda: chat.tasks.current.questions)
                 qid = chat.tasks.current.questions[0]["id"]
-                answer = AttachConnection("live-events", home=home)
+                answer = AttachConnection("live-events", home=short_home)
                 try:
                     assert answer.answer_and_wait(qid, "Yes") is True
                 finally:
@@ -235,12 +241,7 @@ def test_a_live_chat_streams_the_question_kind_and_task_done(tmp_path: Path, mon
                 conn.close()
             return seen
 
-    try:
-        seen = asyncio.run(run())
-    finally:
-        import shutil
-
-        shutil.rmtree(home, ignore_errors=True)
+    seen = asyncio.run(run())
     question = next(m for m in seen if m.get("type") == "question")
     assert question["kind"] == "approval" and question["choices"] == ["Yes", "No"]
     assert any(m.get("type") == "question_answered" for m in seen)
@@ -256,8 +257,6 @@ def _send_from_a_program(name: str, *args: str) -> Any:
 
 
 def _asking_chat(ask, answers: list[str], sent: list[str]):
-    from tests.support.sessions import make_chat
-
     def responder(text: str) -> str:
         sent.append(text)
         if text == "work":
@@ -267,11 +266,6 @@ def _asking_chat(ask, answers: list[str], sent: list[str]):
 
 
 def test_send_waits_its_turn_and_never_answers_an_open_question(short_home: Path, monkeypatch: pytest.MonkeyPatch):
-    from modulus.core.resources.human import ask_user, asking_as
-    from modulus.terminal.screen.textual_app import ModulusTerminalApp
-    from tests.support.sessions import attach_live
-    from tests.support.waiting import wait_for
-
     answers: list[str] = []
     sent: list[str] = []
 
@@ -279,7 +273,6 @@ def test_send_waits_its_turn_and_never_answers_an_open_question(short_home: Path
         with asking_as("code_worker", "delegate", helper_task="Fix the parser", caller="code"):
             return ask_user("Run this command?\n\n  $ rm -rf build", ["yes", "no"], danger="deletes files (rm)")
     chat = _asking_chat(ask, answers, sent)
-    monkeypatch.setenv("MODULUS_HOME", str(short_home))
     attach_live(chat, short_home, monkeypatch, "live-send-1")
 
     async def _run() -> None:
@@ -315,11 +308,7 @@ def test_send_waits_its_turn_and_never_answers_an_open_question(short_home: Path
 
 
 def test_send_reports_what_the_session_refuses(short_home: Path, monkeypatch: pytest.MonkeyPatch):
-    from modulus.terminal.screen.textual_app import ModulusTerminalApp
-    from tests.support.sessions import attach_live, make_chat
-
     chat = make_chat()
-    monkeypatch.setenv("MODULUS_HOME", str(short_home))
     attach_live(chat, short_home, monkeypatch, "live-send-2")
 
     async def _run() -> None:
@@ -333,14 +322,7 @@ def test_send_reports_what_the_session_refuses(short_home: Path, monkeypatch: py
     assert _send_from_a_program("nope", "hi").exit_code == 1
 
 
-def test_tool_events_say_which_agent_and_task(short_home: Path, monkeypatch: pytest.MonkeyPatch):
-    from modulus.core.models import FlowConfig, StepConfig
-    from modulus.core.resources.agent import Agent, AgentTool
-    from modulus.core.resources.flow import Flow
-    from modulus.core.resources.human import worker_info
-    from modulus.core.resources.tool import Function
-    from tests.support.fakes import ScriptedLLM, tool_call
-
+def test_tool_events_say_which_agent_and_task():
     seen: list[dict[str, Any]] = []
     look = Function("look", lambda: seen.append(worker_info()) or "seen")
     helper = Agent("code_worker", ScriptedLLM(tool_call("look"), "done"), tools={"look": look})
@@ -357,8 +339,6 @@ def test_tool_events_say_which_agent_and_task(short_home: Path, monkeypatch: pyt
 @pytest.mark.parametrize("wait", ["send", "answer"])
 def test_a_busy_session_that_never_confirms_doesnt_hold_the_sender(wait: str):
     """A chat of an older version ignores the request to confirm, while its events keep coming."""
-    from modulus.core.sessions.bus import AttachConnection
-
     ours, theirs = socket.socketpair()
     conn = object.__new__(AttachConnection)
     conn._sock, conn._buf, conn._send_lock = ours, b"", threading.Lock()
@@ -387,10 +367,6 @@ def test_a_busy_session_that_never_confirms_doesnt_hold_the_sender(wait: str):
 
 
 def test_with_several_live_sessions_the_one_in_this_folder_is_picked(tmp_path, monkeypatch):
-    import importlib
-
-    attach = importlib.import_module("modulus.cli.commands.attach")
-
     here, there = tmp_path / "here", tmp_path / "there"
     here.mkdir()
     there.mkdir()
@@ -405,8 +381,6 @@ def test_with_several_live_sessions_the_one_in_this_folder_is_picked(tmp_path, m
 
 
 def test_task_done_says_what_each_agent_cost_how_long_it_took_and_how_many_questions_it_asked():
-    from tests.support.tui import _chat
-
     chat, _ = _chat()
     sent: list[dict] = []
     chat.publish_attach = sent.append
@@ -419,15 +393,7 @@ def test_task_done_says_what_each_agent_cost_how_long_it_took_and_how_many_quest
     assert sent[1]["questions"] == 0
 
 
-def _attach_module():
-    import importlib
-    return importlib.import_module("modulus.cli.commands.attach")
-
-
 def test_start_runs_the_chat_without_a_terminal_and_prints_the_live_session(tmp_path, monkeypatch, capsys):
-    import subprocess
-
-    attach = _attach_module()
     launched = {}
 
     class Child:
@@ -451,10 +417,6 @@ def test_start_runs_the_chat_without_a_terminal_and_prints_the_live_session(tmp_
 
 
 def test_start_reports_a_session_that_exited_with_its_output(tmp_path, monkeypatch, capsys):
-    import subprocess
-
-    attach = _attach_module()
-
     class Child:
         pid, returncode = 4243, 1
 
@@ -472,21 +434,17 @@ def test_start_reports_a_session_that_exited_with_its_output(tmp_path, monkeypat
 
 
 def test_stop_ends_a_session_and_waits_for_it_to_leave(monkeypatch, capsys):
-    attach = _attach_module()
     killed = []
     live = [[{"session_id": "abc123", "pid": 4242}], [{"session_id": "abc123", "pid": 4242}], []]
     monkeypatch.setattr(attach, "list_live_sessions", lambda: live.pop(0) if len(live) > 1 else live[0])
     monkeypatch.setattr(attach.os, "kill", lambda pid, sig: killed.append((pid, sig)))
     assert attach.stop() == 0
-    import signal
     # os.kill is patched for the whole process: another test's thread may probe a pid (signal 0) meanwhile
     assert [(pid, sig) for pid, sig in killed if sig != 0] == [(4242, signal.SIGTERM)]
     assert json.loads(capsys.readouterr().out) == {"session_id": "abc123", "stopped": True}
 
 
 def test_notify_person_also_reaches_programs_following_the_session(monkeypatch):
-    from modulus.core.resources import notify
-
     sent: list[dict] = []
     monkeypatch.setattr(notify, "deliver_notification", lambda *a, **k: None)
     notifier = notify.Notifier(publish=sent.append)

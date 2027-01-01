@@ -10,6 +10,7 @@ folder: none looks at /tmp/cc-socks or ~/.claude.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import socket
@@ -23,8 +24,13 @@ from pathlib import Path
 import pytest
 from code_tools.coordination import claude_sessions
 
+from modulus.core.resources.human import NoOneToAsk, asking
+from modulus.core.resources.inbox import TaskInbox, with_inbox
 from modulus.core.sessions import claude_peer as cp
+from modulus.core.sessions.bus import with_session_context
+from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from tests.support.claude_code import FakeClaude
+from tests.support.tui import make_demo_chat
 from tests.support.waiting import happened
 
 # The frame Claude Code 2.1.345 wrote when one of its sessions messaged another (captured live).
@@ -319,10 +325,6 @@ def test_listener_will_not_replace_a_file_it_does_not_own(short_dir):
 
 
 def test_tools_listen_wake_the_task_send_with_reply_address_and_stop(fake_claude_dirs):
-    from modulus.core.resources.human import asking
-    from modulus.core.resources.inbox import TaskInbox, with_inbox
-    from modulus.core.sessions.bus import with_session_context
-
     socks, registry = fake_claude_dirs
     woken: list[str] = []
     inbox = TaskInbox(woken.append)
@@ -377,9 +379,6 @@ def test_tools_listen_wake_the_task_send_with_reply_address_and_stop(fake_claude
 
 
 def test_a_woken_task_replies_to_its_sender_with_no_one_to_ask(fake_claude_dirs):
-    from modulus.core.resources.human import NoOneToAsk, asking
-    from modulus.core.resources.inbox import TaskInbox, with_inbox
-
     socks, registry = fake_claude_dirs
     inbox = TaskInbox(lambda text: None)
     fake = FakeClaude(socks / f"{os.getpid()}.sock")
@@ -404,9 +403,6 @@ def test_a_woken_task_replies_to_its_sender_with_no_one_to_ask(fake_claude_dirs)
 
 
 def test_watchers_stop_ends_the_listener():
-    from modulus.core.resources.human import asking
-    from modulus.core.resources.inbox import TaskInbox, with_inbox
-
     inbox = TaskInbox(lambda text: None)
     with with_inbox(inbox), asking(lambda q, choices=None: "yes"):
         started = claude_sessions.listen_for_claude(name="Helper")
@@ -418,8 +414,6 @@ def test_watchers_stop_ends_the_listener():
 
 
 def test_send_without_listening_says_replies_cannot_arrive_and_asks_once(fake_claude_dirs):
-    from modulus.core.resources.human import asking
-
     socks, _ = fake_claude_dirs
     asked: list[str] = []
     fakes = [FakeClaude(socks / f"{os.getpid()}.sock")]
@@ -440,9 +434,6 @@ def test_send_without_listening_says_replies_cannot_arrive_and_asks_once(fake_cl
 
 
 def test_a_message_to_claude_offers_to_remember_that_session_and_no_other(fake_claude_dirs):
-    from modulus.core.resources.human import asking
-    from modulus.core.sessions.bus import with_session_context
-
     socks, registry = fake_claude_dirs
     asked: list[tuple[str, list[str]]] = []
     named = f'messages to Claude Code session "Docs" (pid {os.getpid()})'
@@ -489,11 +480,6 @@ def test_tools_refuse_without_a_person_or_a_task(fake_claude_dirs):
 
 
 def test_a_chat_listens_for_claude_sessions_by_default_and_the_toggle_turns_it_off(monkeypatch, short_dir):
-    import asyncio
-
-    from modulus.terminal.screen.textual_app import ModulusTerminalApp
-    from tests.support.tui import make_demo_chat
-
     monkeypatch.delenv("MODULUS_CLAUDE_LISTEN", raising=False)
 
     async def run(setting):

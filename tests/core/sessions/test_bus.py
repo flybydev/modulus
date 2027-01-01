@@ -22,7 +22,8 @@ from code_tools.coordination.sending import send_to_session
 from code_tools.coordination.sessions import list_sessions, watch_session
 from code_tools.routing import route_rules
 
-from modulus.core.resources.inbox import is_automatic
+from modulus.core.resources.human import ask_user, asking
+from modulus.core.resources.inbox import TaskInbox, is_automatic, with_inbox
 from modulus.core.sessions import bus, reports
 from modulus.core.sessions.bus import (
     MAX_MESSAGE_BYTES,
@@ -30,8 +31,10 @@ from modulus.core.sessions.bus import (
     list_live_sessions,
     live_dir,
     send_session_message,
+    with_session_context,
 )
 from modulus.core.sessions.server import SessionBusServer
+from modulus.core.sessions.store import record_session
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from tests.support.sessions import BOSS, WORKER, both, chat_as, make_chat
 from tests.support.waiting import wait_for
@@ -256,13 +259,7 @@ def test_session_message_prefix_is_automatic_and_routes_to_lead():
     assert routed["route"] == "task"
 
 
-def test_textual_chat_delivers_session_message_to_right_task_and_cleans_up(
-    short_home: Path, monkeypatch: pytest.MonkeyPatch
-):
-    home = short_home
-    monkeypatch.setenv("MODULUS_HOME", str(home))
-    monkeypatch.delenv("MODULUS_DISABLE_SESSION_BUS", raising=False)
-
+def test_textual_chat_delivers_session_message_to_right_task_and_cleans_up(live):
     seen_inputs: list[str] = []
     done = threading.Event()
 
@@ -280,11 +277,11 @@ def test_textual_chat_delivers_session_message_to_right_task_and_cleans_up(
     async def _run():
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(100, 30)):
-            sessions = list_live_sessions(home)
+            sessions = list_live_sessions(live)
             assert any(s["session_id"] == "live-chat-1234" for s in sessions)
 
             # Bad task number is rejected
-            res_bad = send_session_message("live-chat-1234", "nope", to_task=77, home=home)
+            res_bad = send_session_message("live-chat-1234", "nope", to_task=77, home=live)
             assert res_bad["ok"] is False
             assert "unknown task #77" in res_bad["error"]
 
@@ -294,7 +291,7 @@ def test_textual_chat_delivers_session_message_to_right_task_and_cleans_up(
                 "hello task 2",
                 to_task=t2.id,
                 from_info={"session": "peer-5678", "task": 1},
-                home=home,
+                home=live,
             )
             assert res == {"ok": True, "task": t2.id, "id": res["id"], "state": "queued"}
 
@@ -302,22 +299,14 @@ def test_textual_chat_delivers_session_message_to_right_task_and_cleans_up(
             assert any("[from session peer-567 task #1]" in s and "hello task 2" in s for s in seen_inputs)
 
         # After unmount / quit, socket and registry entry are removed
-        assert list_live_sessions(home) == []
-        assert not (live_dir(home) / "live-chat-1234.sock").exists()
-        assert not (live_dir(home) / "live-chat-1234.json").exists()
+        assert list_live_sessions(live) == []
+        assert not (live_dir(live) / "live-chat-1234.sock").exists()
+        assert not (live_dir(live) / "live-chat-1234.json").exists()
 
     asyncio.run(_run())
 
 
-def test_session_message_waits_while_question_is_open(
-    short_home: Path, monkeypatch: pytest.MonkeyPatch
-):
-    home = short_home
-    monkeypatch.setenv("MODULUS_HOME", str(home))
-    monkeypatch.delenv("MODULUS_DISABLE_SESSION_BUS", raising=False)
-
-    from modulus.core.resources.human import ask_user
-
+def test_session_message_waits_while_question_is_open(live):
     question_opened = threading.Event()
     question_answer: list[str] = []
     bus_ran = threading.Event()
@@ -350,7 +339,7 @@ def test_session_message_waits_while_question_is_open(
                 "from peer",
                 to_task=1,
                 from_info={"session": "peer-1111", "task": 1},
-                home=home,
+                home=live,
             )
             assert res == {"ok": True, "task": 1, "id": res["id"], "state": "queued"}
 
@@ -368,10 +357,8 @@ def test_session_message_waits_while_question_is_open(
     asyncio.run(_run())
 
 
-def test_registry_updates_task_titles_and_new_keeps_the_session(short_home, monkeypatch):
+def test_registry_updates_task_titles_and_new_keeps_the_session(live):
     """list_live_sessions() reflects /rename title updates, and /new changes the conversation there, not the session_id."""
-    home = short_home
-    monkeypatch.setenv("MODULUS_HOME", str(home))
     chat = make_chat(lambda text, *a, **kw: "ok")
     chat.session_id = "live-chat-titles"
 
@@ -379,23 +366,21 @@ def test_registry_updates_task_titles_and_new_keeps_the_session(short_home, monk
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(100, 30)):
             chat.rename_command("my renamed task")
-            live = list_live_sessions(home=home)
-            assert len(live) == 1
-            assert live[0]["tasks"][0]["title"] == "my renamed task"
+            sessions = list_live_sessions(home=live)
+            assert len(sessions) == 1
+            assert sessions[0]["tasks"][0]["title"] == "my renamed task"
 
-            before = live[0]["conversation"]
+            before = sessions[0]["conversation"]
             chat.handle("/new")
-            live_after = list_live_sessions(home=home)
-            assert [s["session_id"] for s in live_after] == [chat.session_id] == ["live-chat-titles"]
-            assert live_after[0]["conversation"] == chat.conversation != before == "live-chat-titles"
+            sessions = list_live_sessions(home=live)
+            assert [s["session_id"] for s in sessions] == [chat.session_id] == ["live-chat-titles"]
+            assert sessions[0]["conversation"] == chat.conversation != before == "live-chat-titles"
 
     asyncio.run(_run())
 
 
-def test_session_message_respects_automatic_cap(short_home, monkeypatch):
+def test_session_message_respects_automatic_cap(live):
     """Once automatic turns are capped, session messages return an error instead of ok=True."""
-    home = short_home
-    monkeypatch.setenv("MODULUS_HOME", str(home))
     chat = make_chat(lambda text, *a, **kw: "ok")
     chat.session_id = "live-chat-cap"
     t1 = chat.tasks.tasks.get(1)
@@ -412,7 +397,7 @@ def test_session_message_respects_automatic_cap(short_home, monkeypatch):
                 "should be capped",
                 to_task=1,
                 from_info={"session": "peer-3333", "task": 1},
-                home=home,
+                home=live,
             )
             assert res["ok"] is False
             assert "paused" in res["error"].lower()
@@ -420,17 +405,14 @@ def test_session_message_respects_automatic_cap(short_home, monkeypatch):
     asyncio.run(_run())
 
 
-def test_no_socket_for_piped_input_or_api_deployment(short_home, monkeypatch):
+def test_no_socket_for_piped_input_or_api_deployment(live, monkeypatch):
     """Legacy TerminalChat.loop() and non-interactive deployments must not create session bus sockets."""
-    home = short_home
-    monkeypatch.setenv("MODULUS_HOME", str(home))
-
     chat = make_chat(lambda text, *a, **kw: "ok")
     chat.session_id = "legacy-chat"
     monkeypatch.setattr(chat, "read", lambda: None)
     chat._loop()
-    assert list_live_sessions(home=home) == []
-    assert not (live_dir(home) / "legacy-chat.sock").exists()
+    assert list_live_sessions(home=live) == []
+    assert not (live_dir(live) / "legacy-chat.sock").exists()
 
 
 def test_long_home_path_falls_back_to_short_socket_dir(tmp_path):
@@ -490,9 +472,8 @@ def test_sessions_with_the_same_id_in_two_long_homes_keep_their_own_sockets(tmp_
         first.stop()
 
 
-def test_start_session_bus_prints_warning_on_oserror(short_home, monkeypatch):
+def test_start_session_bus_prints_warning_on_oserror(live, monkeypatch):
     """If SessionBusServer.start() fails with OSError, _start_session_bus prints a warning."""
-    monkeypatch.setenv("MODULUS_HOME", str(short_home))
     printed: list[str] = []
 
     chat = make_chat(lambda text, *a, **kw: "ok")
@@ -516,17 +497,12 @@ def test_start_session_bus_prints_warning_on_oserror(short_home, monkeypatch):
     assert any("[modulus] warning: session messaging unavailable: bind failed" in line for line in printed)
 
 
-def test_sessions_switch_keeps_the_session_and_dismiss_syncs_tasks(short_home, monkeypatch):
+def test_sessions_switch_keeps_the_session_and_dismiss_syncs_tasks(live):
     """/sessions <n> shows the conversation switched to in the registry, under the same session_id, and dismissing a task updates the registry."""
-    from modulus.core.sessions.store import record_session
-
-    monkeypatch.setenv("MODULUS_HOME", str(short_home))
-    ws = str(short_home)
-    monkeypatch.setenv("MODULUS_CWD", ws)
     chat = make_chat(lambda text, *a, **kw: "ok")
     chat.session_id = "sess-a111"
-    record_session(chat.deployment.name, ws, "sess-a111", snippet="first")
-    record_session(chat.deployment.name, ws, "sess-b222", snippet="second")
+    record_session(chat.deployment.name, str(live), "sess-a111", snippet="first")
+    record_session(chat.deployment.name, str(live), "sess-b222", snippet="second")
     t2 = chat.tasks.new("extra task")
     t2.status = "done"
 
@@ -536,27 +512,20 @@ def test_sessions_switch_keeps_the_session_and_dismiss_syncs_tasks(short_home, m
             # Dismiss task 2 via _dismiss_selected_task and check registry tasks updated
             chat._selected_task = t2.id
             chat._dismiss_selected_task()
-            live = list_live_sessions(home=short_home)
-            assert [t["id"] for t in live[0]["tasks"]] == [1]
+            [session] = list_live_sessions(home=live)
+            assert [t["id"] for t in session["tasks"]] == [1]
 
             # Switch to sess-b222 via /sessions
             chat.handle("/sessions sess-b222")
             assert chat.conversation == "sess-b222"
-            live_after = list_live_sessions(home=short_home)
-            assert [(s["session_id"], s["conversation"]) for s in live_after] == [("sess-a111", "sess-b222")]
+            sessions = list_live_sessions(home=live)
+            assert [(s["session_id"], s["conversation"]) for s in sessions] == [("sess-a111", "sess-b222")]
 
     asyncio.run(_run())
 
 
-def test_session_tools_end_to_end_and_approval_once_per_target(short_home, monkeypatch):
+def test_session_tools_end_to_end_and_approval_once_per_target(live):
     """Two chats exchange a message through list_sessions and send_to_session; approval is asked once."""
-
-    from modulus.core.resources.human import asking
-    from modulus.core.sessions.bus import with_session_context
-
-    monkeypatch.setenv("MODULUS_HOME", str(short_home))
-    monkeypatch.setenv("MODULUS_CWD", str(short_home))
-
     received_b: list[str] = []
     got_second = threading.Event()
 
@@ -585,7 +554,7 @@ def test_session_tools_end_to_end_and_approval_once_per_target(short_home, monke
         app_b = ModulusTerminalApp(chat_b)
         async with app_a.run_test(size=(100, 30)):
             async with app_b.run_test(size=(100, 30)):
-                with with_session_context(chat_a.session_id, 1, str(short_home)):
+                with with_session_context(chat_a.session_id, 1, str(live)):
                     listing = list_sessions()
                     assert "aaaa1111 (this session)" in listing
                     assert "bbbb3333" in listing
@@ -623,23 +592,16 @@ def test_session_tools_end_to_end_and_approval_once_per_target(short_home, monke
 
 
 @pytest.fixture
-def worker_pane(short_home, monkeypatch):
+def worker_pane(live, monkeypatch):
     """Both chats run in this process: the worker's registry entry names this pane, which the coordinator opened."""
-    monkeypatch.setenv("MODULUS_HOME", str(short_home))
-    monkeypatch.setenv("MODULUS_CWD", str(short_home))
-    monkeypatch.delenv("MODULUS_DISABLE_SESSION_BUS", raising=False)
     monkeypatch.setenv("REX_BLOCK", "block:0000-worker-pane")
     monkeypatch.setattr(rex, "rex_panes", {"block:0000-worker-pane"})
-    return short_home
+    return live
 
 
 def test_a_coordinator_gives_its_worker_requests_and_is_woken_when_they_finish(worker_pane):
     """A session in a pane the coordinator opened takes its messages as requests (fresh ones on asking), and
     watch_session wakes the coordinator when the worker finishes one."""
-
-    from modulus.core.resources.inbox import TaskInbox, with_inbox
-    from modulus.core.sessions.bus import with_session_context
-
     worker_got: list[str] = []
     chat_c = chat_as(BOSS)
     chat_w = chat_as(WORKER, responder=lambda text: (worker_got.append(text), "task done")[1])
@@ -664,10 +626,6 @@ def test_a_coordinator_gives_its_worker_requests_and_is_woken_when_they_finish(w
 def test_a_watch_goes_on_after_a_request_that_asked_questions(worker_pane):
     """A finished request's event counts the questions it asked (a number, not a list): the watcher reads it
     without failing, and still wakes the coordinator for the worker's next request."""
-
-    from modulus.core.resources.inbox import TaskInbox, with_inbox
-    from modulus.core.sessions.bus import with_session_context
-
     worker_got: list[str] = []
     chat_c = chat_as(BOSS)
     chat_w = chat_as(WORKER, responder=lambda text: (worker_got.append(text), "task done")[1])
@@ -694,19 +652,14 @@ def test_a_watch_goes_on_after_a_request_that_asked_questions(worker_pane):
     asyncio.run(_run())
 
 
-def test_sessions_command_marks_live_sessions(short_home, monkeypatch):
+def test_sessions_command_marks_live_sessions(live):
     """/sessions marks currently running sessions with [live]."""
-    from modulus.core.sessions.store import record_session
-
-    monkeypatch.setenv("MODULUS_HOME", str(short_home))
-    ws = str(short_home)
-    monkeypatch.setenv("MODULUS_CWD", ws)
     printed: list[str] = []
 
     chat = make_chat(lambda text, *a, **kw: "ok")
     chat.session_id = "live-mark-1"
-    record_session(chat.deployment.name, ws, "live-mark-1", snippet="active")
-    record_session(chat.deployment.name, ws, "dead-mark-2", snippet="stopped")
+    record_session(chat.deployment.name, str(live), "live-mark-1", snippet="active")
+    record_session(chat.deployment.name, str(live), "dead-mark-2", snippet="stopped")
     orig_print = chat.console.print
     chat.console.print = lambda obj, *a, **kw: (printed.append(str(obj)), orig_print(obj, *a, **kw))
 
