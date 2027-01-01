@@ -21,6 +21,7 @@ from rich.text import Text
 
 from modulus.core.approvals.scope import from_dict, persons_words, with_scope
 from modulus.core.resources.human import asking, question_summary, steering
+from modulus.core.text import whole_number
 from modulus.terminal.host import ChatHost
 from modulus.terminal.screen.activity import Activity
 from modulus.terminal.screen.formatting import ACCENT, clip
@@ -150,10 +151,11 @@ class RestoreMixin(ChatHost):
         """
         prefix = f"{self.conversation}-p"
         for conversation, records in runs.items():
-            number = conversation.removeprefix(prefix)
-            if self._piped or number == conversation or not number.isdigit():
+            if self._piped or not conversation.startswith(prefix):
                 continue
-            task_id = int(number)
+            task_id = whole_number(conversation.removeprefix(prefix))
+            if task_id is None:
+                continue
             with self._input_lock:
                 self.tasks.next_id = max(self.tasks.next_id, task_id + 1)
                 dismissed = bool(saved) and task_id not in saved and records[0].status not in RESUMED_STATUSES

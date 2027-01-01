@@ -40,6 +40,9 @@ def test_intervals_and_cron_fields_parse_like_cron():
     for bad in ("0 9 * *", "61 * * * *", "0 9-8 * * *", "0 9 * * */0"):
         with pytest.raises(ValueError):
             schedule.Cron(bad)
+    for no_number in ("² * * * *", "*/² * * * *"):       # Python calls it a digit
+        with pytest.raises(ValueError, match="the minute field has"):
+            schedule.Cron(no_number)
 
 
 def test_a_schedule_is_due_once_its_time_comes_and_skips_missed_times_unless_catching_up():

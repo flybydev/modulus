@@ -453,6 +453,8 @@ def test_session_resume_handles_legacy_entries_and_pre_step8_parallel_runs(tmp_p
     # Add a pre-Step-8 completed -p2 run record
     rec = store.create("run-legacy-p2", "term", "legacy parallel prompt", "legacy-sess-p2")
     rec.finish(output="legacy parallel answer", cost=0.0, trace=[])
+    # Python calls "²" a digit, but no task has it for a number
+    store.create("run-no-task", "term", "not a task's", "legacy-sess-p²").finish(output="", cost=0.0, trace=[])
 
     chat = _chat_on(dep, "legacy-sess")
     chat._restore_tasks()

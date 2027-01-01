@@ -17,6 +17,8 @@ import re
 from collections.abc import Iterable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from modulus.core.text import whole_number
+
 UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
 DURATION = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smhdw])\s*$", re.IGNORECASE)
 # The shortest interval: the sweeper looks every 30 seconds by default, so anything shorter can't be kept
@@ -44,12 +46,12 @@ def parse_every(text: str) -> float:
 def _field(text: str, name: str, low: int, high: int) -> set[int]:
     values: set[int] = set()
     for part in text.lower().split(","):
-        step = 1
+        step: int | None = 1
         if "/" in part:
             part, step_text = part.split("/", 1)
-            if not step_text.isdigit() or int(step_text) == 0:
+            step = whole_number(step_text)
+            if not step:
                 raise ValueError(f"the {name} field has a bad step: {step_text!r}")
-            step = int(step_text)
         if part == "*":
             start, end = low, high
         elif "-" in part:
@@ -65,7 +67,7 @@ def _field(text: str, name: str, low: int, high: int) -> set[int]:
 
 
 def _number(text: str, name: str, low: int, high: int) -> int:
-    value = NAMES.get(text) if not text.isdigit() else int(text)
+    value = NAMES.get(text, whole_number(text))
     if value is None or not low <= value <= high:
         raise ValueError(f"the {name} field has {text!r}, which isn't between {low} and {high}")
     return value
