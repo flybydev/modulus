@@ -23,7 +23,8 @@ def test_stopping_the_request_kills_a_running_command(repo):
     import threading
     import time
 
-    from modulus.core.resources.agent import Agent, Stopped, _running
+    from modulus.core.resources.agent import Agent, Stopped
+    from modulus.core.resources.agent.request import _running
 
     agent = Agent("a", None)
     agent.cancel = threading.Event()

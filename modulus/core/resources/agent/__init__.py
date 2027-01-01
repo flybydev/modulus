@@ -11,7 +11,7 @@ from modulus.core.resources.agent.agent import (
 )
 from modulus.core.resources.agent.budget import Budget
 from modulus.core.resources.agent.compaction import CLEARED
-from modulus.core.resources.agent.conversation import Conversation, _rebuild, _replay
+from modulus.core.resources.agent.conversation import Conversation
 from modulus.core.resources.agent.loop import CUT_SHORT
 from modulus.core.resources.agent.model_call import CONTEXT_WARNING
 from modulus.core.resources.agent.model_errors import RETRYABLE_NAMES, RETRYABLE_STATUS, worth_retrying
@@ -21,12 +21,9 @@ from modulus.core.resources.agent.records import (
     TOOL_RESULT_CHARS,
     MemoryEvent,
     ToolCallRecord,
-    _clip,
-    _event_arguments,
 )
 from modulus.core.resources.agent.request import (
     Request,
-    _running,
     answering,
     current_request,
     report_current_step,
@@ -56,7 +53,6 @@ __all__ = [
     "ORIGIN_WORKSPACE",
     "ORIGIN_BASE",
     "ORIGIN_BRANCH",
-    "_running",
     "report_current_step",
     "report_progress",
     "running_agent",
@@ -76,8 +72,4 @@ __all__ = [
     "RETRYABLE_NAMES",
     "CLEARED",
     "worth_retrying",
-    "_rebuild",
-    "_replay",
-    "_clip",
-    "_event_arguments",
 ]

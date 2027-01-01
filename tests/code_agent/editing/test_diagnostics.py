@@ -235,7 +235,7 @@ def test_two_workspaces_at_once_each_get_their_own_errors(pyright, diagnostics, 
 
 
 def test_only_the_agent_that_edited_is_told(pyright, diagnostics, monkeypatch):
-    from modulus.core.resources.agent import _running
+    from modulus.core.resources.agent.request import _running
 
     class Agent:
         cancel = None

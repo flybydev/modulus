@@ -23,7 +23,8 @@ from modulus.cli.pick import choose_flow
 from modulus.core.build import build_providers
 from modulus.core.parser import TomlParser
 from modulus.core.project import HOME_ENV, find_root, load_project
-from modulus.core.resources.agent import Agent, _event_arguments
+from modulus.core.resources.agent import Agent
+from modulus.core.resources.agent.records import _event_arguments
 from modulus.core.resources.flow import Flow
 from modulus.core.resources.tool import Function, function
 from modulus.core.serving.deployment import Deployment

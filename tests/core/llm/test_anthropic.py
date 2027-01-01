@@ -14,7 +14,8 @@ from types import SimpleNamespace as NS
 import anthropic
 import pytest
 
-from modulus.core.resources.agent import Agent, _rebuild
+from modulus.core.resources.agent import Agent
+from modulus.core.resources.agent.conversation import _rebuild
 from modulus.core.resources.llm import AnthropicLLM
 from modulus.core.resources.llm.messages import Message
 from modulus.core.resources.llm.prices import cost, price_for
