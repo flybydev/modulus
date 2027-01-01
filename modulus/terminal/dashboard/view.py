@@ -15,18 +15,13 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from modulus.core.machine import collect_machine_info
 from modulus.core.resources.llm.prices import money
+from modulus.terminal.dashboard.figures import format_bytes, format_rate, percent_bar, sparkline
 from modulus.terminal.dashboard.inspector import (
     DashboardChatProtocol,
     collect_dashboard_items,
     collect_provider_model_info,
-)
-from modulus.terminal.dashboard.telemetry import (
-    collect_machine_info,
-    format_bytes,
-    format_rate,
-    percent_bar,
-    sparkline,
 )
 from modulus.terminal.screen.formatting import (
     clip as _clip,

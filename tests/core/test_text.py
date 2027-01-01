@@ -4,7 +4,11 @@
 
 """Tests for shortening a text (modulus/core/text.py)."""
 
-from modulus.core.text import clip, clip_middle, one_line, start_of
+import json
+
+import pytest
+
+from modulus.core.text import clip, clip_middle, cut_to, one_line, start_of
 
 
 def test_a_text_is_cut_only_past_the_limit_and_says_so():
@@ -21,3 +25,11 @@ def test_a_text_is_cut_only_past_the_limit_and_says_so():
         (clip_middle("abcdefghijkl", 8), "ab\n[... 4 characters cut ...]\nghijkl"),
     ]
     assert [got for got, _ in cases] == [wanted for _, wanted in cases]
+
+
+@pytest.mark.parametrize("letter", ["a", "\u00e9", "\u4e16", '"'])
+def test_a_long_text_is_cut_to_its_room_as_json_and_says_so(letter):
+    text = cut_to(letter * 100_000, 24 * 1024)
+    assert len(json.dumps(text)) < 24 * 1024 + 200
+    assert text.startswith(letter * 1000) and text.endswith("of 100000 characters]")
+    assert cut_to("short", 24 * 1024) == "short"

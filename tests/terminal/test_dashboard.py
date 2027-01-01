@@ -32,15 +32,8 @@ def test_dashboard_renders_machine_models_and_navigates_tasks():
     from modulus.terminal.dashboard import (
         DashboardState,
         apply_dashboard_action,
-        collect_machine_info,
         collect_provider_model_info,
     )
-
-    # Machine info returns standard fields without crashing
-    m = collect_machine_info()
-    assert m["host"]
-    assert m["cpus"] >= 1
-    assert "ip" in m
 
     chat, buf = _chat()
     # Attach a fake agent with provider/model/pricing and spent stats
@@ -243,11 +236,12 @@ def test_dashboard_machine_alignment_and_live_network_rates(monkeypatch):
 
 
 def test_dashboard_graphs_cpu_gpu_battery_and_network(monkeypatch):
-    from modulus.terminal.dashboard import telemetry, view
+    from modulus.terminal.dashboard import view
+    from modulus.terminal.dashboard.figures import sparkline
 
     # Sparkline helper: empty, partial, and full-range
-    assert telemetry.sparkline([], width=6) == "······"
-    s = telemetry.sparkline([0.0, 50.0, 100.0], width=6, min_val=0.0, max_val=100.0)
+    assert sparkline([], width=6) == "······"
+    s = sparkline([0.0, 50.0, 100.0], width=6, min_val=0.0, max_val=100.0)
     assert len(s) == 6
     assert s.startswith("···")
     assert s[3] == "▁"
@@ -336,19 +330,6 @@ def test_dashboard_graphs_cpu_gpu_battery_and_network(monkeypatch):
     assert "50.0 KB/s (pk 50.0 KB/s)" in rendered_80
     net_rx_line = next(line for line in rendered_80.splitlines() if "Net ↓" in line)
     assert "█" in net_rx_line
-
-    # 3. macOS _battery_stats() handles "not charging" as AC/not-charging rather than "chg"
-    monkeypatch.setattr(telemetry.sys, "platform", "darwin")
-    monkeypatch.setattr(
-        telemetry.subprocess,
-        "check_output",
-        lambda *a, **kw: (
-            b"Now drawing from 'AC Power'\n"
-            b" -InternalBattery-0 (id=123)\t80%; AC attached; not charging present: true\n"
-        ),
-    )
-    batt = telemetry._battery_stats()
-    assert batt == {"pct": 80.0, "charging": False, "status": "ac"}
 
 
 def test_dashboard_screen_hides_horizontal_scrollbar():

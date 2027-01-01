@@ -23,7 +23,9 @@ from modulus.core.resources.flow import FlowError
 from modulus.core.runs import RunStore
 from modulus.core.sessions import protocol, reports
 from modulus.core.sessions.bus import MAX_STREAM_BYTES, AttachConnection, with_session_context
-from modulus.terminal.sessions import outcomes, rounds
+from modulus.core.sessions.outcomes import MAX_OUTCOME_BYTES
+from modulus.core.text import json_size
+from modulus.terminal.sessions import rounds
 from tests.support.coding_flow import APPROVED, three_rounds
 from tests.support.git_repos import content_on_origin
 from tests.support.sessions import (
@@ -169,7 +171,7 @@ def test_the_largest_rounds_arrive_and_never_cost_the_facts_or_the_result(live, 
         asyncio.run(_run())
 
     text = got[0].split("task #1 ---\n", 1)[1]
-    assert len(json.dumps(text)) <= outcomes.MAX_OUTCOME_BYTES
+    assert len(json.dumps(text)) <= MAX_OUTCOME_BYTES
     head = text.split("\nResult:\n")[0]
     assert head.startswith('finished (done): "add a parser"\nNot merged: a conflict')
     assert "The work is on branch modulus/coding-1." in head and "Idle, with nothing queued." in head
@@ -194,7 +196,7 @@ def test_the_largest_rounds_arrive_and_never_cost_the_facts_or_the_result(live, 
 def test_earlier_answers_never_take_more_than_their_room(answers, room, status):
     found = [rounds.Round(n, answer, "why") for n, answer in enumerate(answers, 1)]
     text, data = rounds.told(found, status, len(found) + 1, room)
-    assert rounds.json_size(text) <= max(room, 0)
+    assert json_size(text) <= max(room, 0)
     whole = [one["answer"] for one in data] == answers
     assert whole or not text or "[cut here: " in text or "[left out here: " in text or "were left out" in text
 

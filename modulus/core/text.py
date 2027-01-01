@@ -7,6 +7,8 @@ Shortening a text for a message, a log or a model. Scrub secrets before shorteni
 What the terminal draws is cut to its width by `clip` and `clip_cells` in terminal/screen/formatting.py.
 """
 
+import json
+
 
 def clip(text: str, limit: int) -> str:
     """At most `limit` characters, the "..." of a text that was cut included."""
@@ -22,6 +24,22 @@ def one_line(text: str, limit: int | None = None) -> str:
 def start_of(text: str, chars: int) -> str:
     """The first `chars` characters whole, and a "..." after them when there are more."""
     return text if len(text) <= chars else text[:chars] + "..."
+
+
+def json_size(text: str) -> int:
+    """The bytes a text takes inside a JSON string."""
+    return len(json.dumps(text)) - 2
+
+
+def cut_to(text: str, room: int) -> str:
+    """`text`, or as much of its start as fits in `room` bytes of JSON, saying that it was cut."""
+    if len(json.dumps(text)) <= room:
+        return text
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high + 1) // 2
+        low, high = (middle, high) if len(json.dumps(text[:middle])) <= room else (low, middle - 1)
+    return f"{text[:low]}\n[cut here: the first {low} of {len(text)} characters]"
 
 
 def clip_middle(text: str, limit: int) -> str:

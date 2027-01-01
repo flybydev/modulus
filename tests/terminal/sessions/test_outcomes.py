@@ -10,7 +10,6 @@ the fallback for sessions that don't report to the one watching.
 from __future__ import annotations
 
 import asyncio
-import json
 import threading
 import time
 
@@ -417,15 +416,6 @@ def test_an_outcome_lost_as_the_chat_closes_is_said_once_the_screen_is_back(live
     worker.deployment.config.nodes = {}
     worker.run()
     assert "lost" not in during[0] and "are lost (1): " in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("letter", ["a", "\u00e9", "\u4e16", '"'])
-def test_a_long_result_is_cut_and_says_so(letter):
-    from modulus.terminal.sessions import outcomes
-    text = outcomes.cut_to(letter * 100_000, outcomes.MAX_RESULT_BYTES)
-    assert len(json.dumps(text)) < outcomes.MAX_RESULT_BYTES + 200
-    assert text.startswith(letter * 1000) and text.endswith("of 100000 characters]")
-    assert outcomes.cut_to("short", outcomes.MAX_RESULT_BYTES) == "short"
 
 
 def test_task_done_and_the_snapshot_say_what_became_of_the_work(live):

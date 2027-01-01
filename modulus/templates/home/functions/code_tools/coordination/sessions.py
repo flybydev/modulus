@@ -42,7 +42,7 @@ def list_sessions() -> str:
     """
     from modulus.core.sessions import protocol, reports
     from modulus.core.sessions.bus import current_session_context, list_live_sessions
-    from modulus.terminal.screen.activity import background_text
+    from modulus.core.sessions.outcomes import background_text
 
     sessions = list_live_sessions()
     if not sessions:
@@ -222,8 +222,7 @@ def watch_session(
     """
     from modulus.core.resources.inbox import require_inbox
     from modulus.core.sessions.bus import AttachConnection, current_session_context
-    from modulus.terminal.screen.activity import background_text
-    from modulus.terminal.sessions.outcomes import merge_line
+    from modulus.core.sessions.outcomes import background_text, merge_line
 
     target, problem = find_session((session or "").strip())
     if target is None:

@@ -36,7 +36,7 @@ from modulus.core.crash import scrub_secrets
 from modulus.core.git import merge_queue
 from modulus.core.sessions import protocol, reports
 from modulus.core.sessions.bus import with_session_context
-from modulus.terminal.sessions.rounds import json_size
+from modulus.core.text import json_size
 
 # How often `look` looks. A state that changed has to be there twice before it's told: a worker that just ended a
 # request may be about to get the next one

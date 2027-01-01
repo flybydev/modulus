@@ -39,10 +39,10 @@ from modulus.core.resources.llm.prices import money
 from modulus.core.resources.notify import with_notifier
 from modulus.core.sessions.brief import Work, with_brief
 from modulus.core.sessions.messages import DROPPED
+from modulus.core.sessions.outcomes import quoted
 from modulus.terminal.host import ChatHost
 from modulus.terminal.screen.activity import Activity
 from modulus.terminal.screen.formatting import ACCENT, duration, tokens
-from modulus.terminal.sessions.outcomes import quoted
 from modulus.terminal.sessions.reporting import answering_workers
 from modulus.terminal.tasks.task import Task, TaskConsole, clip_title
 

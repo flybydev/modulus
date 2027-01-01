@@ -16,11 +16,11 @@ from dataclasses import fields
 import pytest
 from code_tools.coordination.sessions import answer_session, list_sessions
 
-from modulus.core.sessions import bus, messages, protocol, reports
+from modulus.core.sessions import bus, messages, outcomes, protocol, reports
 from modulus.core.sessions.bus import AttachConnection, list_live_sessions
 from modulus.core.sessions.reports import Report
 from modulus.core.sessions.server import SessionBusServer
-from modulus.terminal.sessions import jobs, outcomes, reporting, sent
+from modulus.terminal.sessions import jobs, reporting, sent
 from tests.support.paths import ROOT
 from tests.support.sessions import BOSS, WORKER, chat_as, old_report, put_report, running, transcript
 from tests.support.waiting import wait_for

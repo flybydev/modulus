@@ -32,7 +32,7 @@ from modulus.core.resources.flow import FlowError
 from modulus.core.resources.human import asking
 from modulus.core.sessions import reports
 from modulus.core.sessions.bus import live_dir
-from modulus.terminal.sessions.outcomes import push_merge
+from modulus.core.sessions.outcomes import push_merge
 from tests.support.coding_flow import (
     BIG,
     GUARD,
@@ -169,7 +169,7 @@ def test_the_outcome_of_a_real_merge_has_its_tests_and_files_and_says_them(gated
 
 def test_what_breaks_after_a_queued_merge_landed_does_not_take_its_tests_and_files(gated, healthy, merging_worker, monkeypatch):
     from modulus.core.git import worktree
-    from modulus.terminal.sessions import outcomes
+    from modulus.core.sessions import outcomes
 
     script, _ = gated
     pushed, real, remove = [], outcomes.push_merge, worktree.remove_worktree
@@ -461,7 +461,7 @@ def test_a_session_that_crashes_holds_up_no_one_and_the_coordinator_is_told(repo
     script = f"""
 import threading, time
 from modulus.core.git.merge_queue import QueuedMerge
-from modulus.terminal.sessions.outcomes import push_merge
+from modulus.core.sessions.outcomes import push_merge
 merge = QueuedMerge({str(repo)!r}, "modulus/coding-dead", "/the/folder", lambda stopped: time.sleep(600), lambda o: None)
 push_merge({BOSS!r}, merge.branch, {{"merged": False, "why_not_merged": "its session ended", "branch": merge.branch,
            "worktree": merge.worktree}}, "", session_id={WORKER!r}, task_id=1, if_gone=merge.lock)

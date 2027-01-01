@@ -19,6 +19,7 @@ from rich.table import Table
 from rich.text import Text
 
 from modulus.core.resources.llm.prices import money
+from modulus.core.sessions.outcomes import background_text
 from modulus.terminal.screen.chrome import AnyConsole, InputBox, input_chrome
 from modulus.terminal.screen.formatting import (
     ACCENT,
@@ -62,12 +63,6 @@ class StatusReports(Protocol):
     """What Activity needs of its reports: TerminalReports, or the chat's per-task proxy in front of it."""
 
     def status(self, state: str, msg: str = "", /) -> None: ...
-
-
-def background_text(shells: int | None, monitors: int | None) -> str:
-    """What runs in the background, for the bar: `· 1 shell · 2 monitors`, and nothing when nothing does."""
-    counted = ((shells or 0, "shell"), (monitors or 0, "monitor"))
-    return " ".join(f"· {n} {noun}{'' if n == 1 else 's'}" for n, noun in counted if n)
 
 
 def background_bar(counts: dict[str, int], chosen: str = "") -> Text | None:

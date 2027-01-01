@@ -428,7 +428,7 @@ class _Teller:
         self._proved: dict[str, Any] = {}
 
     def _push(self, facts: dict, said: str, if_gone: Path | None = None) -> str | None:
-        from modulus.terminal.sessions.outcomes import push_merge
+        from modulus.core.sessions.outcomes import push_merge
 
         said = paragraphs(said.strip(), *self._notes(facts))
         return push_merge(self._coordinator, self._change.branch, facts, said, if_gone=if_gone, **self._who)

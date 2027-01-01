@@ -5,9 +5,8 @@
 """
 What became of a request, told to the session this one reports to (`modulus --reports-to`): that it finished, failed or
 was stopped, whether its work was merged, and whether anything follows or the session is idle now. The chat sends it,
-not the agent, so a worker can't forget to. A merge that goes on after its request (modulus/core/git/merge_queue.py) has a
-report of its own, `push_merge`. A request that took several rounds is told with the answers of the earlier ones too
-(rounds.py).
+not the agent, so a worker can't forget to. A request that took several rounds is told with the answers of the earlier
+ones too (rounds.py). How it's worded and kept for the coordinator is in modulus/core/sessions/outcomes.py.
 
 A request that's over isn't a job that's done: while the task coordinates workers that are at it (jobs.py), the outcome
 says that the job is open. What such a task does with its workers' reports is told only when something changed for the
@@ -15,21 +14,16 @@ coordinator, because each report costs it a turn. What it said meanwhile is kept
 
 What's known as fields is in the report's `data` too, so a program can check a claim at its source. Secrets are taken out
 of all of it, before anything is cut: half a key isn't recognized any more.
-
-`push_outcome` is the only place that knows how an outcome reaches the coordinator: through its mailbox
-(modulus/core/sessions/reports.py), so one that's closed or restarting gets it when it's back.
 """
 
 from __future__ import annotations
 
-import contextlib
 import os
 import re
 import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from pathlib import Path
 from typing import Any, TypeVar
 
 from rich.text import Text
@@ -41,9 +35,16 @@ from modulus.core.resources.human import ends_with_question
 from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.llm.prices import money
 from modulus.core.serving.deployment_agents import on_subscription
-from modulus.core.sessions import reports
-from modulus.core.sessions.protocol import OUTCOME
-from modulus.core.text import one_line
+from modulus.core.sessions.outcomes import (
+    MAX_OUTCOME_BYTES,
+    NAMED_FILES,
+    evidence_line,
+    merge_fields,
+    merge_line,
+    push_outcome,
+    quoted,
+)
+from modulus.core.text import cut_to, json_size
 from modulus.terminal.host import ChatHost
 from modulus.terminal.screen.formatting import duration
 from modulus.terminal.sessions.jobs import Job, busy
@@ -51,9 +52,7 @@ from modulus.terminal.sessions.rounds import (
     Round,
     ask_flow,
     cut_short,
-    cut_to,
     earlier,
-    json_size,
     last_agent_cut,
     read_risks,
     read_rounds,
@@ -61,103 +60,12 @@ from modulus.terminal.sessions.rounds import (
 )
 from modulus.terminal.tasks.task import Task, TaskConsole
 
-# What a flow's `merge` event says of a request's work, passed on in `task_done`
-MERGE_FIELDS = ("merged", "queued", "commit", "branch", "worktree", "why_not_merged", "tests", "files")
-# How many of the changed files the text names
-NAMED_FILES = 3
 # The room for a result or an error in an outcome, in bytes as JSON: several can come in one turn of the coordinator
 MAX_RESULT_BYTES = 24 * 1024
-# The same for the whole message, whose reasons and queued messages have no limit of their own
-MAX_OUTCOME_BYTES = 30 * 1024
-# For why work wasn't merged, which comes before how the job stands: that must not be what's cut
-MAX_REASON_BYTES = 4 * 1024
 
 _SAYS_UNCOMMITTED = re.compile(r"\b(uncommitted|not (yet )?committed|(isn't|aren't) committed)\b", re.IGNORECASE)
 
 T = TypeVar("T")
-
-
-def push_outcome(coordinator: str, text: str, *, session_id: str, task_id: int, report_id: str | None = None,
-                 if_gone: Path | None = None, data: dict[str, Any] | None = None) -> str | None:
-    """
-    Give the session `coordinator` an outcome of `session_id`, which reports to it. It's news in the coordinator's
-    mailbox: delivered until a turn that was given it has ended, then gone. Returns why it couldn't be kept, or None.
-    With `if_gone` (a lock file this process holds) it's news only if this process dies first; the outcome itself, with
-    the same `report_id`, takes its place. `data` is what of it is known as fields (docs/protocol.md).
-    """
-    try:
-        text = scrub_secrets(text)
-        report = reports.Report(
-            report_id or f"outcome-{uuid.uuid4().hex}", OUTCOME, coordinator, session_id,
-            f"--- Report from session {session_id}, task #{task_id} ---\n{text}",
-            summary=quoted(text), data={"task": task_id, **scrub_value(data or {})})
-        if if_gone is not None:
-            reports.post_if_gone(report, if_gone)
-            return None
-        reports.post(report)
-        if report_id is not None:
-            # It's told: a failure now mustn't have it told again
-            with contextlib.suppress(OSError):
-                reports.forget_if_gone(coordinator, report_id)
-    except Exception as exc:
-        # A full disk, say: a request that ended well mustn't fail for it
-        return f"{type(exc).__name__}: {exc}"
-    return None
-
-
-def push_merge(coordinator: str, branch: str, facts: dict[str, Any], said: str, *, session_id: str, task_id: int,
-               if_gone: Path | None = None) -> str | None:
-    """
-    Give the coordinator the outcome of a queued merge of `branch`: its facts, as the `merge` event has them, and what
-    else there is to say (`said`). `if_gone` and the result are push_outcome's.
-    """
-    head = "\n".join(line for line in (f"The queued merge of {branch} ended.", merge_line(facts), evidence_line(facts)) if line)
-    text = "\n\n".join(part for part in (head, said.strip()) if part)
-    return push_outcome(coordinator, cut_to(scrub_secrets(text), MAX_OUTCOME_BYTES), session_id=session_id, task_id=task_id,
-                        report_id=f"merge-{re.sub(r'[^A-Za-z0-9_-]', '-', branch)}", if_gone=if_gone,
-                        data={"merge": _merge_fields(facts)})
-
-
-def _merge_fields(facts: dict[str, Any]) -> dict[str, Any]:
-    return {key: facts[key] for key in MERGE_FIELDS if facts.get(key) is not None}
-
-
-def quoted(text: str, limit: int = 160) -> str:
-    """A message in one line, without secrets, to say which one is meant."""
-    return f'"{one_line(scrub_secrets(text), limit)}"'
-
-
-def merge_line(facts: dict[str, Any]) -> str:
-    """Whether a request's work was merged, in a sentence; nothing when its flow didn't say."""
-    if "merged" not in facts:
-        return ""
-    branch, worktree = facts.get("branch"), facts.get("worktree")
-    if facts.get("queued"):
-        return (f"Queued to merge: the work is on branch {branch}, in {worktree}. It's committed there, and isn't merged "
-                f"yet: how that goes comes in a report of its own.")
-    if facts["merged"]:
-        commit = str(facts.get("commit") or "")[:10]
-        return f"Merged into {branch}{f' as commit {commit}' if commit else ''}."
-    where = " in ".join(part for part in (f"on branch {branch}" if branch else "", str(worktree or "")) if part)
-    if where and not branch:
-        where = f"in {where}"
-    why = cut_to(scrub_secrets(str(facts.get("why_not_merged") or "no reason was given")).rstrip("."), MAX_REASON_BYTES)
-    return f"Not merged: {why}{f'. The work is {where}' if where else ''}."
-
-
-def evidence_line(facts: dict[str, Any]) -> str:
-    """Which tests ran on a request's work and which files it changed, in a line; nothing when its flow didn't say."""
-    tests, files, said = facts.get("tests"), facts.get("files"), []
-    if isinstance(tests, dict) and tests.get("scope"):
-        counts = ", ".join(f"{tests[key]} {key}" for key in ("passed", "failed", "skipped") if tests.get(key) is not None)
-        said.append("No tests ran" if tests["scope"] == "none" else
-                    f"Tests ({tests['scope']}): {tests.get('status') or 'result not known'}{f' ({counts})' if counts else ''}")
-    if isinstance(files, dict) and isinstance(count := files.get("count"), int):
-        paths = files.get("paths")
-        names = [str(path) for path in paths[:NAMED_FILES]] if isinstance(paths, list) else []
-        listed = ", ".join([*names, *([f"{count - len(names)} more"] if count > len(names) else [])]) if names else ""
-        said.append(f"{count} file{'' if count == 1 else 's'} changed{f': {listed}' if listed else ''}")
-    return f"{'. '.join(said)}." if said else ""
 
 
 def outside_line(files: list[dict[str, str]]) -> str:
@@ -298,7 +206,7 @@ class OutcomesMixin(ChatHost):
         """`on_event`, also keeping what a flow's `merge` event says for the request's `task_done`."""
         def heard(event: dict[str, Any]) -> None:
             if event.get("event") == "merge":
-                task.merge = _merge_fields(event)
+                task.merge = merge_fields(event)
             on_event(event)
         return heard
 
@@ -400,7 +308,7 @@ class OutcomesMixin(ChatHost):
             cut = cut_short(rounds, trace) if done.get("status") == "done" else ""
             text, said = _outcome(scrub_value(done), request, after, job, rounds, risks, notes, cut, tokens_of(trace),
                                   not done.get("cost") and on_subscription(self.deployment))
-            data = {"status": done.get("status"), **({"merge": _merge_fields(done)} if "merged" in done else {}), **said,
+            data = {"status": done.get("status"), **({"merge": merge_fields(done)} if "merged" in done else {}), **said,
                     **({"brief": brief.outcome()} if brief is not None else {})}
             self._push(task, text, data, job, notes)
         finally:

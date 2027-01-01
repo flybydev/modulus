@@ -18,7 +18,6 @@ from modulus.terminal.dashboard.inspector import (
     collect_dashboard_items,
     collect_provider_model_info,
 )
-from modulus.terminal.dashboard.telemetry import collect_machine_info
 from modulus.terminal.dashboard.textual_screen import run_dashboard
 from modulus.terminal.dashboard.view import DashboardState
 
@@ -27,7 +26,6 @@ __all__ = [
     "DashboardState",
     "apply_dashboard_action",
     "collect_dashboard_items",
-    "collect_machine_info",
     "collect_provider_model_info",
     "run_dashboard",
 ]

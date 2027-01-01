@@ -16,8 +16,8 @@ from dataclasses import asdict
 import pytest
 
 from modulus.core.sessions import reports
+from modulus.core.sessions.outcomes import evidence_line, push_merge
 from modulus.terminal.sessions import jobs, outcomes
-from modulus.terminal.sessions.outcomes import push_merge
 from tests.support.jobs import manager_chat, settled, worker_of_manager
 from tests.support.sessions import BOSS, MANAGER, WORKER, Gate, boss_chat, crash, report_of, running, send, worker_chat
 from tests.support.tool_parts import code as coding
@@ -73,7 +73,7 @@ def test_the_result_its_tokens_and_the_evidence_of_the_flow_are_there_as_fields_
     ({"tests": {"scope": "none"}, "files": {"count": "5", "paths": ["a.py"]}}, "No tests ran."),
 ])
 def test_the_line_says_only_what_is_known(facts, line):
-    assert outcomes.evidence_line(facts) == line
+    assert evidence_line(facts) == line
 
 
 def test_a_queued_merge_has_its_evidence_too_and_no_secrets(live):

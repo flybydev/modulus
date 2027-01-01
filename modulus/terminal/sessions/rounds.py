@@ -16,7 +16,6 @@ outcome from being told.
 
 from __future__ import annotations
 
-import json
 import threading
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
@@ -24,7 +23,7 @@ from typing import Any, TypeVar
 
 from modulus.core.crash import scrub_secrets
 from modulus.core.resources.agent import CUT_SHORT
-from modulus.core.text import one_line
+from modulus.core.text import cut_to, json_size, one_line
 
 # The room for all the earlier answers together, in bytes as JSON, when the outcome has that much left
 MAX_EARLIER_BYTES = 12 * 1024
@@ -53,22 +52,6 @@ class Round:
     def data(self) -> dict[str, Any]:
         said = asdict(self)
         return said if self.cut_short else {key: value for key, value in said.items() if key != "cut_short"}
-
-
-def json_size(text: str) -> int:
-    """The bytes a text takes inside a JSON string."""
-    return len(json.dumps(text)) - 2
-
-
-def cut_to(text: str, room: int) -> str:
-    """`text`, or as much of its start as fits in `room` bytes of JSON, saying that it was cut."""
-    if len(json.dumps(text)) <= room:
-        return text
-    low, high = 0, len(text)
-    while low < high:
-        middle = (low + high + 1) // 2
-        low, high = (middle, high) if len(json.dumps(text[:middle])) <= room else (low, middle - 1)
-    return f"{text[:low]}\n[cut here: the first {low} of {len(text)} characters]"
 
 
 def read_rounds(said: Any) -> list[Round]:

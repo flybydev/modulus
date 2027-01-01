@@ -339,7 +339,11 @@ def _check_import_boundaries(rel: str, src: str) -> list[str]:
                 "nothing outside modulus/templates/ may import from modulus.templates."
             )
 
-        # 4. LLM adapters in modulus/core/resources/llm/ import only messages, prices,
+        # 4. The home project's tools don't depend on a screen.
+        if rel.startswith("modulus/templates/") and _matches_prefix(mod, "modulus.terminal"):
+            problems.append(f"{rel}:{lineno} imports '{mod}': modulus/templates/ must not import from modulus.terminal.")
+
+        # 5. LLM adapters in modulus/core/resources/llm/ import only messages, prices,
         #    the base llm module, their own provider, stdlib, and their SDK.
         if rel.startswith("modulus/core/resources/llm/"):
             filename = rel.rsplit("/", 1)[-1]
