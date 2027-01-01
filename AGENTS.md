@@ -19,7 +19,7 @@ flows/<name>.toml         [node.*] blocks that run agents, node types or other f
                           trigger nodes (terminal.chat, web.chat, api.request, a pack's) bring work in,
                           reply nodes send answers out
 prompts/  functions/  nodes/<type>/   prompt files, Python tools, the project's own node types
-packs/<pack>/             installed packs (agents, flows, node types); terminal, web, api are bundled
+packs/<pack>/             installed packs (agents, flows, node types); terminal, web, api, schedule are bundled
 .modulus/                 runtime state: vector memories, run checkpoints (git-ignored)
 ```
 

@@ -138,7 +138,8 @@ network = ["api.example.com"]
 ```
 
 - `[pack]` requires `name` and `version` (SemVer), and accepts `description` and `modulus` (a
-  SemVer range such as `">=0.23"` or `"^0.4"`).
+  SemVer range such as `">=0.23"` or `"^0.4"`). The range is checked against the Modulus that runs: for an
+  editable install, the version in the checkout's `pyproject.toml`.
 - `[dependencies].python` is a list of pip requirement strings.
 - `[vars]` provides default values for `@var:NAME` references in the pack's agents and flows; a
   project overrides any of them in its own `modulus.toml` `[vars]` (or active profile).

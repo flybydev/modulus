@@ -28,7 +28,7 @@ modulus
 modulus flow
 ```
 
-**Start from an example.** This creates a project with the research flow below, and serves it over HTTP and a chat page:
+**Start from an example.** This creates a project with a research flow like the one below, and serves it over HTTP and a chat page:
 
 ```bash
 modulus example research
@@ -71,7 +71,7 @@ routes = [
 ]
 ```
 
-Flows can branch, run nodes in parallel, loop, and route each request to the cheapest agent that can handle it. Agents can hand tasks to other agents, call Python functions and MCP servers, load skills, remember conversations and documents, and stop to ask a person. People reach a flow from the terminal, a chat page, an HTTP API or Discord. [Agent orchestration](docs/orchestration.md) shows each pattern with a complete example.
+Flows can branch, run nodes in parallel, loop, and route each request to the cheapest agent that can handle it. Agents can hand tasks to other agents, call Python functions and MCP servers, load skills, remember conversations and documents, and stop to ask a person. People reach a flow from the terminal, a chat page, an HTTP API or Discord, and a schedule or a pull request can start one too. [Agent orchestration](docs/orchestration.md) shows each pattern with a complete example.
 
 Every application also gets:
 
@@ -81,7 +81,7 @@ Every application also gets:
 - **Fast iteration.** `modulus apply` reloads a running flow in place, `modulus config` edits it as a node graph, and `modulus eval` measures whether a change helped.
 - **Scripting.** `modulus run <flow> -p "..."` answers one request and exits, for scripts and CI.
 
-Providers: Anthropic (directly or on Vertex AI), OpenAI, Google Gemini (with an API key or on Vertex AI), Ollama and vLLM.
+Providers: Anthropic (directly or on Vertex AI), OpenAI, Google Gemini (with an API key or on Vertex AI), Ollama, vLLM, and Claude through Claude Code with its own login.
 
 ## The modulus chat
 
