@@ -10,9 +10,9 @@ it: a request that was stopped, crashed or waits for an answer goes on at the ro
 import uuid
 from typing import TYPE_CHECKING, Any
 
-from modulus.core.resources.agent.conversation import _rebuild
+from modulus.core.resources.agent.conversation import rebuild_turns
 from modulus.core.resources.agent.records import ToolCallRecord
-from modulus.core.resources.agent.request import _request
+from modulus.core.resources.agent.request import CURRENT_REQUEST
 from modulus.core.resources.llm.messages import Message, message_from_dict, message_to_dict
 
 if TYPE_CHECKING:
@@ -38,7 +38,7 @@ def save_checkpoint(agent: "Agent", messages: list[Message], start: int, system:
         "last_turns": agent.last_turns, "tool_calls": [vars(c) for c in agent.last_tool_calls],
         "thinking": agent.last_thinking,
     }
-    request = _request.get()
+    request = CURRENT_REQUEST.get()
     if agent.depth == 0 and request is not None:
         state["request"] = {"text": request.text, "earlier": request.earlier}
     if pending_wait is not None:
@@ -53,7 +53,7 @@ def restore(agent: "Agent", saved: dict[str, Any]) -> list[Message]:
     messages = [message_from_dict(m) for m in saved["messages"]]
     # Thinking blocks only hold for the provider that made them
     if saved.get("provider") != _provider_key(agent):
-        _rebuild(messages)
+        rebuild_turns(messages)
     spent = saved.get("spent", 0.0)
     if spent:
         parent = agent.budget.parent

@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from modulus.core.resources.agent.conversation import _check_tool_call_results
+from modulus.core.resources.agent.conversation import check_tool_call_results
 from modulus.core.resources.agent.deferred import unwrapped
 from modulus.core.resources.agent.model_errors import Attempts
 from modulus.core.resources.agent.stopping import Stopped
@@ -118,7 +118,7 @@ def _ask(run: "AgentRun", turn: dict[str, Any], interruptible: bool) -> tuple[LL
     # or a stall watchdog is tracking token progress: a streamed reply can be cut off between tokens
     if agent.on_event or agent.cancel is not None or guard.watchdog is not None:
         options["on_delta"] = on_delta
-    _check_tool_call_results(run.messages)
+    check_tool_call_results(run.messages)
     attempts = Attempts(run, deadline)
     while True:
         llm = attempts.llm

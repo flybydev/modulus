@@ -26,7 +26,7 @@ class Conversation:
     request: Request | None = None    # with what the person added while it worked
 
 
-def _check_tool_call_results(messages: list[Message]) -> None:
+def check_tool_call_results(messages: list[Message]) -> None:
     """Verify every assistant tool call has exactly one matching tool result before the next model call."""
     for idx, msg in enumerate(messages):
         if msg.role != "assistant" or not msg.tool_calls:
@@ -46,7 +46,7 @@ def _check_tool_call_results(messages: list[Message]) -> None:
         )
 
 
-def _rebuild(messages: list[Message]) -> None:
+def rebuild_turns(messages: list[Message]) -> None:
     """
     After earlier messages were edited: send every turn rebuilt from its text and tool calls, not as the
     provider returned it. Claude's thinking blocks are only valid after the exact conversation that
@@ -56,7 +56,7 @@ def _rebuild(messages: list[Message]) -> None:
         message.raw = None
 
 
-def _replay(turns: list[Turn]) -> list[Message]:
+def replay_turns(turns: list[Turn]) -> list[Message]:
     """Earlier turns as the messages they were: user, tool calls and their results, reply."""
     messages: list[Message] = []
     for i, turn in enumerate(turns):

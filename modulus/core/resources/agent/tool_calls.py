@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from modulus.core.resources.agent.checkpoint import save_checkpoint
-from modulus.core.resources.agent.records import DIFF_CHARS, EVENT_CHARS, ToolCallRecord, _clip, _tool_event
+from modulus.core.resources.agent.records import DIFF_CHARS, EVENT_CHARS, ToolCallRecord, clip_result, tool_event
 from modulus.core.resources.agent.stopping import ToolLimit, ToolTimedOut
 from modulus.core.resources.agent.with_results import give_again
 from modulus.core.resources.human import Waiting, asking_together, drain_interjections, pause_on_ask, steer_requested
@@ -78,7 +78,7 @@ class ToolCalls:
                 result = self._run_one(call, given[i], arguments, results, calls)
             results.append(result)
             run.emit({"event": "tool_done", "name": call.name, "is_error": result.is_error,
-                      "result": _clip(result.content, EVENT_CHARS), "elapsed": round(time.monotonic() - self._started, 3),
+                      "result": clip_result(result.content, EVENT_CHARS), "elapsed": round(time.monotonic() - self._started, 3),
                       **({"diff": result.diff[:DIFF_CHARS]} if result.diff else {})})
             self._notice_circles(call, arguments, result)
         _record(agent, results, given)
@@ -100,7 +100,7 @@ class ToolCalls:
         guard.check()
         guard.touch(f"tools:{','.join(c.name for c in calls)}")
         for call, (own, purpose) in zip(calls, given):
-            run.emit(_tool_event(call.name, own, json.dumps(own), purpose))
+            run.emit(tool_event(call.name, own, json.dumps(own), purpose))
         self._started = time.monotonic()
         # Daemon threads (bounded by a semaphore) rather than ThreadPoolExecutor, because
         # concurrent.futures._python_exit joins all pool worker threads at interpreter shutdown
@@ -144,7 +144,7 @@ class ToolCalls:
         run, guard = self._run, self._run.guard
         own, purpose = given
         guard.touch(f"tool:{call.name}")
-        run.emit(_tool_event(call.name, own, arguments, purpose))
+        run.emit(tool_event(call.name, own, arguments, purpose))
         self._started = time.monotonic()
         try:
             result = guard.run(run.agent._run_tool, call, limit=self._time_limit())
@@ -170,7 +170,7 @@ class ToolCalls:
         self._repeated[key] += 1
         times = self._repeated[key]
         if times == REPEAT_WARNING:
-            self._run.warn(f"called {call.name}({_clip(arguments or '', 80)}) {REPEAT_WARNING} times with the same result")
+            self._run.warn(f"called {call.name}({clip_result(arguments or '', 80)}) {REPEAT_WARNING} times with the same result")
         if times >= REPEAT_WARNING:
             result.content += REPEAT_NOTE.format(n=times)
         if times >= REPEAT_STOP:

@@ -92,12 +92,12 @@ class HelperHandle:
         self.unregister()
 
     def format_inbox_message(self) -> str:
-        from modulus.core.resources.agent.records import _clip
+        from modulus.core.resources.agent.records import clip_result
 
         if self.error:
-            body = f"failed: {_clip(self.error.strip(), _MAX_INBOX_REPLY)}"
+            body = f"failed: {clip_result(self.error.strip(), _MAX_INBOX_REPLY)}"
         else:
-            body = _clip((self.result or "").strip(), _MAX_INBOX_REPLY)
+            body = clip_result((self.result or "").strip(), _MAX_INBOX_REPLY)
         return f"[automatic] helper {self.id} ({self.tool_name}) finished: {body}"
 
     def deliver_if_needed(self) -> bool:

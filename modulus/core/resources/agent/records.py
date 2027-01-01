@@ -31,12 +31,12 @@ class ToolCallRecord:
 
     def summary(self) -> str:
         args = json.dumps(self.arguments) if self.arguments is not None else "?"
-        return f"{self.name}({args}) -> {'ERROR ' if self.is_error else ''}{_clip(self.result, TOOL_RESULT_CHARS)}"
+        return f"{self.name}({args}) -> {'ERROR ' if self.is_error else ''}{clip_result(self.result, TOOL_RESULT_CHARS)}"
 
     def to_dict(self, result_chars: int = TOOL_RESULT_CHARS) -> dict[str, Any]:
         """For conversation memory: enough to replay the call later, with the result shortened."""
         return {"name": self.name, "arguments": self.arguments or {},
-                "result": _clip(self.result, result_chars), "is_error": self.is_error,
+                "result": clip_result(self.result, result_chars), "is_error": self.is_error,
                 **({"purpose": self.purpose} if self.purpose else {})}
 
     def to_trace(self) -> dict[str, Any]:
@@ -55,23 +55,23 @@ class MemoryEvent:
     is_error: bool = False
 
 
-def _clip(text: str, limit: int) -> str:
+def clip_result(text: str, limit: int) -> str:
     """Not start_of() of core/text.py: tool results end in line breaks, which would put the mark on its own line."""
     return text if len(text) <= limit else text[:limit].rstrip() + "…"
 
 
-def _tool_event(name: str, arguments: dict[str, Any] | None, text: str | None, purpose: str | None) -> dict[str, Any]:
-    return {"event": "tool", "name": name, "arguments": _event_arguments(arguments, text),
+def tool_event(name: str, arguments: dict[str, Any] | None, text: str | None, purpose: str | None) -> dict[str, Any]:
+    return {"event": "tool", "name": name, "arguments": event_arguments(arguments, text),
             **({"purpose": purpose} if purpose else {})}
 
 
-def _event_arguments(parsed, text: str | None) -> str:
+def event_arguments(parsed, text: str | None) -> str:
     """
     A tool call's arguments for progress events: each long value is shortened rather than the whole
     JSON, so every argument (a file's path next to its long contents) still shows, as valid JSON.
     """
     if not isinstance(parsed, dict):
-        return _clip(text or "", EVENT_CHARS)
+        return clip_result(text or "", EVENT_CHARS)
     share = max(40, EVENT_CHARS // max(1, len(parsed)))
-    short = {k: _clip(v, share) if isinstance(v, str) else v for k, v in parsed.items()}
-    return _clip(json.dumps(short, ensure_ascii=False), EVENT_CHARS * 2)
+    short = {k: clip_result(v, share) if isinstance(v, str) else v for k, v in parsed.items()}
+    return clip_result(json.dumps(short, ensure_ascii=False), EVENT_CHARS * 2)

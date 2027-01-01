@@ -24,7 +24,7 @@ from modulus.core.build import build_providers
 from modulus.core.parser import TomlParser
 from modulus.core.project import HOME_ENV, find_root, load_project
 from modulus.core.resources.agent import Agent
-from modulus.core.resources.agent.records import _event_arguments
+from modulus.core.resources.agent.records import event_arguments
 from modulus.core.resources.flow import Flow
 from modulus.core.resources.tool import Function, function
 from modulus.core.serving.deployment import Deployment
@@ -219,7 +219,7 @@ def test_tool_calls_are_shown_by_what_theyre_about():
     assert short_args('{"city": "Paris"}') == "Paris"
     assert short_args('{"a": 1, "b": [2]}') == "a=1, b=[2]"
     # Long values are shortened one by one, so the JSON stays whole and the path still shows
-    arguments = _event_arguments({"content": "x" * 5000, "path": "agents/a.toml"}, None)
+    arguments = event_arguments({"content": "x" * 5000, "path": "agents/a.toml"}, None)
     assert json.loads(arguments)["path"] == "agents/a.toml"
     assert short_args(arguments) == "agents/a.toml, …"
 

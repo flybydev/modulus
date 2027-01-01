@@ -182,7 +182,7 @@ def _has_invisible_unicode(text: str) -> tuple[int, str] | None:
     return None
 
 
-def _scan_text(rel_file: str, text: str, findings: list[SecurityFinding]) -> None:
+def scan_text(rel_file: str, text: str, findings: list[SecurityFinding]) -> None:
     inv = _has_invisible_unicode(text)
     if inv is not None:
         lineno, codepoint = inv
@@ -254,7 +254,7 @@ def audit_skill(skill: "Skill") -> SkillAudit:
     else:
         try:
             raw_md = skill_md.read_text(encoding="utf-8")
-            _scan_text(_SKILL_FILE, raw_md, findings)
+            scan_text(_SKILL_FILE, raw_md, findings)
         except (OSError, UnicodeDecodeError):
             pass
 
@@ -306,6 +306,6 @@ def audit_skill(skill: "Skill") -> SkillAudit:
                 text = raw.decode("utf-8")
             except UnicodeDecodeError:
                 continue
-            _scan_text(rel, text, findings)
+            scan_text(rel, text, findings)
 
     return SkillAudit(findings=findings)

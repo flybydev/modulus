@@ -8,7 +8,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from modulus.core.resources.agent.request import Request, _request
+from modulus.core.resources.agent.request import CURRENT_REQUEST, Request
 from modulus.core.resources.agent.rounds import Rounds
 from modulus.core.resources.agent.stopping import Guard
 from modulus.core.resources.agent.with_results import Questions
@@ -72,8 +72,8 @@ class AgentRun:
         self.messages.append(Message(role="user", content=text))
         # It counts as their latest message (a helper's come from its caller)
         for said in queued if self.agent.depth == 0 else []:
-            before = _request.get()
-            _request.set(Request(said, (*before.earlier, ("user", before.text)), before.session_id)
+            before = CURRENT_REQUEST.get()
+            CURRENT_REQUEST.set(Request(said, (*before.earlier, ("user", before.text)), before.session_id)
                          if before is not None else Request(said))
         self.emit({"event": "interject", "text": text})
         return True

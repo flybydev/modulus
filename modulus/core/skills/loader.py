@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from modulus.core.skills.audit import SecurityFinding, _scan_text, audit_skill
+from modulus.core.skills.audit import SecurityFinding, audit_skill, scan_text
 
 SKILL_FILE = "SKILL.md"
 NAME_PATTERN = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -114,7 +114,7 @@ def read_skill(folder: Path, *, check_folder_name: bool = True) -> Skill:
 
 
 # Skills read so far, by SKILL.md path and its modification time
-_cache: dict[Path, tuple[int, Any]] = {}
+SKILLS_READ: dict[Path, tuple[int, Any]] = {}
 
 
 def scan(folder: Path) -> tuple[dict[str, Skill], dict[Path, str]]:
@@ -133,13 +133,13 @@ def scan(folder: Path) -> tuple[dict[str, Skill], dict[Path, str]]:
                 problems[file] = f"has {other.name} instead of {SKILL_FILE}: rename it"
             continue
         stamp = file.stat().st_mtime_ns
-        cached = _cache.get(file)
+        cached = SKILLS_READ.get(file)
         if cached is None or cached[0] != stamp:
             try:
                 cached = (stamp, read_skill(sub))
             except SkillError as e:
                 cached = (stamp, e)
-            _cache[file] = cached
+            SKILLS_READ[file] = cached
         if isinstance(cached[1], SkillError):
             problems[file] = str(cached[1])
         else:
@@ -197,7 +197,7 @@ class SkillSet:
         entries = []
         for s in sorted(skills.values(), key=lambda s: s.name):
             desc_findings: list[SecurityFinding] = []
-            _scan_text(SKILL_FILE, s.description, desc_findings)
+            scan_text(SKILL_FILE, s.description, desc_findings)
             if any(f.severity == "high" for f in desc_findings):
                 entries.append(
                     f"- {s.name}: [description redacted: potential prompt injection detected; "

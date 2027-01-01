@@ -18,9 +18,9 @@ from modulus.core.git.run import git
 from modulus.core.skills.audit import SkillAudit, audit_skill
 from modulus.core.skills.loader import (
     SKILL_FILE,
+    SKILLS_READ,
     Skill,
     SkillError,
-    _cache,
     expand,
     read_skill,
     scan,
@@ -338,7 +338,7 @@ def remove_skill(name: str, dest_dir: Path) -> Path:
     if not target.is_dir():
         raise FileNotFoundError(f"skill '{clean}' not found in {dest_dir}")
     shutil.rmtree(target)
-    _cache.pop(target / SKILL_FILE, None)
+    SKILLS_READ.pop(target / SKILL_FILE, None)
     return target
 
 

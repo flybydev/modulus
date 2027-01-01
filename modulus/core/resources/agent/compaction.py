@@ -10,9 +10,9 @@ that isn't enough, the work so far is summarized into the request, keeping the l
 import json
 from typing import TYPE_CHECKING
 
-from modulus.core.resources.agent.conversation import _rebuild
+from modulus.core.resources.agent.conversation import rebuild_turns
 from modulus.core.resources.agent.model_call import supported, system_for
-from modulus.core.resources.agent.records import _clip
+from modulus.core.resources.agent.records import clip_result
 from modulus.core.resources.llm.messages import LLMResponse, Message
 
 if TYPE_CHECKING:
@@ -91,7 +91,7 @@ class Compaction:
                         result.images = []
                         count += 1
             if count:
-                _rebuild(messages)
+                rebuild_turns(messages)
                 run.warn(f"{reached}: cleared {count} older tool results")
                 self._cleared = True
                 return "cleared"
@@ -103,7 +103,7 @@ class Compaction:
         messages[start] = Message(role="user", images=request.images, content=(
             f"{request.content}\n\n## Your work on this so far (summarized to keep the conversation short)\n\n{summary}"))
         del messages[start + 1:keep_from]
-        _rebuild(messages)
+        rebuild_turns(messages)
         run.warn(f"{reached}: summarized the work so far")
         self._cleared = False
         return "summarized"
@@ -178,8 +178,8 @@ def _transcript(messages: list[Message]) -> str:
         if message.role == "user":
             parts.append(f"### Request or feedback\n{message.content}")
         elif message.role == "assistant":
-            calls = "".join(f"\n[called {c.name}({_clip(json.dumps(c.arguments), 400)})]" for c in message.tool_calls)
+            calls = "".join(f"\n[called {c.name}({clip_result(json.dumps(c.arguments), 400)})]" for c in message.tool_calls)
             parts.append(f"### You\n{message.content}{calls}")
         else:
-            parts += [f"### Result of {r.name}\n{_clip(r.content, SUMMARY_RESULT_CHARS)}" for r in message.tool_results]
+            parts += [f"### Result of {r.name}\n{clip_result(r.content, SUMMARY_RESULT_CHARS)}" for r in message.tool_results]
     return "\n\n".join(parts)

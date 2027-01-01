@@ -473,9 +473,9 @@ def test_a_chat_marks_what_it_adds_and_keeps_its_own_lists_clean(live):
 
 
 def test_a_request_and_an_answer_are_told_apart_in_what_was_said():
-    from modulus.core.resources.agent.request import _said
+    from modulus.core.resources.agent.request import what_was_said
     from modulus.core.resources.llm.messages import Message
 
     # An answer that quotes the mark is the agent's, and stays whole
-    assert _said([Message(role="user", content=BOTH), Message(role="assistant", content=BOTH)]) == (
+    assert what_was_said([Message(role="user", content=BOTH), Message(role="assistant", content=BOTH)]) == (
         ("user", ASKED), ("assistant", BOTH))

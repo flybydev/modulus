@@ -38,11 +38,11 @@ from modulus.core.project import home
 from modulus.core.resources.mcp import (
     CALL_TIMEOUT,
     Approve,
+    HttpTransport,
     MCPError,
     MCPServer,
-    _Http,
-    _NoRedirects,
-    _Stdio,
+    NoRedirects,
+    StdioTransport,
     check_settings,
     definition_of,
     redacted,
@@ -343,16 +343,16 @@ class ConnectionServer(MCPServer):
         """Not its address or arguments: a value given as an argument is one the model may see (see docs/agents.md)."""
         return [*self.env.items(), *self.headers.items()]
 
-    def _connect(self) -> _Http | _Stdio:
+    def _connect(self) -> HttpTransport | StdioTransport:
         if not self.url:
             assert self.command is not None
             inherited = {k: v for k, v in os.environ.items() if k.upper() in INHERITED or k.startswith("LC_")}
             # Not in the repository, where npx and the like would run a program of the repository's instead
-            return _Stdio(self.command, self.args, self.env, inherited, cwd=str(home()))
-        transport = _Http(self.url, self.headers)
+            return StdioTransport(self.command, self.args, self.env, inherited, cwd=str(home()))
+        transport = HttpTransport(self.url, self.headers)
         if self.url.startswith("http://"):
             # Straight to this machine: a proxy would get the key unencrypted
-            transport.opener = urllib.request.build_opener(_NoRedirects, urllib.request.ProxyHandler({}))
+            transport.opener = urllib.request.build_opener(NoRedirects, urllib.request.ProxyHandler({}))
         return transport
 
     def start(self) -> None:

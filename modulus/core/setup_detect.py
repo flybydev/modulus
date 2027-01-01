@@ -107,12 +107,12 @@ def check_provider(provider: str, key: str | None, project: str | None = None,
 
 def _check_claude_code() -> str | None:
     """What keeps Claude Code from answering here: not installed, or signed out. Asks the program; no model runs."""
-    from modulus.core.resources.provider.claude_code_provider import BILLED_ENV, _ask_subscription
+    from modulus.core.resources.provider.claude_code_provider import BILLED_ENV, ask_subscription
 
     program = shutil.which("claude")
     if program is None:
         return "`claude` isn't on PATH: install it from https://claude.com/claude-code"
-    if not any(os.environ.get(name) for name in BILLED_ENV) and _ask_subscription(program) is None:
+    if not any(os.environ.get(name) for name in BILLED_ENV) and ask_subscription(program) is None:
         return "it's signed out: run `claude /login`"
     return None
 
@@ -159,7 +159,7 @@ def save_secret(root: Path, provider: str, key: str) -> Path:
 # Config and detection
 # ---------------------------------------------------------------------------
 
-def _current_vars(path: Path) -> dict[str, str]:
+def current_vars(path: Path) -> dict[str, str]:
     try:
         return {k: str(v) for k, v in tomllib.loads(path.read_text(encoding="utf-8")).get("vars", {}).items()}
     except (OSError, ValueError):
@@ -204,4 +204,4 @@ def setup_config(root: Path) -> dict | None:
 def needs_setup(root: Path) -> bool:
     """Whether the project asks setup questions ([setup]) that haven't been answered yet."""
     config = setup_config(root)
-    return config is not None and not _current_vars(root / "modulus.toml").get(config["done"])
+    return config is not None and not current_vars(root / "modulus.toml").get(config["done"])

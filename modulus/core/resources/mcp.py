@@ -30,7 +30,7 @@ import urllib.request
 from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
-from modulus.core.crash import _SECRET_ENV_MARKERS, SHORTEST_SECRET
+from modulus.core.crash import SECRET_ENV_MARKERS, SHORTEST_SECRET
 from modulus.core.resources.tool import Tool, ToolSpec
 
 PROTOCOL_VERSION = "2025-06-18"
@@ -41,7 +41,7 @@ CALL_TIMEOUT = 120
 # Pages of tools read from one server: one that always names a next page would never end
 MAX_PAGES = 100
 # What the name of a flag, a variable or a url's parameter ends with when its value is a key: `--api-key`, `DB_PASSWORD`
-_KEY_NAME = re.compile(rf"(?:{'|'.join(_SECRET_ENV_MARKERS)}|PASSWD|PASSPHRASE|PWD|CREDENTIALS?|BEARER|SIGNATURE"
+_KEY_NAME = re.compile(rf"(?:{'|'.join(SECRET_ENV_MARKERS)}|PASSWD|PASSPHRASE|PWD|CREDENTIALS?|BEARER|SIGNATURE"
                        r"|API[-_]?KEYS|AUTHORIZATION|(?<![A-Z])(?:PASS|SIG))$", re.IGNORECASE)
 _ORDINARY_KEY = re.compile(r"(?:SORT|PRIMARY|FOREIGN|PARTITION|PUBLIC)[-_]?KEY$", re.IGNORECASE)
 
@@ -54,7 +54,7 @@ class MCPError(Exception):
     pass
 
 
-class _Stdio:
+class StdioTransport:
     """A server started as a process: one JSON-RPC message per line on its standard input and output."""
 
     def __init__(self, command: str, args: list[str], env: dict[str, str], inherited: dict[str, str] | None = None,
@@ -134,7 +134,7 @@ class _Stdio:
                 self.process.stdin.close()
 
 
-class _NoRedirects(urllib.request.HTTPRedirectHandler):
+class NoRedirects(urllib.request.HTTPRedirectHandler):
     """
     Follows no redirect: urllib would send the headers, keys included, on to wherever it leads. Nothing is lost, since
     it only ever follows a POST's redirect with a GET, without the message.
@@ -144,7 +144,7 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_opener = urllib.request.build_opener(_NoRedirects)
+_opener = urllib.request.build_opener(NoRedirects)
 
 
 def _names_key(name: str) -> bool:
@@ -226,7 +226,7 @@ def _redirect_error(url: str, location: str | None) -> MCPError:
                     f"the address that was configured: set url to the new address if it's right")
 
 
-class _Http:
+class HttpTransport:
     """A server over streamable HTTP: each message is a POST, answered with JSON or a stream of events."""
 
     def __init__(self, url: str, headers: dict[str, str]):
@@ -307,7 +307,7 @@ class MCPServer:
         self.command, self.args, self.env = command, list(args or []), dict(env or {})
         self.url, self.headers = url, dict(headers or {})
         self.timeout = timeout
-        self.transport: _Http | _Stdio | None = None
+        self.transport: HttpTransport | StdioTransport | None = None
         self.lock = threading.Lock()
         self.ids = itertools.count(1)
         self.info: dict[str, Any] = {}
@@ -348,11 +348,11 @@ class MCPServer:
         """A text of the server's without the configured values (see _given) of at least `shortest` characters."""
         return _without(self._configured, text, shortest)
 
-    def _connect(self) -> "_Http | _Stdio":
+    def _connect(self) -> "HttpTransport | StdioTransport":
         if self.url:
-            return _Http(self.url, self.headers)
+            return HttpTransport(self.url, self.headers)
         assert self.command is not None
-        return _Stdio(self.command, self.args, self.env)
+        return StdioTransport(self.command, self.args, self.env)
 
     def _request(self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None) -> Any:
         assert self.transport is not None

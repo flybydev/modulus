@@ -16,15 +16,15 @@ from modulus.core.budget import has_active_budget
 from modulus.core.resources.agent import structured
 from modulus.core.resources.agent.budget import Budget
 from modulus.core.resources.agent.checkpoint import restore
-from modulus.core.resources.agent.conversation import Conversation, _replay
+from modulus.core.resources.agent.conversation import Conversation, replay_turns
 from modulus.core.resources.agent.loop import answer
 from modulus.core.resources.agent.records import (
     TOOL_RESULT_CHARS,
     MemoryEvent,
     ToolCallRecord,
-    _clip,
+    clip_result,
 )
-from modulus.core.resources.agent.request import Request, _request, _running, _said
+from modulus.core.resources.agent.request import CURRENT_REQUEST, RUNNING_AGENT, Request, what_was_said
 from modulus.core.resources.agent.stopping import Stopped
 from modulus.core.resources.agent.tool_calls import finish_round
 from modulus.core.resources.agent.watchdog import StallWatchdog
@@ -309,7 +309,7 @@ class Agent:
                         continue
                     turns = memory.replayed(session_id, self.name)
                     self.last_memory_events.append(MemoryEvent(memory.name, "recall", f"{len(turns)} earlier turns"))
-                    history = _replay(turns)
+                    history = replay_turns(turns)
                 elif isinstance(memory, VectorMemory):
                     # Exchanges from this session are already in the conversation history above
                     hits = [h for h in memory.search(query, k=memory.top_k + 5)
@@ -320,7 +320,7 @@ class Agent:
                     if hits:
                         notes = "\n".join(
                             ("- From an earlier, separate conversation:\n  " if h.metadata.get("kind") == "exchange" else "- ")
-                            + _clip(h.text, NOTE_CHARS).replace("\n", "\n  ")
+                            + clip_result(h.text, NOTE_CHARS).replace("\n", "\n  ")
                             for h in hits)
                         sections.append(f"Notes recalled from memory `{memory.name}`, most relevant first:\n{notes}")
                 elif isinstance(memory, NotesMemory):
@@ -475,7 +475,7 @@ class Agent:
 
         from modulus.core.resources.agent.subagent import AgentTool
 
-        token = _running.set(self)
+        token = RUNNING_AGENT.set(self)
         try:
             result = tool.call(call.arguments, caller=self) if isinstance(tool, AgentTool) else tool.call(call.arguments)
             return ToolResult(call.id, call.name, str(result), images=list(getattr(result, "images", None) or []),
@@ -490,7 +490,7 @@ class Agent:
             # Report tool failures to the model so it can recover, rather than crashing the task
             return failed(f"{type(e).__name__}: {e}")
         finally:
-            _running.reset(token)
+            RUNNING_AGENT.reset(token)
 
     def message(self, input_text: str, injected_prompt: str | None = None, session_id: str | None = None,
                 query: str | None = None, save: bool = True, timeout: float | None = None,
@@ -509,14 +509,14 @@ class Agent:
         self.busy = True
         self._background_helpers: list[Any] = []
         self._checkpoint = checkpoint
-        asked = _request.set(_request.get())    # _message sets it; put back when this request is done
+        asked = CURRENT_REQUEST.set(CURRENT_REQUEST.get())    # _message sets it; put back when this request is done
         try:
             reply = self._message(input_text, injected_prompt, session_id, query, save, timeout, resume)
             if checkpoint is not None:
                 checkpoint.save({"done": True})
             return reply
         finally:
-            _request.reset(asked)
+            CURRENT_REQUEST.reset(asked)
             self._checkpoint = None
             from modulus.core.resources.agent.helpers import on_caller_done
             on_caller_done(self._background_helpers, emit=self.on_event, cancel=self.cancel)
@@ -548,7 +548,7 @@ class Agent:
             asked = resume.request if resume is not None else None
             if saved is not None and saved.get("request"):
                 asked = Request(saved["request"]["text"], tuple((r, t) for r, t in saved["request"]["earlier"]))
-            _request.set(dataclasses.replace(asked or Request(asked_for, _said(earlier)), session_id=session_id))
+            CURRENT_REQUEST.set(dataclasses.replace(asked or Request(asked_for, what_was_said(earlier)), session_id=session_id))
         if saved is not None:
             return self._continue(saved)
         # Memory searches and saves the request as asked (`query`), without the context added to it
@@ -570,7 +570,7 @@ class Agent:
 
         notes, history = self._recall(asked_for, session_id)
         if self.depth == 0:
-            _request.set(Request(asked_for, _said(history), session_id))
+            CURRENT_REQUEST.set(Request(asked_for, what_was_said(history), session_id))
         # From the first request of a conversation, not only once there's history: the system prompt then
         # stays the same from one request to the next, and the provider's prompt cache keeps working
         keeps_conversation = session_id and any(isinstance(m, ConversationMemory) for m in self.memories)
@@ -638,5 +638,5 @@ class Agent:
         try:
             return answer(self, messages, system, start)
         finally:
-            self.last_conversation = Conversation(messages, start, system, _request.get())
+            self.last_conversation = Conversation(messages, start, system, CURRENT_REQUEST.get())
             self.answered_at = time.time()

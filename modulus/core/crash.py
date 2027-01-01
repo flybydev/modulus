@@ -40,7 +40,7 @@ _SECRET_PATTERNS = [
     re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9_\-\.]{16,}"),
     re.compile(r"(?i)((?:api[_-]?key|token|secret|password)\s*[=:]\s*['\"]?)([^\s'\",;]{8,})"),
 ]
-_SECRET_ENV_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
+SECRET_ENV_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 
 
 # Keys this process uses whose shape says nothing (a connection's, see core/connections.py): value -> name
@@ -63,7 +63,7 @@ def scrub_secrets(text: str) -> str:
     for value, name in list(_registered.items()):
         out = out.replace(value, f"<redacted:{name}>")
     for name, value in os.environ.items():
-        if len(value) >= SHORTEST_SECRET and any(m in name.upper() for m in _SECRET_ENV_MARKERS):
+        if len(value) >= SHORTEST_SECRET and any(m in name.upper() for m in SECRET_ENV_MARKERS):
             if value in out:
                 out = out.replace(value, f"<redacted:{name}>")
     for pattern in _SECRET_PATTERNS[:6]:

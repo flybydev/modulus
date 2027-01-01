@@ -31,8 +31,8 @@ from modulus.core.setup_detect import (
     PROVIDERS,
     SECRETS_DIR,
     TIERS,
-    _current_vars,
     check_provider,
+    current_vars,
     local_models,
     save_secret,
     setup_config,
@@ -217,7 +217,7 @@ def run_setup(root: Path, ask: Ask | None = None) -> dict[str, str]:
     path = root / "modulus.toml"
     config = setup_config(root) or {"title": "this project", "done": "SETUP_DONE", "tiers": list(TIERS),
                                     "efforts": [], "command": "modulus run --setup"}
-    current = _current_vars(path)
+    current = current_vars(path)
     names = list(PROVIDERS)
     detected = setup_detect.detected_providers()
 

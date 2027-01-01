@@ -24,18 +24,18 @@ def test_stopping_the_request_kills_a_running_command(repo):
     import time
 
     from modulus.core.resources.agent import Agent, Stopped
-    from modulus.core.resources.agent.request import _running
+    from modulus.core.resources.agent.request import RUNNING_AGENT
 
     agent = Agent("a", None)
     agent.cancel = threading.Event()
-    token = _running.set(agent)           # as while one of its tool calls runs
+    token = RUNNING_AGENT.set(agent)           # as while one of its tool calls runs
     threading.Timer(0.3, agent.cancel.set).start()
     started = time.monotonic()
     try:
         with asking(lambda q, c: "yes"), pytest.raises(Stopped):
             code("run_command")(f"{sys.executable} -c 'import time; time.sleep(30)'", timeout=60)
     finally:
-        _running.reset(token)
+        RUNNING_AGENT.reset(token)
     assert time.monotonic() - started < 3
 
 

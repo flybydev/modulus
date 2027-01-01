@@ -43,7 +43,7 @@ _seen_limits: dict[str, dict[str, PlanLimit]] = {}
 _seen_limits_lock = threading.Lock()
 
 
-def _ask_subscription(program: str, timeout: float | None = None) -> bool | None:
+def ask_subscription(program: str, timeout: float | None = None) -> bool | None:
     """
     Whether `claude auth status` says a claude.ai subscription pays; None while signed out. When it can't be told
     (an older Claude Code, another cloud's login) the answer is False: a cost shown too high is safer for budgets.
@@ -178,7 +178,7 @@ class ClaudeCodeProvider(Provider):
         program = self.program()
         with _subscriptions_lock:
             if program not in _subscriptions:
-                answer = _ask_subscription(program)
+                answer = ask_subscription(program)
                 if answer is None:
                     return False
                 _subscriptions[program] = answer
@@ -228,7 +228,7 @@ class ClaudeCodeProvider(Provider):
         if isinstance(answer, dict):
             if answer.get("rate_limits_available") is False:
                 # The same answer when signed out and when an API key or another cloud pays
-                signed_in = _ask_subscription(program, max(deadline - time.monotonic(), 0.1))
+                signed_in = ask_subscription(program, max(deadline - time.monotonic(), 0.1))
                 return PlanUsage(reason="signed out, run `claude /login`" if signed_in is None
                                  else "no plan limits for this login")
             limits = _read_limits(answer.get("rate_limits"))

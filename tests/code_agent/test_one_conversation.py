@@ -16,7 +16,7 @@ from hypothesis import strategies as st
 
 from modulus.core.models.flow import FlowConfig, StepConfig
 from modulus.core.resources.agent import Agent
-from modulus.core.resources.agent.conversation import _check_tool_call_results, _replay
+from modulus.core.resources.agent.conversation import check_tool_call_results, replay_turns
 from modulus.core.resources.agent.stopping import Stopped
 from modulus.core.resources.attachments import with_images
 from modulus.core.resources.flow import Flow, FlowError
@@ -296,7 +296,7 @@ def test_an_answer_that_was_stopped_halfway_is_known():
         agent.message("what is left?", session_id="s", save=False)
     agent.save("what is left?", "[stopped by the person]", "s", False, [], stopped=True)
     [turn] = memory.history("s", "a")
-    assert knows(turn.said) and knows(_text(_replay([turn])))
+    assert knows(turn.said) and knows(_text(replay_turns([turn])))
 
 
 def test_what_was_said_before_a_tool_call_is_known(working_flow):
@@ -327,7 +327,7 @@ def test_each_request_repeats_what_the_last_one_was_sent_until_the_limit():
     memory = _memory([], 20_000)
     sent, shortened, repeated = [], 0, 0
     for n in range(40):
-        now = _replay(memory.replayed("s", "coordinator"))
+        now = replay_turns(memory.replayed("s", "coordinator"))
         if now[:len(sent)] == sent:
             repeated += 1
         else:
@@ -351,8 +351,8 @@ def _blocks(sent):
 ], ids=["anthropic", "openai"])
 def test_no_call_is_sent_without_its_result_when_some_are_left_out(convert, calls, results):
     memory = _memory([Turn(f"q{n}", "a" * 200, [_tool(i, 900) for i in range(5)], agent="code") for n in range(4)], 9000)
-    messages = _replay(memory.replayed("s", "modulus"))
-    _check_tool_call_results(messages)
+    messages = replay_turns(memory.replayed("s", "modulus"))
+    check_tool_call_results(messages)
     sent = convert(messages)
     assert 0 < len(calls(sent)) < 20 and calls(sent) == results(sent)
     assert "tool calls left out" in _text(messages)
@@ -376,7 +376,7 @@ def test_an_agent_is_never_sent_more_than_the_limit_nor_nothing(turns, limit, lo
             sent = memory.replayed("s", "modulus")
             assert sent and sum(map(conversation._size, sent)) <= limit
             assert sent[-1].at == turn.at       # the last turn is always there
-            _check_tool_call_results(_replay(sent))
+            check_tool_call_results(replay_turns(sent))
 
 
 def test_an_answer_that_is_cut_says_so_and_the_last_ones_are_whole():

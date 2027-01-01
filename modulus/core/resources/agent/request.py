@@ -20,12 +20,12 @@ if TYPE_CHECKING:
 
 # The agent whose tool is running, so a tool that runs models itself (Flow's try_flow) can spend
 # from that agent's budget and report under it
-_running: contextvars.ContextVar[Agent | None] = contextvars.ContextVar("modulus_running_agent", default=None)
+RUNNING_AGENT: contextvars.ContextVar[Agent | None] = contextvars.ContextVar("modulus_running_agent", default=None)
 
 
 def running_agent() -> Agent | None:
     """The agent whose tool call is running now, if any."""
-    return _running.get()
+    return RUNNING_AGENT.get()
 
 
 @dataclass(frozen=True)
@@ -43,12 +43,12 @@ class Request:
     session_id: str | None = None
 
 
-_request: contextvars.ContextVar[Request | None] = contextvars.ContextVar("modulus_request", default=None)
+CURRENT_REQUEST: contextvars.ContextVar[Request | None] = contextvars.ContextVar("modulus_request", default=None)
 
 
 def current_request() -> Request | None:
     """The person's request that the running tool call works on, if an agent is running."""
-    return _request.get()
+    return CURRENT_REQUEST.get()
 
 
 @contextmanager
@@ -57,22 +57,22 @@ def answering(request: Request, agent: Agent) -> Iterator[None]:
     Run code as a tool call of `agent` would while it works on `request`, without running the agent: an eval of a
     permission check, say. Model calls the code makes are charged to the agent's budget.
     """
-    asked, running = _request.set(request), _running.set(agent)
+    asked, running = CURRENT_REQUEST.set(request), RUNNING_AGENT.set(agent)
     try:
         yield
     finally:
-        _running.reset(running)
-        _request.reset(asked)
+        RUNNING_AGENT.reset(running)
+        CURRENT_REQUEST.reset(asked)
 
 
-def _said(messages: list[Message]) -> tuple[tuple[str, str], ...]:
+def what_was_said(messages: list[Message]) -> tuple[tuple[str, str], ...]:
     return tuple((m.role, persons_words(m.content) if m.role == "user" else m.content)
                  for m in messages if m.role in ("user", "assistant") and m.content)
 
 
 def report_progress(text: str = "", *, agent: Agent | None = None) -> None:
     """Record forward progress from a running tool: touches the agent's watchdog and emits a log event."""
-    target = agent if agent is not None else _running.get()
+    target = agent if agent is not None else RUNNING_AGENT.get()
     if target is None:
         return
     # The agents waiting on this one are making progress too
@@ -90,6 +90,6 @@ def report_current_step(text: str | None) -> None:
     Say which step of its own plan the agent is on, from a running tool that keeps one (a todo list): the status
     line shows it until the next report. None or empty: no step is in progress.
     """
-    agent = _running.get()
+    agent = RUNNING_AGENT.get()
     if agent is not None and agent.on_event is not None:
         agent.on_event({"event": "current_step", "text": " ".join((text or "").split())})

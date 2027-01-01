@@ -12,7 +12,7 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any
 
-from modulus.core.resources.agent.conversation import _rebuild
+from modulus.core.resources.agent.conversation import rebuild_turns
 from modulus.core.resources.agent.stopping import Stopped
 from modulus.core.resources.human import ask_user, can_ask, is_unattended
 from modulus.core.text import clip
@@ -148,7 +148,7 @@ class Attempts:
                        f"fallback, {fallback.get_model()}")
         if type(fallback) is not type(self.llm):
             # Turns as another provider returned them (thinking blocks, signatures) can't be sent on
-            _rebuild(self._run.messages)
+            rebuild_turns(self._run.messages)
         self.llm = fallback
         return True
 

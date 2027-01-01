@@ -15,7 +15,7 @@ import anthropic
 import pytest
 
 from modulus.core.resources.agent import Agent
-from modulus.core.resources.agent.conversation import _rebuild
+from modulus.core.resources.agent.conversation import rebuild_turns
 from modulus.core.resources.llm import AnthropicLLM
 from modulus.core.resources.llm.messages import Message
 from modulus.core.resources.llm.prices import cost, price_for
@@ -93,7 +93,7 @@ def test_thinking_blocks_go_back_as_they_came_until_history_is_edited():
     assert replayed[1]["type"] == "tool_use"
 
     history = [Message(role="user", content="go"), AnthropicLLM._read(reply(thinking, call, stop="tool_use")).to_message()]
-    _rebuild(history)
+    rebuild_turns(history)
     assert AnthropicLLM._to_messages(history)[1]["content"] == [
         {"type": "tool_use", "id": "t1", "name": "look", "input": {"path": "a.py"}}]
 
