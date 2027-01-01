@@ -31,8 +31,6 @@ from modulus.core.git.worktree import (
 )
 from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 
-# Set while a flow runs in its own worktree: a flow it runs as a node works in the same one
-_IN_FLOW_WORKTREE: ContextVar[bool] = ContextVar("modulus_in_flow_worktree", default=False)
 # The record of the run whose flow worktree this is, for merge_flow_branch to note the commit it landed
 FLOW_RUN: ContextVar[Any] = ContextVar("modulus_flow_run", default=None)
 
@@ -100,11 +98,6 @@ def read_only_checkout(checkpoint=None):
     finally:
         _READ_ONLY_CHECKOUT.reset(tok_read)
         WORKSPACE_OVERRIDE.reset(tok_ws)
-
-
-def in_flow_worktree() -> bool:
-    """Whether the current run is already inside a flow's worktree (see open_flow_worktree)."""
-    return _IN_FLOW_WORKTREE.get()
 
 
 def included(files: list[str]) -> str:

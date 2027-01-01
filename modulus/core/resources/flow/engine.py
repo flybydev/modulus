@@ -34,7 +34,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
-from modulus.core.git.flow_worktree import in_flow_worktree, open_flow_worktree, read_only_checkout
+from modulus.core.git.flow_worktree import open_flow_worktree, read_only_checkout
 from modulus.core.invariants import invariant
 from modulus.core.models.flow import FlowConfig, StepConfig
 from modulus.core.nodes import NodeTypes
@@ -136,8 +136,9 @@ class Flow:
         """
         with _working_in(workspace), ExitStack() as workspaces:
             isolate = None
-            # A flow run as a node gets a worktree too, unless the flow running it already works in one
-            if self.config.isolation == "worktree" and (depth == 0 or workspace is not None or not in_flow_worktree()):
+            # Also for a flow run as a node: its worktree branches from the folder that it was started in. When the run
+            # has a record that names a worktree already, the outer flow's say, it works in that one (open_flow_worktree)
+            if self.config.isolation == "worktree":
                 isolate = self._isolation(workspaces, checkpoint, on_event)
             limit = self.config.params.get("max_cost") if max_cost is None else max_cost
             self.last_budget = Budget(limit, budget, owner=f"the flow {self.name}")

@@ -595,6 +595,43 @@ def test_flow_isolation_worktree_deletes_merged_branch_and_detached_head(checkou
     assert len(seen[1]) == 1 and not flow_branches(checkout)
 
 
+def test_an_isolated_flow_run_by_another_has_its_own_worktree_and_merges_into_the_others(checkout):
+    """In a run without a record: with one, both work in the worktree that the record names."""
+    folders = {}
+
+    def enter(name):
+        folders[name] = Path(WORKSPACE_OVERRIDE.get() or "")
+        return folders[name]
+
+    def inner():
+        folder = enter("inner")
+        assert (folder / "outer.txt").exists()      # it starts from the outer flow's work
+        commit_texts(folder, "inner", inner="inner\n")
+        merged, message = merge_flow_branch(ORIGIN_WORKSPACE.get() or "", ORIGIN_BRANCH.get() or "",
+                                            git(folder, "branch", "--show-current"), worktree=str(folder))
+        assert merged, message
+        return "done"
+
+    def after():
+        assert (enter("after") / "inner.txt").exists() and not folders["inner"].exists()
+        return "done"
+
+    team = {"before": Agent("before", ScriptedLLM(lambda: commit_texts(enter("before"), "outer", outer="outer\n"))),
+            "inner": Agent("inner", ScriptedLLM(inner)), "after": Agent("after", ScriptedLLM(after))}
+    nodes = {"inner": '[node.a]\nagent = "inner"',
+             "outer": '[node.a]\nagent = "before"\nnext = ["b"]\n[node.b]\nflow = "inner"\nnext = ["c"]\n[node.c]\nagent = "after"'}
+    flows = {}
+    for name, text in nodes.items():
+        config = TomlParser().parse_flow_text(name, f'[flow]\nisolation = "worktree"\n{text}')
+        flows[name] = Flow(config, team, flows=flows)
+    assert flows["outer"].run("go").output == "done"
+    assert folders["before"] == folders["after"] != folders["inner"]
+    # Nothing merged the outer flow's work, so its branch is kept, with the inner one's work on it
+    [branch] = flow_branches(checkout)
+    assert git(checkout, "log", "--format=%s", f"main..{branch}").splitlines() == ["inner", "outer"]
+    assert not (checkout / "inner.txt").exists() and not folders["before"].exists()
+
+
 def branch_with(checkout, name, **files):
     """A flow's branch with a commit of `files`, and its worktree."""
     folder = checkout.parent / name
