@@ -43,7 +43,8 @@ What several test files use is in `tests/support/`, in modules named for what th
 - `faults.py`: fakes that inject faults, and running something with a time limit.
 - `python_process.py`: another Python that imports this checkout. Start one with it, never with `sys.executable` alone:
   that takes whichever `modulus` is installed.
-- `tool_parts.py`: patching a name in every module of the code agent's tools that has it.
+- `tool_parts.py`: patching a name in every module of the code agent's tools that has it. Patch the names of its git and
+  check modules through `git_and_checks`, and those of its shell modules through `shell`.
 
 Fake Gemini and Anthropic clients (and a local stand-in for the Anthropic API) are in `tests/core/llm/test_gemini.py` and
 `tests/core/llm/test_anthropic.py`, their only users. A fixture is in the `conftest.py` of the nearest folder that covers its
@@ -53,7 +54,7 @@ users, or in a support module that `tests/conftest.py` loads (`pytest_plugins`) 
 
 `tests/` mirrors the source: the tests of `modulus/core/sessions/reports.py` are in `tests/core/sessions/test_reports.py`, and
 those of the code agent's tools (`modulus/templates/home/functions/code_tools/`) in `tests/code_agent/`, with a folder for each
-of their packages. A file is named for its module, or for the behavior it checks when that takes several. Two folders mirror
+of their packages (`approvals`, `checks`, `coordination`, `editing`, `git`, `shell`). A file is named for its module, or for the behavior it checks when that takes several. Two folders mirror
 nothing: `tests/support/` has the helpers and fakes that several test files use, and `tests/repository/` checks this repository
 and its test suite.
 
