@@ -577,6 +577,27 @@ def test_the_code_agents_functions_file_has_only_what_is_named():
                           f"It's missing {sorted(named - has)}")
 
 
+def _gone(text: str) -> list[str]:
+    """The paths and tests a page names in backticks that this repository doesn't have. A path may leave out its start."""
+    paths = "".join(f"\n/{rel}/" for rel in _tracked_files())
+    tests = {rel: (ROOT / rel).read_text(encoding="utf-8") for rel in _tracked_files() if re.search(r"^tests/.*\.py$", rel)}
+    gone = []
+    for word in re.findall(r"`([\w./-]+(?:::\w+)?)`", re.sub(r"(?ms)^ *```.*?^ *```", "", text)):
+        path, _, name = ("", "", word) if re.fullmatch(r"test_\w+", word) else word.partition("::")
+        ours = ("/" in path or path.endswith(".py")) and not path.startswith(("/", ".venv/", "design/", ".modulus/"))
+        if (ours and f"/{path.strip('/')}/" not in paths) or (
+                name and not any(f"def {name}(" in src for rel, src in tests.items() if rel.endswith(path))):
+            gone.append(word)
+    return gone
+
+
+def test_the_contributors_pages_name_what_exists():
+    pages = [rel for rel in _tracked_files() if re.match(r"(AGENTS|docs/contributing/.*|\..*/skills/modulus-.*)\.md$", rel)]
+    assert {rel: gone for rel in pages if (gone := _gone((ROOT / rel).read_text(encoding="utf-8")))} == {}
+    assert _gone("`core/gone.py` `core/runs.py` `tests/conftest.py::gone` `test_gone`") == [
+        "core/gone.py", "tests/conftest.py::gone", "test_gone"]
+
+
 def test_the_guide_reaches_agents_whole():
     size = len((ROOT / "AGENTS.md").read_text(encoding="utf-8"))
     assert size < GUIDE_CHARS, (
