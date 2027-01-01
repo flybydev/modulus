@@ -26,7 +26,6 @@ from tests.support.sessions import BOSS, WORKER, boss_chat
 from tests.support.tool_parts import code
 from tests.support.waiting import wait_for
 
-OTHER = "oooo55556666"
 SWAPPED = "def add(a, b):\n    return b + a\n"
 
 

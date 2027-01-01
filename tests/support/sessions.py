@@ -95,6 +95,7 @@ def running(chat):
 
 
 BOSS, WORKER, MANAGER = "cccc11112222", "wwww33334444", "mmmm77778888"
+OTHER = "oooo55556666"
 
 
 class Gate:
@@ -212,9 +213,6 @@ def transcript(chat):
     """What the focused task shows, as rendered, in one line."""
     return " ".join(" ".join(chat.render_ansi(getattr(item, "renderable", item), 500).split())
                     for item in chat.tasks.current.transcript)
-
-
-OTHER = "oooo55556666"
 
 
 def send_message(text, id="", session=WORKER, priority=""):

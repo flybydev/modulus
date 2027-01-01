@@ -26,11 +26,20 @@ from code_tools.editing.files import edit_file, read_file, write_file
 from modulus.core.git import merge_queue
 from modulus.core.sessions import bus, protocol, reports
 from modulus.core.sessions.brief import MAX_OUTSIDE, Brief, Work
-from tests.support.briefs import OTHER, SWAPPED, idle, session_tool
+from tests.support.briefs import SWAPPED, idle, session_tool
 from tests.support.coding_flow import write_in_worktree
 from tests.support.fakes import tool_call
 from tests.support.git_repos import content_on_origin, git
-from tests.support.sessions import BOSS, WORKER, Gate, boss_chat, entry_of, running, worker_chat
+from tests.support.sessions import (
+    BOSS,
+    OTHER,
+    WORKER,
+    Gate,
+    boss_chat,
+    entry_of,
+    running,
+    worker_chat,
+)
 from tests.support.waiting import wait_for
 
 pytestmark = pytest.mark.usefixtures("quick_briefs")

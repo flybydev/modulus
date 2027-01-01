@@ -3,6 +3,8 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """Questions a worker's request asks, and the coordinator or person who answers them."""
+import asyncio
+
 from modulus.core.resources.human import NoOneToAsk, ask_user, is_unattended
 from modulus.core.sessions import reports
 from tests.support.sessions import BOSS, chat_as
@@ -45,3 +47,9 @@ def pending_ids():
 
 def the_question(chat):
     return chat.tasks.current.questions[0]
+
+
+async def quiet(turns, count, seconds=0.8):
+    """No turn beyond `count` comes, also after a while."""
+    await asyncio.sleep(seconds)
+    assert len(turns) == count, [text for text, _ in turns]

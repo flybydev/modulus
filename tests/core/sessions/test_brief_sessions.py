@@ -23,11 +23,11 @@ from modulus.core.sessions.brief import FILES_HEAD, UNREADABLE, Brief, Work, cur
 from modulus.core.sessions.bus import AttachConnection, with_session_context
 from modulus.core.sessions.store import record_session, session_tasks
 from modulus.terminal.sessions import addressing
-from tests.support.briefs import OTHER, SWAPPED, brief_of, idle, session_tool
+from tests.support.briefs import SWAPPED, brief_of, idle, session_tool
 from tests.support.coding_flow import merge_approval, write_in_worktree
 from tests.support.fakes import tool_call
 from tests.support.git_repos import content_on_origin, flow_branches, git
-from tests.support.sessions import BOSS, WORKER, Gate, boss_chat, running, worker_chat
+from tests.support.sessions import BOSS, OTHER, WORKER, Gate, boss_chat, running, worker_chat
 from tests.support.waiting import wait_for
 
 pytestmark = pytest.mark.usefixtures("quick_briefs")
