@@ -41,9 +41,9 @@ these steps, read it in [`docs/contributing/how-a-request-runs.md`](docs/contrib
 
 Import boundaries (`tests/repository/test_conventions.py::test_import_boundaries`): `core/models/` does not import
 `core/resources/`, `core/build.py`, `cli/`, `editor/` or `terminal/`; `core/` does not import `cli/`, `editor/` or
-`terminal/`; nothing outside `templates/` imports from `modulus.templates`, and nothing in it from `modulus.terminal`; LLM adapters in `core/resources/llm/` import only
-`messages`, `prices`, `llm`, their own provider, the standard library and their SDK (reviewed exceptions:
-`IMPORT_BOUNDARY_ALLOWLIST`).
+`terminal/`; nothing outside `templates/` imports from `modulus.templates`, and nothing in it from `modulus.terminal`; LLM
+adapters in `core/resources/llm/` import only `messages`, `prices`, `llm`, their own provider, the standard library and
+their SDK (reviewed exceptions: `IMPORT_BOUNDARY_ALLOWLIST`).
 
 ## Where things live
 
