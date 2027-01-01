@@ -35,7 +35,7 @@ class ExitWatch:
         self._watch.end("its command was stopped")
 
     def follow(self, entry: dict) -> None:
-        """Wait for the command of this entry of `_processes` to exit."""
+        """Wait for the command of this entry of `background_processes` to exit."""
         threading.Thread(target=self._wait, args=(entry,), daemon=True).start()
 
     def _wait(self, entry: dict) -> None:

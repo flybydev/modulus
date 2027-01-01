@@ -27,7 +27,7 @@ from code_tools.approvals.permissions import hard_limit
 from code_tools.approvals.saved_rules import PERMISSIONS
 from code_tools.coordination.rex import open_action, send_action
 from code_tools.shell.approval import command_action
-from code_tools.shell.named_files import _secrets_in
+from code_tools.shell.named_files import secrets_in
 from code_tools.state import session_folder, workspace
 from code_tools.web import fetch_action
 from modulus.core.approvals.scope import with_scope
@@ -92,7 +92,7 @@ def case_action(case: dict[str, Any]) -> Action:
     kind, command = case["kind"], str(case.get("command") or "")
     if kind in ("command", "terminal"):
         # The tools ask about secrets a command names before anything else
-        secrets = _secrets_in(command)
+        secrets = secrets_in(command)
         if secrets:
             return secrets_action(secrets)
         if kind == "command":

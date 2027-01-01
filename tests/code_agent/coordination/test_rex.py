@@ -46,9 +46,9 @@ def test_rex_terminal_panes_require_permission_and_run_rex_cli(repo, monkeypatch
             return 0, '{"session_id": "s", "block": {"block_id": "block:new-1", "label": "demo"}}'
         return 1, "unexpected"
 
-    monkeypatch.setitem(g, "_run", fake_run)
-    g["_rex_panes"].clear()
-    g["_approved"].discard("rex:open")
+    monkeypatch.setitem(g, "run_program", fake_run)
+    g["rex_panes"].clear()
+    g["approved_keys"].discard("rex:open")
 
     # Declined by user
     with asking(lambda q, c: "no"):
@@ -103,7 +103,7 @@ def test_rex_terminal_panes_require_permission_and_run_rex_cli(repo, monkeypatch
             code("close_terminal")("block:other")
 
     # Unsafe command with "don't ask again" approves both rex:open and the command key
-    g["_approved"].clear()
+    g["approved_keys"].clear()
     asked.clear()
     with asking(lambda q, c: asked.append((q, c)) or c[1]):
         code("open_terminal")("npm install x")
@@ -144,7 +144,7 @@ def test_list_terminals_lists_panes_with_programs_without_approval(repo, monkeyp
             return 1, "not found"
         return 1, "unexpected"
 
-    monkeypatch.setitem(g, "_run", fake_run)
+    monkeypatch.setitem(g, "run_program", fake_run)
     # Must not ask for approval
     with asking(lambda q, c: (_ for _ in ()).throw(AssertionError("list_terminals should not ask"))):
         out = code("list_terminals")()
@@ -180,8 +180,8 @@ def test_watch_terminal_matches_pattern_idle_approval_and_cancel(repo, monkeypat
     monkeypatch.setenv("REX_BLOCK", "block:self-1")
     monkeypatch.setattr(g["shutil"], "which", lambda name: "/usr/local/bin/rex" if name == "rex" else None)
     monkeypatch.setitem(g, "_WATCH_POLL_INTERVAL", 0.01)
-    g["_rex_panes"].clear()
-    g["_rex_panes"].add("block:known")
+    g["rex_panes"].clear()
+    g["rex_panes"].add("block:known")
 
     # Validation
     with pytest.raises(ValueError, match="until_pattern or until_idle_seconds"):
@@ -196,18 +196,18 @@ def test_watch_terminal_matches_pattern_idle_approval_and_cancel(repo, monkeypat
 
     # Matches pattern on second capture without asking on known pane
     screens = iter(["building...\n", "building...\nALL DONE\n"])
-    monkeypatch.setitem(g, "_run", lambda args, timeout=15: (0, next(screens)))
+    monkeypatch.setitem(g, "run_program", lambda args, timeout=15: (0, next(screens)))
     with asking(lambda q, c: (_ for _ in ()).throw(AssertionError("known pane should not ask"))):
         out = code("watch_terminal")("block:known", until_pattern=r"ALL DONE", timeout=5)
     assert "matched /ALL DONE/" in out and "ALL DONE" in out
 
     # Stops when idle for until_idle_seconds
-    monkeypatch.setitem(g, "_run", lambda args, timeout=15: (0, "steady output\n"))
+    monkeypatch.setitem(g, "run_program", lambda args, timeout=15: (0, "steady output\n"))
     out = code("watch_terminal")("block:known", until_idle_seconds=0.02, timeout=5)
     assert "idle for 0.02s" in out and "steady output" in out
 
     # Polls stop flag so Ctrl+C cancels it
-    monkeypatch.setitem(g, "_stop_flag", lambda: (lambda: True))
+    monkeypatch.setitem(g, "stop_flag", lambda: (lambda: True))
     with pytest.raises(Stopped):
         code("watch_terminal")("block:known", until_pattern="never", timeout=5)
 
@@ -339,9 +339,9 @@ def fake(live, monkeypatch):
     fake.asked = []
     monkeypatch.setenv("REX_BLOCK", OWN)
     monkeypatch.setattr("modulus.core.sessions.bus.list_live_sessions", lambda home=None: fake.sessions)
-    monkeypatch.setattr(rex, "_rex_available", lambda: "rex")
-    monkeypatch.setattr(rex, "_run", fake.run)
-    monkeypatch.setattr(rex, "_rex_panes", set())
+    monkeypatch.setattr(rex, "rex_available", lambda: "rex")
+    monkeypatch.setattr(rex, "run_program", fake.run)
+    monkeypatch.setattr(rex, "rex_panes", set())
     monkeypatch.setattr(rex, "_worker_panes", [])
     monkeypatch.setattr(rex, "permit", lambda action: fake.asked.append(action))
     with with_session_context(BOSS, 1, str(live)):
@@ -451,7 +451,7 @@ def test_the_question_names_a_pane_the_session_didnt_open(fake):
 
 def test_a_restarted_coordinator_goes_on_with_its_column(fake, monkeypatch):
     open_terminal(WORK)
-    monkeypatch.setattr(rex, "_rex_panes", set())
+    monkeypatch.setattr(rex, "rex_panes", set())
     monkeypatch.setattr(rex, "_worker_panes", [])
     # A worker the person started in a pane of their own is left alone
     fake.sessions += [{"session_id": WORKER, "reports_to": BOSS, "rex_block": "block:new-1"},

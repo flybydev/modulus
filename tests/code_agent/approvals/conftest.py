@@ -20,7 +20,7 @@ from tests.support.approvals import Classifier
 def classifier(monkeypatch):
     def use(*replies):
         fake = Classifier(*replies)
-        monkeypatch.setattr(classifier_module, "_get_classifier_llm", lambda: fake)
+        monkeypatch.setattr(classifier_module, "get_classifier_llm", lambda: fake)
         return fake
     return use
 
@@ -28,13 +28,13 @@ def classifier(monkeypatch):
 @pytest.fixture
 def panes(monkeypatch):
     calls = []
-    monkeypatch.setattr(rex, "_rex_available", lambda: "rex")
-    monkeypatch.setattr(rex, "_run", lambda args, timeout=30: calls.append(args) or (0, '{"block_ids": ["block:1"]}'))
+    monkeypatch.setattr(rex, "rex_available", lambda: "rex")
+    monkeypatch.setattr(rex, "run_program", lambda args, timeout=30: calls.append(args) or (0, '{"block_ids": ["block:1"]}'))
     monkeypatch.setattr(rex, "_typed", {})
     monkeypatch.setattr(rex, "_allowed_in", set())
-    rex._rex_panes.clear()
+    rex.rex_panes.clear()
     yield calls
-    rex._rex_panes.clear()
+    rex.rex_panes.clear()
 
 
 @pytest.fixture

@@ -8,7 +8,7 @@ from typing import Annotated
 from code_tools.approvals.actions import Action
 from code_tools.approvals.classifier_facts import note_read
 from code_tools.approvals.permissions import permit
-from code_tools.state import _var
+from code_tools.state import project_var
 from modulus.core.resources.tool import function
 
 WEB_CHARS = 20000
@@ -124,7 +124,7 @@ def web_fetch(url: Annotated[str, "The address, starting with https:// or http:/
     import urllib.parse
     import urllib.request
 
-    setting = (_var("WEB_FETCH") or "ask").lower()
+    setting = (project_var("WEB_FETCH") or "ask").lower()
     if setting == "off":
         raise ValueError("fetching web pages is turned off (WEB_FETCH = \"off\")")
     parsed = urllib.parse.urlparse(url.strip())
@@ -238,10 +238,10 @@ def web_search(query: Annotated[str, "What to search for"],
     q = (query or "").strip()
     if not q:
         raise ValueError("give a search query")
-    setting = (_var("WEB_SEARCH") or _var("WEB_FETCH") or "ask").lower()
+    setting = (project_var("WEB_SEARCH") or project_var("WEB_FETCH") or "ask").lower()
     if setting == "off":
         raise ValueError("web search is turned off (WEB_SEARCH = \"off\")")
-    endpoint = (_var("WEB_SEARCH_URL") or "https://html.duckduckgo.com/html/").strip()
+    endpoint = (project_var("WEB_SEARCH_URL") or "https://html.duckduckgo.com/html/").strip()
     parsed = urllib.parse.urlparse(endpoint)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("WEB_SEARCH_URL must be an http:// or https:// address")

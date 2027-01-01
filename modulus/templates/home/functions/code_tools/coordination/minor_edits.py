@@ -22,14 +22,14 @@ from pathlib import Path
 
 from code_tools.approvals.secret_names import SENSITIVE
 from code_tools.editing import files
-from code_tools.environment import _NOT_NOTES
+from code_tools.environment import NOT_NOTES
 from code_tools.git import rewind
 from code_tools.git.change_since import is_test_file
-from code_tools.git.coauthor import _author_args, _coauthor_trailer_args
-from code_tools.git.commit_step import _commit_rules, _recent_subjects, _usable_commit_message
-from code_tools.git.held_back import _secret_line
-from code_tools.state import _is_git, _read, _run, _var, git_ignores, workspace
-from code_tools.stopping import _stop_flag
+from code_tools.git.coauthor import author_args, coauthor_trailer_args
+from code_tools.git.commit_step import commit_rules, recent_subjects, usable_commit_message
+from code_tools.git.held_back import secret_line
+from code_tools.state import files_read, git_ignores, is_git, project_var, run_program, workspace
+from code_tools.stopping import stop_flag
 from modulus.core.git.run import git
 from modulus.core.git.worktree import _git_merge_lock, _git_until_stopped
 from modulus.core.resources.agent import Stopped
@@ -63,7 +63,7 @@ _VERSION = re.compile(r"v?\d[\w.+!-]*")
 
 
 def allowed_kinds() -> list[str]:
-    value = _var("COORDINATOR_EDITS", keep_empty=True)
+    value = project_var("COORDINATOR_EDITS", keep_empty=True)
     chosen = re.findall(r"\w+", EDITS if value is None else value.lower())
     return [kind for kind in KINDS if kind in chosen]
 
@@ -83,7 +83,7 @@ def _named(file: Path) -> tuple[str | None, str]:
         return None, "it may hold secrets"
     if any(part.startswith(".") for part in rel.parts):
         return None, "hidden files and folders hold configuration"
-    if folders & set(_NOT_NOTES):
+    if folders & set(NOT_NOTES):
         return None, "it's in a folder of dependencies or build output"
     # In a docs folder, agents.md is a page about agents
     if (file.name in _AGENT_FILES or folders & _AGENT_FOLDERS or "docs" not in folders and (
@@ -111,7 +111,7 @@ def _allowed(path: str) -> tuple[Path, str]:
         kind, why = _named(named)
     if kind is not None and file.exists() and file.name not in os.listdir(file.parent):
         kind, why = None, "its name is spelled differently on disk"
-    if kind is not None and not _is_git():
+    if kind is not None and not is_git():
         kind, why = None, "the workspace isn't a git repository"
     if kind is not None and git_ignores(file, root):
         kind, why = ("notes", "") if file.suffix.lower() == ".md" else (None, "git ignores it, and it isn't a Markdown note")
@@ -129,7 +129,7 @@ def _text(file: Path, path: str) -> str | None:
     if not file.is_file():
         raise ValueError(f"{path} isn't a file")
     try:
-        return files._read_exact(file)
+        return files.read_exact(file)
     except UnicodeDecodeError:
         raise ValueError(f"{path} isn't a text file") from None
 
@@ -185,7 +185,7 @@ def _check_change(path: str, file: Path, kind: str, before: str | None, after: s
     if count > MAX_LINES:
         raise ValueError(f"this changes {count} lines of {path}, more than the {MAX_LINES} you may change in one edit. "
                          f"Nothing was changed. Give the change to a worker")
-    if _secret_line(put) is not None:
+    if secret_line(put) is not None:
         raise ValueError("the new text looks like it holds a secret, which would be committed. Nothing was changed")
 
 
@@ -195,7 +195,7 @@ def _pathspec(file: Path) -> str:
 
 
 def _head() -> str | None:
-    code, out = _run(["git", "rev-parse", "-q", "--verify", "HEAD"], 10)
+    code, out = run_program(["git", "rev-parse", "-q", "--verify", "HEAD"], 10)
     return out.split()[0] if code == 0 and out.strip() else None
 
 
@@ -208,19 +208,19 @@ def _clean(file: Path) -> bool:
 def _check_repository(path: str, file: Path) -> str:
     """The commit the edit goes on top of. Raises when the repository or the file isn't in a state to commit it."""
     names = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
-    code, out = _run(["git", "rev-parse", *(arg for name in names for arg in ("--git-path", name))], 10)
+    code, out = run_program(["git", "rev-parse", *(arg for name in names for arg in ("--git-path", name))], 10)
     if code != 0 or any((workspace() / line).exists() for line in out.splitlines()):
         raise ValueError("the checkout is in the middle of a merge, a rebase or the like. Nothing was changed: "
                          "that has to be finished first")
     head = _head()
-    if head is None or _run(["git", "symbolic-ref", "-q", "HEAD"], 10)[0] != 0:
+    if head is None or run_program(["git", "symbolic-ref", "-q", "HEAD"], 10)[0] != 0:
         raise ValueError("the checkout isn't on a branch with commits, so there's nothing to commit this to. "
                          "Nothing was changed")
     if not _clean(file):
         raise ValueError(f"{path} has uncommitted changes that aren't yours to commit. Nothing was changed: "
                          f"they have to be committed or put away first")
     # Another letter than H: git was told to overlook changes to the file, so its status doesn't show them
-    if file.exists() and not _run(["git", "ls-files", "-v", "--", _pathspec(file)], 30)[1].startswith("H "):
+    if file.exists() and not run_program(["git", "ls-files", "-v", "--", _pathspec(file)], 30)[1].startswith("H "):
         raise ValueError(f"git doesn't follow changes to {path}, so it can't be committed. Nothing was changed")
     return head
 
@@ -233,7 +233,7 @@ def _message(subject: str, diff: str) -> tuple[str, str]:
                          "Nothing was changed")
     if "\n" in subject:
         raise ValueError("commit_subject is one line. Nothing was changed")
-    message, wrong = _usable_commit_message(subject, _commit_rules(workspace()), _recent_subjects(), diff=diff)
+    message, wrong = usable_commit_message(subject, commit_rules(workspace()), recent_subjects(), diff=diff)
     if message is None:
         raise ValueError(f"commit_subject can't be used: {wrong}. Nothing was changed")
     return message, wrong
@@ -241,14 +241,14 @@ def _message(subject: str, diff: str) -> tuple[str, str]:
 
 def _commit(file: Path, message: str, new: bool) -> tuple[int, str]:
     if new:
-        code, out = _run(["git", "add", "--", _pathspec(file)], 60)
+        code, out = run_program(["git", "add", "--", _pathspec(file)], 60)
         if code != 0:
             return code, out
-    stop, deadline = _stop_flag(), time.monotonic() + COMMIT_TIMEOUT
+    stop, deadline = stop_flag(), time.monotonic() + COMMIT_TIMEOUT
     try:
         # --only: what the person has staged stays staged, and out of this commit
         done = _git_until_stopped(
-            str(workspace()), *_author_args(), "commit", "-q", *_coauthor_trailer_args(message), "-m", message, "--only",
+            str(workspace()), *author_args(), "commit", "-q", *coauthor_trailer_args(message), "-m", message, "--only",
             "--", _pathspec(file), stopped=lambda: time.monotonic() > deadline or stop is not None and stop())
     except Stopped:
         if stop is not None and stop():
@@ -269,11 +269,11 @@ def _take_back_wider_commit(file_name: str, head: str) -> list[str]:
     Only the branch moves back: the hook's files went into the commit from an index of its own. Returns their names.
     """
     now = _head()
-    if now is None or now == head or _run(["git", "rev-parse", f"{now}^@"], 10)[1].split() != [head]:
+    if now is None or now == head or run_program(["git", "rev-parse", f"{now}^@"], 10)[1].split() != [head]:
         return []
     others = sorted(_names("diff", head, now) - {file_name})
     # With what it was, so that a commit someone else made on top meanwhile isn't lost
-    if others and _run(["git", "update-ref", "-m", "modulus: take back an edit's commit", "HEAD", head, now], 30)[0] != 0:
+    if others and run_program(["git", "update-ref", "-m", "modulus: take back an edit's commit", "HEAD", head, now], 30)[0] != 0:
         raise ValueError(f"a commit hook added other files to the commit {now[:10]} ({', '.join(others[:5])}), and it couldn't "
                          f"be taken back: tell the person")
     return others
@@ -289,16 +289,16 @@ def _put_back(file: Path, original: bytes | None, wrote: bytes | None, folders: 
         said = f" It had been changed since your edit: that version is kept in {rewind.back_up(file)}, tell the person."
     if original is None:
         file.unlink(missing_ok=True)
-        _read.pop(file, None)
+        files_read.pop(file, None)
     else:
         file.write_bytes(original)
-        _read[file] = file.stat().st_mtime_ns
-    code, out = _run(["git", "reset", "-q", "--", _pathspec(file)], 30)
+        files_read[file] = file.stat().st_mtime_ns
+    code, out = run_program(["git", "reset", "-q", "--", _pathspec(file)], 30)
     if code != 0:
         said += f" It's still staged, because git couldn't take it out of the index: {out.strip()[-500:]}"
     for folder in folders:
         if folder.is_dir():
-            rewind._remove_empty(folder)
+            rewind.remove_empty(folder)
     # So that /undo doesn't take it for a change someone else made since
     rewind.wrote(file)
     return said
@@ -315,10 +315,10 @@ def _edit_and_commit(path: str, file: Path, kind: str, subject: str, updated: Ca
     before = _text(file, path)
     after = updated(before)
     _check_change(path, file, kind, before, after)
-    message, note = _message(subject, files._diff(path, before or "", after))
+    message, note = _message(subject, files.change_diff(path, before or "", after))
     original, wrote = file.read_bytes() if before is not None else None, None
     folders = [folder for folder in file.parents if not folder.exists()]
-    prefix = _run(["git", "rev-parse", "--show-prefix"], 10)[1].strip()
+    prefix = run_program(["git", "rev-parse", "--show-prefix"], 10)[1].strip()
     name = prefix + file.relative_to(workspace()).as_posix()
     try:
         said = write()
@@ -338,9 +338,9 @@ def _edit_and_commit(path: str, file: Path, kind: str, subject: str, updated: Ca
         raise ValueError(f"the commit failed, so {path} was put back as it was.{more} Git said: {out.strip()[-2000:]}")
     # A commit hook may have written the file again
     if file.is_file():
-        _read[file] = file.stat().st_mtime_ns
+        files_read[file] = file.stat().st_mtime_ns
         rewind.wrote(file)
-    commit = _run(["git", "rev-parse", "--short", "HEAD"], 10)[1].strip()
+    commit = run_program(["git", "rev-parse", "--short", "HEAD"], 10)[1].strip()
     more = f"Committed as {commit}: {message.splitlines()[0]}" + (f" ({note}, so it was taken off)" if note else "")
     if kind == "version":
         more += "\nNo tests were run: a version bump changes no code that ran in the last suite."

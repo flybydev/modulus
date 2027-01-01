@@ -12,7 +12,7 @@ import tomllib
 import pytest
 from code_tools import state, web
 from code_tools.approvals import decision_log, paths, permissions, rule_commands
-from code_tools.approvals.saved_rules import _user_file
+from code_tools.approvals.saved_rules import user_rules_file
 from code_tools.coordination import claude_sessions, ownership, rex, sending
 from code_tools.editing import files
 
@@ -31,13 +31,13 @@ pytestmark = pytest.mark.usefixtures("ask_mode")
 
 
 def saved_rules():
-    file = _user_file()
+    file = user_rules_file()
     return tomllib.loads(file.read_text()) if file.exists() else {}
 
 
 def home_project(monkeypatch):
     """Run in the home project's folder, as `modulus` does without a project of its own."""
-    folder = _user_file().parent
+    folder = user_rules_file().parent
     folder.mkdir(parents=True, exist_ok=True)
     monkeypatch.chdir(folder)
 
@@ -46,7 +46,7 @@ def another_project(tmp_path, monkeypatch, name="other"):
     folder = tmp_path / "elsewhere" / name
     folder.mkdir(parents=True)
     monkeypatch.setenv("CODE_WORKSPACE", str(folder))
-    state._approved.clear()
+    state.approved_keys.clear()
     return folder
 
 
@@ -67,7 +67,7 @@ def test_always_says_which_projects_it_is_for_and_saves_that(repo, tmp_path, mon
     assert asked == [["yes", f"{SESSION}: {covers}", f"{HERE}: {covers}", "no", f"{EVERYWHERE}: {covers}"]]
     assert saved_rules() == ({"allow": ["mkdir"]} if everywhere
                              else {"workspace": {str(repo.resolve()): {"allow": ["mkdir"]}}})
-    state._approved.clear()
+    state.approved_keys.clear()
     with asking(never_asked):
         assert shell._approve("mkdir b.d") is None
     another_project(tmp_path, monkeypatch)
@@ -87,7 +87,7 @@ def test_a_folder_allowed_for_this_workspace_is_honoured_when_modulus_runs_in_an
     action = paths.path_action("write", outside / "a.md")
     with asking(answers(HERE)[0]):
         assert permissions.permit(action) is None
-    state._approved.clear()
+    state.approved_keys.clear()
     with asking(never_asked):
         assert permissions.permit(action) is None
     assert not (project / "permissions.toml").exists()
@@ -101,7 +101,7 @@ UNSPLIT = "touch $(cat names)"
 def test_a_deny_rule_refuses_what_was_allowed_for_the_session(repo):
     with asking(answers(SESSION)[0]):
         assert shell._approve(UNSPLIT) is None and shell.command_is_safe(UNSPLIT)
-    file = _user_file()
+    file = user_rules_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('deny = ["touch"]\n')
     with asking(never_asked):
@@ -165,7 +165,7 @@ def test_an_answer_to_several_never_makes_a_destructive_or_secret_one_repeat(rep
         return own
     with asking(person):
         assert shell._approve(command) is None and shell._approve(command) is None
-    assert len(asked) == 2 and not state._approved and not saved_rules()
+    assert len(asked) == 2 and not state.approved_keys and not saved_rules()
 
 
 def test_an_ordinary_command_in_the_same_batch_is_still_remembered(repo):
@@ -174,7 +174,7 @@ def test_an_ordinary_command_in_the_same_batch_is_still_remembered(repo):
         return own
     with asking(person):
         assert shell._approve("touch a.txt") is None and shell._approve("rm a.txt") is None
-    assert state._approved == {"touch"}
+    assert state.approved_keys == {"touch"}
 
 
 def test_a_hard_limit_is_never_put_with_others(repo):
@@ -187,7 +187,7 @@ def test_a_hard_limit_is_never_put_with_others(repo):
         shell._approve("git reset --hard")
         shell._approve("git reset --hard")
         permissions.permit(paths.secrets_action(".env"))
-    assert items == [None] * 3 and not state._approved
+    assert items == [None] * 3 and not state.approved_keys
 
 
 def test_with_no_person_it_is_declined_with_the_reason(repo):
@@ -219,8 +219,8 @@ def test_a_setting_that_changes_what_runs_is_allowed_only_as_it_is(repo):
     "env -i LD_PRELOAD=./x.so",
 ])
 def test_always_isnt_offered_with_a_setting_that_changes_what_runs(repo, setting):
-    state._approved.add("make")
-    file = _user_file()
+    state.approved_keys.add("make")
+    file = user_rules_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('allow = ["make"]\n')
     person, asked = answers("yes, always")       # typed: it isn't offered
@@ -237,7 +237,7 @@ def test_always_isnt_offered_with_a_setting_that_changes_what_runs(repo, setting
     ("export PATH=/opt/x", "export PATH=/opt/x && make", "export PATH=/tmp/evil && make"),
 ])
 def test_a_saved_rule_doesnt_cover_a_setting_it_doesnt_name(repo, rule, covered, asks):
-    file = _user_file()
+    file = user_rules_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(f'allow = ["make", "{rule}"]\n')
     refuse, asked = answers("no")
@@ -255,11 +255,11 @@ def test_a_harmless_setting_is_covered_by_an_answer_or_a_rule_for_the_program(re
     with asking(refuse):
         assert shell._approve(command)
     assert f"{SESSION}: `{program}" in asked[0][1][1]
-    state._approved.add(program)
+    state.approved_keys.add(program)
     with asking(never_asked):
         assert shell._approve(command) is None
-        state._approved.clear()
-        file = _user_file()
+        state.approved_keys.clear()
+        file = user_rules_file()
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(f'allow = ["{program}"]\n')
         assert shell._approve(command) is None
@@ -283,8 +283,8 @@ def listening(repo, monkeypatch):
 
 def files_without_git(repo, monkeypatch):
     def edit(patched):
-        patched.setattr(files, "_is_git", lambda: False)
-        patched.setattr(files, "_edits_allowed", {})
+        patched.setattr(files, "is_git", lambda: False)
+        patched.setattr(files, "edits_allowed", {})
         with pytest.raises(ValueError):
             files._may_edit(repo / "new.txt", creating=True)
     return asked_by(monkeypatch, files, edit)
@@ -347,8 +347,8 @@ def remembered(repo, action, choice):
 
 
 def forget():
-    state._approved.clear()
-    _user_file().unlink(missing_ok=True)
+    state.approved_keys.clear()
+    user_rules_file().unlink(missing_ok=True)
 
 
 def test_each_choice_an_action_offers_does_what_it_says(repo, action):
@@ -361,7 +361,7 @@ def test_each_choice_an_action_offers_does_what_it_says(repo, action):
             with asking(lambda question, offered, said=said: said):
                 refused = permissions.permit(action)
             assert (refused is None) is (choice != "no"), (said, refused)
-            assert (set(state._approved), saved_rules()) == remembered(repo, action, choice), said
+            assert (set(state.approved_keys), saved_rules()) == remembered(repo, action, choice), said
 
 
 def test_each_choice_counts_for_a_question_that_waited(repo, action):
@@ -376,9 +376,9 @@ def test_each_choice_counts_for_a_question_that_waited(repo, action):
             contextvars.Context().run(box.answer_question, kept.id, choice)
             assert ("allowed this" in got[-1]) is (choice != "no"), got
             kept_for_later = remembered(repo, action, choice)
-            assert (set(state._approved), saved_rules()) == kept_for_later
+            assert (set(state.approved_keys), saved_rules()) == kept_for_later
             # A plain yes is for one try, and is used by it
-            assert box.use_allowed(permissions._same_action(action)) is (choice == "yes" and not kept_for_later[0])
+            assert box.use_allowed(permissions.action_identity(action)) is (choice == "yes" and not kept_for_later[0])
 
 
 def test_each_choice_counts_in_a_batch(repo, action):
@@ -396,7 +396,7 @@ def test_each_choice_counts_in_a_batch(repo, action):
         with asking(person(said)):
             assert (permissions.permit(action) is None) is (choice != "no"), said
         kept = (set(), {}) if once else remembered(repo, action, choice)
-        assert (set(state._approved), saved_rules()) == kept, said
+        assert (set(state.approved_keys), saved_rules()) == kept, said
     assert all(items)
 
 
@@ -410,7 +410,7 @@ def test_words_that_only_begin_like_a_choice_stay_the_persons_own(action):
         with asking(lambda question, offered, said=said: said):
             refused = permissions.permit(action)
         assert refused and said in refused, said
-        assert not state._approved and not saved_rules()
+        assert not state.approved_keys and not saved_rules()
 
 
 @pytest.mark.parametrize("said, chosen", [
@@ -424,7 +424,7 @@ def test_a_choice_of_an_older_version_still_counts(repo, monkeypatch, said, chos
     home_project(monkeypatch)
     with asking(answers(said)[0]):
         assert shell._approve("touch a.txt") is None
-    assert decisions()[-1]["person"] == chosen and state._approved == {"touch"}
+    assert decisions()[-1]["person"] == chosen and state.approved_keys == {"touch"}
     rule = {"allow": ["touch"]}
     assert saved_rules() == ({} if chosen == SESSION else rule if said.startswith(EVERYWHERE)
                              else {"workspace": {str(repo.resolve()): rule}})

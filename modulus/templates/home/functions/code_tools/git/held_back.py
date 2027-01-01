@@ -10,7 +10,7 @@ binaries.
 import re
 
 from code_tools.approvals.secret_names import SENSITIVE
-from code_tools.git.change_since import CACHE_FILES, _untracked
+from code_tools.git.change_since import CACHE_FILES, untracked_files
 from code_tools.state import workspace
 from modulus.core.resources.human import ask_user
 
@@ -26,7 +26,7 @@ PLACEHOLDER_SECRET = re.compile(r"fake|dummy|example|placeholder|secret|test|red
                                 re.IGNORECASE)
 
 
-def _secret_line(text: str) -> int | None:
+def secret_line(text: str) -> int | None:
     """The line of the first likely credential in `text`, skipping obvious placeholders; None if there's none."""
     for match in SECRET_TEXT.finditer(text):
         if match.group(0).startswith("-----BEGIN") or not PLACEHOLDER_SECRET.search(match.group(0)):
@@ -38,7 +38,7 @@ def _secret_line(text: str) -> int | None:
 LARGE_NEW_FILE = 1_000_000
 
 
-def _held_back(files: list[str]) -> dict[str, str]:
+def files_to_hold_back(files: list[str]) -> dict[str, str]:
     """
     New files a change shouldn't commit without someone deciding, with why: caches ("cache"), files that may
     hold secrets, dotfiles, large files and binaries. Agents write these as a side effect (a test run's
@@ -68,7 +68,7 @@ def _held_back(files: list[str]) -> dict[str, str]:
             continue
         if b"\0" in head[:8000] or head.startswith(b"\x89PNG"):
             held[rel] = "binary"
-        elif (line := _secret_line(head.decode("utf-8", errors="replace"))) is not None:
+        elif (line := secret_line(head.decode("utf-8", errors="replace"))) is not None:
             held[rel] = f"looks like it holds a secret on line {line}"
     return held
 
@@ -76,15 +76,15 @@ def _held_back(files: list[str]) -> dict[str, str]:
 LEAVE_OUT, COMMIT_TOO = "leave them out", "commit them too"
 
 
-def _gate_new_files() -> tuple[list[str], dict[str, str], str]:
+def gate_new_files() -> tuple[list[str], dict[str, str], str]:
     """
-    Which new files to leave out of this commit: caches always, and the rest of _held_back unless the person
+    Which new files to leave out of this commit: caches always, and the rest of files_to_hold_back unless the person
     (when someone can answer) picks the choice that commits them. Any other answer leaves them all out: "commit none of
     them" and "commit only a.py" aren't that choice. Returns (caches, others with why, what to say of such an answer).
     """
     from modulus.core.resources.human import can_ask_now
 
-    held = _held_back(_untracked())
+    held = files_to_hold_back(untracked_files())
     caches = [f for f, why in held.items() if why == "cache"]
     others = {f: why for f, why in held.items() if why != "cache"}
     note = ""

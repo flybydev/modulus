@@ -24,7 +24,7 @@ from code_tools.conversation_files import conversation_file, drop_old, read_kept
 from code_tools.coordination import job
 from code_tools.git import rewind
 from code_tools.git.change_report import EARLIER_REQUEST, NOTHING_CHANGED
-from code_tools.git.last_change import _clip
+from code_tools.git.last_change import clip_scrubbed
 from modulus.core.resources.human import ends_with_question
 from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.tool import function
@@ -207,7 +207,7 @@ def start_request(text: str, ctx) -> str:
         _keep(ctx, kept)
     if to is None:
         return ""
-    _remember(ctx, to, f"{_clip(carried, CARRIED_CHARS)}\n\nThen the person wrote: {_clip(text, CARRIED_CHARS)}"
+    _remember(ctx, to, f"{clip_scrubbed(carried, CARRIED_CHARS)}\n\nThen the person wrote: {clip_scrubbed(text, CARRIED_CHARS)}"
               if carried else text)
     # The conversation has what was said in a stopped request, not the task as it was handed over
     note = f"{EARLIER_REQUEST}\n\n{carried}" if carried else ""
@@ -285,7 +285,7 @@ def job_left(session_id: str) -> str:
     once the job is finished.
     """
     unfinished = COORDINATOR in _kept(session_id, Path(".")).unfinished
-    parts = sum(not str(item).startswith("[x]") for item in job._read(job._file(session_id))["plan"])
+    parts = sum(not str(item).startswith("[x]") for item in job.read_job(job.job_file(session_id))["plan"])
     said = [f"{parts} item{'' if parts == 1 else 's'} of its plan not done"] if parts else []
     if unfinished:
         said.append("its last request didn't finish, or ended with a question")
@@ -322,5 +322,5 @@ def hand_off(text: str, ctx) -> str:
         parts.append(f"## The person's request, as they wrote it\n\n{request}")
     found = (ctx.outputs.get(FIRST_STEP) or "").strip()
     if found:
-        parts.append(f"## What was found before handing it over\n\n{_clip(found, FOUND_CHARS)}")
+        parts.append(f"## What was found before handing it over\n\n{clip_scrubbed(found, FOUND_CHARS)}")
     return json.dumps({"to": to, "task": "\n\n".join(parts)})

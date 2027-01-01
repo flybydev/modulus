@@ -79,22 +79,22 @@ def list_sessions() -> str:
     return "\n".join(lines)
 
 
-def _opened_here(entry: dict) -> bool:
+def is_own_worker(entry: dict) -> bool:
     """Whether a live session is this one's worker: it reports to this session (which holds after this one restarts),
     or runs in a Rex pane this session opened (open_terminal)."""
     from modulus.core.sessions.bus import current_session_context
 
-    from .rex import _rex_panes
+    from .rex import rex_panes
 
     mine = str((current_session_context() or {}).get("session_id") or "")
     if mine and entry.get("reports_to") == mine:
         return True
     block = str(entry.get("rex_block") or "")
     tail = block.rsplit(":", 1)[-1]
-    return bool(tail) and any(str(p).rsplit(":", 1)[-1] == tail for p in _rex_panes)
+    return bool(tail) and any(str(p).rsplit(":", 1)[-1] == tail for p in rex_panes)
 
 
-def _find_session(query: str) -> tuple[dict | None, str]:
+def find_session(query: str) -> tuple[dict | None, str]:
     """The live session `query` names (its ID, name or conversation, or a unique prefix), or None and why not."""
     from modulus.core.sessions.addresses import match
     from modulus.core.sessions.bus import list_live_sessions
@@ -137,7 +137,7 @@ def answer_session(
         return (f"Error: no question {asked_id!r} waits for this session: it was answered or withdrawn, or its session "
                 "doesn't report to this one. Nothing was answered.")
     if not wanted or not (report.worker.startswith(wanted) or
-                          str((_find_session(wanted)[0] or {}).get("session_id") or "") == report.worker):
+                          str((find_session(wanted)[0] or {}).get("session_id") or "") == report.worker):
         return f"Error: question {asked_id} is from session {report.worker}, not {wanted!r}. Nothing was answered."
     if report.kind != protocol.QUESTION:
         return (f"Error: {asked_id} can't be answered: {protocol.unknown('report', report.kind)}. Session "
@@ -199,7 +199,7 @@ def _why_withdrawn(session: str, question_id: str, me: str) -> str | None:
     from modulus.core.sessions.bus import AttachConnection
     from modulus.core.sessions.reports import chain_above
 
-    worker = _find_session(session)[0] if session and me else None
+    worker = find_session(session)[0] if session and me else None
     if worker is None or me not in chain_above(str(worker.get("session_id") or "")):
         return None
     try:
@@ -225,7 +225,7 @@ def watch_session(
     from modulus.terminal.screen.activity import background_text
     from modulus.terminal.sessions.outcomes import merge_line
 
-    target, problem = _find_session((session or "").strip())
+    target, problem = find_session((session or "").strip())
     if target is None:
         return problem
     target_sid = str(target.get("session_id") or "")

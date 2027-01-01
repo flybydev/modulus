@@ -88,19 +88,19 @@ def test_a_repositorys_rules_are_read_from_the_worktree_too_and_only_for_everyon
         (root / ".modulus" / "permissions.toml").write_text(text)
     token = ORIGIN_WORKSPACE.set(str(origin))
     try:
-        assert saved_rules._all_rules() == ([], ["make y"])
+        assert saved_rules.all_rules() == ([], ["make y"])
     finally:
         ORIGIN_WORKSPACE.reset(token)
 
 
 def test_what_makes_a_later_try_the_same_action(repo, tmp_path):
     write = path_action("write", tmp_path / "a.txt", "one")
-    first = permissions._same_action(write)
-    assert first == permissions._same_action(path_action("write", tmp_path / "a.txt", "one"))
-    assert first != permissions._same_action(path_action("write", tmp_path / "a.txt", "two"))
+    first = permissions.action_identity(write)
+    assert first == permissions.action_identity(path_action("write", tmp_path / "a.txt", "one"))
+    assert first != permissions.action_identity(path_action("write", tmp_path / "a.txt", "two"))
     token = ORIGIN_WORKSPACE.set(str(tmp_path / "another"))
     try:
-        assert first != permissions._same_action(write)
+        assert first != permissions.action_identity(write)
     finally:
         ORIGIN_WORKSPACE.reset(token)
 
@@ -168,7 +168,7 @@ def test_the_sandbox_doesnt_contain_publishing(repo, monkeypatch):
 
 
 def test_a_plan_that_waits_for_a_yes_holds_back_a_write_outside(repo, tmp_path, monkeypatch):
-    monkeypatch.setitem(state._plans, state.workspace(), "pending")
+    monkeypatch.setitem(state.plans, state.workspace(), "pending")
     with asking(never_asked), pytest.raises(ValueError, match="this is a @plan request"):
         permissions.reach(str(tmp_path / "a.txt"), "write")
 

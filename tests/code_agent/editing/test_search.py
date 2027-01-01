@@ -59,7 +59,7 @@ def tools(repo):
 @pytest.fixture(params=WAYS)
 def way(request, tools, monkeypatch):
     """One of the ways to search, the others out of reach (but Python, which the programs leave some patterns to)."""
-    way, real, which = request.param, tools._run, shutil.which
+    way, real, which = request.param, tools.run_program, shutil.which
     if way == "rg" and not which("rg"):
         pytest.skip("ripgrep isn't installed")
     monkeypatch.setattr(tools.shutil, "which", lambda name: which(name) if name != "rg" or way == "rg" else None)
@@ -68,7 +68,7 @@ def way(request, tools, monkeypatch):
         if "grep" in args and way == "git without -P":
             return 128, "fatal: cannot use Perl-compatible regexes when not compiled with USE_LIBPCRE\n"
         return real(args, *rest, **options)
-    monkeypatch.setattr(tools, "_run", run)
+    monkeypatch.setattr(tools, "run_program", run)
     if way == "python":
         monkeypatch.setattr(tools, "_program_search", lambda *args: None)
     return way
@@ -304,13 +304,13 @@ def test_a_repository_in_the_workspace_is_searched_when_its_named(way, repo):
 def test_a_search_that_failed_isnt_no_matches(tools, monkeypatch):
     monkeypatch.setattr(tools.shutil, "which", lambda name: f"/bin/{name}")
     timed_out = (1, "Command '['rg']' timed out after 60 seconds")
-    monkeypatch.setattr(tools, "_is_git", lambda: True)
-    real = tools._run
-    monkeypatch.setattr(tools, "_run", lambda args, *rest, **options: timed_out)
+    monkeypatch.setattr(tools, "is_git", lambda: True)
+    real = tools.run_program
+    monkeypatch.setattr(tools, "run_program", lambda args, *rest, **options: timed_out)
     with pytest.raises(ValueError, match="over 60 seconds"):
         search("foo")
     # An error of both programs leaves it to Python
-    monkeypatch.setattr(tools, "_run", lambda args, *rest, **options: (2, "error: broken\n") if args[0] == "rg" or
+    monkeypatch.setattr(tools, "run_program", lambda args, *rest, **options: (2, "error: broken\n") if args[0] == "rg" or
                         "grep" in args else real(args, *rest, **options))
     assert found("foo", glob="*.toml") == {"pkg/agent.toml"}
     monkeypatch.setattr(tools, "SEARCH_SECONDS", -1)
@@ -329,14 +329,14 @@ tools = importlib.import_module("code_tools.editing.files")
 matcher = importlib.import_module("code_tools.editing.line_matcher")
 assert matcher.SLOW_SECONDS <= 10
 matcher.SLOW_SECONDS = 2      # the time is always waited out: only a line that takes years gets there
-real, which = tools._run, tools.shutil.which
+real, which = tools.run_program, tools.shutil.which
 
 def run(pattern, printed):
     if printed:
         tools.shutil.which = lambda name: f"/bin/{name}"
-        tools._run = lambda args, *rest, **more: (0, printed.replace("|", chr(0))) if args[0] == "rg" else real(args, *rest, **more)
+        tools.run_program = lambda args, *rest, **more: (0, printed.replace("|", chr(0))) if args[0] == "rg" else real(args, *rest, **more)
     else:
-        tools.shutil.which, tools._run = which, real
+        tools.shutil.which, tools.run_program = which, real
     try:
         said = search(pattern)
     except ValueError as e:
@@ -397,9 +397,9 @@ def test_usual_patterns_and_lines_start_no_process(tools, pattern):
 def test_ripgreps_output_is_read_without_the_program(tools, monkeypatch):
     out = ("./win.txt\x001:one foo\r\n./pkg/server.key\x001:SECRET_foo=2\n./built/out.py\x001:foo = 'ignored'\n"
            "./blob.bin: binary file matches (found \"\\0\" byte around offset 0)\n")
-    real = tools._run
+    real = tools.run_program
     monkeypatch.setattr(tools.shutil, "which", lambda name: f"/bin/{name}")
-    monkeypatch.setattr(tools, "_run", lambda args, *rest, **options: (0, out) if args[0] == "rg" else
+    monkeypatch.setattr(tools, "run_program", lambda args, *rest, **options: (0, out) if args[0] == "rg" else
                         real(args, *rest, **options))
     assert search("foo") == "win.txt\n1:one foo"
 

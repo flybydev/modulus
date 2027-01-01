@@ -174,7 +174,7 @@ def test_a_quick_change_gets_back_what_an_earlier_check_hid_but_not_the_same_twi
     step = SimpleNamespace(step="check_quick")
 
     def verdicts(*failures):
-        git_and_checks._baseline[git_and_checks.workspace()] = {}
+        git_and_checks.baselines[git_and_checks.workspace()] = {}
         backs = [json.dumps({"verdict": "fix", "note": "Take over", "new_failures": f}) for f in failures]
         return [json.loads(git_and_checks._back_to_quick(back, step))["verdict"] for back in backs]
     assert verdicts(["lint: unused"], ["test_header"], ["test_more"]) == ["again", "again", "fix"]

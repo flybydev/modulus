@@ -54,7 +54,7 @@ def test_web_fetch_reads_a_page_as_text_and_asks_once_per_site(repo, monkeypatch
     assert "steal" not in text and "menu" not in text
     with pytest.raises(ValueError, match="give a full"):
         fetch("file:///etc/passwd")
-    code("_approved").clear()
+    code("approved_keys").clear()
     with pytest.raises(ValueError, match="needs a person's OK"):
         fetch(url)
 
@@ -68,11 +68,11 @@ def test_web_search_parses_results_and_asks_once_per_host(repo, monkeypatch, sit
         b'<div class="result__snippet">Release notes for 1.0.</div></div>'
         b'</body></html>') + "/html/"
     search = code("web_search")
-    monkeypatch.setitem(search.__globals__, "_var", {"WEB_SEARCH_URL": url}.get)
+    monkeypatch.setitem(search.__globals__, "project_var", {"WEB_SEARCH_URL": url}.get)
     with pytest.raises(ValueError, match="private network"):
         search("modulus")
     monkeypatch.setitem(search.__globals__, "_public_host", lambda host: None)
-    code("_approved").clear()
+    code("approved_keys").clear()
     asked = []
     with asking(lambda question, choices: asked.append(question) or "yes"):
         out = search("modulus toml", limit=5)
@@ -88,7 +88,7 @@ def test_web_search_parses_results_and_asks_once_per_host(repo, monkeypatch, sit
 def test_web_search_reports_blocked_captcha_page(repo, monkeypatch, site):
     url = site(b'<html><body><div class="anomaly-modal">Please complete the CAPTCHA</div></body></html>') + "/html/"
     search = code("web_search")
-    monkeypatch.setitem(search.__globals__, "_var", {"WEB_SEARCH_URL": url, "WEB_SEARCH": "allow"}.get)
+    monkeypatch.setitem(search.__globals__, "project_var", {"WEB_SEARCH_URL": url, "WEB_SEARCH": "allow"}.get)
     monkeypatch.setitem(search.__globals__, "_public_host", lambda host: None)
     with pytest.raises(ValueError, match="blocked"):
         search("modulus")

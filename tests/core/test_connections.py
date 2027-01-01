@@ -306,7 +306,7 @@ def test_a_chat_starts_without_its_servers_and_a_call_to_a_broken_one_fails_alon
     gone = Connection("gone", "/no/such/program")
     connections.save(gone, [{"name": "find"}])
     connections.save(Connection("hangs", sys.executable, ["-c", "import time; time.sleep(60)"]), [{"name": "find"}])
-    shell._approved.update({f"mcp:gone:{gone.definition}:find"})
+    shell.approved_keys.update({f"mcp:gone:{gone.definition}:find"})
 
     async def script(t):
         assert {"mcp_gone_find", "mcp_hangs_find"} <= set(t.tools) and not connections._running

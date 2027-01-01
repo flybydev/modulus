@@ -95,17 +95,17 @@ def test_the_setup_reaches_no_deny_rule_hard_limit_or_secret(repo, classifier):
 @pytest.mark.parametrize("before", ["", '# rules\ndeny = ["x"]\n\n', '[workspace."/w"]\nallow = ["make"]\n\n'])
 def test_saving_a_rule_keeps_the_setup_as_it_was_written(repo, monkeypatch, before, everywhere):
     write_rules(before + SETUP)
-    monkeypatch.chdir(saved_rules._user_file().parent)
+    monkeypatch.chdir(saved_rules.user_rules_file().parent)
     saved_rules.save_rule("touch", everywhere=everywhere)
-    saved = saved_rules._user_file().read_text()
+    saved = saved_rules.user_rules_file().read_text()
     # In one piece, so the rule isn't among the sentences
-    assert SETUP in saved and "touch" in saved_rules._rules()[0]
+    assert SETUP in saved and "touch" in saved_rules.rules_in_force()[0]
 
 
 @pytest.mark.parametrize("value", ["allow", "auto"])
 def test_the_agent_changes_the_persons_rules_only_with_their_yes(repo, monkeypatch, classifier, value):
     mode(monkeypatch, value)
-    file = saved_rules._user_file()
+    file = saved_rules.user_rules_file()
     before = f'allow = ["*", "write: {file.parent.resolve()}"]\n'
     write_rules(before)
     model, person = classifier(says("allow")), Person("no")
@@ -121,7 +121,7 @@ def test_the_agent_changes_the_persons_rules_only_with_their_yes(repo, monkeypat
 
 def test_a_command_that_changes_the_persons_rules_is_found_however_it_names_the_file(repo, tmp_path, monkeypatch):
     write_rules("")
-    file = saved_rules._user_file()
+    file = saved_rules.user_rules_file()
     home = file.parent
     (tmp_path / "link").symlink_to(home)
     changes = [f"cd {home} && sed -i '' s/a/b/ permissions.toml", f"cp permissions.toml {home}/", f"mv x {file}",
@@ -173,7 +173,7 @@ def test_a_question_names_the_persons_own_rules_as_theirs(repo, monkeypatch, cla
     mode(monkeypatch, "auto")
     write_rules("")
     model, person = classifier(says("allow")), Person("no")
-    file = saved_rules._user_file()
+    file = saved_rules.user_rules_file()
     code("read_file")(str(file))
     model.asked.clear()    # reading it is an ordinary question for the model
     with asking(person):

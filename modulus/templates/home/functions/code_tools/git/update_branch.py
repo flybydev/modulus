@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from code_tools.git import rewind
-from code_tools.state import _baseline, _plans, _tree_state, workspace
+from code_tools.state import baselines, plans, tree_state, workspace
 from modulus.core.git.branches import (
     commit_tree,
     is_ancestor,
@@ -158,7 +158,7 @@ def _move_baseline(origin: str, state: str) -> str:
     a test main broke isn't this change's fault, and one main fixed doesn't excuse it. Returns what to tell the agent.
     """
     root = workspace()
-    before = _baseline.get(root, {})
+    before = baselines.get(root, {})
     snapshot = before.get("snapshot")
     if not snapshot:
         return ""
@@ -175,8 +175,8 @@ def _move_baseline(origin: str, state: str) -> str:
     # Where the request began: the merge step tells from it whether work of this request has landed already
     now.update(snapshot=moved, state=f"commit:{moved}", began=before.get("began") or snapshot)
     if before.get("start") == state:
-        now["start"] = _tree_state()        # still nothing of this request's own: the merge step asks that
-    _baseline[root] = now
+        now["start"] = tree_state()        # still nothing of this request's own: the merge step asks that
+    baselines[root] = now
     return ("The baseline moved along: the check, the review and the diff compare with the new base, and test results "
             "from the old one are dropped (what fails now is run there again, to tell old failures from yours).")
 
@@ -224,7 +224,7 @@ def update_branch(action: Annotated[str, "\"update\", or for an update with conf
         raise ValueError('action is "update", "finish" or "put_back"')
     if not origin_folder or not origin_branch or root == Path(origin_folder).resolve():
         raise ValueError("this isn't a flow worktree with a branch of its own, so there's nothing to update")
-    if _plans.get(root) == "pending":
+    if plans.get(root) == "pending":
         raise ValueError("files can't change until the person approves the plan")
     waiting = _waiting()
     try:
@@ -266,7 +266,7 @@ def _update(origin_folder: str, origin_branch: str, base: str | None) -> str:
                              f"that, in their checkout. Nothing was changed: go on without the update, and say so in "
                              f"your answer")
 
-    state = _tree_state()
+    state = tree_state()
     work = _snapshot_working_tree(str(root))            # a child of HEAD, with the uncommitted and new files
     merged, committed = merge_trees(root, work, origin), merge_trees(root, head, origin)
     if merged is None or committed is None:
@@ -285,12 +285,12 @@ def _update(origin_folder: str, origin_branch: str, base: str | None) -> str:
     rewind.keep(work, names)
     for name in merged.conflicts:
         rewind.record(root / name)      # settling a conflict changes the file: /undo needs it from before the markers
-    was = {name: rewind._hash(root / name) for name in names}
+    was = {name: rewind.file_hash(root / name) for name in names}
     _drop_stale_refs()
     # Written first, so an update cut off halfway can be put back too
     _remember(waiting)
-    if root in _baseline:
-        _before_update[root] = _baseline[root]
+    if root in baselines:
+        _before_update[root] = baselines[root]
     try:
         _switch(work, merged.tree, (head, tip), f"update_branch: {origin_branch} at {origin[:10]}")
         rewind.on_new_base(names, fork, origin, was)
@@ -340,25 +340,25 @@ def _finish(waiting: dict[str, Any], origin_branch: str) -> str:
 def _put_baseline_back(origin_branch: str, base: str | None, state: str) -> None:
     """The baseline from before the update, or for a later request, one for the branch as it is now (put back)."""
     root = workspace()
-    now, before = _baseline.get(root), _before_update.get(root)
+    now, before = baselines.get(root), _before_update.get(root)
     if now is None:
         return
     if before is not None and before.get("at") == now.get("at"):
-        _baseline[root] = before
+        baselines[root] = before
         return
     # As for a request that carries on from unmerged work: all of it counts as the change
     snapshot = work_start(root, origin_branch, base)
     again = {key: value for key, value in now.items() if key not in (*RESULTS, "began")}
     again.update(snapshot=snapshot, state=f"commit:{snapshot}", untracked=[])
     if now.get("start") == state:
-        again["start"] = _tree_state()
-    _baseline[root] = again
+        again["start"] = tree_state()
+    baselines[root] = again
 
 
 def _put_back(waiting: dict[str, Any], origin_branch: str, base: str | None) -> str:
     from modulus.core.git.worktree import _snapshot_working_tree
 
-    root, state = workspace(), _tree_state()
+    root, state = workspace(), tree_state()
     now, head = _snapshot_working_tree(str(root)), _out("rev-parse", "HEAD")
     aside = ""
     if _out("rev-parse", f"{now}^{{tree}}") not in (waiting["tree"], _out("rev-parse", f"{waiting['work']}^{{tree}}")):

@@ -181,11 +181,11 @@ def test_a_suite_that_doesnt_start_passes_neither_the_check_nor_a_merge(repo, mo
     checked = json.loads(code("check")("", ctx))
     assert checked["passed"] is False and "didn't run" in checked["summary"] and "TEST_COMMAND" in checked["summary"]
     commit_all(repo, "Add more")
-    git_and_checks._baseline[repo]["full_run_due"] = True
-    for verify in (git_and_checks._verify_merged, git_and_checks._verify_rest):
+    git_and_checks.baselines[repo]["full_run_due"] = True
+    for verify in (git_and_checks.verify_merged_tree, git_and_checks.verify_rest):
         with pytest.raises(CheckUnfinished, match="didn't run.*TEST_COMMAND"):
             verify(str(repo), ["pkg/more.py"])
-        assert git_and_checks._baseline[repo]["merge_tests"]["status"] == "failed"
+        assert git_and_checks.baselines[repo]["merge_tests"]["status"] == "failed"
 
 
 def test_a_suite_without_tests_passes_the_check_and_the_merge_but_is_told_as_no_tests_ran(repo, monkeypatch):
@@ -198,12 +198,12 @@ def test_a_suite_without_tests_passes_the_check_and_the_merge_but_is_told_as_no_
     code("baseline")("add notes", ctx)
     (repo / "pkg/more.py").write_text("x = 1\n")
     checked = json.loads(code("check")("", ctx))
-    info = git_and_checks._baseline[repo]
+    info = git_and_checks.baselines[repo]
     assert checked["passed"] is True and checked["summary"] == "no tests ran"
     assert info["tests_run"] == {"scope": "none"}
     commit_all(repo, "Add more")
     info["full_run_due"] = True
-    for verify in (git_and_checks._verify_merged, git_and_checks._verify_rest):
+    for verify in (git_and_checks.verify_merged_tree, git_and_checks.verify_rest):
         assert verify(str(repo), ["pkg/more.py"]) is None
         assert info["merge_tests"] == {"scope": "none"}
         assert info["merge_run"].endswith(": no tests ran")
@@ -214,8 +214,8 @@ def test_a_change_that_keeps_the_suite_from_starting_is_told_so_though_the_origi
     monkeypatch.setenv("CODE_TEST_COMMAND", f"{sys.executable} -m pytest -q -p no:cacheprovider")
     (repo / "tests/conftest.py").write_text("import no_such_module\n")
     commit_all(repo, "Break the conftest")
-    git_and_checks._baseline[repo] = {"full_run_due": True}
-    problem = git_and_checks._verify_rest(str(repo), ["tests/conftest.py"])
+    git_and_checks.baselines[repo] = {"full_run_due": True}
+    problem = git_and_checks.verify_rest(str(repo), ["tests/conftest.py"])
     assert problem and "no_such_module" in problem
 
 
@@ -285,20 +285,20 @@ def test_related_and_other_tests_run_apart_are_counted_together(repo, scope):
     (repo / "tests/test_more.py").write_text("import pytest\n\n\ndef test_a():\n    pass\n\n\n@pytest.mark.skip\ndef test_b():\n"
                                              "    pass\n")
     related = {"passed": 2, "failed": 0, "skipped": 1}
-    result = git_and_checks._test_run(skip_files=["tests/test_calc.py"], skipped_count=3,
+    result = git_and_checks.suite_result(skip_files=["tests/test_calc.py"], skipped_count=3,
                                 skipped_counts=related if scope == "auto" else None)
     assert result["counts"] == ({"passed": 3, "failed": 0, "skipped": 2} if scope == "auto" else {})
 
 
 def test_the_checked_line_is_only_a_result_about_the_merged_files(gated, monkeypatch, tmp_path):
     monkeypatch.setattr(git_and_checks, "workspace", lambda: tmp_path)
-    monkeypatch.setattr(git_and_checks, "_run", lambda args, timeout: (0, ""))
-    git_and_checks._baseline[tmp_path] = {"checked_state": "a"}
-    git_and_checks._record_evidence(json.dumps({"passed": True, "command": "pytest", "summary": "1 failed, 1672 passed"}))
-    assert git_and_checks._evidence("main") == "Checked: `pytest`: 1 failed, 1672 passed"
+    monkeypatch.setattr(git_and_checks, "run_program", lambda args, timeout: (0, ""))
+    git_and_checks.baselines[tmp_path] = {"checked_state": "a"}
+    git_and_checks.record_evidence(json.dumps({"passed": True, "command": "pytest", "summary": "1 failed, 1672 passed"}))
+    assert git_and_checks.change_evidence("main") == "Checked: `pytest`: 1 failed, 1672 passed"
     # The files changed after that check and the checks that followed didn't record a result: it isn't this change's
-    git_and_checks._baseline[tmp_path]["checked_state"] = "b"
-    assert git_and_checks._evidence("main") == ""
+    git_and_checks.baselines[tmp_path]["checked_state"] = "b"
+    assert git_and_checks.change_evidence("main") == ""
 
 
 # The person's uncommitted files: the worktree has them, and a change to them comes back uncommitted.

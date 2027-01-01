@@ -41,10 +41,10 @@ class Reader:
 @pytest.fixture
 def reader(monkeypatch):
     model = Reader()
-    monkeypatch.setattr(classifier, "_get_classifier_llm", lambda: model)
-    git_and_checks._baseline.clear()
+    monkeypatch.setattr(classifier, "get_classifier_llm", lambda: model)
+    git_and_checks.baselines.clear()
     yield model
-    git_and_checks._baseline.clear()
+    git_and_checks.baselines.clear()
 
 
 def test_detached_head_commit_is_merged_not_stranded(repo, tmp_path):
@@ -143,7 +143,7 @@ def test_a_test_run_that_could_not_finish_does_not_apply_the_change_uncommitted(
     commit_texts(wt, "the work", b="b\n")
     monkeypatch.setenv("CODE_CHECK_COMMANDS", "[]")
     why = "the tests couldn't finish: no test finished for 12 minutes"
-    monkeypatch.setattr(git_and_checks, "_run_tests_in", lambda folder, command, label=None: {
+    monkeypatch.setattr(git_and_checks, "run_tests_in", lambda folder, command, label=None: {
         "command": command, "ok": False, "code": 124, "unfinished": True, "failing": [], "test_count": None,
         "summary": why, "output": why, "stopped_early": True})
     result = merge_worktree(repo, wt)
@@ -722,7 +722,7 @@ def test_where_a_change_stays_goes_by_the_model_and_a_plain_order(reader):
     ]
     wrong = []
     for request, changed, reader.says, where, clear in cases:
-        got, why = git_and_checks._stays_uncommitted(request, changed)
+        got, why = git_and_checks.stays_uncommitted(request, changed)
         if (got, not why) != (where, clear):
             wrong.append((request[:50], got, why))
     assert not wrong, wrong
@@ -731,7 +731,7 @@ def test_where_a_change_stays_goes_by_the_model_and_a_plain_order(reader):
 
     # No request, or only "merge it" about earlier work: no question
     for request in ("", f"merge it\n\n{git_and_checks.EARLIER_REQUEST}\n\nFix it and commit"):
-        assert git_and_checks._stays_uncommitted(request, ["a.py"]) == ("", "")
+        assert git_and_checks.stays_uncommitted(request, ["a.py"]) == ("", "")
     assert len(reader.asked) == len(cases) - 1
 
 
@@ -766,9 +766,9 @@ def test_work_that_waits_for_merge_it_is_not_merged_with_the_next_change(repo, t
 def test_the_model_is_asked_again_about_a_file_added_after_the_check(reader):
     request = "Fix it. Don't commit the lockfile"
     reader.says = lambda: ("merge", ["uv.lock" if "uv.lock" in reader.asked[-1]["changed_files"] else "the lockfile"])
-    assert git_and_checks._stays_uncommitted(request, ["a.py", "b.py"]) == ("", "")
-    assert git_and_checks._stays_uncommitted(request, ["a.py"]) == ("", "") and len(reader.asked) == 1
-    assert git_and_checks._stays_uncommitted(request, ["a.py", "uv.lock"]) == ("tree", "") and len(reader.asked) == 2
+    assert git_and_checks.stays_uncommitted(request, ["a.py", "b.py"]) == ("", "")
+    assert git_and_checks.stays_uncommitted(request, ["a.py"]) == ("", "") and len(reader.asked) == 1
+    assert git_and_checks.stays_uncommitted(request, ["a.py", "uv.lock"]) == ("tree", "") and len(reader.asked) == 2
 
 
 def test_a_request_does_not_wait_long_for_a_model_that_does_not_answer(repo, tmp_path, monkeypatch, reader):

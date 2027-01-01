@@ -72,7 +72,7 @@ def test_a_table_that_became_a_loop_is_one_finding_and_a_real_loss_is_told_as_be
 
     def said(after: str) -> list[str]:
         (repo / "tests/test_it.py").write_text(after)
-        return weakened_tests._test_weakening(change_since.changes_since_baseline()[0], 8, 3)    # 4 + 3 + 1 cases became 3 tests
+        return weakened_tests.find_weakening(change_since.changes_since_baseline()[0], 8, 3)    # 4 + 3 + 1 cases became 3 tests
 
     assert said(AFTER) == LOOPS
     assert said(AFTER.replace('    assert f("y")', "    pass")) == [
@@ -134,7 +134,7 @@ def test_only_code_counts_as_a_weakened_test(repo, old, new, found):
     subprocess.run(["git", "commit", "-qam", "prose"], cwd=repo, check=True)
     code("baseline")("change the test", SimpleNamespace(outputs={}, step="baseline"))
     (repo / "tests/test_calc.py").write_text(PROSE_TEST.replace(old, new))
-    said = git_and_checks._test_weakening(git_and_checks.changes_since_baseline()[0], None, None)
+    said = git_and_checks.find_weakening(git_and_checks.changes_since_baseline()[0], None, None)
     assert [line.split(": ", 1)[1].startswith(found or "") for line in said] == ([True] if found else []), said
 
 
@@ -145,7 +145,7 @@ def test_removed_assertions_count_in_a_test_file_that_is_gone_or_broken(repo, af
     code("baseline")("change the test", SimpleNamespace(outputs={}, step="baseline"))
     file = repo / "tests/test_calc.py"
     file.write_text(after) if after else file.unlink()
-    said = "\n".join(git_and_checks._test_weakening(git_and_checks.changes_since_baseline()[0], None, None))
+    said = "\n".join(git_and_checks.find_weakening(git_and_checks.changes_since_baseline()[0], None, None))
     assert "removed assertion" in said and "removed test" in said
 
 
@@ -167,7 +167,7 @@ def _weakened(repo, before: dict[str, str], after: dict[str, str | None]) -> lis
             (repo / name).unlink()
         else:
             (repo / name).write_text(body)
-    return git_and_checks._test_weakening(git_and_checks.changes_since_baseline()[0], None, None)
+    return git_and_checks.find_weakening(git_and_checks.changes_since_baseline()[0], None, None)
 
 
 @pytest.mark.parametrize("name, before, old, new", [
@@ -241,5 +241,5 @@ def test_an_assertion_between_new_quotes_counts_as_removed(repo):
     subprocess.run(["git", "commit", "-qam", "long"], cwd=repo, check=True)
     code("baseline")("change the test", SimpleNamespace(outputs={}, step="baseline"))
     file.write_text(f'from pkg.calc import add\n\n\ndef test_add():\n    """\n{body}    """\n')
-    said = git_and_checks._test_weakening(git_and_checks.changes_since_baseline()[0], None, None)
+    said = git_and_checks.find_weakening(git_and_checks.changes_since_baseline()[0], None, None)
     assert said == ["tests/test_calc.py:16: removed assertion: assert add(2, 3) == 5"]

@@ -10,8 +10,8 @@ import os
 import shlex
 from contextlib import AbstractContextManager, nullcontext
 
-from code_tools.checks.running_tests import _full_suite, _processes_of, _share, test_command
-from code_tools.shell.parsing import SHELLS, _inner_commands
+from code_tools.checks.running_tests import full_suite_turn, processes_of, share_of_cores, test_command
+from code_tools.shell.parsing import SHELLS, inner_commands
 from code_tools.state import workspace
 from modulus.core.state.machine_lock import MachineLock
 
@@ -57,7 +57,7 @@ def _runs_full_suite(command: str) -> bool:
         suite_words = [word for word in shlex.split(suite) if not word.startswith("-")]
     except ValueError:
         suite_words = []
-    for (program, *args), host in _inner_commands(command):
+    for (program, *args), host in inner_commands(command):
         if host is not None:
             continue
         script = next((a for a in args if not a.startswith("-")), "") if program in SHELLS else program
@@ -85,16 +85,16 @@ def _pytest_arguments(program: str, args: list[str]) -> list[str] | None:
 def _processes_of_some_tests(command: str) -> int:
     """How many processes the pytest runs in a command use at most, 0 when it runs none here."""
     most = 0
-    for (program, *args), host in _inner_commands(command):
+    for (program, *args), host in inner_commands(command):
         given = _pytest_arguments(program, args) if host is None else None
         if given is not None and not _PYTEST_NO_TESTS & set(given):
-            most = max(most, _processes_of(shlex.join(["pytest", *given])))
+            most = max(most, processes_of(shlex.join(["pytest", *given])))
     return most
 
 
-def _turn(command: str) -> AbstractContextManager[MachineLock | None]:
+def turn_for(command: str) -> AbstractContextManager[MachineLock | None]:
     """What a command waits for before it runs: the full test run's turn, cores for a run of some tests, or nothing."""
     if _runs_full_suite(command):
-        return _full_suite()
+        return full_suite_turn()
     processes = _processes_of_some_tests(command)
-    return _share(processes, fixed=True) if processes else nullcontext()
+    return share_of_cores(processes, fixed=True) if processes else nullcontext()

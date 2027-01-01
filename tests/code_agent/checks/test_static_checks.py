@@ -213,17 +213,17 @@ def test_static_checks_run_in_parallel_and_cache_per_tree_state(repo, monkeypatc
         return 0, f"ok {cmd}"
 
     monkeypatch.setattr(git_and_checks, "run_process", fake_run)
-    first = git_and_checks._run_static_checks(["pkg/calc.py"])
+    first = git_and_checks.run_static_checks(["pkg/calc.py"])
     assert first["commands"] == ["check_a pkg/calc.py", "check_b pkg/calc.py"]
     assert len(calls) == 2
 
     # Same tree state: cached, no new subprocesses
-    second = git_and_checks._run_static_checks(["pkg/calc.py"])
+    second = git_and_checks.run_static_checks(["pkg/calc.py"])
     assert second == first and len(calls) == 2
 
     # Modifying a file changes tree state and invalidates the cache
     (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
-    git_and_checks._run_static_checks(["pkg/calc.py"])
+    git_and_checks.run_static_checks(["pkg/calc.py"])
     assert len(calls) == 4
 
 

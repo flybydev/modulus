@@ -659,7 +659,7 @@ def test_a_coordinator_gives_its_worker_requests_and_is_woken_when_they_finish(s
     monkeypatch.delenv("MODULUS_DISABLE_SESSION_BUS", raising=False)
     # Both chats run in this process: the worker's registry entry names this pane, which the coordinator opened
     monkeypatch.setenv("REX_BLOCK", "block:0000-worker-pane")
-    monkeypatch.setattr(rex, "_rex_panes", {"block:0000-worker-pane"})
+    monkeypatch.setattr(rex, "rex_panes", {"block:0000-worker-pane"})
 
     worker_got: list[str] = []
     chat_c = make_chat(lambda text, *a, **kw: "ok")
@@ -698,7 +698,7 @@ def test_a_watch_goes_on_after_a_request_that_asked_questions(short_home, monkey
     monkeypatch.setenv("MODULUS_CWD", str(short_home))
     monkeypatch.delenv("MODULUS_DISABLE_SESSION_BUS", raising=False)
     monkeypatch.setenv("REX_BLOCK", "block:0000-worker-pane")
-    monkeypatch.setattr(rex, "_rex_panes", {"block:0000-worker-pane"})
+    monkeypatch.setattr(rex, "rex_panes", {"block:0000-worker-pane"})
 
     worker_got: list[str] = []
     chat_c = make_chat(lambda text, *a, **kw: "ok")

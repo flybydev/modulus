@@ -17,8 +17,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from code_tools.processes import run_process
-from code_tools.state import _static_results, _tree_state, _var_raw, with_origin, workspace
-from code_tools.stopping import _progress, _stopping
+from code_tools.state import project_var_raw, static_results, tree_state, with_origin, workspace
+from code_tools.stopping import progress_reporter, stop_check
 from modulus.core.text import clip_middle
 
 ESLINT_CONFIGS = (
@@ -62,7 +62,7 @@ def _venv_python(tool: str) -> str | None:
     return str(python) if python.is_file() and os.access(python, os.X_OK) else None
 
 
-def _parse_configured_checks(raw) -> list[str] | None:
+def parse_configured_checks(raw) -> list[str] | None:
     """Parse CHECK_COMMANDS (list or string) into a list of commands, or None if unset."""
     if raw is None:
         return None
@@ -108,7 +108,7 @@ def check_commands() -> tuple[list[str], list[str]]:
     Uses CODE_CHECK_COMMANDS / CHECK_COMMANDS when set, else detects from project config files.
     """
     env_val = os.environ.get("CODE_CHECK_COMMANDS")
-    configured = _parse_configured_checks(env_val if env_val is not None else _var_raw("CHECK_COMMANDS"))
+    configured = parse_configured_checks(env_val if env_val is not None else project_var_raw("CHECK_COMMANDS"))
     notes: list[str] = []
     if configured is not None:
         commands: list[str] = []
@@ -182,7 +182,7 @@ def _normalize_check_path(raw_path: str) -> str:
     return p
 
 
-def _parse_check_findings(output: str) -> list[str]:
+def parse_check_findings(output: str) -> list[str]:
     """
     Extract static-check findings normalized as 'path | rule code | message' without line numbers, nor the workspace's
     own path in the message: the same finding reads the same in a copy of the tree.
@@ -211,7 +211,7 @@ def _parse_check_findings(output: str) -> list[str]:
     return findings
 
 
-def _check_tool_kind(command: str) -> str:
+def check_tool_kind(command: str) -> str:
     """Identify a known tool from a command string, or 'custom'."""
     try:
         parts = shlex.split(command)
@@ -238,7 +238,7 @@ def _command_for_files(command: str, changed_files: list[str] | None) -> str | N
     existing = [f for f in changed_files if (root / f).is_file()]
     if not existing:
         return None
-    kind = _check_tool_kind(command)
+    kind = check_tool_kind(command)
     if kind == "tsc":
         ts_files = [f for f in existing if Path(f).suffix.lower() in {".ts", ".tsx", ".mts", ".cts"} or f == "tsconfig.json"]
         return command if ts_files else None
@@ -253,7 +253,7 @@ def _command_for_files(command: str, changed_files: list[str] | None) -> str | N
     return f"{command} {' '.join(shlex.quote(f) for f in targets)}"
 
 
-def _run_check(command: str, folder: Path, stop) -> tuple[int, str]:
+def run_check(command: str, folder: Path, stop) -> tuple[int, str]:
     """
     Run a static check: its exit code and output. Raises TimeoutError, with what to say after the check's name, when it
     doesn't finish the second time either: that tells nothing about the files.
@@ -271,10 +271,10 @@ def _run_one_static_check(base_cmd: str, cmd: str, root: Path, stop, report) -> 
     if report is not None:
         report(f"running static check: {cmd}")
     try:
-        code, out = _run_check(cmd, root, stop)
+        code, out = run_check(cmd, root, stop)
     except TimeoutError as exc:
         return cmd, [], f"$ {cmd}\n{exc}", f"{base_cmd} {exc}"
-    parsed = _parse_check_findings(out)
+    parsed = parse_check_findings(out)
     if code != 0 and not parsed:
         parsed = [f"{base_cmd} | exit-{code} | failed (exit code {code})"]
     formatted = f"$ {cmd}\n{out.strip()}" if out.strip() else ""
@@ -286,7 +286,7 @@ def _static_check_mutates(cmd: str) -> bool:
     return any(t in ("--fix", "--write", "-w", "format", "fmt") or t.startswith("--fix=") for t in tokens)
 
 
-def _run_static_checks(changed_files: list[str] | None = None) -> dict:
+def run_static_checks(changed_files: list[str] | None = None) -> dict:
     """
     Run configured or detected static checks in parallel (when read-only) and cache per tree state. A check that ran out
     of time is in `unfinished`, not among the findings: those are compared with the ones from before the change, where a
@@ -296,18 +296,18 @@ def _run_static_checks(changed_files: list[str] | None = None) -> dict:
     if not commands:
         return {"commands": [], "findings": [], "unfinished": [], "output": "", "notes": notes}
     root = workspace()
-    state = _tree_state()
+    state = tree_state()
     files_key = tuple(sorted(changed_files)) if changed_files is not None else None
     cache_key = (root, state, files_key)
-    if state and cache_key in _static_results:
-        return _static_results[cache_key]
+    if state and cache_key in static_results:
+        return static_results[cache_key]
     jobs: list[tuple[str, str]] = []
     for base_cmd in commands:
         cmd = _command_for_files(base_cmd, changed_files)
         if cmd is not None:
             jobs.append((base_cmd, cmd))
-    report = _progress()
-    stop = _stopping()
+    report = progress_reporter()
+    stop = stop_check()
     if len(jobs) > 1 and not any(_static_check_mutates(cmd) for _, cmd in jobs):
         with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
             futures = [
@@ -328,6 +328,6 @@ def _run_static_checks(changed_files: list[str] | None = None) -> dict:
         "output": clip_middle("\n\n".join(outputs), 6000) if outputs else "",
         "notes": notes,
     }
-    if state and not unfinished and _tree_state() == state:
-        _static_results[cache_key] = result
+    if state and not unfinished and tree_state() == state:
+        static_results[cache_key] = result
     return result

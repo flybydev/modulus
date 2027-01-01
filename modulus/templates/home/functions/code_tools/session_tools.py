@@ -11,7 +11,7 @@ from typing import Annotated
 
 from code_tools.git import rewind
 from code_tools.routing import APPROVALS
-from code_tools.state import _is_git, _plans, _var, workspace
+from code_tools.state import is_git, plans, project_var, workspace
 from modulus.core.resources.human import NoOneToAsk, QuestionWithdrawn, ask_later, can_ask_now, question_summary
 from modulus.core.resources.human import ask_user as ask_person
 from modulus.core.resources.inbox import KeptQuestion, current_inbox
@@ -44,7 +44,7 @@ def ask_user(question: Annotated[str, "The question, with the context needed to 
              = None) -> str:  # type: ignore[assignment]
     root = workspace()
     # A plan isn't left waiting: without the person it's the answer itself (below)
-    if _plans.get(root) != "pending" and (kept := ask_later(question, choices, _answer_later)):
+    if plans.get(root) != "pending" and (kept := ask_later(question, choices, _answer_later)):
         return (f"The person is away. Your question ({kept.id}) is waiting for them, and their answer will reach you as an "
                 "automatic message. Don't ask it again. Go on with everything that doesn't depend on it, and say in your final "
                 "answer what is waiting for them")
@@ -53,11 +53,11 @@ def ask_user(question: Annotated[str, "The question, with the context needed to 
     except QuestionWithdrawn as e:
         raise ValueError(f"{e}. Go on without an answer")
     except NoOneToAsk:
-        if _plans.get(root) == "pending":
+        if plans.get(root) == "pending":
             raise ValueError("no one can approve the plan here: report the plan as your answer, without changing files")
         raise ValueError("no one can answer questions here: make the most sensible choice, and say what you assumed")
-    if _plans.get(root) == "pending" and answer.strip().lower() in APPROVALS:
-        _plans[root] = "approved"
+    if plans.get(root) == "pending" and answer.strip().lower() in APPROVALS:
+        plans[root] = "approved"
         return f"{answer} (the plan is approved: carry it out now)"
     return answer
 
@@ -104,7 +104,7 @@ def hand_over(what: Annotated[str, "What would be run or changed, in one line, l
     if len(what) > HAND_OVER_CHARS:
         raise ValueError(f"say what would be run or changed in one line, at most {HAND_OVER_CHARS} characters")
     question = f"This takes more than reading: {what}. Hand it over to the quick agent?"
-    choices = ["yes, run it in a worktree" if _is_git() else "yes, run it", "no, just answer from reading"]
+    choices = ["yes, run it in a worktree" if is_git() else "yes, run it", "no, just answer from reading"]
     from_reading = "answer as well as you can from reading, and say what you couldn't check"
     if ask_later(question, choices, _hand_over_later(what, choices[0])):
         raise ValueError("not handed over yet: the person is away, and the question is waiting for them. Don't ask it "
@@ -201,8 +201,8 @@ def _get_fallback_notifier():
     )
 
     # Unset gives the defaults ("on", 10)
-    enabled = parse_enabled(_var("NOTIFY_PERSON"))
-    max_per_hour = parse_max_per_hour(_var("NOTIFY_PERSON_MAX_PER_HOUR"))
+    enabled = parse_enabled(project_var("NOTIFY_PERSON"))
+    max_per_hour = parse_max_per_hour(project_var("NOTIFY_PERSON_MAX_PER_HOUR"))
     subtitle = default_subtitle(workspace())
     if _fallback_notifier is None:
         _fallback_notifier = Notifier(

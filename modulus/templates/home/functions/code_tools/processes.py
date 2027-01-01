@@ -15,17 +15,17 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from code_tools.state import _var
-from code_tools.stopping import _progress
+from code_tools.state import project_var
+from code_tools.stopping import progress_reporter
 
 
 def sandbox_on() -> bool:
-    return (_var("SANDBOX") or "off").lower() in ("on", "true", "yes")
+    return (project_var("SANDBOX") or "off").lower() in ("on", "true", "yes")
 
 
 def sandbox_network() -> bool:
     """Whether sandboxed commands may reach other machines (SANDBOX_NETWORK, on unless set to off)."""
-    return (_var("SANDBOX_NETWORK") or "on").lower() not in ("off", "false", "no")
+    return (project_var("SANDBOX_NETWORK") or "on").lower() not in ("off", "false", "no")
 
 
 def sandboxed(command: str, folder: Path, sandbox: bool | None = None, network: bool | None = None) -> list[str]:
@@ -143,7 +143,7 @@ def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[]
         if held is not None:
             os.close(stdin)
     output: list[str] = []
-    progress = progress if progress is not None else _progress()
+    progress = progress if progress is not None else progress_reporter()
 
     # Popen was given stdout=PIPE
     stdout = process.stdout

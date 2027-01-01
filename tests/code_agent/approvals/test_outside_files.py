@@ -47,7 +47,7 @@ def test_a_write_outside_the_workspace_the_person_asked_for_goes_through_with_a_
     result = agent.last_tool_calls[0].result
     backup = re.search(r"as it was: (\S+)\. ", result).group(1)
     assert Path(backup).read_text() == "[vars]\n" and Path(backup).stat().st_mode & 0o077 == 0
-    assert Path(backup).is_relative_to(saved_rules._user_file().parent)
+    assert Path(backup).is_relative_to(saved_rules.user_rules_file().parent)
 
 
 def test_a_write_outside_the_classifier_isnt_sure_of_asks_naming_the_folder(repo, outside, classifier):
@@ -138,7 +138,7 @@ def test_with_no_one_to_ask_a_write_outside_is_declined_with_what_would_allow_it
     message = str(said.value)
     assert "outside the workspace" in message and "unsure" in message
     assert f"write: {outside.parent}" in message and f"/add-dir {outside.parent}" in message
-    assert outside.read_text() == "[vars]\n" and not (saved_rules._user_file().parent / ".modulus" / "backups").exists()
+    assert outside.read_text() == "[vars]\n" and not (saved_rules.user_rules_file().parent / ".modulus" / "backups").exists()
 
 
 def test_a_read_only_checkout_refuses_a_write_outside(repo, outside):
@@ -180,7 +180,7 @@ def test_a_request_keeps_the_first_backup_and_a_file_its_last_ones(outside, requ
     for n in range(15):
         code("write_file")(str(outside.parent / "new.txt"), f"{n}\n")
         add_profile(outside)
-    [folder] = (saved_rules._user_file().parent / ".modulus" / "backups").iterdir()    # none for the new file
+    [folder] = (saved_rules.user_rules_file().parent / ".modulus" / "backups").iterdir()    # none for the new file
     assert [f.read_text() for f in folder.iterdir()] == ["[vars]\n"]
     for n in range(15):
         request_running.begin_request(2.0 + n)
@@ -230,7 +230,7 @@ def test_the_merge_names_what_changed_outside_the_workspace(outside, request_run
     assert answer.startswith("Done.") and str(outside) in answer and str(backup) in answer
     with asking(Person("yes")):
         code("write_file")(str(outside.parent / "server.key"), "hunter2\n")
-    shown = code("_review_diff")("git diff", [])    # what the reviewer reads
+    shown = code("review_diff")("git diff", [])    # what the reviewer reads
     assert "+[profile.x]" in shown and "server.key" in shown and "hunter2" not in shown
     request_running.begin_request(2.0)
     assert json.loads(code("merge")("Done.", None))["answer"] == "Done."

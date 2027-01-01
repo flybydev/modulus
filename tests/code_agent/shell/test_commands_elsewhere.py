@@ -116,13 +116,13 @@ def any_resolve(request, monkeypatch):
 
 @pytest.mark.parametrize("path", ["circle", "circle/x", "nowhere/../circle", "circle/../link/x", "nowhere/../circle/../link/x"])
 def test_links_in_a_circle_are_not_inside_the_workspace(repo, out, any_resolve, path):
-    assert not shell._inside(repo / path)
+    assert not shell.inside_checkout(repo / path)
     assert not shell.command_is_safe(f"pytest {path}")
 
 
 @pytest.mark.parametrize("path", ["new.py", "nowhere/new.py", "deep/new.py", "here/pkg", "a" * 300])
 def test_a_path_that_isnt_there_yet_is_still_inside_the_workspace(repo, out, any_resolve, path):
-    assert shell._inside(repo / path)
+    assert shell.inside_checkout(repo / path)
 
 
 @pytest.mark.parametrize("word", ["circle", "circle/x", "of=circle/x"])
@@ -171,13 +171,13 @@ def test_a_script_written_in_the_session_folder_isnt_run_as_a_test_unasked(repo,
 
 def test_what_the_person_allowed_still_covers_these_commands(out, monkeypatch):
     monkeypatch.setenv("CODE_APPROVALS", "ask")    # auto mode sets rules this broad aside
-    file = saved_rules._user_file()
+    file = saved_rules.user_rules_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('allow = ["git", "python"]\n')
     assert shell.command_is_safe(f"cd {out} && git status && python -m pytest")
     assert not shell.command_is_safe(f"cd {out} && npm test")
     assert shell.command_action(f"cd {out} && git status && npm test").keys == ("npm test",)
-    shell._approved.add("npm test")
+    shell.approved_keys.add("npm test")
     assert shell.command_is_safe(f"cd {out} && npm test")
 
 

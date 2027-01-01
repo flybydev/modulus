@@ -14,7 +14,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from code_tools.approvals.saved_rules import PERMISSIONS, _folder, _permission_workspace, _user_file
+from code_tools.approvals.saved_rules import PERMISSIONS, permission_workspace, user_rules_file, workspace_or_start
 
 # The warnings given, so that each is given once and not for every action
 _warned: set[str] = set()
@@ -30,7 +30,7 @@ def _warn(text: str) -> None:
 
 
 def _auto(file: Path) -> Any:
-    """The file's `auto`, or None. saved_rules._all_rules warns about a file that can't be read."""
+    """The file's `auto`, or None. saved_rules.all_rules warns about a file that can't be read."""
     try:
         return tomllib.loads(file.read_text(encoding="utf-8")).get("auto") if file.is_file() else None
     except (OSError, ValueError):
@@ -44,9 +44,9 @@ def person_setup() -> dict[str, Any]:
     """
     from modulus.core.verify.approvals import AUTO_LISTS, auto_problems
 
-    own = _user_file()
+    own = user_rules_file()
     # These may have come with a repository, which mustn't loosen its own approvals
-    for folder in (Path.cwd(), _permission_workspace() / ".modulus", _folder() / ".modulus"):
+    for folder in (Path.cwd(), permission_workspace() / ".modulus", workspace_or_start() / ".modulus"):
         file = folder / PERMISSIONS
         if file.resolve() != own.resolve() and _auto(file) is not None:
             _warn(f"[auto] in {file} is ignored: it only counts in {own}")

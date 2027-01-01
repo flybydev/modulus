@@ -88,8 +88,8 @@ def full_runs(runs) -> list[str]:
 
 
 def merge_approval(monkeypatch, value):
-    real = git_and_checks._var
-    monkeypatch.setattr(git_and_checks, "_var", lambda name, **kw: value if name == "MERGE_APPROVAL" else real(name, **kw))
+    real = git_and_checks.project_var
+    monkeypatch.setattr(git_and_checks, "project_var", lambda name, **kw: value if name == "MERGE_APPROVAL" else real(name, **kw))
 
 
 def request_change(flow, store, run_id, text, session="s", **options):
@@ -103,8 +103,8 @@ def request_change(flow, store, run_id, text, session="s", **options):
 def noted_test_runs(monkeypatch) -> list[tuple[str, str]]:
     """The label and command of each test run from here on, as they're run."""
     runs: list[tuple[str, str]] = []
-    real = git_and_checks._run_tests_in
-    monkeypatch.setattr(git_and_checks, "_run_tests_in", lambda folder, command, label=None, **limit:
+    real = git_and_checks.run_tests_in
+    monkeypatch.setattr(git_and_checks, "run_tests_in", lambda folder, command, label=None, **limit:
                         runs.append((label or "", command)) or real(folder, command, label, **limit))
     return runs
 

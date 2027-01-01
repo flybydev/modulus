@@ -350,8 +350,8 @@ def test_what_reaches_beyond_a_flow_worktree_asks_whatever_is_allowed(origin, tr
         # Nothing runs, so the checkouts stay as they are; rules and answers are kept in a home of the case's own
         monkeypatch.setenv("MODULUS_HOME", str(tmp_path / f"home{number}"))
         write_rules('allow = ["*", "git", "git *", "git push *", "git tag *"]\n')
-        state._approved.clear()
-        state._approved.update({"git", "git push", "git tag", "git branch", "git config", actions.ONLY_THIS + command})
+        state.approved_keys.clear()
+        state.approved_keys.update({"git", "git push", "git tag", "git branch", "git config", actions.ONLY_THIS + command})
         asked = []
         try:
             with asking(lambda question, choices, asked=asked: asked.append((question, choices)) or "no"), refused("declined"):
@@ -368,7 +368,7 @@ def test_what_reads_or_changes_only_the_worktree_is_allowed_as_before(origin, tr
         command = row.replace("ORIGIN", str(origin))
         monkeypatch.setenv("MODULUS_HOME", str(tmp_path / f"home{number}"))
         write_rules('allow = ["*"]\n')
-        state._approved.clear()
+        state.approved_keys.clear()
         ran.clear()
         try:
             assert shell.reaches_beyond(command) is None
@@ -444,7 +444,7 @@ def test_a_yes_counts_once_and_the_question_says_why(tree, ran):
     with asking(lambda question, choices: asked.append(question) or "yes"):
         shell.run_command("git tag v1")
         shell.run_command("git tag v1")
-    assert len(asked) == len(ran) == 2 and not state._approved
+    assert len(asked) == len(ran) == 2 and not state.approved_keys
     assert "`git tag v1` can change more than this worktree" in asked[0]
 
 
@@ -471,10 +471,10 @@ def test_with_no_one_to_ask_it_isnt_run(tree):
 def test_it_asks_before_a_terminal_pane_runs_it(tree, monkeypatch):
     write_rules('allow = ["git *", "rex:open"]\n')
     monkeypatch.setenv("CODE_APPROVALS", "allow")
-    monkeypatch.setattr(rex, "_rex_available", lambda: "rex")
+    monkeypatch.setattr(rex, "rex_available", lambda: "rex")
     # Only the pane's label may be looked up, for the question
-    monkeypatch.setattr(rex, "_run", lambda args, **kwargs: (1, "") if args[1:3] == ["block", "inspect"] else pytest.fail("ran"))
-    monkeypatch.setattr(rex, "_rex_panes", {"pane"})
+    monkeypatch.setattr(rex, "run_program", lambda args, **kwargs: (1, "") if args[1:3] == ["block", "inspect"] else pytest.fail("ran"))
+    monkeypatch.setattr(rex, "rex_panes", {"pane"})
     asked = []
     with asking(lambda question, choices: asked.append(choices) or "no"):
         for send in (lambda: rex.open_terminal("git push"), lambda: rex.send_terminal("pane", "git push"),
@@ -564,7 +564,7 @@ def test_a_command_that_changes_the_stash_is_refused_in_a_flow_worktree(stashed,
 def test_no_saved_rule_answer_or_mode_allows_it_there(stashed, stash_tree, monkeypatch, rule, command):
     write_rules(f'allow = ["{rule}"]\n')
     monkeypatch.setenv("CODE_APPROVALS", "allow")
-    state._approved.update({"git stash", command, actions.ONLY_THIS + command})
+    state.approved_keys.update({"git stash", command, actions.ONLY_THIS + command})
     with asking(never_asked), refused("stash is shared by all worktrees"):
         shell.run_command(command)
     assert len(git(stashed, "stash", "list").splitlines()) == 1
@@ -572,9 +572,9 @@ def test_no_saved_rule_answer_or_mode_allows_it_there(stashed, stash_tree, monke
 
 @pytest.mark.parametrize("command", CHANGES)
 def test_it_isnt_typed_or_started_in_a_terminal_pane_either(stash_tree, monkeypatch, command):
-    monkeypatch.setattr(rex, "_rex_available", lambda: "rex")
-    monkeypatch.setattr(rex, "_run", lambda *args, **kwargs: pytest.fail("ran"))
-    monkeypatch.setattr(rex, "_rex_panes", {"pane"})
+    monkeypatch.setattr(rex, "rex_available", lambda: "rex")
+    monkeypatch.setattr(rex, "run_program", lambda *args, **kwargs: pytest.fail("ran"))
+    monkeypatch.setattr(rex, "rex_panes", {"pane"})
     with asking(never_asked):
         with pytest.raises(ValueError, match="stash is shared by all worktrees"):
             rex.open_terminal(command)

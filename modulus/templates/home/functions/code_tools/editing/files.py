@@ -12,23 +12,23 @@ from typing import TYPE_CHECKING, Annotated, Literal
 
 from code_tools.approvals.actions import Action
 from code_tools.approvals.paths import project_settings, settings_action
-from code_tools.approvals.permissions import WITHDRAWN, _deny_rule, permit, reach
-from code_tools.approvals.secret_files import _secrets_allowed
+from code_tools.approvals.permissions import WITHDRAWN, deny_rule, permit, reach
+from code_tools.approvals.secret_files import secrets_allowed
 from code_tools.approvals.secret_names import SENSITIVE, SENSITIVE_GLOBS
 from code_tools.coordination import ownership
 from code_tools.editing import diagnostics
 from code_tools.editing.line_matcher import LineMatcher, TooSlow
 from code_tools.git import rewind
 from code_tools.state import (
-    _edits_allowed,
-    _is_git,
-    _plans,
-    _read,
-    _rel,
-    _run,
-    _shown,
+    edits_allowed,
+    files_read,
     git_ignores,
+    is_git,
+    plans,
     readable_outside,
+    relative_path,
+    run_program,
+    shown_path,
     workspace,
 )
 from modulus.core.resources.human import is_unattended
@@ -54,7 +54,7 @@ FILE = "File, relative to the workspace, or an absolute path outside it (the per
 FOLDER = "relative to the workspace, or an absolute path outside it (the person may be asked)"
 
 
-def _outside(file: Path) -> bool:
+def outside_workspace(file: Path) -> bool:
     root = workspace()
     return file != root and root not in file.parents
 
@@ -66,8 +66,8 @@ def may_read(path: str) -> Path:
         raise ValueError(f"{path} is a folder: use list_files")
     if not file.is_file():
         raise ValueError(f"{path} doesn't exist" + _did_you_mean(path))
-    if SENSITIVE.search(file.as_posix()) and (not _outside(file) or readable_outside(file)):
-        _secrets_allowed(path, file)    # any other file outside the workspace was asked about by reach()
+    if SENSITIVE.search(file.as_posix()) and (not outside_workspace(file) or readable_outside(file)):
+        secrets_allowed(path, file)    # any other file outside the workspace was asked about by reach()
     return file
 
 
@@ -97,7 +97,7 @@ def read_file(path: Annotated[str, FILE],
             lines = file.read_text(encoding="utf-8").splitlines()
         except UnicodeDecodeError:
             raise ValueError(f"{path} isn't a text file (read_file reads text, PDFs, Word files and images)")
-    _read[file] = file.stat().st_mtime_ns
+    files_read[file] = file.stat().st_mtime_ns
     start = max(1, offset)
     count = limit if limit > 0 else MAX_READ_LINES
     end = min(len(lines), start + count - 1)
@@ -121,9 +121,9 @@ def _did_you_mean(path: str) -> str:
 
 def _files() -> list[str]:
     """Every file in the workspace, git's ignored files left out, relative paths."""
-    if _is_git():
+    if is_git():
         # Without -z git writes a name with other letters than ASCII in quotes and escapes
-        code, out = _run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], 60)
+        code, out = run_program(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], 60)
         if code == 0:
             return sorted({name for name in out.split("\0") if name and (workspace() / name).is_file()})
     found = []
@@ -142,7 +142,7 @@ def _walked(folder: Path) -> bool:
     a clone), or was named though git ignores it.
     """
     root = workspace()
-    if _outside(folder):
+    if outside_workspace(folder):
         return True
     if folder == root or not folder.is_dir():
         return False
@@ -179,7 +179,7 @@ def _globs(pattern: str) -> list[str]:
 _GLOB_SET = re.compile(r"\[([!^]?)([^\]/]+)\]")
 
 
-def _glob_regex(pattern: str) -> "re.Pattern":
+def glob_regex(pattern: str) -> "re.Pattern":
     """
     A glob as a regex over relative paths: ** any folders (or none), * and ? within one name, [ab] one of these letters
     (or the text itself: a folder may be called [id]), {a,b} one of these.
@@ -219,11 +219,11 @@ def _glob_regex(pattern: str) -> "re.Pattern":
 def list_files(pattern: Annotated[str, "Glob pattern; ** matches any folders"] = "**/*",
                path: Annotated[str, f"Folder to look in, {FOLDER}"] = ".") -> str:
     base = reach(path, "read")
-    regex = _glob_regex(pattern)
+    regex = glob_regex(pattern)
     if _walked(base):
-        matched = [_shown(f) for f in _files_under(base) if regex.fullmatch(f.relative_to(base).as_posix())]
+        matched = [shown_path(f) for f in _files_under(base) if regex.fullmatch(f.relative_to(base).as_posix())]
     else:
-        prefix = "" if base == workspace() else _rel(base) + "/"
+        prefix = "" if base == workspace() else relative_path(base) + "/"
         matched = [f for f in _files() if f.startswith(prefix) and regex.fullmatch(f[len(prefix):])]
     if not matched:
         return f"No files match {pattern} in {path}"
@@ -250,10 +250,10 @@ def search(pattern: Annotated[str, "Regular expression, e.g. def build_agent|cla
         # git would follow it out of `path`, which is all that was asked about
         raise ValueError("a glob can't lead out of the folder that's searched: name the other folder as `path`")
     target = reach(path, "read")
-    outside = _outside(target)
+    outside = outside_workspace(target)
     named = _may_hold_secrets(target)
     if named and (not outside or readable_outside(target)):
-        _secrets_allowed(path, target)    # as in read_file
+        secrets_allowed(path, target)    # as in read_file
     # Files that may hold secrets are only searched when they're asked for by name
     without = () if named else SENSITIVE_GLOBS
     # What's named is searched whether git ignores it or not
@@ -268,7 +268,7 @@ def search(pattern: Annotated[str, "Regular expression, e.g. def build_agent|cla
     hits = None if outside else _program_search(pattern, regex, target, glob, ignored, named, without)
     if hits is None:
         hits, notes = _python_search(regex, target, glob, named)
-    in_glob = _glob_regex(glob.removeprefix("!")) if glob else None
+    in_glob = glob_regex(glob.removeprefix("!")) if glob else None
     chosen: dict[str, list[tuple[int, str]]] = {}
     for name in sorted(hits):
         file = workspace() / name
@@ -336,7 +336,7 @@ def _matching(matcher: LineMatcher, name: str, lines: list[str], deadline: float
 # What the programs read differently from Python without an error, so that lines would be missing. git first looks for a
 # match in the rest of the file, and stops when there's none: \A and \Z are the file's start and end there, a lookaround
 # at the edge of a line sees the newline, what never gives back (a++, (?>a)) takes it, and (?-m:^) is the file's start.
-# {,3} is text in older PCRE, and _run gives the output without \r. ripgrep has \< for the start of a word, and sets in
+# {,3} is text in older PCRE, and run_program gives the output without \r. ripgrep has \< for the start of a word, and sets in
 # sets
 _ONLY_PYTHON = re.compile(r"\\[ArZz]|\{,\d|\(\?(?:<?[=!]|>|\w*-)|[*+?}]\+")
 _NOT_RIPGREP = re.compile(r"\\[<>]|\[[^\]]*(?:&&|--|~~|\[)")
@@ -356,7 +356,7 @@ def _program_search(pattern: str, regex: "re.Pattern", target: Path, glob: str, 
     """
     if _ONLY_PYTHON.search(pattern):
         return None
-    rel = _shown(target)
+    rel = shown_path(target)
     # The end of the glob is enough here; [id] may be meant as it's written, so what's special in it matches anything
     names = [re.sub(r"[{}\[\]\\]", "?", _GLOB_SET.sub("*", part.rsplit("/", 1)[-1])) for part in _globs(glob)]
     if not glob or glob.startswith("!") or any(not name or "**" in name for name in names):
@@ -371,7 +371,7 @@ def _program_search(pattern: str, regex: "re.Pattern", target: Path, glob: str, 
         args += [arg for secret in without for arg in ("--iglob", f"!{secret}")]    # ripgrep takes these after --glob
         commands.append(([*args, "-e", pattern, "--", rel], {}))
     # git leaves out repositories in a folder it ignores, and says nothing
-    if _is_git() and not _walked(target):
+    if is_git() and not _walked(target):
         args = ["git", "-c", "grep.fullName=false", "grep", "--untracked", "-P", "-z", "--line-number", "--no-column",
                 "--no-color"]
         args += ["-i"] if regex.flags & re.IGNORECASE else []
@@ -385,7 +385,7 @@ def _program_search(pattern: str, regex: "re.Pattern", target: Path, glob: str, 
         commands.append(([*args, "-e", f"(*ANYCRLF){pattern}", "--", *where,
                           *(f":(top,exclude,icase,glob){secret}" for secret in without)], utf8))
     for command, env in commands:
-        code, out = _run(command, SEARCH_SECONDS, **({"env": env} if env else {}))
+        code, out = run_program(command, SEARCH_SECONDS, **({"env": env} if env else {}))
         if code == 1 and "\0" not in out and "timed out after" in out:
             raise ValueError(f"the search took over {SEARCH_SECONDS} seconds: narrow the path or glob")
         if code not in (0, 1) and "pcre2_match failed" in out:
@@ -462,7 +462,7 @@ def _by_file(hits: Hits, context: int) -> list[str]:
 
 def _may_hold_secrets(path: Path) -> bool:
     """Whether a file or folder is one of SENSITIVE. The folders the workspace itself is in don't count."""
-    return any(SENSITIVE.search(_shown(p)) for p in (path, path.resolve()))
+    return any(SENSITIVE.search(shown_path(p)) for p in (path, path.resolve()))
 
 
 def _python_search(regex: "re.Pattern", target: Path, glob: str, secrets: bool) -> tuple[Hits, list[str]]:
@@ -474,11 +474,11 @@ def _python_search(regex: "re.Pattern", target: Path, glob: str, secrets: bool) 
         files = [target]
     elif secrets or _walked(target):
         # What git ignores in the workspace is searched completely when it's named, as git and ripgrep do
-        files = _files_under(target, everything=secrets or not _outside(target))
+        files = _files_under(target, everything=secrets or not outside_workspace(target))
     else:
         # Not links, which may lead out of the workspace: git and ripgrep don't follow them either
         files = [f for name in _files() if (f := workspace() / name).is_relative_to(target) and not f.is_symlink()]
-    in_glob = _glob_regex(glob.removeprefix("!")) if glob else None
+    in_glob = glob_regex(glob.removeprefix("!")) if glob else None
     deadline = time.monotonic() + SEARCH_SECONDS
     hits: Hits = {}
     skipped = ["what comes after the first 50,000 files"] if len(files) > 50000 else []
@@ -490,18 +490,18 @@ def _python_search(regex: "re.Pattern", target: Path, glob: str, secrets: bool) 
             if not secrets and file != target and _may_hold_secrets(file):
                 continue
             try:
-                if file != target and _outside(file) and file.stat().st_size > MAX_SEARCHED_BYTES:
-                    skipped.append(f"{_shown(file)} (over {MAX_SEARCHED_BYTES // 1_000_000} MB)")
+                if file != target and outside_workspace(file) and file.stat().st_size > MAX_SEARCHED_BYTES:
+                    skipped.append(f"{shown_path(file)} (over {MAX_SEARCHED_BYTES // 1_000_000} MB)")
                     continue
                 if _is_binary(file):
                     continue
                 lines = _text_lines(file)
             except OSError as e:
-                skipped.append(f"{_shown(file)} ({e.strerror or e})")
+                skipped.append(f"{shown_path(file)} ({e.strerror or e})")
                 continue
-            found = _matching(matcher, _shown(file), lines, deadline)
+            found = _matching(matcher, shown_path(file), lines, deadline)
             if found:
-                hits[_shown(file)] = [(n + 1, lines[n].removesuffix("\r")) for n in found]
+                hits[shown_path(file)] = [(n + 1, lines[n].removesuffix("\r")) for n in found]
     more = f" and {len(skipped) - 5} more" if len(skipped) > 5 else ""
     return hits, [f"[not searched: {', '.join(skipped[:5])}{more}]"] if skipped else []
 
@@ -558,11 +558,11 @@ def outline(path: Annotated[str, FILE]) -> str:
         found = [f"{node.lineno:>6}  {'    ' * depth}{lines[node.lineno - 1].strip()[:160]}"
                  for depth, node in python_definitions(tree)]
     elif file.suffix.lower() == ".java":
-        from code_tools.editing.symbols import _extract_located  # here, as repomap imports this module
+        from code_tools.editing.symbols import extract_located  # here, as repomap imports this module
 
         # A line with two definitions is listed once
         found = [f"{n:>6}  {lines[n - 1].rstrip()[:160]}"
-                 for n in dict.fromkeys(lineno for _, _, _, lineno, _ in _extract_located(file.name, text))]
+                 for n in dict.fromkeys(lineno for _, _, _, lineno, _ in extract_located(file.name, text))]
     else:
         found = [f"{n:>6}  {line.rstrip()[:160]}" for n, line in enumerate(lines, 1) if OUTLINE_PATTERNS.search(line)]
     if not found:
@@ -584,9 +584,9 @@ def _may_edit(file: Path, creating: bool, matched: bool = False) -> None:
     """
     root = workspace()
     # Outside the workspace, reach() asked and a backup is kept, so whether the workspace has git doesn't matter
-    if root not in _edits_allowed and not _outside(file):
-        if _is_git():
-            _edits_allowed[root] = True
+    if root not in edits_allowed and not outside_workspace(file):
+        if is_git():
+            edits_allowed[root] = True
         else:
             action = Action(
                 "write", f"{root} isn't a git repository, so changes here can't be undone with git. "
@@ -596,24 +596,24 @@ def _may_edit(file: Path, creating: bool, matched: bool = False) -> None:
                 needs=f"changing files in {root} needs a person's approval, and no one can approve it here")
             if refused := permit(action):
                 # Not a no that holds: a question that waits for the person or was withdrawn, or a rule they can change
-                if not is_unattended() and not _deny_rule(action) and not refused.startswith(WITHDRAWN):
-                    _edits_allowed[root] = False
+                if not is_unattended() and not deny_rule(action) and not refused.startswith(WITHDRAWN):
+                    edits_allowed[root] = False
                 raise ValueError(refused)
-    if not _outside(file) and not _edits_allowed.get(root, True):
+    if not outside_workspace(file) and not edits_allowed.get(root, True):
         raise ValueError("changing files in this workspace isn't allowed (it isn't a git repository and the "
                          "person said no): describe the change instead")
-    if _plans.get(root) == "pending":
+    if plans.get(root) == "pending":
         raise ValueError("this is a @plan request: write your plan and ask the person to approve it with ask_user "
                          "(choices \"approve\" and \"change it\") before changing any file")
     if creating:
         return
-    if file not in _read:
+    if file not in files_read:
         if matched:
             return
-        raise ValueError(f"read {_shown(file)} with read_file before changing it (cat in run_command doesn't count), "
+        raise ValueError(f"read {shown_path(file)} with read_file before changing it (cat in run_command doesn't count), "
                          f"so the change is based on what's there")
-    if file.stat().st_mtime_ns != _read[file]:
-        raise ValueError(f"{_shown(file)} changed since you read it (someone or something else edited it): "
+    if file.stat().st_mtime_ns != files_read[file]:
+        raise ValueError(f"{shown_path(file)} changed since you read it (someone or something else edited it): "
                          f"read it again first")
 
 
@@ -635,12 +635,12 @@ def _keep(file: Path, before: str | None, after: str) -> Path | None:
     # The bytes too: write_file reads other line endings as \n, and writes them so
     if before != after or was != after.encode():
         refused = permit(settings_action(file, before, after)) if project_settings(file) else None
-        if refused := refused or ownership.permit_edit(file, lambda: _diff(_shown(file), before or "", after)):
+        if refused := refused or ownership.permit_edit(file, lambda: change_diff(shown_path(file), before or "", after)):
             raise ValueError(refused)
         if (file.read_bytes() if file.is_file() else None) != was:
-            raise ValueError(f"{_shown(file)} changed while the person was asked about your change, so nothing was "
+            raise ValueError(f"{shown_path(file)} changed while the person was asked about your change, so nothing was "
                              f"written: read it again first")
-    backup = rewind.back_up(file) if _outside(file) else None
+    backup = rewind.back_up(file) if outside_workspace(file) else None
     rewind.record(file)
     return backup
 
@@ -648,8 +648,8 @@ def _keep(file: Path, before: str | None, after: str) -> Path | None:
 def _wrote(path: str, file: Path, before: str | None, after: str, backup: Path | None) -> str:
     """After a write: note it, and return what to tell the agent about it, on top of what it did."""
     rewind.wrote(file)
-    _read[file] = file.stat().st_mtime_ns
-    if not _outside(file):
+    files_read[file] = file.stat().st_mtime_ns
+    if not outside_workspace(file):
         return diagnostics.after_edit(path, before, after)
     rewind.note_outside(file, backup)
     kept = f"The file as it was: {backup}" if backup else "It's a new file, so there is nothing to back up"
@@ -657,7 +657,7 @@ def _wrote(path: str, file: Path, before: str | None, after: str, backup: Path |
             f"diff. {kept}. Name the file and its backup in your report." + diagnostics.syntax_problems(path, before, after))
 
 
-def _diff(path: str, before: str, after: str) -> str:
+def change_diff(path: str, before: str, after: str) -> str:
     """A unified diff of a change, for the person watching (the model wrote it, and is told only where it landed)."""
     import difflib
     return "\n".join(difflib.unified_diff(before.splitlines(), after.splitlines(), f"a/{path}", f"b/{path}",
@@ -682,18 +682,18 @@ def edit_file(path: Annotated[str, FILE],
     if not file.is_file():
         raise ValueError(f"{path} doesn't exist: create it with write_file" + _did_you_mean(path))
     _may_edit(file, creating=False, matched=True)
-    text = _read_exact(file)
-    updated, at, count, new = _replace(text, path, old, new, replace_all)
+    text = read_exact(file)
+    updated, at, count, new = apply_edit(text, path, old, new, replace_all)
     backup = _keep(file, text, updated)
     _write_exact(file, updated)
     what = f"Replaced {count} occurrences in {path}" if replace_all else f"Edited {path}"
     from modulus.core.resources.llm.messages import ToolOutput
     where = "" if replace_all and count > 1 else f", {_lines_at(updated, at, new)}"
     return ToolOutput(f"{what}{where}." + _wrote(path, file, text, updated, backup),
-                      diff=_diff(path, text, updated))
+                      diff=change_diff(path, text, updated))
 
 
-def _read_exact(file: Path) -> str:
+def read_exact(file: Path) -> str:
     """A file's text with its line endings as they are (not turned into \\n)."""
     with open(file, encoding="utf-8", newline="") as f:
         return f.read()
@@ -704,7 +704,7 @@ def _write_exact(file: Path, text: str) -> None:
         f.write(text)
 
 
-def _replace(text: str, path: str, old: str, new: str, replace_all: bool = False) -> tuple[str, int, int, str]:
+def apply_edit(text: str, path: str, old: str, new: str, replace_all: bool = False) -> tuple[str, int, int, str]:
     """One edit applied to text: the new text, where it landed, how many times, and the text put in."""
     if old == new:
         raise ValueError("old and new are the same: nothing would change")
@@ -739,7 +739,7 @@ def multi_edit(path: Annotated[str, FILE],
     _may_edit(file, creating=False, matched=True)
     if not edits:
         raise ValueError("no edits given")
-    text = _read_exact(file)
+    text = read_exact(file)
     original = text
     landed: list[tuple[int, str]] = []
     for n, change in enumerate(edits, 1):
@@ -747,7 +747,7 @@ def multi_edit(path: Annotated[str, FILE],
             raise ValueError(f"edit {n} needs an \"old\" and a \"new\"")
         try:
             size = len(text)
-            text, at, _, put = _replace(text, path, change["old"], change["new"])
+            text, at, _, put = apply_edit(text, path, change["old"], change["new"])
         except ValueError as e:
             raise ValueError(f"edit {n} of {len(edits)} didn't apply, so the file wasn't changed: {e}")
         # What landed further down moved with this one
@@ -756,7 +756,7 @@ def multi_edit(path: Annotated[str, FILE],
     _write_exact(file, text)
     from modulus.core.resources.llm.messages import ToolOutput
     return ToolOutput(f"Made {len(edits)} edits to {path}: " + "; ".join(_lines_at(text, at, put) for at, put in landed)
-                      + "." + _wrote(path, file, original, text, backup), diff=_diff(path, original, text))
+                      + "." + _wrote(path, file, original, text, backup), diff=change_diff(path, original, text))
 
 
 @function("Create a file, or replace all of an existing one (read it first). For changing part of a file, "
@@ -775,4 +775,4 @@ def write_file(path: Annotated[str, FILE],
     from modulus.core.resources.llm.messages import ToolOutput
     return ToolOutput(f"{'Replaced' if existed else 'Created'} {path} ({len(content.splitlines())} lines)"
                       + _wrote(path, file, before if existed else None, content, backup),
-                      diff=_diff(path, before, content))
+                      diff=change_diff(path, before, content))

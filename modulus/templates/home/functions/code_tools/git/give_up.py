@@ -6,12 +6,12 @@
 
 import json
 
-from code_tools.checks.running_tests import _known
+from code_tools.checks.running_tests import known_failures
 from code_tools.coordination.ownership import note_outside
 from code_tools.git import rewind
-from code_tools.git.change_report import _current_branch, _keep_change, _not_merged, _proof, _tell_merge
+from code_tools.git.change_report import current_branch, keep_change, merge_proof, not_merged, tell_merge
 from code_tools.git.change_since import changed_files_since_baseline
-from code_tools.state import _baseline, _is_git, workspace
+from code_tools.state import baselines, is_git, workspace
 from modulus.core.resources.human import ask_user
 
 
@@ -25,7 +25,7 @@ def give_up(text: str, ctx) -> str:
     from modulus.core.resources.human import can_ask_now
 
     lead = (ctx.outputs.get("lead") or "") if ctx is not None else ""
-    branch = _current_branch() if _is_git() else ""
+    branch = current_branch() if is_git() else ""
     try:
         data = json.loads(text) if text else {}
     except ValueError:
@@ -48,7 +48,7 @@ def give_up(text: str, ctx) -> str:
         more, known, stop = "keep fixing", "leave them as known issues and carry on", "stop here"
         said = ask_user(f"{details}\n\nKeep going?", [more, known, stop] if failures else [more, stop]).strip()
         if failures and said == known:
-            _baseline.setdefault(workspace(), {})["known"] = sorted(_known() | set(failures))
+            baselines.setdefault(workspace(), {})["known"] = sorted(known_failures() | set(failures))
             ctx.more_rounds()
             return json.dumps({"verdict": "known", "known_issues": failures})
         if said.lower().rstrip(".!") not in ("", "no", "stop", stop):
@@ -58,12 +58,12 @@ def give_up(text: str, ctx) -> str:
                 note = f"The person was asked how to go on, and said: {said}"
             return json.dumps({**data, "verdict": "continue", "note": note})
     failing = " ".join(str(data.get("summary") or "").split())[:500]
-    facts = _not_merged(("the checks still fail" + (f": {failing}" if failing else "")) if data else
+    facts = not_merged(("the checks still fail" + (f": {failing}" if failing else "")) if data else
                         "the rounds of fixing ran out before it could be checked and merged", branch)
     changed = changed_files_since_baseline() or []
     note_outside(changed)
-    _tell_merge(ctx, {**facts, **_proof(changed)})
-    _keep_change(ctx, facts)
+    tell_merge(ctx, {**facts, **merge_proof(changed)})
+    keep_change(ctx, facts)
     where = f"on branch `{branch}`" if branch else "in the workspace"
     parts = [lead, "---", details, f"The changes were kept {where} (`git diff` shows them), and your next message "
                                    f"here carries on from them. Tell me how to proceed.",

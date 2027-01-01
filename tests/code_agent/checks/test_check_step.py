@@ -9,7 +9,7 @@ import subprocess
 
 import pytest
 from code_tools.checks import impact
-from code_tools.state import _tree_state
+from code_tools.state import tree_state
 
 from tests.support.git_repos import commit_all
 from tests.support.tool_parts import code, git_and_checks
@@ -69,7 +69,7 @@ def test_a_check_that_cannot_list_the_changed_files_runs_the_whole_suite(repo, m
     monkeypatch.setattr(git_and_checks, "git_names", lambda *args: None if args[0] == fails else real(*args))
     report = json.loads(code("check")("", lead))
     assert "no files changed" not in report["summary"], report
-    assert git_and_checks._baseline[git_and_checks.workspace()]["tests_run"]["scope"] == "full"
+    assert git_and_checks.baselines[git_and_checks.workspace()]["tests_run"]["scope"] == "full"
 
 
 def test_the_changed_modules_tests_run_first_and_a_failure_there_is_reported_at_once(repo):
@@ -96,8 +96,8 @@ def test_baseline_respects_ctx_stopped(repo, monkeypatch):
 
     calls = []
     code_globals = code("baseline").__globals__
-    monkeypatch.setitem(code_globals, "_snapshot", lambda: calls.append("_snapshot"))
-    monkeypatch.setitem(code_globals, "_test_run", lambda *a, **kw: calls.append("_test_run"))
+    monkeypatch.setitem(code_globals, "take_snapshot", lambda: calls.append("take_snapshot"))
+    monkeypatch.setitem(code_globals, "suite_result", lambda *a, **kw: calls.append("suite_result"))
 
     ctx = SimpleNamespace(outputs={"route": '{"route": "task"}'}, stopped=lambda: True)
     result = json.loads(code("baseline")("fix something", ctx))
@@ -168,8 +168,8 @@ def test_only_the_failing_tests_run_on_the_files_from_before_the_change(repo, mo
     # Real workers here, as in a project: the failures below are read from what a parallel run prints
     monkeypatch.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", "2")
     runs = []
-    real = git_and_checks._run_tests_in
-    monkeypatch.setattr(git_and_checks, "_run_tests_in", lambda folder, command, label=None, **limit:
+    real = git_and_checks.run_tests_in
+    monkeypatch.setattr(git_and_checks, "run_tests_in", lambda folder, command, label=None, **limit:
                         runs.append((folder, command)) or real(folder, command, label, **limit))
     lead = SimpleNamespace(outputs={"route": '{"route": "task"}', "lead": "done"}, step="check")
     code("baseline")("tidy two", lead)
@@ -221,26 +221,26 @@ def test_files_with_accents_in_their_names_are_seen(repo):
     (repo / "docs/léeme.md").write_text("adiós\n")
     (repo / "docs/qué más.md").write_text("uno\n")
     assert git_and_checks.changed_files_since_baseline() == ["docs/léeme.md", "docs/qué más.md"]
-    assert git_and_checks.code_lines_since_baseline() == 0 and git_and_checks._code_change_size() == (0, 0)
+    assert git_and_checks.code_lines_since_baseline() == 0 and git_and_checks.code_change_size() == (0, 0)
     assert "only documentation changed" in json.loads(code("check")("", lead))["summary"]
     graph = impact.affected_tests(repo, ["pkg/calc.py"])
     assert graph is not None and "tests/test_año.py" in graph[0]
     # A new file's content counts, not only that it's there
-    before = _tree_state()
+    before = tree_state()
     (repo / "docs/qué más.md").write_text("dos\n")
-    assert _tree_state() != before
+    assert tree_state() != before
 
 
 def test_targeted_tests_cache_and_full_suite_skips_already_passed_related_files(repo, monkeypatch):
     (repo / ".gitignore").write_text("__pycache__/\n*.pyc\n")
     ran: list[str] = []
-    real_run = git_and_checks._run_tests_in
+    real_run = git_and_checks.run_tests_in
 
     def spy_run(folder, command, label=None, **limit):
         ran.append(command)
         return real_run(folder, command, label, **limit)
 
-    monkeypatch.setattr(git_and_checks, "_run_tests_in", spy_run)
+    monkeypatch.setattr(git_and_checks, "run_tests_in", spy_run)
     (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
 
     # Repeated targeted run on the same tree state hits the cache
@@ -249,7 +249,7 @@ def test_targeted_tests_cache_and_full_suite_skips_already_passed_related_files(
     assert out1 == out2 and len(ran) == 1
 
     # Full suite with skip_files passes --ignore, succeeds on exit code 5, and preserves test_count
-    res = git_and_checks._test_run(skip_files=["tests/test_calc.py"], skipped_count=1)
+    res = git_and_checks.suite_result(skip_files=["tests/test_calc.py"], skipped_count=1)
     assert res["ok"] is True
     assert res["test_count"] == 1
     assert any("--ignore=tests/test_calc.py" in cmd for cmd in ran)
@@ -265,7 +265,7 @@ def test_failures_whose_comparison_could_not_finish_are_not_called_new(repo, mon
     if many:
         monkeypatch.setattr(git_and_checks, "FLAKY_RERUN", 0)     # too many to run by name: the whole suite runs there
     why = "the tests couldn't finish: no test finished for 12 minutes; still running: tests/test_calc.py::test_add"
-    there, real = [], git_and_checks._run_tests_in
+    there, real = [], git_and_checks.run_tests_in
 
     def run(folder, command, label=None, **limit):
         if folder == repo:
@@ -273,7 +273,7 @@ def test_failures_whose_comparison_could_not_finish_are_not_called_new(repo, mon
         there.append(command)
         return {"command": command, "ok": False, "code": 124, "unfinished": True, "failing": [], "test_count": None,
                 "summary": why, "output": why, "stopped_early": True}
-    monkeypatch.setattr(git_and_checks, "_run_tests_in", run)
+    monkeypatch.setattr(git_and_checks, "run_tests_in", run)
     lead = SimpleNamespace(outputs={"lead": "done"}, step="check")
     code("baseline")("add a module", lead)
     (repo / "pkg/other.py").write_text("x = 1\n")
@@ -298,9 +298,9 @@ def test_check_does_not_flag_test_weakening_when_related_files_are_skipped(repo,
     ctx = SimpleNamespace(step="check", stopped=lambda: False, log=lambda *a, **k: None, outputs={})
     code("baseline")("fix calc", ctx)
     # Simulate a baseline that collected 2 tests (test_calc + test_other)
-    code("_baseline")[repo]["test_count"] = 2
+    code("baselines")[repo]["test_count"] = 2
 
-    # Make a non-small code change so _run_related passes but is not trusted, falling back to _test_run(skip_files=...)
+    # Make a non-small code change so run_related passes but is not trusted, falling back to suite_result(skip_files=...)
     monkeypatch.setattr(git_and_checks, "SMALL_CHANGE_LINES", 1)
     monkeypatch.setattr(git_and_checks, "REVIEW_LINES", 1000)
     (repo / "pkg/calc.py").write_text("def add(a, b):\n    # fix bug\n    return a + b\n")

@@ -15,9 +15,9 @@ from pathlib import Path
 from code_tools.checks import review
 from code_tools.git import commit_message
 from code_tools.git.change_since import is_doc_file, is_test_file
-from code_tools.git.held_back import _held_back
+from code_tools.git.held_back import files_to_hold_back
 from code_tools.routing import PREFIXES
-from code_tools.state import _is_git, _json, _run, workspace
+from code_tools.state import is_git, loads_dict, run_program, workspace
 from modulus.core.text import clip_middle
 
 # What the commit agent sees of the diff (some 8,000 tokens): every changed file gets a share
@@ -50,7 +50,7 @@ _NO_SUBJECT = re.compile(r"\W*(?:none|null|n/?a|no (?:prefix|type|scope|subject)
 _COUNTS_FILES = re.compile(r"^(?:Update|Change|Modify|Edit) .+ and \d+ (?:other|more) files?$", re.IGNORECASE)
 
 
-def _commit_rules(root: Path) -> str:
+def commit_rules(root: Path) -> str:
     """
     What AGENTS.md and CONTRIBUTING.md say about commit messages: only the paragraphs and list items about them, since
     whole sections are long enough that cutting them to size loses the rule itself.
@@ -88,11 +88,11 @@ def _commit_rules(root: Path) -> str:
     return clip_middle("\n\n".join(snippets), COMMIT_RULES_CHARS) if snippets else ""
 
 
-def _recent_subjects(count: int = 20) -> list[str]:
+def recent_subjects(count: int = 20) -> list[str]:
     """The subjects of the repository's latest commits, without merges and the ones Modulus's worktrees make."""
     from modulus.core.git.worktree import LEFTOVER_MESSAGE, SNAPSHOT_MESSAGE
 
-    code, out = _run(["git", "log", "--no-merges", f"-{count + 5}", "--format=%s"], 10)
+    code, out = run_program(["git", "log", "--no-merges", f"-{count + 5}", "--format=%s"], 10)
     if code != 0:      # no commits yet
         return []
     return [s for s in out.splitlines() if s.strip() and not _COUNTS_FILES.match(s)
@@ -128,7 +128,7 @@ def _cut_off_request(subject: str, request: str) -> bool:
     return len(start) >= 30 and asked.startswith(start) and bool(rest) and rest[0] not in ".!?;:,"
 
 
-def _usable_commit_message(raw: str, rules: str = "", recent: list[str] | None = None, request: str = "",
+def usable_commit_message(raw: str, rules: str = "", recent: list[str] | None = None, request: str = "",
                            diff: str = "", last: bool = False,
                            files: Iterable[commit_message.Changed] = (),
                            fields: Iterable[str] = ()) -> tuple[str | None, str]:
@@ -161,7 +161,7 @@ def _usable_commit_message(raw: str, rules: str = "", recent: list[str] | None =
         why = f"the first line \"{first}\" isn't a subject"
         if not below or below.endswith(".") or body and not body.startswith("\n"):
             return None, why    # what follows is a body
-        message, problem = _usable_commit_message(rest, rules, recent, request, diff, last, files)
+        message, problem = usable_commit_message(rest, rules, recent, request, diff, last, files)
         return message, problem or why
     if prefix and (prefix.re is _FOLDER_PREFIX or not _uses_prefixes(rules, recent)):
         problem = f"the prefix \"{prefix.group(0).strip()}\" isn't used in this repository"
@@ -204,17 +204,17 @@ def _file_kind(name: str) -> str:
 def _commit_files(staged: bool = False) -> tuple[list[commit_message.Changed], str]:
     """
     The files the next commit changes, and its diff: what's staged, or before that everything uncommitted, without the
-    new files a commit leaves out (see _held_back). While the origin branch is being merged in, they're compared with
+    new files a commit leaves out (see files_to_hold_back). While the origin branch is being merged in, they're compared with
     that branch: its own commits aren't this change.
     """
-    against = "MERGE_HEAD" if _run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], 10)[0] == 0 else "HEAD"
-    diff = _run(["git", "-c", "core.quotePath=false", "diff", "-M", "--no-ext-diff", "--no-color", "--src-prefix=a/",
+    against = "MERGE_HEAD" if run_program(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], 10)[0] == 0 else "HEAD"
+    diff = run_program(["git", "-c", "core.quotePath=false", "diff", "-M", "--no-ext-diff", "--no-color", "--src-prefix=a/",
                  "--dst-prefix=b/", *(["--cached"] if staged else []), against], 60)[1]
     files = commit_message.read_diff(diff, _file_kind)
     if staged:
         return files, diff
-    new = _run(["git", "ls-files", "-z", "--others", "--exclude-standard"], 30)[1].split("\0")
-    held = _held_back([rel for rel in new if rel])
+    new = run_program(["git", "ls-files", "-z", "--others", "--exclude-standard"], 30)[1].split("\0")
+    held = files_to_hold_back([rel for rel in new if rel])
     for rel in new:
         path = workspace() / rel
         if not rel or rel in held or path.is_symlink() or not path.is_file():
@@ -266,7 +266,7 @@ def _fields(ctx, quick: str) -> list[str]:
     The names in the JSON the commit agent was given, on its first try and its second. Only those with an underscore:
     the others (`summary`, `request`) are words that any message may have.
     """
-    given = [_json(ctx.outputs.get(f"{step}{quick}")) for step in ("prepare_commit", "check_message")]
+    given = [loads_dict(ctx.outputs.get(f"{step}{quick}")) for step in ("prepare_commit", "check_message")]
     return list(dict.fromkeys(name for one in given for name in one if "_" in name))
 
 
@@ -275,10 +275,10 @@ def check_message(text: str, ctx) -> str:
     Flow step: whether the commit agent's message can be used. JSON with "verdict" "ok", or "again" with what was wrong
     and all the agent had, for its one more try. The run's history keeps both.
     """
-    rules, recent = _commit_rules(workspace()), _recent_subjects()
+    rules, recent = commit_rules(workspace()), recent_subjects()
     files, diff = _commit_files()
     quick = "_quick" if ctx.step.endswith("_quick") else ""
-    message, wrong = _usable_commit_message(text, rules, recent, str(ctx.request or ""), diff, files=files,
+    message, wrong = usable_commit_message(text, rules, recent, str(ctx.request or ""), diff, files=files,
                                             fields=_fields(ctx, quick))
     if message is not None:
         return json.dumps({"verdict": "ok", "note": wrong})
@@ -289,24 +289,24 @@ def check_message(text: str, ctx) -> str:
     return json.dumps({"verdict": "again", "problem": wrong, "rejected_message": (text or "")[:2000], **given})
 
 
-def _choose_message(text: str, ctx, quick: bool, request: str, rejected: dict) -> tuple[str, str]:
+def choose_message(text: str, ctx, quick: bool, request: str, rejected: dict) -> tuple[str, str]:
     """
     The message for what's staged, and what the answer says about it ("" for nothing): the commit agent's second try,
     else its first, repaired where that's enough, else one written from the diff. Fills in `rejected` (see _merge).
     """
-    rules, recent = _commit_rules(workspace()), _recent_subjects()
+    rules, recent = commit_rules(workspace()), recent_subjects()
     files, diff = _commit_files(staged=True)
     attempts, failed = _commit_attempts(text, ctx, quick) if ctx is not None else ([], "")
     fields = _fields(ctx, "_quick" if quick else "") if attempts else []
     message, note, reasons = None, "", []
     for attempt in reversed(attempts):
-        message, note = _usable_commit_message(attempt, rules, recent, request, diff, last=True, files=files, fields=fields)
+        message, note = usable_commit_message(attempt, rules, recent, request, diff, last=True, files=files, fields=fields)
         if message is not None:
             break
         reasons.insert(0, note)
     # As first written, before any repair: the history says what was wrong even when the message could be used after all
     refused = [{"message": attempt[:2000], "why": why} for attempt in attempts for usable, why in
-               [_usable_commit_message(attempt, rules, recent, request, diff, files=files, fields=fields)]
+               [usable_commit_message(attempt, rules, recent, request, diff, files=files, fields=fields)]
                if usable is None]
     if failed:
         refused.append({"message": "", "why": failed})
@@ -332,15 +332,15 @@ def prepare_commit(text: str, ctx) -> str:
     from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE
 
     if "review" in getattr(ctx, "outputs", {}):
-        review.tell_not_read(ctx, _json(ctx.outputs["review"]))
+        review.tell_not_read(ctx, loads_dict(ctx.outputs["review"]))
     orig_ws = ORIGIN_WORKSPACE.get()
     orig_br = ORIGIN_BRANCH.get()
-    if not orig_ws or not orig_br or not _is_git():
+    if not orig_ws or not orig_br or not is_git():
         return json.dumps({"needed": False})
 
     # Work a stopped run's worktree committed as leftovers is this change's too: it gets a real message
-    _unfold_leftovers(ORIGIN_BASE.get() or orig_br)
-    status = _run(["git", "status", "--porcelain"], 30)[1].strip()
+    unfold_leftovers(ORIGIN_BASE.get() or orig_br)
+    status = run_program(["git", "status", "--porcelain"], 30)[1].strip()
     if not status:
         return json.dumps({"needed": False})
 
@@ -354,7 +354,7 @@ def prepare_commit(text: str, ctx) -> str:
         said = [""]
 
     files, _ = _commit_files()
-    rules, recent = _commit_rules(root), _recent_subjects()
+    rules, recent = commit_rules(root), recent_subjects()
 
     payload: dict[str, object] = {
         "needed": True,
@@ -414,12 +414,12 @@ def _rounds_between(said: list[str]) -> list[str]:
     return [one[:min(1000, COMMIT_BETWEEN_CHARS // len(between))] for one in between]
 
 
-def _unfold_leftovers(base: str) -> int:
+def unfold_leftovers(base: str) -> int:
     """
     Undo the commits a stopped run's worktree made of its leftover work (LEFTOVER_MESSAGE) at the branch's tip,
     keeping their changes, so this merge commits them with the commit step's message: a run stopped during its
     merge and resumed would otherwise merge them as "modulus: uncommitted work from run ...". Their new files are
-    untracked again, not staged: some were left out of the commit on purpose, and _gate_new_files only looks at
+    untracked again, not staged: some were left out of the commit on purpose, and gate_new_files only looks at
     untracked ones. Returns how many.
 
     A run stopped before it committed a merge of the origin branch left a merge commit: undone, that merge is under way
@@ -428,7 +428,7 @@ def _unfold_leftovers(base: str) -> int:
     """
     from modulus.core.git.worktree import LEFTOVER_MESSAGE
 
-    code, log = _run(["git", "log", "--first-parent", "--format=%P%x1f%s", f"{base}..HEAD"], 10)
+    code, log = run_program(["git", "log", "--first-parent", "--format=%P%x1f%s", f"{base}..HEAD"], 10)
     undone: list[list[str]] = []        # each commit's parents, the newest commit first
     for line in log.splitlines() if code == 0 else []:
         parents, _, subject = line.partition("\x1f")
@@ -439,16 +439,16 @@ def _unfold_leftovers(base: str) -> int:
         return 0
     before, merged = undone[-1][0], [parent for parents in undone for parent in parents[1:]]
     if not merged:
-        return len(undone) if _run(["git", "reset", "-q", "--mixed", before], 30)[0] == 0 else 0
+        return len(undone) if run_program(["git", "reset", "-q", "--mixed", before], 30)[0] == 0 else 0
     # Only the files neither side has are new: the ones the merge brought stay staged
-    added = [set(_run(["git", "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", side, "HEAD"], 30)[1]
+    added = [set(run_program(["git", "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", side, "HEAD"], 30)[1]
                  .split("\0")) for side in (before, *merged)]
     new = sorted(set.intersection(*added) - {""})
-    if _run(["git", "reset", "-q", "--soft", before], 30)[0] != 0:
+    if run_program(["git", "reset", "-q", "--soft", before], 30)[0] != 0:
         return 0
     if new:
-        _run(["git", "--literal-pathspecs", "reset", "-q", "--", *new], 30)
+        run_program(["git", "--literal-pathspecs", "reset", "-q", "--", *new], 30)
     # Written as a file: git update-ref refuses this one
-    path = _run(["git", "rev-parse", "--git-path", "MERGE_HEAD"], 10)[1].strip()
+    path = run_program(["git", "rev-parse", "--git-path", "MERGE_HEAD"], 10)[1].strip()
     (workspace() / path).write_text(f"{merged[0]}\n")
     return len(undone)

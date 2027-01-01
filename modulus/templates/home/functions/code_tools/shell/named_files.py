@@ -18,14 +18,14 @@ from pathlib import Path
 from typing import Any
 
 from code_tools.approvals.secret_names import SENSITIVE
-from code_tools.shell.parsing import SHELLS, _has_short_flag, _split_for_danger, _strip_heredocs, _unwrapped
+from code_tools.shell.parsing import SHELLS, has_short_flag, split_for_danger, strip_heredocs, unwrapped
 from code_tools.state import workspace
 
 # What separates the words of a Python snippet that can name files: quotes and commas too
 PYTHON_BETWEEN = r"[\s'\"(),=]+"
 
 
-def _without_attributes(code: str) -> str:
+def without_attributes(code: str) -> str:
     """
     Python code with its attributes blanked out: outside a string, the `.key` of `grant.key` can't be a file's ending.
     Strings (f-strings whole, whatever is in them) and comments stay as they are, and so does code that doesn't parse.
@@ -64,11 +64,11 @@ def _python_snippet(command: str) -> tuple[str, str] | None:
     return (program, code) if command == f"{shlex.quote(program)} -c {shlex.quote(code)}" else None
 
 
-def _secrets_in(text: str, between: str = r"[\s=()`<;|&]+") -> str:
+def secrets_in(text: str, between: str = r"[\s=()`<;|&]+") -> str:
     """The files a command names that may hold secrets (the first three), or "". `between` separates its words."""
     snippet = _python_snippet(text)
     if snippet:
-        text = f"{snippet[0]} -c {_without_attributes(snippet[1])}"
+        text = f"{snippet[0]} -c {without_attributes(snippet[1])}"
     return ", ".join([t for t in re.split(between, text) if SENSITIVE.search(os.path.expanduser(t.strip("'\"")))][:3])
 
 
@@ -80,18 +80,18 @@ SCRIPT_CHARS = 20_000
 _SCRIPT_BYTES = 1_000_000
 
 
-def _shell_text(args: list[str]) -> int | None:
+def shell_text_index(args: list[str]) -> int | None:
     """Where the text of a shell's -c is in its arguments. None when it runs a file, whose own arguments come after it."""
     at = 0
     while at < len(args) and args[at][:1] in ("-", "+") and args[at] not in ("-", "--"):
-        if _has_short_flag(args[at], "c"):
+        if has_short_flag(args[at], "c"):
             return at + 1
         takes_value = args[at] in ("--rcfile", "--init-file") or re.fullmatch(r"[-+][A-Za-z]*[oO]", args[at])
         at += 2 if takes_value else 1
     return None
 
 
-def _scripts_outside(command: str) -> list[dict[str, Any]]:
+def scripts_outside(command: str) -> list[dict[str, Any]]:
     """
     The script files a command runs from outside the workspace (the session folder, /tmp), which no diff shows: `path`
     and `text`, with how many characters are `cut` from its end, or a `note` on why the text isn't there.
@@ -100,8 +100,8 @@ def _scripts_outside(command: str) -> list[dict[str, Any]]:
     found: dict[Path, dict[str, Any]] = {}
 
     def walk(text: str, folder: Path, depth: int) -> None:
-        for tokens in _split_for_danger(_strip_heredocs(text) or text):
-            tokens = _unwrapped(tokens)
+        for tokens in split_for_danger(strip_heredocs(text) or text):
+            tokens = unwrapped(tokens)
             if tokens[:2] == ["uv", "run"]:
                 tokens = tokens[2:]
             if not tokens:
@@ -112,7 +112,7 @@ def _scripts_outside(command: str) -> list[dict[str, Any]]:
                 there = [arg for arg in args if not arg.startswith("-")]
                 folder = folder / os.path.expanduser(there[0]) if there else Path.home()
                 continue
-            inner = _shell_text(args) if name in SHELLS else None
+            inner = shell_text_index(args) if name in SHELLS else None
             if inner is not None:
                 if depth < 4:
                     walk(" ".join(args[inner:inner + 1]), folder, depth + 1)

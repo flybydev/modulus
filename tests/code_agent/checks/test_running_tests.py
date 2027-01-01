@@ -212,7 +212,7 @@ def test_run_tests_in_shadows_origin_src_layout(repo, tmp_path, monkeypatch):
 
     monkeypatch.setenv("PYTHONPATH", str(origin_src))
     code("_step_stopped").clear()
-    run_in = code("_run_tests_in")
+    run_in = code("run_tests_in")
     result = run_in(repo, f"{sys.executable} -m pytest tests/test_pkg.py -q -p no:cacheprovider")
     assert result["ok"], result["output"]
 
@@ -236,24 +236,24 @@ def test_the_whole_suite_runs_on_every_core_when_the_project_has_pytest_xdist(re
     def fake_run(args, timeout):
         probes.append(args)
         return (0 if "with-xdist" in args[0] else 4), ""
-    monkeypatch.setattr(git_and_checks, "_run", fake_run)
+    monkeypatch.setattr(git_and_checks, "run_program", fake_run)
     monkeypatch.setattr(git_and_checks, "_xdist", {})
-    assert git_and_checks._parallel("/p/with-xdist/python -m pytest -q") == " -n auto"
-    assert git_and_checks._parallel("/p/with-xdist/python -m pytest -q") == " -n auto" and len(probes) == 1  # asked once
+    assert git_and_checks.parallel_option("/p/with-xdist/python -m pytest -q") == " -n auto"
+    assert git_and_checks.parallel_option("/p/with-xdist/python -m pytest -q") == " -n auto" and len(probes) == 1  # asked once
     assert probes[0][-3:] == ["-p", "xdist", "--version"]
-    assert git_and_checks._parallel("/p/plain/python -m pytest -q") == ""
-    assert git_and_checks._parallel("npm test") == "" and git_and_checks._parallel("/p/with-xdist/python -m pytest -n 4") == ""
-    monkeypatch.setattr(git_and_checks, "_var", lambda name, **kw: "off" if name == "TEST_PARALLEL" else None)
-    assert git_and_checks._parallel("/p/with-xdist/python -m pytest -q") == ""
+    assert git_and_checks.parallel_option("/p/plain/python -m pytest -q") == ""
+    assert git_and_checks.parallel_option("npm test") == "" and git_and_checks.parallel_option("/p/with-xdist/python -m pytest -n 4") == ""
+    monkeypatch.setattr(git_and_checks, "project_var", lambda name, **kw: "off" if name == "TEST_PARALLEL" else None)
+    assert git_and_checks.parallel_option("/p/with-xdist/python -m pytest -q") == ""
 
 
 def test_only_runs_that_have_to_finish_are_without_a_time_limit(repo, monkeypatch):
-    limits, real = [], git_and_checks._run_tests_in
+    limits, real = [], git_and_checks.run_tests_in
 
     def spy(folder, command, label=None, limit=None, so_far=False):
         limits.append(limit)
         return real(folder, command, label, limit, so_far)
-    monkeypatch.setattr(git_and_checks, "_run_tests_in", spy)
+    monkeypatch.setattr(git_and_checks, "run_tests_in", spy)
     code("run_tests")(paths=["tests/test_calc.py"])
     assert limits == [git_and_checks.TEST_TIMEOUT]
     # The whole suite, and the rerun of what failed in it
@@ -271,7 +271,7 @@ def test_a_whole_run_that_could_not_finish_is_neither_a_pass_nor_a_failure(gated
     settings.set_var("TEST_SCOPE", scope)
     script, agents = gated
     why = "couldn't finish: no test finished for 12 minutes; still running: tests/test_calc.py::test_add"
-    whole, real = [], git_and_checks._run_tests_in
+    whole, real = [], git_and_checks.run_tests_in
 
     def run(folder, command, label=None, **limit):
         if " tests/" in command:
@@ -280,7 +280,7 @@ def test_a_whole_run_that_could_not_finish_is_neither_a_pass_nor_a_failure(gated
         whole.append(label)
         return {"command": command, "ok": False, "code": 124, "unfinished": True, "failing": [], "test_count": None,
                 "summary": f"the tests {why}", "output": f"The tests {why}", "stopped_early": True}
-    monkeypatch.setattr(git_and_checks, "_run_tests_in", run)
+    monkeypatch.setattr(git_and_checks, "run_tests_in", run)
     change(script, LARGE, rounds=2).run("@task add modules", session_id="s")
     assert content_on_origin(healthy, "pkg/m0.py") is None
     told = str(agents["code"].llm.messages[1][-1].content)
@@ -294,7 +294,7 @@ STUCK_RERUN = "the tests couldn't finish: no test finished for 12 minutes; still
 
 def _reruns_get_stuck(monkeypatch, *labels: str) -> list[str]:
     """Runs whose label has one of these in it can't finish; the others are real. The labels of all runs."""
-    ran, real = [], git_and_checks._run_tests_in
+    ran, real = [], git_and_checks.run_tests_in
 
     def run(folder, command, label=None, **limit):
         ran.append(label or "")
@@ -302,7 +302,7 @@ def _reruns_get_stuck(monkeypatch, *labels: str) -> list[str]:
             return {"command": command, "ok": False, "code": 124, "unfinished": True, "failing": [], "test_count": None,
                     "summary": STUCK_RERUN, "output": STUCK_RERUN, "stopped_early": True}
         return real(folder, command, label, **limit)
-    monkeypatch.setattr(git_and_checks, "_run_tests_in", run)
+    monkeypatch.setattr(git_and_checks, "run_tests_in", run)
     return ran
 
 
@@ -419,6 +419,6 @@ def test_a_test_run_stopped_at_its_limit_says_which_tests_finished(gated, tmp_pa
             process.wait()
         raise TimeoutError(said.read_text())
     monkeypatch.setattr(git_and_checks, "run_process", until_both_finished)
-    result = git_and_checks._run_tests_in(tmp_path, command, "", limit=5, so_far=True)
+    result = git_and_checks.run_tests_in(tmp_path, command, "", limit=5, so_far=True)
     assert result["cut"] and not result["ok"] and result["failing"] == ["test_some.py::test_bad"], result
     assert result["summary"] == "stopped after 5s, so far 1 failed, 1 passed"

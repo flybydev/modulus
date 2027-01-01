@@ -158,7 +158,7 @@ def test_a_loop_runs_through_the_tool_in_ask_mode_and_its_near_miss_asks(repo, m
                                      "command cd /etc && echo x > hosts"])
 def test_an_allowed_program_that_sets_a_variable_or_folder_isnt_followed_blindly(repo, command, monkeypatch):
     monkeypatch.setenv("CODE_APPROVALS", "ask")    # auto mode sets `command *` aside
-    file = saved_rules._user_file()
+    file = saved_rules.user_rules_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('allow = ["printf", "command *"]\n')
     assert shell.command_is_safe("printf x") and shell.command_is_safe("command printf x")
@@ -167,7 +167,7 @@ def test_an_allowed_program_that_sets_a_variable_or_folder_isnt_followed_blindly
 
 def test_what_a_loop_needs_approval_for_is_the_command_in_it(repo):
     assert shell.command_action("for f in a b; do make $f; ls $f; done").keys == ("make a", "make b")
-    shell._approved.update(["make a", "make b"])
+    shell.approved_keys.update(["make a", "make b"])
     assert shell.command_is_safe("for f in a b; do make $f; done")
     assert not shell.command_is_safe("for f in a c; do make $f; done")
     # Text nobody has seen isn't covered by an answer for the program
@@ -178,14 +178,14 @@ def test_what_a_loop_needs_approval_for_is_the_command_in_it(repo):
     "for f in a; do git log $f; done", "for c in log; do git $c; done", "while git log; do ls; done",
     "FOO=bar git log", "CI=1 git log", "for f in a; do git log; done > out"])
 def test_a_deny_rule_reaches_into_loops_and_behind_settings(repo, command):
-    file = saved_rules._user_file()
+    file = saved_rules.user_rules_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('deny = ["git log"]\n')
     assert shell.denied_by(command) == "git log"
 
 
 def test_deleting_a_folder_of_its_own_keeps_to_a_deny_rule(repo):
-    file = saved_rules._user_file()
+    file = saved_rules.user_rules_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('deny = ["rm -rf *"]\n')
     assert shell.denied_by('d=$(mktemp -d); rm -rf "$d"') == "rm -rf *"
@@ -199,7 +199,7 @@ def test_a_temp_folder_whose_path_isnt_plain_isnt_deleted_unasked(repo, monkeypa
 
 @pytest.mark.parametrize("command", ["for f in .env; do cat $f; done", "cat .env; ls", "cat .env|head"])
 def test_a_secret_file_before_a_separator_is_seen(command):
-    assert shell._secrets_in(command) == ".env"
+    assert shell.secrets_in(command) == ".env"
 
 
 WRAPPERS = ["for f in a b; do {}; done", "for f in $(git ls-files)\ndo {}\ndone", "while read l; do {}; done < list",

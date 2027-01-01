@@ -11,7 +11,7 @@ from code_tools.approvals.paths import secrets_action
 from code_tools.approvals.permissions import permit
 
 
-def _secrets_allowed(what: str, path: Path | None = None) -> None:
+def secrets_allowed(what: str, path: Path | None = None) -> None:
     """
     Ask before something that would read secrets; raise when the person says no or no one can answer. With the `path` of
     the file or folder that's read, a deny rule for a folder it's in refuses it. A command only has names, in `what`.

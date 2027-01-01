@@ -12,31 +12,31 @@ import shutil
 from pathlib import Path
 
 from code_tools.git import rewind
-from code_tools.state import _baseline, _is_git, _run, git_names, workspace
+from code_tools.state import baselines, git_names, is_git, run_program, workspace
 from modulus.core.git.run import git, git_bytes
 
 # How much of the diff the reviewer gets in its input, so it doesn't spend turns reading it
 REVIEW_DIFF_CHARS = 40000
 
 
-def _snapshot() -> str | None:
+def take_snapshot() -> str | None:
     """A commit of the working tree as it is, made without changing anything (git stash create), or HEAD."""
-    if not _is_git():
+    if not is_git():
         return None
-    code, out = _run(["git", "stash", "create"], 30)
+    code, out = run_program(["git", "stash", "create"], 30)
     if code == 0 and out.strip():
         return out.strip()
-    code, out = _run(["git", "rev-parse", "HEAD"], 10)
+    code, out = run_program(["git", "rev-parse", "HEAD"], 10)
     return out.strip() if code == 0 else None
 
 
-def _untracked() -> list[str]:
-    return git_names("ls-files", "-z", "--others", "--exclude-standard") or [] if _is_git() else []
+def untracked_files() -> list[str]:
+    return git_names("ls-files", "-z", "--others", "--exclude-standard") or [] if is_git() else []
 
 
-def _numstat(*revisions: str) -> list[str]:
+def numstat(*revisions: str) -> list[str]:
     """A line for each changed file: its added and removed lines and its name, unescaped, with tabs between."""
-    return _run(["git", "-c", "core.quotePath=false", "diff", "--numstat", *revisions], 30)[1].splitlines()
+    return run_program(["git", "-c", "core.quotePath=false", "diff", "--numstat", *revisions], 30)[1].splitlines()
 
 
 # Files no test or reviewer needs to look at: a change to only these is done once it's made
@@ -52,7 +52,7 @@ def is_doc_file(name: str) -> bool:
 
 def changed_files_since_baseline() -> list[str] | None:
     """The files changed or created since the baseline (None without a git snapshot to compare with, or when git fails)."""
-    before = _baseline.get(workspace(), {})
+    before = baselines.get(workspace(), {})
     snapshot = before.get("snapshot")
     if not snapshot:
         return None
@@ -83,16 +83,16 @@ def changes_since_baseline() -> tuple[str | None, list[str], int]:
 
 def _lines_since_baseline() -> tuple[str | None, list[str], list[tuple[str, int]]]:
     """The baseline's snapshot (None without one), the files that are new since, and each changed file's changed lines."""
-    before = _baseline.get(workspace(), {})
+    before = baselines.get(workspace(), {})
     snapshot = before.get("snapshot")
     if not snapshot:
         return None, [], []
     lines = []
-    for row in _numstat(snapshot):
+    for row in numstat(snapshot):
         added, removed, name = (row.split("\t") + ["0", "0", ""])[:3]
         # A binary file has "-" for its counts
         lines.append((name, sum(int(count) for count in (added, removed) if count.isdigit())))
-    new_files = sorted(set(_untracked()) - set(before.get("untracked", [])))
+    new_files = sorted(set(untracked_files()) - set(before.get("untracked", [])))
     for name in new_files:
         try:
             lines.append((name, len((workspace() / name).read_text(encoding="utf-8").splitlines())))
@@ -121,27 +121,27 @@ def undo(since: float, session_id: str | None = None) -> str:
     seen = rewind.covered(since, session_id)
     said = rewind.restore(since, session_id)
     # Changes the tools can't see (a worktree merged back, say) are put back from the baseline's snapshot
-    before = _baseline.get(workspace())
+    before = baselines.get(workspace())
     extra: list[str] = []
     # Shell changes can't be told apart from another task's, so this is skipped while another task of the
     # workspace has recorded work since the baseline (its files are only ever put back by its own /undo)
-    if (before and before.get("snapshot") and before.get("at", 0) >= since and _is_git()
+    if (before and before.get("snapshot") and before.get("at", 0) >= since and is_git()
             and not rewind.others_since(before["at"])):
-        names = _run(["git", "diff", "--name-only", "-z", before["snapshot"]], 60)[1].split("\0")
+        names = run_program(["git", "diff", "--name-only", "-z", before["snapshot"]], 60)[1].split("\0")
         for name in sorted(n for n in names if n and n not in seen and not n.startswith(".modulus/")):
-            if _run(["git", "checkout", before["snapshot"], "--", name], 60)[0] == 0:
+            if run_program(["git", "checkout", before["snapshot"], "--", name], 60)[0] == 0:
                 extra.append(name)
     if extra:
         said = (said + "\n" if said else "") + f"Put back {len(extra)} file(s) changed outside the tools: {', '.join(extra[:10])}"
     if not said:
         return "The last request didn't change files (it was a question), so there's nothing to put back."
-    _baseline.pop(workspace(), None)
+    baselines.pop(workspace(), None)
     return said
 
 
-def _review_diff(diff_command: str, new_files: list[str]) -> str:
+def review_diff(diff_command: str, new_files: list[str]) -> str:
     """This request's changes for the reviewer: the diff since the baseline, then the new files, cut to size."""
-    text = _run(diff_command.split(), 60)[1]
+    text = run_program(diff_command.split(), 60)[1]
     for name in new_files:
         try:
             body = (workspace() / name).read_text(encoding="utf-8")
@@ -156,19 +156,19 @@ def _review_diff(diff_command: str, new_files: list[str]) -> str:
     return text
 
 
-def _code_change_size() -> tuple[int, int]:
+def code_change_size() -> tuple[int, int]:
     """Lines and files of code changed since the baseline, tests and documentation not counted."""
-    snapshot = _baseline.get(workspace(), {}).get("snapshot")
+    snapshot = baselines.get(workspace(), {}).get("snapshot")
     if not snapshot:
         return 0, 0
     lines = files = 0
-    for row in _numstat(snapshot):
+    for row in numstat(snapshot):
         parts = row.split("\t")
         if len(parts) < 3 or is_doc_file(parts[2]) or is_test_file(parts[2]):
             continue
         files += 1
         lines += sum(int(n) for n in parts[:2] if n.isdigit())
-    for name in sorted(set(_untracked()) - set(_baseline.get(workspace(), {}).get("untracked", []))):
+    for name in sorted(set(untracked_files()) - set(baselines.get(workspace(), {}).get("untracked", []))):
         if is_doc_file(name) or is_test_file(name) or CACHE_FILES.search(name):
             continue
         files += 1
@@ -179,7 +179,7 @@ def _code_change_size() -> tuple[int, int]:
     return lines, files
 
 
-def _files_tree() -> str:
+def files_tree() -> str:
     """
     The git tree of the workspace's files as they are, new ones included and caches not: what a commit of all of them
     would hold. Made with an index of its own. "" when it can't be told.
@@ -187,14 +187,14 @@ def _files_tree() -> str:
     import tempfile
 
     root = workspace()
-    index = root / _run(["git", "rev-parse", "--git-path", "index"], 10)[1].strip()
+    index = root / run_program(["git", "rev-parse", "--git-path", "index"], 10)[1].strip()
     with tempfile.TemporaryDirectory(prefix="modulus-index-") as folder:
         own = Path(folder) / "index"
         if index.is_file():
             shutil.copy2(index, own)
 
         env = {"GIT_INDEX_FILE": str(own)}
-        new = [name for name in _untracked() if not CACHE_FILES.search(name)]
+        new = [name for name in untracked_files() if not CACHE_FILES.search(name)]
         if git(root, "add", "-u", env=env).returncode != 0:
             return ""
         if new and git_bytes(root, "--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul",

@@ -20,22 +20,22 @@ from modulus.core.approvals.session_grants import granted
 from modulus.core.git.run import git, git_bytes
 
 # What the person said not to ask about again in this chat session (see `keys` in approvals/actions.py)
-_approved = granted
+approved_keys = granted
 # Commands running in the background: id -> {"process", "output", "read", "command", "started"}
-_processes: dict[str, dict] = {}
+background_processes: dict[str, dict] = {}
 # Files read in this session, with the modification time they had: editing needs a fresh read
-_read: dict[Path, int] = {}
+files_read: dict[Path, int] = {}
 # Workspaces where files may change because git can undo it, and (False) ones where the person said no
-_edits_allowed: dict[Path, bool] = {}
+edits_allowed: dict[Path, bool] = {}
 # A @plan request's plan: "pending" until the person approves it (files can't change before), then "approved"
-_plans: dict[Path, str] = {}
+plans: dict[Path, str] = {}
 # Test results before the current change: workspace -> {"state", "failing", "summary", ...}
-_baseline: dict[Path, dict] = {}
+baselines: dict[Path, dict] = {}
 # The last test results, by the state of the files they ran on: a baseline that's already known
-_results: dict[tuple[Path, str | None], dict] = {}
-_static_results: dict[tuple[Path, str, tuple[str, ...] | None], dict] = {}
-_targeted_results: dict[tuple[Path, str, str], dict] = {}
-_passed_related: dict[tuple[Path, str], tuple[list[str], int | None, dict[str, int] | None]] = {}
+suite_results: dict[tuple[Path, str | None], dict] = {}
+static_results: dict[tuple[Path, str, tuple[str, ...] | None], dict] = {}
+targeted_results: dict[tuple[Path, str, str], dict] = {}
+passed_related: dict[tuple[Path, str], tuple[list[str], int | None, dict[str, int] | None]] = {}
 
 
 def workspace() -> Path:
@@ -55,7 +55,7 @@ def with_origin(folder: Path) -> list[Path]:
     return [folder, Path(origin)] if origin and Path(origin) != folder else [folder]
 
 
-def _resolve(path: str) -> Path:
+def resolve_in_workspace(path: str) -> Path:
     """A path inside the workspace (relative to it, or absolute). Raises for one outside it."""
     root = workspace()
     full = (root / os.path.expanduser(path)).resolve()
@@ -64,14 +64,14 @@ def _resolve(path: str) -> Path:
     return full
 
 
-def _rel(path: Path) -> str:
+def relative_path(path: Path) -> str:
     return path.relative_to(workspace()).as_posix() or "."
 
 
-def _shown(path: Path) -> str:
+def shown_path(path: Path) -> str:
     """A path as tools show it: relative inside the workspace, absolute outside it (saved output)."""
     root = workspace()
-    return _rel(path) if path == root or root in path.parents else path.as_posix()
+    return relative_path(path) if path == root or root in path.parents else path.as_posix()
 
 
 def output_root() -> Path:
@@ -128,7 +128,7 @@ def _ignored_in_origin(full: Path) -> bool:
     return origin in full.parents and not SENSITIVE.search(full.as_posix()) and git_ignores(full, origin)
 
 
-def _checkout(folder: Path) -> tuple[Path, Path] | None:
+def checkout_of(folder: Path) -> tuple[Path, Path] | None:
     """The top folder of the checkout a folder is in, and the git folder it shares with the repository's worktrees."""
     for top in (folder, *folder.parents):
         git = top / ".git"
@@ -166,7 +166,7 @@ def git_ignores(full: Path, root: Path) -> bool:
         return False
 
 
-def _run(args: list[str], timeout: float = 30, env: dict[str, str] | None = None) -> tuple[int, str]:
+def run_program(args: list[str], timeout: float = 30, env: dict[str, str] | None = None) -> tuple[int, str]:
     """Any program in the workspace, as text to show: (exit code, both its outputs). Never raises when it can't run."""
     try:
         done = subprocess.run(args, cwd=workspace(), capture_output=True, text=True, errors="replace", timeout=timeout,
@@ -188,14 +188,14 @@ def git_names(*args: str) -> list[str] | None:
     return [name for name in done.stdout.split("\0") if name] if done.returncode == 0 else None
 
 
-def _is_git() -> bool:
-    return _run(["git", "rev-parse", "--is-inside-work-tree"], 10)[1].strip() == "true"
+def is_git() -> bool:
+    return run_program(["git", "rev-parse", "--is-inside-work-tree"], 10)[1].strip() == "true"
 
 
-def _tree_state() -> str:
+def tree_state() -> str:
     """
     A fingerprint of the workspace's files: changes when any tracked or new file changes. "" where git can't be used
-    (see _is_git), and one like no other when only this fails: that never shows that nothing changed.
+    (see is_git), and one like no other when only this fails: that never shows that nothing changed.
     """
     root = workspace()
     # Which files differ from the commit, and what's staged of them; their contents are read here
@@ -206,11 +206,11 @@ def _tree_state() -> str:
         done = None
     if done is None or done.returncode != 0:
         # Where git can't be used at all, there's no repository as far as the flow goes: it runs the tests before and after
-        return f"unknown-{uuid.uuid4().hex}" if _is_git() else ""
+        return f"unknown-{uuid.uuid4().hex}" if is_git() else ""
     top = root
     if not os.path.lexists(root / ".git"):
         # The names are from the repository's top, also when the workspace is a folder in it
-        top = Path(_run(["git", "rev-parse", "--show-toplevel"], 10)[1].strip())
+        top = Path(run_program(["git", "rev-parse", "--show-toplevel"], 10)[1].strip())
     digest = hashlib.sha256()
     submodules = False
     for entry in done.stdout.split(b"\0"):
@@ -237,14 +237,14 @@ def _tree_state() -> str:
         digest.update(content)
     if submodules:
         # The status doesn't say which commit one is at
-        code, out = _run(["git", "diff", "HEAD", "--binary"], 60)
+        code, out = run_program(["git", "diff", "HEAD", "--binary"], 60)
         if code != 0:
             return f"unknown-{uuid.uuid4().hex}"
         digest.update(out.encode())
     return digest.hexdigest()
 
 
-def _var_raw(name: str):
+def project_var_raw(name: str):
     """
     The raw value for a [vars] name, or None if unset: changed in this chat, then the [profile.<name>] in use, then
     [vars] in modulus.toml (falling back to pack.toml when installed as a pack).
@@ -282,18 +282,18 @@ def _var_raw(name: str):
     return None
 
 
-def _var(name: str, keep_empty: bool = False) -> str | None:
+def project_var(name: str, keep_empty: bool = False) -> str | None:
     """
     A value from the code agent's project [vars] (modulus.toml in the folder modulus runs in): None when it isn't
     set, and when it's empty too unless `keep_empty` (for settings where "" means "off").
     """
-    value = _var_raw(name)
+    value = project_var_raw(name)
     if value is None or (value == "" and not keep_empty):
         return None
     return str(value)
 
 
-def _json(text: str | None) -> dict:
+def loads_dict(text: str | None) -> dict:
     from modulus.core.nodes.text import loads_loose
 
     try:

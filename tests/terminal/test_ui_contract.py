@@ -216,7 +216,7 @@ def test_ui_contract_task_list(size):
 def test_ui_contract_command_approval(size, monkeypatch):
     w, h = size
     monkeypatch.setattr(shell, "workspace", lambda: pathlib.Path("/workspace"))
-    monkeypatch.setattr(shell, "_approved", set())
+    monkeypatch.setattr(shell, "approved_keys", set())
     question, choices, info = _capture_approval_prompt(lambda: shell.run_command("git push origin main"))
 
     async def _run():
@@ -241,7 +241,7 @@ def test_ui_contract_command_approval(size, monkeypatch):
 def test_ui_contract_long_command_approval(size, monkeypatch):
     w, h = size
     monkeypatch.setattr(shell, "workspace", lambda: pathlib.Path("/workspace"))
-    monkeypatch.setattr(shell, "_approved", set())
+    monkeypatch.setattr(shell, "approved_keys", set())
     body = "\n".join(f"line {i:02d} of the generated script" for i in range(1, 61))
     command = f"python3 - <<'EOF'\n{body}\nEOF"
     question, choices, info = _capture_approval_prompt(lambda: shell.run_command(command))
@@ -275,8 +275,8 @@ def test_ui_contract_rex_approval(size, monkeypatch):
     w, h = size
     monkeypatch.setenv("REX_BLOCK", "block:anchor")
     monkeypatch.setattr(rex.shutil, "which", lambda name: "/usr/local/bin/rex" if name == "rex" else None)
-    monkeypatch.setattr(rex, "_run", lambda args, timeout=30: (0, ""))
-    monkeypatch.setattr(rex, "_rex_panes", set())
+    monkeypatch.setattr(rex, "run_program", lambda args, timeout=30: (0, ""))
+    monkeypatch.setattr(rex, "rex_panes", set())
     question, choices, info = _capture_approval_prompt(lambda: rex.read_terminal("block:pane-2"))
 
     async def _run():

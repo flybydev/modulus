@@ -21,7 +21,7 @@ from code_tools.coordination import rex
 from code_tools.coordination.sessions import answer_session, list_sessions
 from code_tools.processes import run_process
 from code_tools.shell.approval import _approve, command_action
-from code_tools.shell.named_files import SCRIPT_CHARS, _scripts_outside
+from code_tools.shell.named_files import SCRIPT_CHARS, scripts_outside
 from rich.console import Console
 
 from modulus.core.resources.agent import Agent, current_request
@@ -167,7 +167,7 @@ def test_the_scripts_a_command_runs_from_outside_are_found(live, monkeypatch, co
     (out / "b.py").write_text("print('b')")
     (out / "binary").write_bytes(b"\x7fELF\0\0")
     monkeypatch.setenv("MODULUS_CWD", str(project))
-    found = _scripts_outside(command.format(out=out))
+    found = scripts_outside(command.format(out=out))
     assert [script["path"].rsplit("/", 1)[-1] for script in found] == shown
     assert all(script["text"] and script["cut"] == 0 for script in found)
 
@@ -179,7 +179,7 @@ def test_a_long_script_says_how_much_is_cut_and_one_with_secrets_isnt_shown(live
     (live / "long.sh").write_text("#" * SCRIPT_CHARS + "tail")
     (live / ".ssh").mkdir()
     (live / ".ssh" / "run.sh").write_text("the key")
-    long, secret = _scripts_outside(f"sh {live}/long.sh; sh {live}/.ssh/run.sh")
+    long, secret = scripts_outside(f"sh {live}/long.sh; sh {live}/.ssh/run.sh")
     assert long["cut"] == 4 and len(long["text"]) == SCRIPT_CHARS
     assert "text" not in secret and "secrets" in secret["note"]
     info = {"id": "q1", "question": "Run?", "kind": "approval", "approval": {"scripts": [long, secret]}}
@@ -269,11 +269,11 @@ def test_only_the_person_says_yes_to_a_hard_limit(live, monkeypatch):
 def test_only_the_person_lets_a_worker_type_a_connect_line(live, monkeypatch):
     monkeypatch.setenv("MODULUS_CWD", str(live))
     typed, got = [], []
-    monkeypatch.setattr(rex, "_rex_available", lambda: "rex")
+    monkeypatch.setattr(rex, "rex_available", lambda: "rex")
     # Looking up the pane's label for the question types nothing
-    monkeypatch.setattr(rex, "_run", lambda args, timeout=30: (
+    monkeypatch.setattr(rex, "run_program", lambda args, timeout=30: (
         (1, "") if args[1:3] == ["block", "inspect"] else typed.append(args) or (0, "")))
-    monkeypatch.setattr(rex, "_rex_panes", {"block:9"})
+    monkeypatch.setattr(rex, "rex_panes", {"block:9"})
     monkeypatch.setattr(rex, "_typed", {})
 
     def respond(text):
@@ -333,7 +333,7 @@ def test_a_background_command_knows_the_session_that_runs_it(live, monkeypatch):
     with with_session_context(BOSS, 1, str(live)):
         started = shell.run_command("echo session=$MODULUS_SESSION", background=True)
     try:
-        entry = shell._processes[started.split()[1]]
+        entry = shell.background_processes[started.split()[1]]
         entry["reader"].join(timeout=30)
         assert entry["output"] == [f"session={BOSS}\n"]
     finally:
@@ -1059,11 +1059,11 @@ def test_a_capped_coordinator_gets_its_questions_when_the_cap_is_lifted(live):
 
 @pytest.mark.parametrize("command", ["modulus", f"modulus --reports-to {BOSS}", "sh start-worker.sh", ""])
 def test_a_question_goes_to_the_task_that_opened_the_worker(live, monkeypatch, command):
-    monkeypatch.setattr(rex, "_rex_available", lambda: "rex")
+    monkeypatch.setattr(rex, "rex_available", lambda: "rex")
     monkeypatch.setattr(rex, "_approve_rex_open", lambda command, direction: None)
     monkeypatch.setattr(rex, "with_coauthor", lambda command: command)
-    monkeypatch.setattr(rex, "_rex_panes", set())
-    monkeypatch.setattr(rex, "_run", lambda args, timeout=30: (0, '{"block_ids": ["block:pane-2"]}'))
+    monkeypatch.setattr(rex, "rex_panes", set())
+    monkeypatch.setattr(rex, "run_program", lambda args, timeout=30: (0, '{"block_ids": ["block:pane-2"]}'))
     turns = []
     boss = coordinator(turns)
 

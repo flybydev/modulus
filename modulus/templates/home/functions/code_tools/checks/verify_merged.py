@@ -14,20 +14,20 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from code_tools.checks.running_tests import (
-    _failing_again,
-    _full_suite,
-    _known,
-    _never_ran,
-    _parallel,
-    _run_tests_in,
-    _tests_fact,
-    _why_not_compared,
+    failing_again,
+    full_suite_turn,
+    known_failures,
     no_tests_ran,
+    parallel_option,
+    run_tests_in,
     test_command,
+    tests_fact,
+    why_never_ran,
+    why_not_compared,
 )
-from code_tools.checks.static_checks import _parse_check_findings, _run_check, check_commands
-from code_tools.state import _baseline, _var, workspace
-from code_tools.stopping import _stopping
+from code_tools.checks.static_checks import check_commands, parse_check_findings, run_check
+from code_tools.state import baselines, project_var, workspace
+from code_tools.stopping import stop_check
 from modulus.core.git.branches import CheckUnfinished
 from modulus.core.git.run import git
 from modulus.core.text import clip_middle
@@ -62,7 +62,7 @@ def _origin_copy(root: Path) -> Iterator[Callable[[], Path | None]]:
             shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _verify_merged(folder: str, changed: list[str]) -> str | None:
+def verify_merged_tree(folder: str, changed: list[str]) -> str | None:
     """
     Why the merged tree in `folder` is broken, or None. Parses the changed TOML and JSON files first (a
     duplicate key is a parse error), then runs the static checks and the tests (see _test_merged), counting only
@@ -88,30 +88,30 @@ def _verify_merged(folder: str, changed: list[str]) -> str | None:
         commands, _ = check_commands()
         for command in commands:
             try:
-                code, out = _run_check(command, root, _stopping())
+                code, out = run_check(command, root, stop_check())
             except TimeoutError as exc:
                 raise CheckUnfinished(f"on the merged tree, {command} {exc}") from None
             if code != 0:
-                findings = _parse_check_findings(out)
+                findings = parse_check_findings(out)
                 if findings:
-                    if not set(findings) - _known():
+                    if not set(findings) - known_failures():
                         continue
                     origin_dir = _origin_tree()
                     if origin_dir is not None:
                         try:
-                            _, orig_out = _run_check(command, origin_dir, _stopping())
+                            _, orig_out = run_check(command, origin_dir, stop_check())
                         except TimeoutError as exc:
                             raise CheckUnfinished(
                                 f"{command} finds problems on the merged tree, and it can't be told whether the origin "
                                 f"branch has them too: there it {exc}\n{clip_middle(out.strip(), 3000)}") from None
-                        new_findings = sorted(set(findings) - set(_parse_check_findings(orig_out)) - _known())
+                        new_findings = sorted(set(findings) - set(parse_check_findings(orig_out)) - known_failures())
                         if not new_findings:
                             continue
                 return f"{command} fails on the merged tree:\n{clip_middle(out.strip(), 3000)}"
         return _test_merged(root, _origin_tree)
 
 
-def _verify_rest(folder: str, changed: list[str]) -> str | None:
+def verify_rest(folder: str, changed: list[str]) -> str | None:
     """
     What the check left to the merge, for a change that lands as it was checked (the origin branch hasn't moved, or it's
     applied with the person's uncommitted files): only the tests, since the static checks ran on these files.
@@ -124,24 +124,24 @@ def _test_merged(root: Path, origin_tree: Callable[[], Path | None]) -> str | No
     """
     Why the tests fail on the merged tree in `root` and not on the origin branch, or None: one run of the whole suite.
     Tests that fail run again by name, there and on the merged tree: one that passes the second time is flaky, and is
-    kept for the answer (see _flaky_note).
+    kept for the answer (see flaky_note).
     """
     tests = test_command()
     if not tests:
         return None
-    whole = tests + _parallel(tests)
-    info = _baseline.setdefault(workspace(), {})
-    with _full_suite():
+    whole = tests + parallel_option(tests)
+    info = baselines.setdefault(workspace(), {})
+    with full_suite_turn():
         # What it is until it has ended: a merge out of time leaves here
         info["merge_tests"] = {"scope": "full", "status": "stopped"}
-        result = _run_tests_in(root, whole, " (on the merged result)")
+        result = run_tests_in(root, whole, " (on the merged result)")
     try:
         problem = None if result["ok"] else _merge_failures(root, tests, whole, result, origin_tree)
     except CheckUnfinished:
-        info["merge_tests"] = _tests_fact("full", result, passed=False)
+        info["merge_tests"] = tests_fact("full", result, passed=False)
         info.pop("merge_run", None)
         raise
-    info["merge_tests"] = _tests_fact("full", result, passed=problem is None)
+    info["merge_tests"] = tests_fact("full", result, passed=problem is None)
     info.pop("merge_run", None)
     if problem is None:
         old = "" if result["ok"] or no_tests_ran(result) else " (nothing that fails is new, or it passed when run again)"
@@ -158,13 +158,13 @@ def _merge_failures(root: Path, tests: str, whole: str, result: dict,
     if result.get("unfinished"):
         # Nothing to compare: not even that the origin branch's tests can't finish either makes this a pass
         raise CheckUnfinished(f"it can't be told whether the tests pass on the merged tree. {result['output'][-2000:]}")
-    never_ran = _never_ran(result)
-    new_failing = sorted(set(result["failing"]) - _known())
+    never_ran = why_never_ran(result)
+    new_failing = sorted(set(result["failing"]) - known_failures())
     if result["failing"] and not new_failing:
         return None
     # The check compared nothing when it left the whole suite to this run: what it lets through, this does too
-    due = bool(_baseline.get(workspace(), {}).get("full_run_due"))
-    every_failure_counts = due and (_var("TEST_BASELINE") or "true").lower() == "false"
+    due = bool(baselines.get(workspace(), {}).get("full_run_due"))
+    every_failure_counts = due and (project_var("TEST_BASELINE") or "true").lower() == "false"
     not_told = ""
     if result["failing"] and not every_failure_counts:
         origin_dir = origin_tree()
@@ -175,17 +175,17 @@ def _merge_failures(root: Path, tests: str, whole: str, result: dict,
             there = [name for name in new_failing
                      if origin_dir is not None and (origin_dir / name.split("::")[0]).is_file()]
             no_word_there: dict[str, str] = {}
-            old = _failing_again(origin_dir, tests, there, " (the failing tests, on the origin branch)",
+            old = failing_again(origin_dir, tests, there, " (the failing tests, on the origin branch)",
                                  no_word_there)[0] if origin_dir is not None and there else set()
             left = [name for name in new_failing if name not in old]
             if not left:
                 return None
             no_word: dict[str, str] = {}
-            again, unknown, output = _failing_again(root, tests, left, " (once more on the merged result)", no_word)
+            again, unknown, output = failing_again(root, tests, left, " (once more on the merged result)", no_word)
             broken = [name for name in left if name in again | unknown]
             flaky = [name for name in left if name not in broken]
             if flaky:
-                _baseline.setdefault(workspace(), {})["merge_flaky"] = flaky
+                baselines.setdefault(workspace(), {})["merge_flaky"] = flaky
             if not broken:
                 return None
             # Only what was seen is said to fail, or not to: a rerun that couldn't finish shows neither
@@ -195,7 +195,7 @@ def _merge_failures(root: Path, tests: str, whole: str, result: dict,
             said = [f"these tests fail on the merged tree and not on the origin branch: {', '.join(seen[:20])}{more}"
                     ] if seen else []
             if undecided:
-                said.append(f"tests fail on the merged tree, and {_why_not_compared(undecided, 'on the origin branch')}")
+                said.append(f"tests fail on the merged tree, and {why_not_compared(undecided, 'on the origin branch')}")
             if no_word:
                 said.append(f"it can't be told whether these tests, which failed on the merged tree, pass there when run "
                             f"again: {', '.join(sorted(no_word)[:20])} ({'; '.join(dict.fromkeys(no_word.values()))})")
@@ -204,22 +204,22 @@ def _merge_failures(root: Path, tests: str, whole: str, result: dict,
                 raise CheckUnfinished(told)
             return told
         if origin_dir is not None:
-            with _full_suite():
-                origin_result = _run_tests_in(origin_dir, whole, " (on the origin branch)")
-            new_failing = sorted(set(result["failing"]) - set(origin_result["failing"]) - _known())
+            with full_suite_turn():
+                origin_result = run_tests_in(origin_dir, whole, " (on the origin branch)")
+            new_failing = sorted(set(result["failing"]) - set(origin_result["failing"]) - known_failures())
             if not new_failing:
                 return None
             if origin_result.get("unfinished"):
-                not_told = _why_not_compared({"": origin_result["summary"]}, "on the origin branch")
+                not_told = why_not_compared({"": origin_result["summary"]}, "on the origin branch")
     elif due and not every_failure_counts:
         # No names for what failed (not pytest): a suite that fails on the origin branch too isn't the change's doing
         origin_dir = origin_tree()
         if origin_dir is not None:
-            with _full_suite():
-                there_too = _run_tests_in(origin_dir, whole, " (on the origin branch)")
+            with full_suite_turn():
+                there_too = run_tests_in(origin_dir, whole, " (on the origin branch)")
             if there_too.get("unfinished"):
-                not_told = _why_not_compared({"": there_too["summary"]}, "on the origin branch")
-            elif never_ran and _never_ran(there_too):
+                not_told = why_not_compared({"": there_too["summary"]}, "on the origin branch")
+            elif never_ran and why_never_ran(there_too):
                 raise CheckUnfinished(f"on the merged tree {never_ran}. It's the same on the origin branch.\n"
                                       f"{result['output'][-2000:]}")
             elif not there_too["ok"] and not never_ran:
@@ -234,9 +234,9 @@ def _merge_failures(root: Path, tests: str, whole: str, result: dict,
     return told
 
 
-def _flaky_note() -> str:
+def flaky_note() -> str:
     """The tests the merge's re-check found flaky, said once for the answer ("" when there are none)."""
-    flaky = _baseline.get(workspace(), {}).pop("merge_flaky", [])
+    flaky = baselines.get(workspace(), {}).pop("merge_flaky", [])
     if not flaky:
         return ""
     more = f" and {len(flaky) - 20} more" if len(flaky) > 20 else ""

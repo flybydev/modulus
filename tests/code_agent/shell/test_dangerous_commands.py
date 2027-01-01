@@ -95,7 +95,7 @@ def test_dangerous_commands_force_one_time_prompt_even_when_allowed(repo, tmp_pa
     monkeypatch.setenv("CODE_APPROVALS", "ask")    # auto mode sets rules this broad aside
     # Broadly allow rm and git in permissions.toml and in session approvals
     (home / "permissions.toml").write_text('allow = ["rm *", "git *"]\n')
-    code("_approved").update({"rm", "git push", "git reset"})
+    code("approved_keys").update({"rm", "git push", "git reset"})
 
     safe = code("command_is_safe")
     assert safe("rm -rf build")
@@ -106,7 +106,7 @@ def test_dangerous_commands_force_one_time_prompt_even_when_allowed(repo, tmp_pa
     assert not safe("git push --force origin main")
     assert not safe("git reset --hard")
     # Approving `bash` (e.g. from `bash scripts/test.sh`) must not auto-allow `bash -c ...`
-    code("_approved").add("bash")
+    code("approved_keys").add("bash")
     assert not safe("bash -c 'echo hi'")
     assert not safe("bash -c 'rm -rf /'")
 
@@ -151,12 +151,12 @@ def test_a_host_is_approved_once_for_read_only_commands(repo):
 def test_a_program_is_allowed_per_host(repo):
     with asking(lambda q, c: c[1]):
         assert code("_approve")("ssh build1 'cd src && make -j4'") is None
-    assert shell._approved >= {"ssh build1: make"}
+    assert shell.approved_keys >= {"ssh build1: make"}
     safe = code("command_is_safe")
     assert safe("ssh build1 'make -j8'") and safe("ssh build1 ls")
     assert not safe("make") and not safe("ssh build2 make")
     # What's allowed on this machine isn't on the host
-    shell._approved.add("touch x")
+    shell.approved_keys.add("touch x")
     assert safe("touch x") and not safe("ssh build1 'touch x'")
 
 
@@ -167,7 +167,7 @@ def test_allowing_a_host_for_good_saves_the_scoped_rule(repo, tmp_path, monkeypa
     with asking(lambda q, c: c[2]):
         assert code("_approve")("ssh build1 uptime") is None
     assert "ssh build1: read-only commands" in Path("permissions.toml").read_text()
-    shell._approved.clear()
+    shell.approved_keys.clear()
     assert code("command_is_safe")("ssh build1 uptime") and not code("command_is_safe")("ssh build1 reboot")
 
 
@@ -238,8 +238,8 @@ def test_pkill_over_ssh_that_would_end_its_own_session(repo, command, trap):
 ])
 def test_code_approvals_allow_still_asks_for_destructive_commands(repo, monkeypatch, command, asks):
     settings = {"CODE_APPROVALS": "allow"}
-    monkeypatch.setattr(state, "_var", lambda name: settings.get(name))
+    monkeypatch.setattr(state, "project_var", lambda name: settings.get(name))
     asked = []
     with asking(lambda q, c: asked.append(q) or "no"):
-        shell._sandbox_or_approve(command)
+        shell.sandbox_or_approve(command)
     assert bool(asked) is asks

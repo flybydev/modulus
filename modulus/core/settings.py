@@ -9,7 +9,7 @@ They sit on top of the files and last until the chat ends (/restart and /update 
 see `snapshot`); nothing is written to modulus.toml. Two kinds:
 
 - [vars] values (`REVIEW_LINES`, `SANDBOX`, `EFFORT_MID`, ...). Tools that read a var when they run (the code
-  agent's do, through `code_tools.state._var`) see a change at once, mid-request too. Values used to build agents
+  agent's do, through `code_tools.state.project_var`) see a change at once, mid-request too. Values used to build agents
   (an LLM's `effort = "@var:EFFORT_MID"`) take effect when the flow is rebuilt, which the chat does at once, for
   the next request.
 - Agent settings (`compact_at`, `max_tool_iterations`, `stall_timeout`, ...), for every agent or for one

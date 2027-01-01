@@ -412,7 +412,7 @@ def test_stopping_the_next_request_does_not_stop_a_merge_that_waits(gated, healt
     with pytest.raises(FlowError):
         merging_worker(change(script, {"pkg/n.py": "x = 1\n"}, cancel.set), "r2", "@task add n", cancel=cancel)
     # What the module keeps for the requests isn't the merge's either: it has the check's result in a copy of its own
-    git_and_checks._baseline.clear()
+    git_and_checks.baselines.clear()
     ahead.go.set()
     [text] = told()
     assert "Merged into" in text and "Checked: " in text and content_on_origin(healthy, "pkg/m0.py") == BIG
@@ -781,9 +781,9 @@ def test_a_worker_with_a_queued_merge_is_not_called_done_and_says_what_closing_d
 def test_closing_a_pane_whose_session_has_a_queued_merge_says_so(repo, monkeypatch):
     monkeypatch.setenv("REX_BLOCK", "block:pane-2")
     ahead = Ahead(repo)
-    monkeypatch.setattr(rex, "_rex_available", lambda: "rex")
-    monkeypatch.setattr(rex, "_run", lambda *_args, **_kwargs: (0, ""))
-    monkeypatch.setattr(rex, "_rex_panes", {"pane-2", "pane-3"})
+    monkeypatch.setattr(rex, "rex_available", lambda: "rex")
+    monkeypatch.setattr(rex, "run_program", lambda *_args, **_kwargs: (0, ""))
+    monkeypatch.setattr(rex, "rex_panes", {"pane-2", "pane-3"})
     assert "modulus/other" in rex.close_terminal("pane-2")
     assert rex.close_terminal("pane-3") == "closed Rex pane pane-3"
     ahead.go.set()

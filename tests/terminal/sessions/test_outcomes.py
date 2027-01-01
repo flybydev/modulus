@@ -472,7 +472,7 @@ class Watched:
 @pytest.fixture
 def watching(live, monkeypatch):
     """watch_session as the coordinator's task calls it: (the call, its inbox, what woke it)."""
-    monkeypatch.setattr(rex, "_rex_panes", set())
+    monkeypatch.setattr(rex, "rex_panes", set())
     monkeypatch.setattr(sessions, "REATTACH_AFTER", (0.05, 0.05), raising=False)
     woken = []
 

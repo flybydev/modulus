@@ -43,8 +43,8 @@ clone (with `MODULUS_HOME` pointing at a scratch home project) prints the answer
 so turns, context sizes and tool calls can be checked. Flow's tools are `functions/flow.py`;
 it writes agents on the `[vars]` model tiers and can run what it built with `try_flow`.
 
-Things the code agent relies on, so keep them working: tools from one file share module state (`_read`,
-`_approved`, `_baseline`); `run_process` runs commands in their own process group and polls the
+Things the code agent relies on, so keep them working: tools from one file share module state (`files_read`,
+`approved_keys`, `baselines`); `run_process` runs commands in their own process group and polls the
 request's stop flag; the lead's flow step has `keep_context = true`, so a round after a failed check
 continues its conversation; `modulus` (`cli/commands/code.py`) creates or updates the home
 project and hands over to `modulus run modulus`, which runs the setup (`cli/setup.py`, driven by `[setup]` in

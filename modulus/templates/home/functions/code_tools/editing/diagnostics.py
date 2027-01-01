@@ -50,14 +50,14 @@ from typing import Any
 from code_tools.approvals.secret_names import SENSITIVE
 from code_tools.editing import language_server
 from code_tools.editing.language_server import Problem, ServerError
-from code_tools.state import _is_git, _run, _var, workspace
+from code_tools.state import is_git, project_var, run_program, workspace
 
 RUFF_LINE = re.compile(r"^.+?:(\d+):\d+: (\S+)(?: \[\*\])? (.*)$")
 PYTHON = {".py", ".pyi"}
 
 
 def _off() -> bool:
-    return (_var("EDIT_DIAGNOSTICS") or "on").lower() == "off"
+    return (project_var("EDIT_DIAGNOSTICS") or "on").lower() == "off"
 
 
 def _syntax(path: str, text: str) -> list[str]:
@@ -82,10 +82,10 @@ def _syntax(path: str, text: str) -> list[str]:
 
 def _ruff_command() -> str | None:
     """The ruff executable when the repository's static checks use ruff."""
-    from code_tools.checks.static_checks import _check_tool_kind, check_commands
+    from code_tools.checks.static_checks import check_commands, check_tool_kind
 
     for command in check_commands()[0]:
-        if _check_tool_kind(command) == "ruff":
+        if check_tool_kind(command) == "ruff":
             return shlex.split(command)[0]
     return None
 
@@ -212,10 +212,10 @@ def _text(file: Path) -> str | None:
 
 def _type_checker() -> list[str] | None:
     """The type checker the repository's static checks run (pyright or mypy) as a command line, with its options."""
-    from code_tools.checks.static_checks import _check_tool_kind, check_commands
+    from code_tools.checks.static_checks import check_commands, check_tool_kind
 
     for command in check_commands()[0]:
-        kind = _check_tool_kind(command)
+        kind = check_tool_kind(command)
         if kind in ("pyright", "mypy"):
             parts = shlex.split(command)
             at = next((i for i, p in enumerate(parts) if Path(p).name == kind), 0)
@@ -263,12 +263,12 @@ def _changed_names(path: str, before: str, after: str) -> set[str]:
     What an edit may have changed for other files: the functions and classes its lines are in, the attributes and
     top-level names they set, and the names that are gone from the file.
     """
-    from code_tools.editing.symbols import WORD, _extract_located
+    from code_tools.editing.symbols import WORD, extract_located
 
     names: set[str] = set()
     for text, other in ((before, after), (after, before)):
         lines = text.splitlines()
-        defs = _extract_located(path, text)
+        defs = extract_located(path, text)
         for number in _changed_lines(other, text):
             if not 0 < number <= len(lines) or not lines[number - 1].strip():
                 continue
@@ -293,14 +293,14 @@ def _changed_names(path: str, before: str, after: str) -> set[str]:
 
 def _others(root: Path, language: language_server.Language, edited: set[str], names: set[str]) -> list[str]:
     """The other files of the language that mention one of `names`, those near the edited files first, tests last."""
-    from code_tools.editing.symbols import _is_test, candidate_files
+    from code_tools.editing.symbols import candidate_files, is_test_path
 
     if not names:
         return []
     listed = [name for name in candidate_files(root) if Path(name).suffix.lower() in language.ids
               and name not in edited and not SENSITIVE.search(name)]
-    code, out = _run(["git", "grep", "-lzwF", "--untracked", *(arg for name in sorted(names) for arg in ("-e", name)),
-                      "--", *(f"*{suffix}" for suffix in language.ids)], 20) if _is_git() else (1, "no git")
+    code, out = run_program(["git", "grep", "-lzwF", "--untracked", *(arg for name in sorted(names) for arg in ("-e", name)),
+                      "--", *(f"*{suffix}" for suffix in language.ids)], 20) if is_git() else (1, "no git")
     if code == 0 or not out:
         mentioning = set(out.split("\0"))
         listed = [name for name in listed if name in mentioning]
@@ -312,7 +312,7 @@ def _others(root: Path, language: language_server.Language, edited: set[str], na
         folder = Path(name).parent.parts
         return min(len(folder) + len(other) - 2 * len(os.path.commonprefix([folder, other]))
                    for other in (Path(e).parent.parts for e in edited))
-    return sorted(listed, key=lambda name: (_is_test(name), distance(name), name))
+    return sorted(listed, key=lambda name: (is_test_path(name), distance(name), name))
 
 
 def _in_project(root: Path, name: str, language: language_server.Language) -> bool:

@@ -40,8 +40,8 @@ def test_a_very_long_word_is_checked_in_time(repo):
     # One for each step that read the word again from every one of its characters, long enough to go well over the limit if it
     # does. A busy machine can take several times the CPU time for the same work, and the limit leaves room for that
     for command in (
-            f"npm x '{'[' * 36_000}'",       # _closed
-            f"npm x '{'a/' * 16_000}'",      # _inside
+            f"npm x '{'[' * 36_000}'",       # with_brackets_closed
+            f"npm x '{'a/' * 16_000}'",      # inside_checkout
             f"npm x '{'*/' * 2000}'",        # _DEEPEST_PATTERN: a RecursionError
             f"npm x '{{{',' * 40_000}'",     # _BRACES
             f"npm x -k{'[' * 4000}",         # _LONGEST_JOINED
@@ -53,9 +53,9 @@ def test_a_very_long_word_is_checked_in_time(repo):
         if took > 6:
             slow[command[:20]] = round(took, 1)
     # Longer, as reading on from each { is quick enough at that length to pass
-    for module in (parsing, git_reach):
+    for module, unread in ((parsing, parsing.UNREAD), (git_reach, git_reach._UNREAD)):
         began = time.process_time()
-        assert not module._UNREAD.search("{" * 200_000)
+        assert not unread.search("{" * 200_000)
         took = time.process_time() - began
         if took > 6:
             slow[module.__name__] = round(took, 1)
@@ -65,7 +65,7 @@ def test_a_very_long_word_is_checked_in_time(repo):
 def test_a_delete_of_a_very_long_word_is_checked_against_the_rules_in_time(repo):
     write_rules('allow = ["rm -rf /srv/old", "git push"]\n')
     slow = {}
-    # For _closed, is_outside and _ELSEWHERE
+    # For with_brackets_closed, is_outside and _ELSEWHERE
     for word in ("[" * 36_000, "~/" * 55_000, "git " * 30_000):
         began = time.process_time()
         broad_rules.rules_behind(f"rm -rf '{word}'")
@@ -99,24 +99,24 @@ def test_patterns_that_read_a_word_once_find_what_the_plain_ones_do():
     unread = re.compile(rf"\$[\w{{(@*]|`|\{{[^}}]*,|{parsing.SUBSTITUTED}")
     git_unread = re.compile("\\$[\\w{(@*]|`|\\{[^}]*,|\ue000(?!\ue002)")
     braces = re.compile(r"(?<!\$)\{[^{}]*,[^{}]*\}")
-    wrong = [text for text in texts("{},$a", 6) if bool(unread.search(text)) != bool(parsing._UNREAD.search(text))
+    wrong = [text for text in texts("{},$a", 6) if bool(unread.search(text)) != bool(parsing.UNREAD.search(text))
              or bool(git_unread.search(text)) != bool(git_reach._UNREAD.search(text))
              or braces.sub("*", text) != shell_rules._BRACES.sub("*", text)]
     names = list(texts("[]!a", 3))
     wrong += [pattern for pattern in texts("[]!a", 5)
-              if fnmatch.filter([*names, pattern], pattern) != fnmatch.filter([*names, pattern], parsing._closed(pattern))]
+              if fnmatch.filter([*names, pattern], pattern) != fnmatch.filter([*names, pattern], parsing.with_brackets_closed(pattern))]
     assert not wrong
 
 
 def names_outside(word, folders):
     """What `_names_outside` was before it had to do with long words."""
-    word = parsing._PWD.sub(".", word)
+    word = parsing.PWD.sub(".", word)
     if re.search(rf"\$[\w{{(@*]|`|\{{[^}}]*,|{parsing.SUBSTITUTED}", word) or word.startswith("@"):
         return True
 
     def inside(path):
         try:
-            path = parsing._no_circle(path.resolve())
+            path = parsing.no_circle(path.resolve())
             if any(map(os.path.islink, (path, *path.parents))):
                 return False
         except (OSError, RuntimeError, ValueError):

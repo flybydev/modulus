@@ -24,13 +24,13 @@ from pathlib import Path
 from typing import Annotated
 
 from code_tools.approvals.permissions import reach
-from code_tools.approvals.secret_files import _secrets_allowed
+from code_tools.approvals.secret_files import secrets_allowed
 from code_tools.approvals.secret_names import SENSITIVE
 from code_tools.editing import language_server
 from code_tools.editing.diagnostics import tells_errors
-from code_tools.editing.files import MAX_LINE_CHARS, SKIP_DIRS, _outside, python_definitions
-from code_tools.state import _is_git, _run, _shown, readable_outside, workspace
-from code_tools.stopping import _stop_flag
+from code_tools.editing.files import MAX_LINE_CHARS, SKIP_DIRS, outside_workspace, python_definitions
+from code_tools.state import is_git, readable_outside, run_program, shown_path, workspace
+from code_tools.stopping import stop_flag
 from modulus.core.resources.tool import function
 from modulus.core.text import start_of
 
@@ -92,10 +92,10 @@ WORD = re.compile(r"[A-Za-z_]\w{2,}")
 
 def extract(path: str, text: str) -> list[list]:
     """The definitions in a file as [depth, signature, name], in order. Unknown kinds of file have none."""
-    return [entry[:3] for entry in _extract_located(path, text)]
+    return [entry[:3] for entry in extract_located(path, text)]
 
 
-def _extract_located(path: str, text: str) -> list[list]:
+def extract_located(path: str, text: str) -> list[list]:
     """The definitions in a file as [depth, signature, name, lineno, end_lineno], in order."""
     suffix = Path(path).suffix.lower()
     if suffix == ".py":
@@ -234,8 +234,8 @@ def _java_declaration(code: str, start: int, end: int, groups: list[list[int]], 
 def candidate_files(root: Path) -> list[str]:
     """Tracked and untracked-but-not-ignored files (git ls-files), or a walk that skips the usual build folders."""
     names: list[str] = []
-    if _is_git():
-        code, out = _run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], 60)
+    if is_git():
+        code, out = run_program(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], 60)
         if code == 0:
             names = [n for n in out.split("\0") if n]
     else:
@@ -302,7 +302,7 @@ def _share_cache(checkout: Path, read: dict[str, dict], names: Iterable[str]) ->
         else:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
             ignore.write_text("repo_map.json\n.gitignore\n", encoding="utf-8")
-        code, git_dir = _run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], 10)
+        code, git_dir = run_program(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], 10)
         if code != 0:
             return
         known = _load_cache(cache_path)
@@ -356,7 +356,7 @@ def analyze(root: Path, names: list[str]) -> dict[str, dict]:
             text = ""    # binary
         words = sorted(set(WORD.findall(text))) if text and Path(name).suffix.lower() in (LANGUAGES.keys() | {".py"}) else []
         result[name] = read[name] = {"mtime": stat.st_mtime_ns, "size": stat.st_size, "hash": content,
-                                     "defs": _extract_located(name, text), "words": words}
+                                     "defs": extract_located(name, text), "words": words}
     if changed or set(cached) != set(result):
         try:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -374,7 +374,7 @@ def analyze(root: Path, names: list[str]) -> dict[str, dict]:
     return result
 
 
-def _is_test(path: str) -> bool:
+def is_test_path(path: str) -> bool:
     name = path.rsplit("/", 1)[-1]
     return bool(re.search(r"(^|/)(tests?|spec|__tests__)/", path) or name.startswith("test_") or re.search(r"[._]test\.\w+$|\.spec\.\w+$", name))
 
@@ -446,7 +446,7 @@ def _find_definitions(query: str, norm_path: str, files: dict[str, dict]) -> lis
             *qualified, name = _names(name)       # a C++ method outside its class is Class::method
             named_owner = qualified[-1] if qualified else current_owner if depth > 0 else None
             if name == member and lineno is not None and owner in (None, named_owner):
-                matches.append((_is_test(file_path), depth, file_path, lineno, end_lineno))
+                matches.append((is_test_path(file_path), depth, file_path, lineno, end_lineno))
     matches.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
     return matches
 
@@ -464,13 +464,13 @@ def _stamps(files: dict[str, dict], language: language_server.Language) -> dict[
 def _use_at(root: Path, path: str, lineno: int, query: str) -> tuple[str, int, int]:
     """The place of a symbol in a line of a file, as a language server counts. Raises ServerError when it isn't there."""
     file = (root / os.path.expanduser(path)).resolve()
-    if _outside(file) or not file.is_file():
+    if outside_workspace(file) or not file.is_file():
         raise language_server.ServerError(f"{path} isn't a file in the workspace")
     name = file.relative_to(root).as_posix()
     if file.suffix.lower() not in language_server.LANGUAGES:
         raise language_server.ServerError(f"no language server is used for {file.suffix} files")
     if SENSITIVE.search(file.as_posix()):
-        _secrets_allowed(name, file)
+        secrets_allowed(name, file)
     lines = _source_lines(file.read_text(encoding="utf-8", errors="replace"))
     column = _utf16_column(lines[lineno - 1], query) if lineno <= len(lines) else None
     if column is None:
@@ -497,7 +497,7 @@ def _likely_places(root: Path, files: dict[str, dict], query: str, norm_path: st
         column = _utf16_column(line, query)
         if column is None:
             continue
-        order = (query != member and not _word(query).search(line), not assigned.match(line), _is_test(name),
+        order = (query != member and not _word(query).search(line), not assigned.match(line), is_test_path(name),
                  len(line) - len(line.lstrip()), name, lineno)
         if name not in best or order < best[name][0]:
             best[name] = (order, (name, lineno - 1, column))
@@ -507,7 +507,7 @@ def _likely_places(root: Path, files: dict[str, dict], query: str, norm_path: st
 
 
 def _without_asking(file: Path) -> bool:
-    return not _outside(file) or readable_outside(file)
+    return not outside_workspace(file) or readable_outside(file)
 
 
 def _one_of(targets: list[tuple[Path, int]]) -> list[tuple[Path, int]]:
@@ -563,7 +563,7 @@ def _server_definition(root: Path, files: dict[str, dict], query: str, places: l
     also = ({match[2] for match in _find_definitions(query, "", files) if Path(match[2]).suffix.lower() in language.ids}
             if language is language_server.CPP else set())
     server, answers, about = language_server.find_definition(
-        root, suffix, places, _stamps(files, language), _stop_flag(), also)
+        root, suffix, places, _stamps(files, language), stop_flag(), also)
     lines: dict[Path, list[int]] = {}
     for target, lineno in (target for answer in answers for target in _one_of(answer)):
         lines.setdefault(target, []).append(lineno)
@@ -574,21 +574,21 @@ def _server_definition(root: Path, files: dict[str, dict], query: str, places: l
     # What it says is about one symbol, and may quote any file it named for it (a stub's source too)
     if len(targets) > 1 or not all(_without_asking(target) or target in lines for answer in answers for target, _ in answer):
         about = ""
-    targets.sort(key=lambda target: (_outside(target[0]), _is_test(_shown(target[0]))))
+    targets.sort(key=lambda target: (outside_workspace(target[0]), is_test_path(shown_path(target[0]))))
     blocks = []
     for target, lineno in targets[:MAX_DEF_MATCHES]:
         try:
             # As read_file does: outside the workspace the person may be asked, and so for what may hold secrets
             file = reach(str(target), "read")
             if SENSITIVE.search(file.as_posix()) and _without_asking(file):
-                _secrets_allowed(_shown(file), file)
+                secrets_allowed(shown_path(file), file)
             text = file.read_text(encoding="utf-8", errors="replace")
         except (ValueError, OSError) as exc:
-            blocks.append(f"{_shown(target)}:{lineno}\n(its code can't be shown: {exc})")
+            blocks.append(f"{shown_path(target)}:{lineno}\n(its code can't be shown: {exc})")
             about = ""
             continue
         others = sorted(set(lines[target]) - {lineno})
-        blocks.append(_code(_shown(file), lineno, _end_of(file, text, lineno), max_lines, text)
+        blocks.append(_code(shown_path(file), lineno, _end_of(file, text, lineno), max_lines, text)
                       + (f"\n[also defined at line {', '.join(map(str, others))}]" if others else ""))
     about = _new_in(about, blocks[0])
     if len(targets) > MAX_DEF_MATCHES:
@@ -636,7 +636,7 @@ def definition(
     for _, _, file_path, lineno, end_lineno in shown:
         target = root / file_path
         if SENSITIVE.search(target.as_posix()):
-            _secrets_allowed(file_path, target)
+            secrets_allowed(file_path, target)
         try:
             text = target.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
@@ -770,7 +770,7 @@ def _server_references(root: Path, files: dict[str, dict], query: str, norm_path
     asked, server, found, recent = places, "", set(), set()
     until = time.monotonic() + language_server.TIMEOUT
     for asked in [places] if matches else [[place] for place in likely]:
-        server, found, recent = language_server.find_references(root, suffix, asked, stamps, _stop_flag(), also, until)
+        server, found, recent = language_server.find_references(root, suffix, asked, stamps, stop_flag(), also, until)
         if found or time.monotonic() > until - language_server.TIMEOUT / 2:
             break
     about = "" if matches else f" for the {member} at {asked[0][0]}:{asked[0][1] + 1}"
@@ -828,7 +828,7 @@ def references(
     secret = {name for name, _ in found if SENSITIVE.search((root / name).as_posix())}
     # The server's files first: many matches of a common word mustn't push them past the cap
     uses = sorted((use for use in found if use[0] not in secret),
-                  key=lambda use: (use[0] not in server_files, _is_test(use[0]), *use))
+                  key=lambda use: (use[0] not in server_files, is_test_path(use[0]), *use))
     note = f"\n[uses in {', '.join(sorted(secret))} not shown: it may hold secrets]" if secret else ""
     defined = f", defined at {', '.join(f'{m[2]}:{m[3]}' for m in matches[:MAX_DEF_MATCHES])}" if matches else ""
     if not uses:

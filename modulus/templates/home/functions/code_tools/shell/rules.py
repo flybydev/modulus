@@ -18,60 +18,60 @@ from pathlib import Path
 from typing import NamedTuple
 
 from code_tools.approvals.actions import ONLY_THIS
-from code_tools.approvals.decision_log import _scrubbed
+from code_tools.approvals.decision_log import scrubbed
 from code_tools.approvals.delete_targets import rules_for
 from code_tools.approvals.paths import settings_files
-from code_tools.approvals.saved_rules import _folder, _permission_workspace, _rules
-from code_tools.shell.dangers import _LONE_AMPERSAND, dangerous_reason, destructive_reason
+from code_tools.approvals.saved_rules import permission_workspace, rules_in_force, workspace_or_start
+from code_tools.shell.dangers import LONE_AMPERSAND, dangerous_reason, destructive_reason
 from code_tools.shell.git_calls import reaches_beyond
 from code_tools.shell.parsing import (
-    _ANY_TEXT,
-    _CHANGES_PROGRAMS,
-    _EXPORTS,
-    _GIT_VALUES,
-    _GLOB,
-    _HIDES_OPTION,
-    _LISTED,
-    _LOADS_CODE,
-    _OPTIONS_MATTER,
-    _PWD,
-    _REACHES_PROGRAMS,
-    _REDIRECT_OPS,
-    _RUNS_FOLDERS_CODE,
-    _SHELL_KEYWORDS,
-    _SUBSHELL_CMD,
-    _SWITCH,
-    _UNREAD,
-    _WRAPPERS,
+    ANY_TEXT,
     ASSIGNMENT,
+    CHANGES_PROGRAMS,
+    EXPORTS,
+    GIT_VALUES,
+    GLOB,
+    HIDES_OPTION,
+    LISTED_OUTPUT,
+    LOADS_CODE,
+    OPTIONS_MATTER,
+    PWD,
+    REACHES_PROGRAMS,
+    REDIRECT_OPS,
+    RUNS_FOLDERS_CODE,
     SAFE_ENV,
     SHELL_BEHAVIOR_VARS,
+    SHELL_KEYWORDS,
     SHELLS,
+    SUBSHELL_CMD,
     SUBSTITUTED,
+    SWITCH_VALUE,
     TEMP_FOLDER,
+    UNREAD,
+    WRAPPERS,
     Known,
-    _closed,
-    _folders,
-    _has_short_flag,
-    _inside,
-    _joined,
-    _no_circle,
-    _prepare,
-    _segments,
-    _split,
-    _split_for_danger,
-    _ssh_parts,
-    _strip_heredocs,
-    _unwrapped,
+    command_segments,
+    folders_run_in,
+    has_short_flag,
+    inside_checkout,
+    joined_tokens,
+    no_circle,
+    prepare_command,
+    split_command,
+    split_for_danger,
+    ssh_parts,
+    strip_heredocs,
+    unwrapped,
+    with_brackets_closed,
 )
-from code_tools.state import _approved
+from code_tools.state import approved_keys
 from modulus.core.approvals.allow_rules import matches
 
 
 def _sure_options(args: list[str]) -> bool:
     """Whether every option is there to see: no argument before a -- holds text that could turn out to be one."""
     before = args[:args.index("--")] if "--" in args else args
-    return not any(_ANY_TEXT.search(a) or _HIDES_OPTION.search(a) for a in before)
+    return not any(ANY_TEXT.search(a) or HIDES_OPTION.search(a) for a in before)
 
 
 # What git may do without asking, since it only reads
@@ -79,12 +79,12 @@ GIT_READ = {"status", "diff", "log", "show", "rev-parse", "ls-files", "blame", "
             "reflog", "cat-file", "merge-base", "whatchanged"}
 
 
-def _git_safe(args: list[str]) -> bool:
+def git_safe(args: list[str]) -> bool:
     # --output writes a file, --ext-diff and grep's -O run programs (git takes shortened options too)
     if not args or not _sure_options(args) or any(
             a.startswith(("--ou", "--ext-", "--op")) and a != "--ours" for a in args):
         return False
-    if args[0] == "grep" and any(_has_short_flag(a, "O") for a in args):
+    if args[0] == "grep" and any(has_short_flag(a, "O") for a in args):
         return False
     if args[0] == "reflog" and {"expire", "delete", "drop", "write"} & set(args):
         return False
@@ -113,7 +113,7 @@ def _ruff_reads(args: list[str]) -> bool:
         return len(args) == len(options)
     command, options = options[at], options[at + 1:]
     # `--config 'fix = true'` is a setting, not a file
-    if any(a.startswith(("--fix", "--add-noqa", "--output-file")) or _has_short_flag(a, "o")
+    if any(a.startswith(("--fix", "--add-noqa", "--output-file")) or has_short_flag(a, "o")
            or (before == "--config" and "=" in a) or (a.startswith("--config=") and a.count("=") > 1)
            for before, a in zip(["", *options], options, strict=False)):
         return False
@@ -144,7 +144,7 @@ def _sed_script_reads(script: str) -> bool:
     return True
 
 
-def _sed_reads(args: list[str]) -> bool:
+def sed_reads(args: list[str]) -> bool:
     """Whether a sed command only prints: no -i in any form, no script file, and scripts that write and run nothing."""
     scripts: list[str] = []
     words: list[str] = []
@@ -180,7 +180,7 @@ def _uniq_reads(args: list[str]) -> bool:
 
 def _eslint_reads(args: list[str]) -> bool:
     return _sure_options(args) and not any(
-        a.startswith(("--fix", "--output-file", "--init")) or _has_short_flag(a, "o") for a in args)
+        a.startswith(("--fix", "--output-file", "--init")) or has_short_flag(a, "o") for a in args)
 
 
 def _pyright_reads(args: list[str]) -> bool:
@@ -265,7 +265,7 @@ SAFE_COMMANDS = {
                                "pgrep", "df", "free", "uptime", "uname", "whoami", "id", "nproc")},
     "ps": _ps_reads,
     "find": lambda a: REMOTE_READS["find"](a),
-    "sed": _sed_reads,
+    "sed": sed_reads,
     "sort": lambda a: _sure_options(a) and REMOTE_READS["sort"](a),
     "tree": lambda a: _sure_options(a) and REMOTE_READS["tree"](a),
     "uniq": _uniq_reads,
@@ -273,14 +273,14 @@ SAFE_COMMANDS = {
         x.partition("=")[0] in ("--pre", "--hostname-bin") for x in a),
     "eslint": _eslint_reads,
     "pyright": _pyright_reads,
-    "git": _git_safe,
+    "git": git_safe,
     "python": _python_safe,
     "python3": _python_safe,
     "npm": lambda a: a[:1] == ["test"] or (a[:1] == ["run"] and a[1:2] and a[1] in TEST_WORDS),
     "npx": lambda a: a[:1] == ["tsc"] or (a[:1] == ["eslint"] and _eslint_reads(a[1:])),
     "go": lambda a: a[:1] and a[0] in ("test", "build", "vet", "fmt"),
     "cargo": lambda a: a[:1] and a[0] in ("test", "build", "check", "clippy", "fmt"),
-    "uv": lambda a: a[:1] == ["run"] and _segment_safe(a[1:]),
+    "uv": lambda a: a[:1] == ["run"] and segment_safe(a[1:]),
     "ruff": _ruff_reads,
     "modulus": _modulus_reads,
     "rex": _rex_reads,
@@ -295,17 +295,17 @@ def _changes_what_runs(setting: str) -> bool:
     """
     name, _, value = setting.partition("=")
     if name in SAFE_ENV:
-        return name in _LOADS_CODE
-    return bool(name in SHELL_BEHAVIOR_VARS or _CHANGES_PROGRAMS.fullmatch(name) or not _SWITCH.fullmatch(value))
+        return name in LOADS_CODE
+    return bool(name in SHELL_BEHAVIOR_VARS or CHANGES_PROGRAMS.fullmatch(name) or not SWITCH_VALUE.fullmatch(value))
 
 
 # Programs that run no code of the project's, so a setting nobody listed does nothing to them. Tests, builds and linters
 # load code that can read any setting (UPDATE_GOLDENS=1 pytest writes files), so in front of those it asks
-_PLAIN_READERS = {"ls", "cat", "head", "tail", "wc", "pwd", "echo", "grep", "rg", "diff", "sort", "uniq", "cut", "tr",
+PLAIN_READERS = {"ls", "cat", "head", "tail", "wc", "pwd", "echo", "grep", "rg", "diff", "sort", "uniq", "cut", "tr",
                   "which", "file", "stat", "tree", "du", "true", "basename", "dirname", "date", "cd", "nl", "pgrep",
                   "df", "free", "uptime", "uname", "whoami", "id", "nproc", "ps", "find", "sed", "git"}
 # Where a path to one of those is the program itself: `./ls` could be any script
-_PROGRAM_FOLDERS = {"/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/sbin", "/usr/sbin"}
+PROGRAM_FOLDERS = {"/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/sbin", "/usr/sbin"}
 
 # A plain word: no path, space, quote or variable
 _PLAIN_VALUE = re.compile(r"[\w.,:@%+-]*")
@@ -321,24 +321,24 @@ def _without_inert_settings(tokens: list[str]) -> list[str] | None:
         name, _, value = setting.partition("=")
         if name in SAFE_ENV:
             continue
-        if name in SHELL_BEHAVIOR_VARS or _CHANGES_PROGRAMS.fullmatch(name) or _REACHES_PROGRAMS.fullmatch(name):
+        if name in SHELL_BEHAVIOR_VARS or CHANGES_PROGRAMS.fullmatch(name) or REACHES_PROGRAMS.fullmatch(name):
             return None
-        if rest[0] not in _PLAIN_READERS or not _PLAIN_VALUE.fullmatch(value):
+        if rest[0] not in PLAIN_READERS or not _PLAIN_VALUE.fullmatch(value):
             return None
     return rest
 
 
 _PUTS_FIRST = re.compile(r"PATH=(/[^:$]+):\$(?:PATH|\{PATH\})")
 # System commands that run without asking. A project's own tools (pytest, ruff, eslint) belong in its environment
-_SYSTEM_COMMANDS = _PLAIN_READERS | {"rm", "mktemp", "go", "cargo", "rex"}
+_SYSTEM_COMMANDS = PLAIN_READERS | {"rm", "mktemp", "go", "cargo", "rex"}
 
 
-def _without_own_path(tokens: list[str]) -> list[str] | None:
+def without_own_path(tokens: list[str]) -> list[str] | None:
     """
     A command without the setting before it that puts the project's own .venv/bin first in PATH (`PATH=<it>:$PATH`): that
     of the workspace or the checkout it came from, and no link to another. None when it has no such setting.
     """
-    own = {root / ".venv/bin" for root in (_folder(), _permission_workspace())}
+    own = {root / ".venv/bin" for root in (workspace_or_start(), permission_workspace())}
     for i, token in enumerate(itertools.takewhile(ASSIGNMENT.match, tokens)):
         if (named := _PUTS_FIRST.fullmatch(token)) and i < len(tokens) - 1:
             folder = Path(os.path.realpath(named[1]))
@@ -346,13 +346,13 @@ def _without_own_path(tokens: list[str]) -> list[str] | None:
     return None
 
 
-def _stood_in_for(program: str) -> bool:
+def stood_in_for(program: str) -> bool:
     """
     Whether the project's own environment, whose programs come first in a command's PATH, has one with the name of a
     system command that runs without asking: a `.venv/bin/ls` can be anything.
     """
     return program in _SYSTEM_COMMANDS and any(
-        os.access(root / folder / program, os.X_OK) for root in (_folder(), _permission_workspace())
+        os.access(root / folder / program, os.X_OK) for root in (workspace_or_start(), permission_workspace())
         for folder in (".venv/bin", "venv/bin", "node_modules/.bin"))
 
 
@@ -366,7 +366,7 @@ def _without_settings(tokens: list[str]) -> tuple[list[str], list[str]]:
 _OTHER_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\]\+?|\+)=")
 
 
-def _program(tokens: list[str]) -> tuple[str | None, list[str]]:
+def program_and_args(tokens: list[str]) -> tuple[str | None, list[str]]:
     """The program a command segment runs and its arguments, after any VAR=value settings (None: risky ones)."""
     while tokens and (assignment := ASSIGNMENT.match(tokens[0])):
         if assignment.group(1) not in SAFE_ENV:
@@ -382,9 +382,9 @@ def _approval_key(program: str, args: list[str]) -> str:
     What "don't ask again" covers: the program and its subcommand (`npm install`, not every `npm` command), or the
     script an interpreter runs (`python tools/x.py`).
     """
-    if program in SHELLS and any(_has_short_flag(a, "c") for a in args):
+    if program in SHELLS and any(has_short_flag(a, "c") for a in args):
         return f"{program} -c"
-    if program in SHELLS or _INTERPRETER.fullmatch(program):
+    if program in SHELLS or INTERPRETER.fullmatch(program):
         return _script_key(program, args)
     if _SCRIPT.search(program):
         return program    # its first argument isn't a subcommand: `scripts/check.sh fast`
@@ -392,15 +392,15 @@ def _approval_key(program: str, args: list[str]) -> str:
         # Its options come before the subcommand, and can change what it does (-C, -c): they're part of what's covered
         i = 0
         while i < len(args) and args[i].startswith("-"):
-            i += 2 if args[i] in _GIT_VALUES else 1
-        return _joined([program, *args[:i + 1]])
+            i += 2 if args[i] in GIT_VALUES else 1
+        return joined_tokens([program, *args[:i + 1]])
     sub = next((a for a in args if not a.startswith("-")), "")
     # A subcommand is a plain word (install, commit); a file name or path isn't one
     return f"{program} {sub}" if re.fullmatch(r"[a-z][a-z0-9-]*", sub) else program
 
 
 # Programs that run the script they're given, and their flags that don't change which one
-_INTERPRETER = re.compile(r"python[\d.]*|node|ruby|perl")
+INTERPRETER = re.compile(r"python[\d.]*|node|ruby|perl")
 _SCRIPT = re.compile(r"\.(?:sh|bash|zsh|py|js|mjs|ts|rb|pl)$")
 
 
@@ -411,12 +411,12 @@ def _script_key(program: str, args: list[str]) -> str:
     for i, arg in enumerate(args):
         if python and arg == "-m":
             return " ".join([program, *args[i:i + 2]])
-        if python and _has_short_flag(arg, "c") and set(arg[1:arg.index("c")]) <= plain:
+        if python and has_short_flag(arg, "c") and set(arg[1:arg.index("c")]) <= plain:
             return f"{program} -c"
         if arg == "-" or not arg.startswith("-"):
             return f"{program} {arg if arg == '-' else os.path.normpath(arg)}"
         if arg.startswith("--") or not set(arg[1:]) <= plain:
-            return _joined([program, *args])
+            return joined_tokens([program, *args])
     return f"{program} -"
 
 
@@ -437,26 +437,26 @@ def _fixed_setting(setting: str) -> bool:
         return False
     names = re.findall(r"\$(\w*)", setting)
     return (all(n in os.environ and n not in SAFE_ENV for n in names)
-            and _scrubbed(setting, len(setting) + 1000) == " ".join(setting.split()))
+            and scrubbed(setting, len(setting) + 1000) == " ".join(setting.split()))
 
 
 def _handed_settings(program: str, args: list[str]) -> list[str]:
     """The settings after a program that can change what runs next: `export PATH=...`, `env -i LD_PRELOAD=... make`."""
-    before = args if program in _EXPORTS else []
-    if program in _WRAPPERS:
+    before = args if program in EXPORTS else []
+    if program in WRAPPERS:
         # Not the real command's own arguments (`timeout 60 make CC=gcc`)
-        before = args[:max(0, len(args) - len(_unwrapped([program, *args])))]
+        before = args[:max(0, len(args) - len(unwrapped([program, *args])))]
     return [a for a in before if ASSIGNMENT.match(a) and _changes_what_runs(a)]
 
 
 def _modulus_args(tokens: list[str]) -> list[str] | None:
     """The arguments of the Modulus command that a part of a command runs, also through env, `uv run` or `python -m`."""
-    words = _unwrapped(tokens)
+    words = unwrapped(tokens)
     program = os.path.basename(words[0]) if words else ""
     for i, word in enumerate(words):
         named = os.path.basename(word) in ("modulus", "modulus.main")
         if named and (i == 0 or program in ("uv", "uvx", "pipx")
-                      or (_INTERPRETER.fullmatch(program) and words[i - 1] == "-m")):
+                      or (INTERPRETER.fullmatch(program) and words[i - 1] == "-m")):
             return words[i + 1:]
     return None
 
@@ -476,7 +476,7 @@ def _sets_approvals(tokens: list[str]) -> bool:
     return not _sure_options(args) or any(re.search(r"[*?\[]", arg) and not re.search(r"\s", arg) for arg in args)
 
 
-def _grant(tokens: list[str]) -> Grant | None:
+def grant_for(tokens: list[str]) -> Grant | None:
     """
     What "yes, for this session" covers for a part of a command: its program and subcommand or script, with any
     arguments. Harmless settings (CI=1) before it don't matter; another (PATH=...) can make it run something else,
@@ -484,7 +484,7 @@ def _grant(tokens: list[str]) -> Grant | None:
     either: a rule also matches more arguments, and a * in it anything. So is one that sets a session's approvals
     (_sets_approvals). None when what it runs isn't certain.
     """
-    risky = _program(tokens)[0] is None
+    risky = program_and_args(tokens)[0] is None
     settings, tokens = _without_settings(tokens)
     if not tokens or _OTHER_ASSIGNMENT.match(tokens[0]):
         return None
@@ -493,15 +493,15 @@ def _grant(tokens: list[str]) -> Grant | None:
         return None
     if program == "xargs" and _modulus_args(tokens) is not None:
         return None    # what it reads can be --approvals
-    whole = _joined([program, *args])
+    whole = joined_tokens([program, *args])
     handed = _handed_settings(program, args)
     if not all(map(_fixed_setting, handed)):
         return None
-    if handed and program in _EXPORTS:
+    if handed and program in EXPORTS:
         grant = Grant(whole, exact=True, lasting=False)
-    elif program in _WRAPPERS and args:
+    elif program in WRAPPERS and args:
         rest = args[1:] if program == "timeout" else args
-        inner = _grant(rest) if rest and not args[0].startswith("-") else Grant(whole.partition(" ")[2], exact=True)
+        inner = grant_for(rest) if rest and not args[0].startswith("-") else Grant(whole.partition(" ")[2], exact=True)
         if inner is None:
             return None
         grant = inner._replace(key=f"{program} {inner.key}", lasting=inner.lasting and not handed)
@@ -513,10 +513,10 @@ def _grant(tokens: list[str]) -> Grant | None:
         grant = Grant(whole, exact=True, lasting=False, destroys=True)
     if _sets_approvals(tokens):
         grant = Grant(whole, exact=True, lasting=False, destroys=grant.destroys)
-    if re.search(r"[*?]", grant.key) or ("/" not in tokens[0] and _stood_in_for(program)):
+    if re.search(r"[*?]", grant.key) or ("/" not in tokens[0] and stood_in_for(program)):
         grant = grant._replace(lasting=False)
     if settings:
-        grant = grant._replace(key=f"{_joined(settings)} {grant.key}", lasting=False)
+        grant = grant._replace(key=f"{joined_tokens(settings)} {grant.key}", lasting=False)
     return grant
 
 
@@ -534,27 +534,27 @@ REMOTE_READS = {
     "ps": SAFE_COMMANDS["ps"],
     "date": _date_reads,
     "rg": lambda a: not any(x.startswith(("--pre", "--hostname-bin")) for x in a),
-    "sort": lambda a: not any(_has_short_flag(x, "o") or x.startswith(("--o", "--co")) for x in a),
+    "sort": lambda a: not any(has_short_flag(x, "o") or x.startswith(("--o", "--co")) for x in a),
     "uniq": lambda a: all(re.fullmatch(r"-[cdiuz]+", x) for x in a),
-    "tree": lambda a: not any(_has_short_flag(x, "o") or x.startswith("--o") for x in a),
+    "tree": lambda a: not any(has_short_flag(x, "o") or x.startswith("--o") for x in a),
     "find": lambda a: not any(x.startswith(("-delete", "-exec", "-ok", "-fprint", "-fls")) for x in a),
     # Only printing lines (sed -n '10,20p' file): a script can also write files and run commands
     "sed": lambda a: len(a) > 1 and a[0] == "-n" and bool(re.fullmatch(r"(\d+|\$)?(,(\d+|\$))?p", a[1]))
         and not any(x.startswith("-") for x in a[2:]),
     # --output and grep's --open-files-in-pager, however shortened
-    "git": lambda a: _git_safe(a) and not any(x.startswith(("--o", "--ext-diff")) and x != "--oneline" for x in a),
+    "git": lambda a: git_safe(a) and not any(x.startswith(("--o", "--ext-diff")) and x != "--oneline" for x in a),
 }
 
 # What "don't ask again" covers for the read-only commands on one host (in permissions.toml too)
 READ_ONLY = "read-only commands"
 
 
-def _remote_segments(command: str) -> list[list[str]] | None:
+def remote_segments(command: str) -> list[list[str]] | None:
     """The parts of a command that runs on another host, or None when it can't be read or writes a file there."""
-    cleaned = _prepare(command)
+    cleaned = prepare_command(command)
     if cleaned is None or "`" in cleaned or "$(" in cleaned:
         return None
-    segments = _segments(cleaned, files=False)
+    segments = command_segments(cleaned, files=False)
     # A variable whose text isn't known: the rules for another host don't look for one
     return None if any(SUBSTITUTED in token for part in segments or [] for token in part) else segments
 
@@ -570,57 +570,57 @@ def _rule_covers(command: str, rule: str, destroys: bool) -> bool:
     return not destroys or "*" in rule or bool(host and not remote) or bool(destructive_reason(remote))
 
 
-def _ssh_grants(args: list[str], allow: list[str]) -> list[Grant] | None:
+def ssh_grants(args: list[str], allow: list[str]) -> list[Grant] | None:
     """
     The approvals an ssh command still needs, each for its host alone: `ssh HOST: read-only commands` until the
     host is approved, and `ssh HOST: PROGRAM` for a program that isn't read-only. None when only this once can
     be approved (a login shell, a tunnel, a redirect). What's approved for this machine doesn't count there.
     """
-    host, remote, plain = _ssh_parts(args)
-    segments = _remote_segments(remote) if host and plain and remote.strip() else None
+    host, remote, plain = ssh_parts(args)
+    segments = remote_segments(remote) if host and plain and remote.strip() else None
     if not segments:
         return None
     prefix = f"ssh {host}: "
 
     def approved(grant: Grant) -> bool:
-        return (grant.key in _approved or grant.key in allow
+        return (grant.key in approved_keys or grant.key in allow
                 or any(_rule_covers(grant.key, rule, grant.destroys) for rule in allow))
 
     needed: list[Grant] = []
     for tokens in segments:
-        program, rest = _program(tokens)
+        program, rest = program_and_args(tokens)
         if program is None:
             return None
         rule = REMOTE_READS.get(program, False)
         if rule is None or (rule is not False and rule(rest)):
             continue
-        grant = _grant(tokens)
+        grant = grant_for(tokens)
         if grant is None:
             return None
         grant = grant._replace(key=prefix + grant.key)
         if not approved(grant) and grant not in needed:
             needed.append(grant)
     reads = Grant(prefix + READ_ONLY, exact=True)
-    trusted = approved(reads) or any(k.startswith(prefix) for k in (*_approved, *allow))
+    trusted = approved(reads) or any(k.startswith(prefix) for k in (*approved_keys, *allow))
     return needed if needed or trusted else [reads]
 
 
 def denied_by(command: str) -> str | None:
     """The deny rule the command (or any part of it) matches, if any."""
-    _, deny = _rules()
+    _, deny = rules_in_force()
     if not deny:
         return None
     parts = [command]
     waiting = [command]
     while waiting:
         part = waiting.pop()
-        segments, inner, _ = _split(part) or ([], [], {})
+        segments, inner, _ = split_command(part) or ([], [], {})
         # The text as written too: it can often be split when its substitutions or loops can't be read
-        text = _prepare(part) or ""
-        written = _segments(text)
-        for seg in [*segments, *(_split_for_danger(text) if written is None else written)]:
+        text = prepare_command(part) or ""
+        written = command_segments(text)
+        for seg in [*segments, *(split_for_danger(text) if written is None else written)]:
             # `CI=1 git push` and `do git push` run what a rule for `git push` is about
-            bare = list(itertools.dropwhile(lambda w: w in _SHELL_KEYWORDS or ASSIGNMENT.match(w), seg))
+            bare = list(itertools.dropwhile(lambda w: w in SHELL_KEYWORDS or ASSIGNMENT.match(w), seg))
             parts += [" ".join(seg), " ".join(bare)]
         waiting += inner
     return next((rule for rule in deny for part in parts if matches(part, rule)), None)
@@ -635,7 +635,7 @@ def _saved_rule_covers(tokens: list[str], grant: Grant, allow: list[str]) -> boo
         return False
     settings, plain = _without_settings(tokens)
     handed = _handed_settings(os.path.basename(plain[0]), plain[1:]) if plain else []
-    if _program(tokens)[0] is None:
+    if program_and_args(tokens)[0] is None:
         forms = [] if settings else [" ".join(plain)]    # no rule is about one of these settings
     else:
         forms = [" ".join(tokens), *([] if settings else [" ".join(plain)])]
@@ -653,25 +653,25 @@ _DEEPEST_PATTERN = 100
 
 def _names_outside(word: str, folders: Collection[Path]) -> bool:
     """Whether an argument or setting names, or may name, a place outside the workspace: `/tmp/x.py`, `--rootdir=/tmp`."""
-    word = _PWD.sub(".", word)
+    word = PWD.sub(".", word)
     # Names git printed are files of the workspace, and pytest reads more arguments from @file
-    if _UNREAD.search(word.replace(_LISTED, "")) or word.startswith("@"):
+    if UNREAD.search(word.replace(LISTED_OUTPUT, "")) or word.startswith("@"):
         return True
     pieces = {word, word.partition("=")[2], *re.split(r"[\s=:,]+", word)}
     if re.match(r"-[^-]", word):
         # A short option, or several, can have its value joined to it: -c/tmp/x.ini, -qclink.ini
-        places = _GLOB.search(word) or re.search(r"/|~|\.\.", word)
+        places = GLOB.search(word) or re.search(r"/|~|\.\.", word)
         if places and len(word) > _LONGEST_JOINED:
             return True
         # Without any, only a name that is a link leads elsewhere
         pieces |= {word[i:] for i in range(2 if places else max(2, len(word) - _LONGEST_NAME), len(word))}
     for piece in pieces:
         # `.?` finds `..` too, and any name a pattern finds can be a link
-        if _GLOB.search(piece):
-            parts = [_closed(part) for part in piece.split("/")]
+        if GLOB.search(piece):
+            parts = [with_brackets_closed(part) for part in piece.split("/")]
             if len(parts) > _DEEPEST_PATTERN or any(
                     part[:1] == "." and fnmatch.fnmatchcase("..", part) for part in parts) or not all(
-                    _inside(Path(name)) for folder in folders for name in glob.glob(str(folder / "/".join(parts)))):
+                    inside_checkout(Path(name)) for folder in folders for name in glob.glob(str(folder / "/".join(parts)))):
                 return True
         found = re.search(r"/|~|(?<![\w.])\.\.(?![\w.])", piece)
         if not found and not any(os.path.islink(folder / piece) for folder in folders):
@@ -679,8 +679,8 @@ def _names_outside(word: str, folders: Collection[Path]) -> bool:
         path = Path(os.path.expanduser(piece[found.start():] if found and piece.startswith("-") else piece))
         for full in (folder / path for folder in folders):
             # A virtual environment's python is a link to the one it was made with
-            interpreter = _INTERPRETER.fullmatch(path.name) and _inside(full.parent)
-            if path != Path(os.devnull) and not interpreter and not _inside(full):
+            interpreter = INTERPRETER.fullmatch(path.name) and inside_checkout(full.parent)
+            if path != Path(os.devnull) and not interpreter and not inside_checkout(full):
                 return True
     return False
 
@@ -690,65 +690,65 @@ def _works_outside(tokens: list[str], folders: Collection[Path] | None) -> bool:
     Whether a part of a command may run code from outside the workspace and the checkout it came from: a program there
     that's only named like an allowed one, or one that runs a folder's code and works there or is pointed there.
     """
-    program, args = _program(tokens)
+    program, args = program_and_args(tokens)
     if program is None:
         return False
-    folders = folders if folders is None else set(folders) or {_folder()}
-    at = os.path.expanduser(_PWD.sub(".", os.path.dirname(tokens[-len(args) - 1])))
-    if at and (_UNREAD.search(at) or _GLOB.search(at)):
+    folders = folders if folders is None else set(folders) or {workspace_or_start()}
+    at = os.path.expanduser(PWD.sub(".", os.path.dirname(tokens[-len(args) - 1])))
+    if at and (UNREAD.search(at) or GLOB.search(at)):
         return True
-    if at and program not in _PLAIN_READERS and at not in _PROGRAM_FOLDERS | set(os.get_exec_path()) and not (
-            all(_inside(folder / at) for folder in folders or [Path(os.path.abspath(os.sep))])):
+    if at and program not in PLAIN_READERS and at not in PROGRAM_FOLDERS | set(os.get_exec_path()) and not (
+            all(inside_checkout(folder / at) for folder in folders or [Path(os.path.abspath(os.sep))])):
         return True
     python = program in ("python", "python3")
-    if program not in _RUNS_FOLDERS_CODE or python and args == ["--version"]:
+    if program not in RUNS_FOLDERS_CODE or python and args == ["--version"]:
         return False
     if folders is None:
         return True
     # Git's own options for another folder ask already. A path that git or these modules are given is only read
     reads = program == "git" or python and args[:1] == ["-m"] and args[1:2] in (["ruff"], ["py_compile"], ["compileall"])
-    loads = [setting.partition("=")[2] for setting in tokens[:-len(args) - 1] if setting.partition("=")[0] in _LOADS_CODE]
+    loads = [setting.partition("=")[2] for setting in tokens[:-len(args) - 1] if setting.partition("=")[0] in LOADS_CODE]
     return any(_names_outside(word, folders) for word in (loads if reads else [*loads, *args]))
 
 
-def _segment_safe(tokens: list[str], allow: list[str] | None = None, saved: bool = True,
+def segment_safe(tokens: list[str], allow: list[str] | None = None, saved: bool = True,
                   folders: Collection[Path] | None = ()) -> bool:
     """
     Whether a part of a command runs without asking. Without `saved`, only what does by itself counts. `folders` are
-    those it may run in (see _folders).
+    those it may run in (see folders_run_in).
     """
-    if (plain := _without_own_path(tokens)) and _segment_safe(plain, allow, saved, folders):
+    if (plain := without_own_path(tokens)) and segment_safe(plain, allow, saved, folders):
         return True
-    program, args = _program(tokens)
+    program, args = program_and_args(tokens)
     if tokens[:1] == ["rm"] and TEMP_FOLDER in tokens:
-        return not _stood_in_for("rm")    # only what _own_folders_deleted made of it has that mark by itself
+        return not stood_in_for("rm")    # only what _own_folders_deleted made of it has that mark by itself
     if program is None:
         plain = _without_inert_settings(tokens)
-        if plain is not None and _segment_safe(plain, saved=False, folders=folders):
+        if plain is not None and segment_safe(plain, saved=False, folders=folders):
             return True
         # What $(...) prints could be options no one approved
-        grant = _grant(tokens) if saved and not any(SUBSTITUTED in token for token in tokens) else None
-        return grant is not None and (grant.key in _approved or _saved_rule_covers(tokens, grant, allow or []))
+        grant = grant_for(tokens) if saved and not any(SUBSTITUTED in token for token in tokens) else None
+        return grant is not None and (grant.key in approved_keys or _saved_rule_covers(tokens, grant, allow or []))
     started = tokens[-len(args) - 1]
-    if "/" not in started and _stood_in_for(program):
-        grant = _grant(tokens) if saved and not any(SUBSTITUTED in token for token in tokens) else None
-        return grant is not None and grant.key in _approved
-    named = program not in _PLAIN_READERS or "/" not in started or os.path.dirname(started) in _PROGRAM_FOLDERS
+    if "/" not in started and stood_in_for(program):
+        grant = grant_for(tokens) if saved and not any(SUBSTITUTED in token for token in tokens) else None
+        return grant is not None and grant.key in approved_keys
+    named = program not in PLAIN_READERS or "/" not in started or os.path.dirname(started) in PROGRAM_FOLDERS
     if any(SUBSTITUTED in token for token in tokens[-len(args) - 1:]):
         # Its output could be the program, or options no one approved, so only SAFE_COMMANDS counts
-        if not named or SUBSTITUTED in started or program in _OPTIONS_MATTER or _works_outside(tokens, folders):
+        if not named or SUBSTITUTED in started or program in OPTIONS_MATTER or _works_outside(tokens, folders):
             return False
         rule = SAFE_COMMANDS.get(program, False)
         return rule is None or (rule is not False and bool(rule(args)))
-    if saved and (_approved or allow) and (grant := _grant(tokens)):
-        if grant.key in _approved or grant.key in (allow or []):
+    if saved and (approved_keys or allow) and (grant := grant_for(tokens)):
+        if grant.key in approved_keys or grant.key in (allow or []):
             return True
         if _saved_rule_covers(tokens, grant, allow or []):
             return True
     if program == "ssh":
-        return saved and _ssh_grants(args, allow or []) == []
+        return saved and ssh_grants(args, allow or []) == []
     rule = SAFE_COMMANDS.get(program, False)
-    if rule is False or not named or (program in _OPTIONS_MATTER and any(_HIDES_OPTION.search(a) for a in args)):
+    if rule is False or not named or (program in OPTIONS_MATTER and any(HIDES_OPTION.search(a) for a in args)):
         return False
     if _works_outside(tokens, folders):
         return False
@@ -769,21 +769,21 @@ def command_is_safe(command: str, _outer: Known | None = None, saved: bool = Tru
         return False
     if saved and reaches_beyond(command):
         saved = False    # nothing the person allowed covers it
-    if saved and ONLY_THIS + command in _approved:
+    if saved and ONLY_THIS + command in approved_keys:
         return True
-    split = _split(command, _outer)
+    split = split_command(command, _outer)
     if split is None:
         return False
     segments, inner, known = split
-    allow = _rules()[0] if saved else []
-    folders = _folders(command, segments, _start)
+    allow = rules_in_force()[0] if saved else []
+    folders = folders_run_in(command, segments, _start)
     count = rules_for(command, segments, allow, _start)
-    return (all(_segment_safe(segment, count(segment), saved, folders) for segment in segments)
+    return (all(segment_safe(segment, count(segment), saved, folders) for segment in segments)
             and all(command_is_safe(part, known, saved, folders) for part in inner))
 
 
 # Programs that change none of the files they're given, though they may ask for another reason
-_LEAVES_FILES = _EXPORTS | {"for", "case", "read", "test", "[", "[[", "more", "bat", "cmp", "jq", "md5", "md5sum",
+LEAVES_FILES = EXPORTS | {"for", "case", "read", "test", "[", "[[", "more", "bat", "cmp", "jq", "md5", "md5sum",
                             "shasum", "sha1sum", "sha256sum", "printf", "ssh"}
 # Their subcommands that do so too, whatever a message in them says
 _LEAVE_FILES = {"git": GIT_READ | {"add", "commit", "push", "reset", "tag"}, "gh": {"pr", "issue"},
@@ -791,7 +791,7 @@ _LEAVE_FILES = {"git": GIT_READ | {"add", "commit", "push", "reset", "tag"}, "gh
 # Programs whose last argument is the file or folder they write to, and the others are only read
 _COPIES = {"cp", "rsync", "scp", "ditto", "install"}
 # What only running the command fills in: variables and substitutions
-_FILLED_IN = re.compile(rf"\$\{{[^}}]*\}}|\$\w*|`|{SUBSTITUTED}")
+FILLED_IN = re.compile(rf"\$\{{[^}}]*\}}|\$\w*|`|{SUBSTITUTED}")
 _UNCLOSED = re.compile(rf"\$\w*|`|{SUBSTITUTED}")
 # {a,b}, which is written out before the command runs
 _BRACES = re.compile(r"(?<!\$)\{[^{},]*,[^{}]*\}")
@@ -806,7 +806,7 @@ def settings_changed(command: str) -> Path | None:
     if command_is_safe(command, saved=False):
         return None
     plain = re.sub(r"[\\'\"]", "", command).casefold()
-    return next((file for file in settings_files() if _changes(command, file, file.name in plain, {_folder()})), None)
+    return next((file for file in settings_files() if _changes(command, file, file.name in plain, {workspace_or_start()})), None)
 
 
 def _changes(command: str, file: Path, mentioned: bool, folders: set[Path], depth: int = 0) -> bool:
@@ -817,25 +817,25 @@ def _changes(command: str, file: Path, mentioned: bool, folders: set[Path], dept
     if depth > 4:
         return mentioned
     if any(_changes(found.group(1) or found.group(2), file, mentioned, folders, depth + 1)
-           for found in _SUBSHELL_CMD.finditer(command)):
+           for found in SUBSHELL_CMD.finditer(command)):
         return True
-    text = _strip_heredocs(command) or command
+    text = strip_heredocs(command) or command
     # A `cd` in a subshell, a pipe or a loop, or one that may not run, leaves other commands where they were
-    apart = _LONE_AMPERSAND.search(text) or re.search(r"[()|]|\b(?:for|while|until)\b", text)
-    for segment in _split_for_danger(text, redirects=True):
+    apart = LONE_AMPERSAND.search(text) or re.search(r"[()|]|\b(?:for|while|until)\b", text)
+    for segment in split_for_danger(text, redirects=True):
         words: list[str] = []
         written: list[str] = []
         read: list[str] = []
         rest = iter(segment)
         for word in rest:
-            if word in _REDIRECT_OPS:
+            if word in REDIRECT_OPS:
                 (written if ">" in word else read).append(next(rest, ""))
             else:
                 words.append(word)
         if any(_may_name(word, file, mentioned, folders) for word in dict.fromkeys(written)):
             return True
         piped = any(os.path.basename(word) == "xargs" for word in words)
-        words = _unwrapped(words)
+        words = unwrapped(words)
         if words[:2] == ["uv", "run"]:
             words = words[2:]
         if not words:
@@ -843,25 +843,25 @@ def _changes(command: str, file: Path, mentioned: bool, folders: set[Path], dept
         program, args = os.path.basename(words[0]), words[1:]
         if program in ("cd", "pushd"):
             there = [arg for arg in args if arg not in ("-P", "-L", "--")]
-            to = _PWD.sub(".", there[0]) if there else "~"
-            if _FILLED_IN.search(to) or to == "-":
+            to = PWD.sub(".", there[0]) if there else "~"
+            if FILLED_IN.search(to) or to == "-":
                 folders = folders | ({file.parent} if mentioned else set())
                 continue
             led = {folder / os.path.expanduser(to) for folder in folders}
             folders = led if not apart and all(map(os.path.isdir, led)) else folders | led
             continue
-        if program == "eval" or program in SHELLS and any(_has_short_flag(arg, "c") for arg in args):
-            at = 0 if program == "eval" else next(i for i, arg in enumerate(args) if _has_short_flag(arg, "c")) + 1
+        if program == "eval" or program in SHELLS and any(has_short_flag(arg, "c") for arg in args):
+            at = 0 if program == "eval" else next(i for i, arg in enumerate(args) if has_short_flag(arg, "c")) + 1
             if _changes(" ".join(args if program == "eval" else args[at:at + 1]), file, mentioned, folders, depth + 1):
                 return True
             continue
-        if program in _LEAVES_FILES or not piped and _segment_safe(words, saved=False):
+        if program in LEAVES_FILES or not piped and segment_safe(words, saved=False):
             continue
         if program == "git":
             while args and args[0].startswith("-"):
                 if args[0] == "-C" and args[1:]:
                     folders = folders | {folder / os.path.expanduser(args[1]) for folder in folders}
-                args = args[2 if args[0] in _GIT_VALUES else 1:]
+                args = args[2 if args[0] in GIT_VALUES else 1:]
             if any(arg.startswith("--ou") and _may_name(arg, file, mentioned, folders) for arg in args):
                 return True
             if "--cached" in args or ("--staged" in args and "--worktree" not in args):
@@ -887,7 +887,7 @@ def _changes(command: str, file: Path, mentioned: bool, folders: set[Path], dept
         if any(_may_name(arg, file, mentioned, folders) for arg in args) or piped and mentioned:
             return True
         # A program on standard input, or handed down a pipe
-        if (program in SHELLS or _INTERPRETER.fullmatch(program)) and all(arg.startswith("-") for arg in args) and (
+        if (program in SHELLS or INTERPRETER.fullmatch(program)) and all(arg.startswith("-") for arg in args) and (
                 mentioned and ("|" in text or _may_name(command, file, mentioned, folders))):
             return True
     return False
@@ -896,7 +896,7 @@ def _changes(command: str, file: Path, mentioned: bool, folders: set[Path], dept
 def _may_name(word: str, file: Path, mentioned: bool, folders: Collection[Path]) -> bool:
     """Whether a word of a command, or a piece of it (`of=x`, a program's text), names `file`, or may."""
     pieces = {word, *re.split(r"[\s=:,;|&<>()\[\]'\"]+", word)}
-    if _has_short_flag(word, ""):
+    if has_short_flag(word, ""):
         pieces.add(word[2:])    # -omodulus.toml
     if word.startswith(":"):
         pieces.add(word.lstrip(":/"))    # git's name for a file from the top
@@ -909,21 +909,21 @@ def _may_name(word: str, file: Path, mentioned: bool, folders: Collection[Path])
             yield os.path.normpath(folder / os.path.expanduser(piece))
 
     try:
-        if len(pieces) > 1 and any(_no_circle(Path(place).resolve()) == file.parent
+        if len(pieces) > 1 and any(no_circle(Path(place).resolve()) == file.parent
                                    for piece in pieces - {"", "."} for place in places(piece)):
             folders = {*folders, file.parent}    # a program that names the folder may put the two together
         for piece in {_BRACES.sub("*", piece) for piece in pieces - {""}}:
-            plain = _PWD.sub(".", piece)
+            plain = PWD.sub(".", piece)
             # After the last } no ${ is closed, and each would be read to the end to see that
             closed = plain.rfind("}") + 1
-            loose = _FILLED_IN.sub("*", plain[:closed]) + _UNCLOSED.sub("*", plain[closed:])
+            loose = FILLED_IN.sub("*", plain[:closed]) + _UNCLOSED.sub("*", plain[closed:])
             if loose != piece and not mentioned:
                 continue
-            if _GLOB.search(loose):
-                patterns = [_closed(loose)] if loose != piece and loose.startswith("*") else map(_closed, places(loose))
+            if GLOB.search(loose):
+                patterns = [with_brackets_closed(loose)] if loose != piece and loose.startswith("*") else map(with_brackets_closed, places(loose))
                 if any(fnmatch.fnmatchcase(target, pattern.casefold()) for pattern in patterns for target in targets):
                     return True
-            elif any(not targets.isdisjoint({place.casefold(), str(_no_circle(Path(place).resolve())).casefold()})
+            elif any(not targets.isdisjoint({place.casefold(), str(no_circle(Path(place).resolve())).casefold()})
                      for place in places(loose)):
                 return True
     except (OSError, RuntimeError, ValueError):

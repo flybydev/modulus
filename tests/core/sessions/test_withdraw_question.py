@@ -18,7 +18,7 @@ from code_tools.coordination.sessions import answer_session
 from code_tools.editing.files import write_file
 from code_tools.session_tools import withdraw_question
 from code_tools.shell.approval import _approve
-from code_tools.state import _edits_allowed
+from code_tools.state import edits_allowed
 
 from modulus.core.resources.human import BatchItem, NoOneToAsk, QuestionWithdrawn, ask_user, asking, asking_together
 from modulus.core.resources.inbox import TaskInbox, with_inbox
@@ -493,7 +493,7 @@ def test_asking_the_same_live_takes_the_kept_question_off_the_screen():
 
 
 def test_a_withdrawn_question_about_a_folder_without_git_is_asked_again(workspace):
-    _edits_allowed.clear()
+    edits_allowed.clear()
     asked = []
 
     def person(question, choices):
@@ -508,7 +508,7 @@ def test_a_withdrawn_question_about_a_folder_without_git_is_asked_again(workspac
             write_file("a.txt", "x")
         assert len(asked) == 2 and (workspace / "a.txt").read_text() == "x"
     finally:
-        _edits_allowed.clear()
+        edits_allowed.clear()
 
 
 def answer_from_elsewhere(question_id, answer="yes"):

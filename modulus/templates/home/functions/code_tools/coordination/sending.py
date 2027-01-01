@@ -5,7 +5,7 @@
 """
 Tools for sending another live local Modulus session a message and taking it back.
 
-A worker (see `sessions._opened_here`) gets the message as a request of its own, which may come with a brief: files to
+A worker (see `sessions.is_own_worker`) gets the message as a request of its own, which may come with a brief: files to
 read, files that are its own, and limits on what it may cost. Any other session gets it as a note marked as from this one,
 and the person is asked first.
 """
@@ -15,10 +15,10 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal, NamedTuple
 
 from code_tools.approvals.actions import Action
-from code_tools.approvals.paths import _first_lines
+from code_tools.approvals.paths import first_lines
 from code_tools.approvals.permissions import permit
 from code_tools.coordination.ownership import overlaps
-from code_tools.coordination.sessions import _find_session, _opened_here
+from code_tools.coordination.sessions import find_session, is_own_worker
 
 # The most text a request with files in it may have, in bytes: the message has to fit on the socket
 MAX_BRIEF_BYTES = 24 * 1024
@@ -31,7 +31,7 @@ def message_action(kind: str, target: str, named: str, where: str, text: str, la
     session acts on what it's told, and nothing here shows what that does.
     """
     return Action(
-        "message", f"Send a message to {named} in {where}?\n\n{_first_lines(text)}", summary=f"send a message to {named}",
+        "message", f"Send a message to {named} in {where}?\n\n{first_lines(text)}", summary=f"send a message to {named}",
         change=text, keys=(f"message: {kind} {target}",), covers=f"messages to {named}", in_workspace=False,
         lasting=lasting, person_decides=True, doing=f"send a message to {named}",
         needs=f"cannot send a message to {named} without interactive approval")
@@ -81,7 +81,7 @@ def send_to_session(
         return "Error: message text cannot be empty."
     ctx = current_session_context() or {}
     me = str(ctx.get("session_id") or "")
-    target, problem = _find_session(query)
+    target, problem = find_session(query)
     if target is None:
         return problem
     if me and _id(target) == me:
@@ -106,7 +106,7 @@ def send_to_session(
         except ValueError as exc:
             return f"Error: {exc}"
 
-    opened_here = _opened_here(target)
+    opened_here = is_own_worker(target)
     if opened_here and not note:
         return _send_request(target, 1 if task is None else task, given, fresh, priority, me)
     if fresh:
@@ -217,7 +217,7 @@ def withdraw_message(
     from modulus.core.sessions.bus import withdraw_message as withdraw
 
     query, message_id = (session or "").strip(), (message_id or "").strip()
-    target, problem = _find_session(query)
+    target, problem = find_session(query)
     if target is None and not (messages.valid_id(query) and (messages.folder() / query).is_dir()):
         return f"{problem} For one that has closed, give its whole ID."
     sid = str(target.get("session_id")) if target is not None else query

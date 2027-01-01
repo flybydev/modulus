@@ -23,7 +23,7 @@ from modulus.core.resources.human import asking
 from tests.support.tool_parts import code
 
 _FLOW = load_function(f"{HOME_TEMPLATE}/functions/code.prepare_commit").__globals__
-cm, usable = _FLOW["commit_message"], _FLOW["_usable_commit_message"]
+cm, usable = _FLOW["commit_message"], _FLOW["usable_commit_message"]
 RECENT = ["Add a", "Fix b"]
 
 
@@ -142,8 +142,8 @@ def test_the_last_try_cuts_a_long_subject_where_a_clause_ends():
 
 def test_a_subject_that_counts_files_is_refused_and_not_shown_as_an_example(monkeypatch):
     assert usable("Update worktree.py and 7 other files", "", RECENT)[0] is None
-    monkeypatch.setitem(_FLOW, "_run", lambda *a: (0, "Add a\nUpdate worktree.py and 7 other files\nFix b\n"))
-    assert _FLOW["_recent_subjects"]() == RECENT
+    monkeypatch.setitem(_FLOW, "run_program", lambda *a: (0, "Add a\nUpdate worktree.py and 7 other files\nFix b\n"))
+    assert _FLOW["recent_subjects"]() == RECENT
 
 
 # ----------------------------
@@ -247,7 +247,7 @@ def _through_the_steps(repo, written, *messages):
         ctx.step = "check_message"
         ctx.outputs["check_message"] = _FLOW["check_message"](messages[0], ctx)
         subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
-        chosen = _FLOW["_choose_message"](messages[-1], ctx, False, ctx.request, rejected := {})
+        chosen = _FLOW["choose_message"](messages[-1], ctx, False, ctx.request, rejected := {})
         return json.loads(ctx.outputs["check_message"]), chosen, rejected
     return contextvars.copy_context().run(steps)
 

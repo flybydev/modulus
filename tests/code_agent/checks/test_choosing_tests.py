@@ -52,8 +52,8 @@ def test_a_module_most_tests_import_skips_the_pre_run_of_its_tests(repo, monkeyp
     monkeypatch.setattr(impact, "RELATED_MAX", 2)
     settings.set_var("TEST_SCOPE", "auto")
     runs = []
-    real = git_and_checks._run_tests_in
-    monkeypatch.setattr(git_and_checks, "_run_tests_in", lambda folder, command, label=None: runs.append(command)
+    real = git_and_checks.run_tests_in
+    monkeypatch.setattr(git_and_checks, "run_tests_in", lambda folder, command, label=None: runs.append(command)
                         or real(folder, command, label))
     lead = SimpleNamespace(outputs={"route": '{"route": "task"}', "lead": "done"}, step="check")
     code("baseline")("fix add", lead)
@@ -203,7 +203,7 @@ def test_rule_tests_alone_do_not_settle_a_change(gated, healthy, monkeypatch, fi
 
 def test_a_rule_test_picked_only_in_part_runs_whole_and_once():
     picked = ["tests/test_a.py::test_x", "tests/test_b.py::test_y", "tests/test_c.py"]
-    assert git_and_checks._with_rules(picked, ["tests/test_a.py", "tests/test_c.py"]) == [
+    assert git_and_checks.with_rule_tests(picked, ["tests/test_a.py", "tests/test_c.py"]) == [
         "tests/test_b.py::test_y", "tests/test_c.py", "tests/test_a.py"]
 
 
@@ -253,20 +253,20 @@ def test_the_tests_of_recorded_files_count_in_the_first_looks_share_and_have_a_c
     recorded = {"tests/test_a.py": ["tests/test_a.py::test_x", "tests/test_a.py::test_y"], "tests/test_big.py": [],
                 "tests/test_b.py": []}
     near = ["tests/test_near.py", "tests/test_far.py"]
-    look = git_and_checks._first_look([*near, *recorded], ["pkg/x.py"], counts, recorded)
+    look = git_and_checks.first_look([*near, *recorded], ["pkg/x.py"], counts, recorded)
     # Four of the ten are for the recorded files. test_big has more than that, so it waits for its turn
     assert look == [*recorded["tests/test_a.py"], "tests/test_b.py", "tests/test_near.py"]
-    assert git_and_checks._first_look(near, ["pkg/x.py"], counts) == near
+    assert git_and_checks.first_look(near, ["pkg/x.py"], counts) == near
     # Of more functions than the cap, the first ones
     many = [f"tests/test_a.py::test_{n}" for n in range(9)]
-    assert git_and_checks._first_look(near, ["pkg/x.py"], counts, {"tests/test_a.py": many}) == [*many[:4], "tests/test_near.py"]
+    assert git_and_checks.first_look(near, ["pkg/x.py"], counts, {"tests/test_a.py": many}) == [*many[:4], "tests/test_near.py"]
     # With room left the whole file runs, and still first
     monkeypatch.setattr(git_and_checks, "FIRST_LOOK_TESTS", 30)
     one = {"tests/test_a.py": many[:1]}
-    assert git_and_checks._first_look([*one, *near], ["pkg/x.py"], counts, one) == ["tests/test_a.py", *near]
+    assert git_and_checks.first_look([*one, *near], ["pkg/x.py"], counts, one) == ["tests/test_a.py", *near]
     # One of the change's own test files runs whole, once
     monkeypatch.setattr(git_and_checks, "FIRST_LOOK_TESTS", 10)
-    changed = git_and_checks._first_look([*near, *recorded], ["tests/test_a.py"], counts, recorded)
+    changed = git_and_checks.first_look([*near, *recorded], ["tests/test_a.py"], counts, recorded)
     assert changed == ["tests/test_b.py", "tests/test_a.py"]
 
 
@@ -301,7 +301,7 @@ def _revised(script, *revisions, files=LARGE, request="@task add modules", on_ev
 
     def review(verdict):
         def read():
-            said.append(git_and_checks._baseline[Path(WORKSPACE_OVERRIDE.get() or "")]["tests_run"])
+            said.append(git_and_checks.baselines[Path(WORKSPACE_OVERRIDE.get() or "")]["tests_run"])
             return verdict
         return read
     flow = change(script, files, code=[lambda: write_in_worktree(files) or "Made the change", *revisions,
@@ -401,7 +401,7 @@ def test_after_a_whole_run_by_the_lead_failed_the_check_takes_a_first_look_again
 
     def revise_and_run_everything():
         write_in_worktree(SMALL_REVISION)
-        git_and_checks._test_run()        # what the lead's run_tests runs; the check goes by its result
+        git_and_checks.suite_result()        # what the lead's run_tests runs; the check goes by its result
         return "Revised it"
     _revised(script, revise_and_run_everything, _writes({"pkg/m1.py": BIG + "x = 1\n"}))
     # Besides the failing test on its own, once more

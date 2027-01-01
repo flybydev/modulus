@@ -14,18 +14,18 @@ from pathlib import Path
 from typing import Literal
 
 from code_tools.approvals.actions import Action
-from code_tools.approvals.saved_rules import PERMISSIONS, _folder, _permission_workspace, _user_file
+from code_tools.approvals.saved_rules import PERMISSIONS, permission_workspace, user_rules_file, workspace_or_start
 from code_tools.approvals.secret_names import SENSITIVE
-from code_tools.state import _checkout, git_ignores, workspace
+from code_tools.state import checkout_of, git_ignores, workspace
 
 
-def _in_workspace(path: Path) -> bool:
+def in_workspace(path: Path) -> bool:
     root = workspace()
     path = path.resolve()
     return path == root or root in path.parents
 
 
-def _too_broad(folder: Path) -> bool:
+def too_broad(folder: Path) -> bool:
     """The home folder and those above it: allowing one would cover nearly everything."""
     home = Path.home().resolve()
     return folder == home or folder in home.parents or folder == Path(folder.anchor)
@@ -41,7 +41,7 @@ def added_folders() -> list[Path]:
     # Relative to where the person started modulus: the process itself runs in the project's folder
     base = Path(os.environ.get("MODULUS_CWD") or os.getcwd())
     folders = [(base / os.path.expanduser(name)).resolve() for name in listed.split(os.pathsep) if name.strip()]
-    return [f for f in folders if not _too_broad(f)]
+    return [f for f in folders if not too_broad(f)]
 
 
 def path_action(kind: Literal["read", "write"], path: Path, change: str = "") -> Action:
@@ -49,9 +49,9 @@ def path_action(kind: Literal["read", "write"], path: Path, change: str = "") ->
     path = Path(os.path.expanduser(path)).resolve()
     folder = path if path.is_dir() else path.parent
     # In a folder that's too broad only the file is remembered, and the folder itself never is
-    covered = folder if not _too_broad(folder) else path if path != folder else None
-    where = "" if _in_workspace(path) else " (outside the workspace)"
-    shown = f"\n\n{_first_lines(change)}" if change else ""
+    covered = folder if not too_broad(folder) else path if path != folder else None
+    where = "" if in_workspace(path) else " (outside the workspace)"
+    shown = f"\n\n{first_lines(change)}" if change else ""
     if SENSITIVE.search(path.as_posix()):
         # With its path, so a deny rule for the folder holds
         return replace(secrets_action(str(path)), path=path) if kind == "read" else Action(
@@ -59,7 +59,7 @@ def path_action(kind: Literal["read", "write"], path: Path, change: str = "") ->
             secrets=str(path), doing=f"change {path}",
             needs=f"changing {path}{where} needs a person's approval, and no one can approve it here")
     verb, ing = ("Read from", "reading") if kind == "read" else ("Write to", "changing")
-    return Action(kind, f"{verb} {_tilde(folder)}/{where}?\n\n  {path}{shown}"
+    return Action(kind, f"{verb} {with_tilde(folder)}/{where}?\n\n  {path}{shown}"
                   + (f"\n\nNeeds your approval: `{kind}: {covered}`" if covered else ""), summary=f"{kind} {path}",
                   path=path, change=change, keys=(f"{kind}: {covered}",) if covered else (),
                   doing=f"{'read' if kind == 'read' else 'change'} {path}",
@@ -74,12 +74,12 @@ def secrets_action(what: str) -> Action:
                   summary=f"read {what}", secrets=what)
 
 
-def _tilde(folder: Path) -> str:
+def with_tilde(folder: Path) -> str:
     home = Path.home().resolve()
     return f"~/{folder.relative_to(home).as_posix()}" if home in folder.parents else folder.as_posix().rstrip("/")
 
 
-def _first_lines(text: str, most: int = 30) -> str:
+def first_lines(text: str, most: int = 30) -> str:
     lines = text.splitlines()
     more = [f"  [... {len(lines) - most} more lines]"] if len(lines) > most else []
     return "\n".join([*(f"  {line[:300]}" for line in lines[:most]), *more])
@@ -116,10 +116,10 @@ def decides_what_runs(full: Path) -> str:
     """
     if any(part.casefold() == ".git" for part in full.parts) and full.parts[-2:] != (".git", "MODULUS_COMMIT_MSG"):
         return "in git's own folder"
-    rules = (Path.cwd(), _user_file().parent, _permission_workspace() / ".modulus", _folder() / ".modulus")
+    rules = (Path.cwd(), user_rules_file().parent, permission_workspace() / ".modulus", workspace_or_start() / ".modulus")
     if str(full).casefold() in {str((folder / PERMISSIONS).resolve()).casefold() for folder in rules}:
         return "a file of permission rules"
-    return _named(full) if project_settings(full) else ""
+    return settings_file_name(full) if project_settings(full) else ""
 
 
 def settings_files() -> list[Path]:
@@ -128,12 +128,12 @@ def settings_files() -> list[Path]:
     by themselves, their copy in the worktree the agent works in (merged into the project), and the person's connections and rules.
     """
     folders = [project := Path.cwd().resolve()]    # modulus runs in the folder of the project it loaded
-    its, here = _checkout(project), _checkout(_folder())
+    its, here = checkout_of(project), checkout_of(workspace_or_start())
     if its and here and its[1] == here[1]:
         folders.append(here[0] / project.relative_to(its[0]))
-    names = ("modulus.toml", "hooks.toml", *([PERMISSIONS] if project == _user_file().parent.resolve() else []))
+    names = ("modulus.toml", "hooks.toml", *([PERMISSIONS] if project == user_rules_file().parent.resolve() else []))
     return [folder / name for folder in dict.fromkeys(folders) for name in names] + [
-        _user_file().with_name("connections.toml"), _user_file()]
+        user_rules_file().with_name("connections.toml"), user_rules_file()]
 
 
 def project_settings(full: Path) -> bool:
@@ -142,11 +142,11 @@ def project_settings(full: Path) -> bool:
     return not named.isdisjoint({str(full).casefold(), str(full.resolve()).casefold()})
 
 
-def _named(file: Path) -> str:
+def settings_file_name(file: Path) -> str:
     """What one of settings_files() is, for a question: the home project's rules and connections hold in every project."""
     names = {str(own.resolve()).casefold(): name for own, name in (
-        (_user_file(), "your permission rules for every project"),
-        (_user_file().with_name("connections.toml"), "your connections for every project"))}
+        (user_rules_file(), "your permission rules for every project"),
+        (user_rules_file().with_name("connections.toml"), "your connections for every project"))}
     return names.get(str(file.resolve()).casefold(), SETTINGS)
 
 
@@ -160,9 +160,9 @@ def settings_action(file: Path, before: str | None, after: str | None) -> Action
     change = "\n".join(lines) or "(no line changes, only how the lines or the file end)"
     verb = "Delete" if after is None else "Create" if before is None else "Change"
     shown = "\n".join(f"  {line}" for line in change.splitlines())
-    named = f"{file}, {_named(file)}"
+    named = f"{file}, {settings_file_name(file)}"
     return Action(
-        "write", f"{verb} {_tilde(file)}, {_named(file)}?\n\n{shown}\n\nIt decides what runs without a question, so each "
+        "write", f"{verb} {with_tilde(file)}, {settings_file_name(file)}?\n\n{shown}\n\nIt decides what runs without a question, so each "
                  f"change to it is asked about.",
         summary=f"{verb.lower()} {named}", path=file, change=change, person_decides=True, doing=f"{verb.lower()} {file}",
         needs=f"changing {named}, needs a person's approval, and no one can approve it here", otherwise=LEAVE_SETTINGS)

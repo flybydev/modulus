@@ -94,7 +94,7 @@ def misjudged(commands: Iterable[str], safe: bool) -> list[str]:
     """The commands `command_is_safe` says something else of than `safe`, each asked with nothing approved before it."""
     wrong = []
     for command in commands:
-        shell._approved.clear()
+        shell.approved_keys.clear()
         try:
             said = shell.command_is_safe(command)
         except Exception as e:

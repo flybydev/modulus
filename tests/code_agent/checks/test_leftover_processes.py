@@ -90,7 +90,7 @@ def test_what_a_test_run_leaves_is_ended_when_its_time_is_up_or_its_request_is_s
     first = left()
     assert within(10, lambda: not alive(first))
     (repo / "left.pid").unlink()
-    monkeypatch.setattr(git_and_checks, "_stopping", lambda: lambda: (repo / "left.pid").is_file())
+    monkeypatch.setattr(git_and_checks, "stop_check", lambda: lambda: (repo / "left.pid").is_file())
     with pytest.raises(Stopped):
         git_and_checks._run_tests_now(repo, run, "", 60, False)
     assert within(10, lambda: not alive(left())) and neighbour.poll() is None

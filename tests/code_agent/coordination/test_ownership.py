@@ -40,7 +40,7 @@ pytestmark = pytest.mark.usefixtures("quick_briefs")
 def shared(live, repo, monkeypatch):
     """A repository that all sessions of a test work in."""
     monkeypatch.setenv("MODULUS_CWD", str(repo))
-    state._approved.clear()
+    state.approved_keys.clear()
     git(repo, "config", "user.email", "t@example.com")
     (repo / ".gitignore").write_text("build/\n")
     (repo / "core").mkdir()
@@ -100,7 +100,7 @@ class Editor:
 
     def reset(self, path):
         (self.repo / path).write_text("old\n")
-        state._read.clear()
+        state.files_read.clear()
 
 
 # ----------------------------
@@ -111,7 +111,7 @@ class Editor:
 def test_another_workers_file_is_asked_about_in_every_mode_and_a_no_leaves_it(shared, monkeypatch, mode):
     monkeypatch.setenv("CODE_APPROVALS", mode)
     # Broad rules were written for commands and folders
-    monkeypatch.setattr(permissions, "_rules", lambda own=False: (["*", f"write: {shared}"], []))
+    monkeypatch.setattr(permissions, "rules_in_force", lambda own=False: (["*", f"write: {shared}"], []))
     two = Editor(shared)
 
     async def _run():

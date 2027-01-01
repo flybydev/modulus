@@ -6,11 +6,11 @@
 
 import json
 
-from code_tools.git.change_since import _numstat
-from code_tools.state import _baseline, workspace
+from code_tools.git.change_since import numstat
+from code_tools.state import baselines, workspace
 
 
-def _record_evidence(reported: str) -> None:
+def record_evidence(reported: str) -> None:
     """Keep a passing check's command and result for the answer, with the files it was about (checked_state)."""
     try:
         data = json.loads(reported)
@@ -18,7 +18,7 @@ def _record_evidence(reported: str) -> None:
         return
     if isinstance(data, dict) and data.get("passed"):
         what = data.get("summary") or ""
-        base = _baseline.setdefault(workspace(), {})
+        base = baselines.setdefault(workspace(), {})
         if what.startswith("no files changed"):
             base.pop("evidence", None)
             return
@@ -31,7 +31,7 @@ def _record_evidence(reported: str) -> None:
 
 def _checked_lines() -> list[str]:
     """Which tests ran on the change, for the answer: the last check's command and result, and the merge's full run."""
-    base = _baseline.get(workspace(), {})
+    base = baselines.get(workspace(), {})
     lines = []
     checked = base.get("evidence")
     if checked and base.get("evidence_state") == base.get("checked_state"):
@@ -43,20 +43,20 @@ def _checked_lines() -> list[str]:
     return lines
 
 
-def _with_checks(answer: str) -> str:
+def with_checks(answer: str) -> str:
     """The answer for a change that isn't merged, with which tests ran on it (nothing for documentation only)."""
     ran = [line for line in _checked_lines() if not line.startswith("Checked: only documentation changed")]
     return "\n\n".join(part for part in (answer, *ran) if part)
 
 
-def _evidence(since: str) -> str:
+def change_evidence(since: str) -> str:
     """
     What a change provably did, for the end of the answer, a paragraph each: which tests ran and their result, and
     each changed file with its added and removed lines, from git rather than from what the agent said it did.
     """
     lines = _checked_lines()
     files = []
-    for row in _numstat(f"{since}..HEAD"):
+    for row in numstat(f"{since}..HEAD"):
         parts = row.split("\t")
         if len(parts) == 3:
             added, removed, name = parts

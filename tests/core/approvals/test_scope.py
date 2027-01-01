@@ -158,7 +158,7 @@ def test_secrets_in_a_scoped_folder_are_still_only_the_persons(repo, notes):
 
 
 def test_a_deny_rule_beats_a_scope(repo, notes):
-    file = saved_rules._user_file()
+    file = saved_rules.user_rules_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(f'deny = ["read: {notes}"]\n')
     with given(f"@scope read:{notes} Do it", repo), asking(never_asked), pytest.raises(ValueError, match="forbids"):
@@ -179,7 +179,7 @@ def test_a_scoped_claude_session_is_messaged_without_asking(repo, claude, named,
 
 
 def test_a_deny_rule_beats_a_scoped_claude_session(repo, claude):
-    file = saved_rules._user_file()
+    file = saved_rules.user_rules_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('deny = ["message: claude *"]\n')
     with given('@scope claude:"release lead" Do it', repo), asking(never_asked):
@@ -321,7 +321,7 @@ def test_ripgrep_is_told_to_leave_secret_files_out(repo, monkeypatch, path, glob
     (repo / ".env").write_text(f"TOKEN={SECRET}\n")
     ran = []
     monkeypatch.setattr(files.shutil, "which", lambda name: f"/bin/{name}")
-    monkeypatch.setattr(files, "_run", lambda args, timeout: ran.append(args) or (1, ""))
+    monkeypatch.setattr(files, "run_program", lambda args, timeout: ran.append(args) or (1, ""))
     with asking(Person(answer) if answer else never_asked):
         code("search")("TOKEN", path=path, glob=glob)
     [args] = [args for args in ran if args[0] == "rg"]
@@ -684,7 +684,7 @@ def test_ignored_files_are_read_searched_and_listed_without_asking(repo, design,
 
 
 def test_a_deny_rule_covers_ignored_files_in_the_checkout(repo, design, tmp_path):
-    file = saved_rules._user_file()
+    file = saved_rules.user_rules_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(f'deny = ["read: {design}"]\n')
     with worktree_of(repo, tmp_path / "wt"), asking(never_asked):

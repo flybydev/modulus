@@ -13,13 +13,23 @@ import time
 from pathlib import Path
 from typing import Any
 
-from code_tools.checks.running_tests import _test_run
-from code_tools.checks.static_checks import _run_static_checks, check_commands
+from code_tools.checks.running_tests import suite_result
+from code_tools.checks.static_checks import check_commands, run_static_checks
 from code_tools.git import last_change, rewind
-from code_tools.git.change_since import _snapshot, _untracked
+from code_tools.git.change_since import take_snapshot, untracked_files
 from code_tools.git.stopped_work import no_work_left, on_hold
-from code_tools.state import _baseline, _is_git, _json, _plans, _results, _run, _tree_state, _var, workspace
-from code_tools.stopping import _watch_step
+from code_tools.state import (
+    baselines,
+    is_git,
+    loads_dict,
+    plans,
+    project_var,
+    run_program,
+    suite_results,
+    tree_state,
+    workspace,
+)
+from code_tools.stopping import watch_step
 from code_tools.todos import save_todos
 from modulus.core.approvals.scope import persons_words
 from modulus.core.git.branches import work_start
@@ -78,14 +88,14 @@ def route(text: str, ctx) -> str:
 
 
 def _pick_route(ctx) -> dict[str, Any]:
-    rules = _json(ctx.outputs.get("rules"))
+    rules = loads_dict(ctx.outputs.get("rules"))
     if rules.get("route") in ROUTES:
         return {"route": rules["route"], "how": rules.get("how", "rules")}
     triage_routes = ("ask", "quick", "task")
     answer = ctx.outputs.get("triage")
     if not answer:
         return {"route": "task", "how": "the triage agent failed, so the lead agent takes it"}
-    triage = _json(answer)
+    triage = loads_dict(answer)
     picked = str(triage.get("route", "")).lower()
     if picked not in triage_routes:
         return {"route": "task", "how": f"couldn't read the triage agent's answer: {answer[:200]!r}"}
@@ -100,7 +110,7 @@ def _pick_route(ctx) -> dict[str, Any]:
 
 def _route_from(ctx) -> str:
     """The route the route step settled on (task when it can't be read)."""
-    picked = _json(ctx.outputs.get("route")).get("route")
+    picked = loads_dict(ctx.outputs.get("route")).get("route")
     return picked if picked in ROUTES else "task"
 
 
@@ -119,12 +129,12 @@ def _carried_base() -> str | None:
     from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE
 
     origin = ORIGIN_BRANCH.get()
-    if not origin or not ORIGIN_WORKSPACE.get() or not _is_git():
+    if not origin or not ORIGIN_WORKSPACE.get() or not is_git():
         return None
     # A worktree started from a snapshot of the person's uncommitted files is one commit ahead of their branch:
     # that commit is their work, not an earlier request's, so commits are counted from it
     start = ORIGIN_BASE.get() or origin
-    code, ahead = _run(["git", "rev-list", "--count", f"{start}..HEAD"], 10)
+    code, ahead = run_program(["git", "rev-list", "--count", f"{start}..HEAD"], 10)
     if code != 0 or ahead.strip() == "0":
         return None
     # Without what the origin branch brought in, when it was merged into this one since
@@ -136,10 +146,10 @@ def _nothing_of_before() -> bool:
     from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE
 
     origin = ORIGIN_BRANCH.get()
-    if not origin or not ORIGIN_WORKSPACE.get() or not _is_git():
+    if not origin or not ORIGIN_WORKSPACE.get() or not is_git():
         return False
-    ahead = _run(["git", "rev-list", "--count", f"{ORIGIN_BASE.get() or origin}..HEAD"], 10)
-    status = _run(["git", "status", "--porcelain"], 30)
+    ahead = run_program(["git", "rev-list", "--count", f"{ORIGIN_BASE.get() or origin}..HEAD"], 10)
+    status = run_program(["git", "status", "--porcelain"], 30)
     return (ahead[0], ahead[1].strip()) == (0, "0") and (status[0], status[1].strip()) == (0, "")
 
 
@@ -154,15 +164,15 @@ def _static_checks_at(commit: str) -> dict | None:
         return nothing
     folder = Path(tempfile.mkdtemp(prefix="modulus-baseline-"))
     try:
-        if _run(["git", "worktree", "add", "--detach", "--quiet", str(folder), commit], 120)[0] != 0:
+        if run_program(["git", "worktree", "add", "--detach", "--quiet", str(folder), commit], 120)[0] != 0:
             return None
         token = WORKSPACE_OVERRIDE.set(str(folder))
         try:
-            return _run_static_checks()
+            return run_static_checks()
         finally:
             WORKSPACE_OVERRIDE.reset(token)
     finally:
-        _run(["git", "worktree", "remove", "--force", str(folder)], 60)
+        run_program(["git", "worktree", "remove", "--force", str(folder)], 60)
         shutil.rmtree(folder, ignore_errors=True)
 
 
@@ -178,7 +188,7 @@ def _snapshot_has_everything(before: dict) -> bool:
     return bool(origin and Path(origin).resolve() != workspace() and before["snapshot"] and not before["untracked"])
 
 
-def _findings_before(before: dict) -> tuple[list[str], str]:
+def findings_before(before: dict) -> tuple[list[str], str]:
     """
     The static checks' findings before the change, worked out when first needed, and why they aren't all of them ("" when
     they are). Then they aren't kept, so the next check looks again.
@@ -198,7 +208,7 @@ def baseline(text: str, ctx) -> str:
     """
     Before a change: note the state of the files (a git snapshot, made without touching anything), so
     only failures the change causes count. Neither the tests nor the static checks are run now: after the change they
-    run once, and only if something fails are they run on this snapshot too (see _before and _findings_before). Outside
+    run once, and only if something fails are they run on this snapshot too (see results_before and findings_before). Outside
     a git repository, or before its first commit, there's no snapshot, so they run now, and so do the static checks where
     the snapshot isn't enough for them (see _snapshot_has_everything). JSON with the route to take, and for a question
     the ask agent handed over (hand_over in session_tools.py), what the person said yes to and what ask found.
@@ -208,42 +218,42 @@ def baseline(text: str, ctx) -> str:
     if handed_over:
         route = "quick"
     root = workspace()
-    _watch_step(ctx)
+    watch_step(ctx)
     # A new task: the last one's todo list and plan don't apply to it
     save_todos(root, [])
-    _plans.pop(root, None)
+    plans.pop(root, None)
     if route == "plan":
-        _plans[root] = "pending"
+        plans[root] = "pending"
     stopped = ctx.stopped if ctx is not None and hasattr(ctx, "stopped") else (lambda: False)
     if stopped():
         return json.dumps({"route": route, "tests_before_the_change": "cancelled"})
-    state = _tree_state()
+    state = tree_state()
     if stopped():
         return json.dumps({"route": route, "tests_before_the_change": "cancelled"})
-    _baseline[root] = {"state": state, "snapshot": _snapshot(), "untracked": _untracked(), "at": time.time(),
+    baselines[root] = {"state": state, "snapshot": take_snapshot(), "untracked": untracked_files(), "at": time.time(),
                        "start": state}
-    rewind.begin_request(_baseline[root]["at"], getattr(ctx, "session_id", None))
+    rewind.begin_request(baselines[root]["at"], getattr(ctx, "session_id", None))
     if on_hold() and _nothing_of_before():
         no_work_left()
     base = _carried_base()
     if base:
         # An earlier request's unmerged work is on this branch: none of it was checked, so it counts as this change
-        _baseline[root].update(state=f"commit:{base}", snapshot=base, untracked=[])
+        baselines[root].update(state=f"commit:{base}", snapshot=base, untracked=[])
         state = None
-    if not base and not stopped() and not _snapshot_has_everything(_baseline[root]):
-        static = _run_static_checks()
-        _baseline[root].update(check_findings=static["findings"], check_unfinished=static["unfinished"])
-    known = _results.get((root, state)) if state else None
+    if not base and not stopped() and not _snapshot_has_everything(baselines[root]):
+        static = run_static_checks()
+        baselines[root].update(check_findings=static["findings"], check_unfinished=static["unfinished"])
+    known = suite_results.get((root, state)) if state else None
     if known is not None:
-        _baseline[root].update(command=known["command"], failing=known["failing"], ok=known["ok"],
+        baselines[root].update(command=known["command"], failing=known["failing"], ok=known["ok"],
                                summary=known["summary"], test_count=known.get("test_count"))
-    elif not _baseline[root]["snapshot"] and not stopped() and (_var("TEST_BASELINE") or "true").lower() != "false":
-        result = _test_run()
-        _baseline[root].update(command=result["command"], failing=result["failing"], ok=result["ok"],
+    elif not baselines[root]["snapshot"] and not stopped() and (project_var("TEST_BASELINE") or "true").lower() != "false":
+        result = suite_result()
+        baselines[root].update(command=result["command"], failing=result["failing"], ok=result["ok"],
                                summary=result["summary"], test_count=result.get("test_count"))
-    tests = _baseline[root].get("summary") or "run after the change (and before it only if something fails)"
-    if _baseline[root].get("failing"):
-        tests += f"; failing already: {', '.join(_baseline[root]['failing'][:20])}"
+    tests = baselines[root].get("summary") or "run after the change (and before it only if something fails)"
+    if baselines[root].get("failing"):
+        tests += f"; failing already: {', '.join(baselines[root]['failing'][:20])}"
     report: dict[str, object] = {"route": route, "tests_before_the_change": tests}
     if handed_over:
         report["handed_over"] = handed_over

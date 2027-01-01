@@ -17,18 +17,18 @@ from typing import Annotated
 from code_tools.approvals.actions import ONLY_THIS, Action
 from code_tools.approvals.broad_rules import rules_behind
 from code_tools.approvals.classifier_facts import stays_inside
-from code_tools.approvals.paths import _named, secrets_action
-from code_tools.approvals.permissions import _deny_rule, permit
-from code_tools.approvals.saved_rules import _rules
-from code_tools.approvals.secret_files import _secrets_allowed
+from code_tools.approvals.paths import secrets_action, settings_file_name
+from code_tools.approvals.permissions import deny_rule, permit
+from code_tools.approvals.saved_rules import rules_in_force
+from code_tools.approvals.secret_files import secrets_allowed
 from code_tools.git.coauthor import with_coauthor
-from code_tools.shell.approval import _refuse_denied, _unapproved, agent_says, command_action
+from code_tools.shell.approval import agent_says, command_action, refuse_denied, unapproved
 from code_tools.shell.dangers import dangerous_reason, destructive_reason
 from code_tools.shell.git_calls import CONNECT, CONNECTS, reaches_beyond
-from code_tools.shell.named_files import _secrets_in
+from code_tools.shell.named_files import secrets_in
 from code_tools.shell.rules import command_is_safe, denied_by, settings_changed
-from code_tools.state import _approved, _run, workspace
-from code_tools.stopping import _stop_flag
+from code_tools.state import approved_keys, run_program, workspace
+from code_tools.stopping import stop_flag
 from modulus.core.approvals.allow_rules import matches
 from modulus.core.hooks import MAX_OUTPUT
 from modulus.core.resources.tool import function
@@ -42,8 +42,8 @@ _worker_panes: list[str] = []
 # What send_terminal typed in each pane since the last Enter, and whether a key or code in it may have changed that text
 _typed: dict[str, tuple[str, bool]] = {}
 # The panes this session opened, by their block IDs
-_rex_panes: set = set()
-# The labels open_terminal gave. _rex_panes has the IDs, which decide: a label can be another pane's by now, and one can
+rex_panes: set = set()
+# The labels open_terminal gave. rex_panes has the IDs, which decide: a label can be another pane's by now, and one can
 # read like an ID
 _rex_labels: set[str] = set()
 # Panes the agent didn't open that it was allowed to type in (IDs): their screens may be read first the next time
@@ -55,7 +55,7 @@ _placing = threading.Lock()
 
 def _pane_info(rex: str, block_id: str) -> tuple[str, str]:
     """Best-effort (program, cwd) for a Rex pane via `rex block call -b <id> process`."""
-    code, output = _run([rex, "block", "call", "-b", block_id, "process"], timeout=10)
+    code, output = run_program([rex, "block", "call", "-b", block_id, "process"], timeout=10)
     if code != 0 or not output.strip():
         return "unknown", ""
     try:
@@ -90,7 +90,7 @@ def _pane_info(rex: str, block_id: str) -> tuple[str, str]:
           read_only=True)
 def list_terminals() -> str:
     rex = _rex()
-    code, output = _run([rex, "block", "list", "--json"], timeout=15)
+    code, output = run_program([rex, "block", "list", "--json"], timeout=15)
     if code != 0:
         raise ValueError(f"rex block list failed (exit {code}): {output.strip() or 'no output'}")
     try:
@@ -117,7 +117,7 @@ def list_terminals() -> str:
     return "\n".join(lines) if lines else "(no Rex panes found)"
 
 
-def _rex_available() -> str | None:
+def rex_available() -> str | None:
     """Path to the `rex` CLI when running inside a Rex terminal session, else None."""
     if not (os.environ.get("REX_BLOCK") or os.environ.get("REX_SERVER") or os.environ.get("TERM_PROGRAM") == "rex"):
         return None
@@ -125,14 +125,14 @@ def _rex_available() -> str | None:
 
 
 def _rex(needs: str = "") -> str:
-    if rex := _rex_available():
+    if rex := rex_available():
         return rex
     raise ValueError(f"Rex terminal is not available in this session{needs}")
 
 
 def _screen(rex: str, pane: str) -> str:
     """What a pane shows, with its scrollback."""
-    code, output = _run([rex, "capture", "-b", pane, "--trim"], timeout=15)
+    code, output = run_program([rex, "capture", "-b", pane, "--trim"], timeout=15)
     if code != 0:
         raise ValueError(f"rex capture failed (exit {code}): {output.strip() or 'no output'}")
     return output.rstrip()
@@ -149,8 +149,8 @@ def _pane_action(question: str, key: str, covers: str, doing: str, needs: str, c
     destroys = destructive_reason(command) if command else None
     # Only a pane that's opened starts in the workspace: in another one, a saved rule can't say where a delete lands
     safe = not command or command_is_safe(command) and rules_behind(command, typed=key != "rex:open") is not None
-    needed = [] if safe or danger else (_unapproved(command) or [])
-    secrets = _secrets_in(command)
+    needed = [] if safe or danger else (unapproved(command) or [])
+    secrets = secrets_in(command)
     as_it_is = bool(needed and (destroys or secrets))
     parts = [ONLY_THIS + command] if as_it_is else [grant.key for grant in needed]
     settings = settings_changed(command) if command else None
@@ -162,17 +162,17 @@ def _pane_action(question: str, key: str, covers: str, doing: str, needs: str, c
     elif destroys:
         question += f"\n\nDestructive: {destroys}."
     if settings:
-        question += f"\n\nIt may change {settings}, {_named(settings)}, so it's asked about each time."
+        question += f"\n\nIt may change {settings}, {settings_file_name(settings)}, so it's asked about each time."
     if beyond:
         question += f"\n\n{beyond}. That's asked about each time."
     if unsure:
         question += "\n\nRex can't tell which pane that is, or what it's called, so it's asked about each time."
     if not once:
         named = ["only this exact command"] if as_it_is else [f"`{part}`" for part in parts]
-        question += "\n\nNeeds your approval: " + ", ".join(named if key in _approved else [covers, *named])
+        question += "\n\nNeeds your approval: " + ", ".join(named if key in approved_keys else [covers, *named])
     denied = denied_by(command) if command else None
     if once and not denied:     # without its key, a rule that denies the pane wouldn't be seen
-        denied = _deny_rule(Action("terminal", question, keys=(key,)))
+        denied = deny_rule(Action("terminal", question, keys=(key,)))
     return Action(
         "terminal", question, summary=summary, command=command, keys=() if once else (key, *parts), danger=danger,
         destructive=destroys, secrets=secrets, denied=denied,
@@ -206,7 +206,7 @@ class _Pane:
         finds a label in any case, so a rule for one counts in any case too.
         """
         doing = f"rex:{verb} ".casefold()
-        rules = {rule: " ".join(rule.split()).casefold() for rule in _rules()[1]}
+        rules = {rule: " ".join(rule.split()).casefold() for rule in rules_in_force()[1]}
         starts = {rule: re.split(r"[*?\[]", plain)[0] for rule, plain in rules.items()}
         about = [rule for rule, start in starts.items() if doing.startswith(start) or start.startswith(doing)]
 
@@ -239,7 +239,7 @@ def _ours(target: str, pane: str) -> bool:
     Whether `target` names a pane this session opened: the ID it got, or a label it gave that still leads to one (`pane`,
     from _pane_id). Another name of such a pane isn't enough, and neither is a label that no pane was found for.
     """
-    return target in _rex_panes or (target in _rex_labels and pane != target and _opened(pane))
+    return target in rex_panes or (target in _rex_labels and pane != target and _opened(pane))
 
 
 def _pane_id(target: str, look: Callable[[], dict]) -> str:
@@ -253,7 +253,7 @@ def _usable_pane(rex: str, target: str, verb: str, asks: str, doing: str, needs:
     What to call the pane `target` names from here on: its ID, as the label may be another pane's by the time a question is
     answered. Raises unless this session opened it, or the agent may do this with it.
     """
-    if target in _rex_panes:
+    if target in rex_panes:
         return target
     pane = _Pane(target, rex)
     if not _ours(target, pane.id):
@@ -299,7 +299,7 @@ def _pane_name(target: str, block: dict | None = None) -> str:
     block_id = str(block.get("block_id") or (target if target.startswith("block:") else ""))
     label = plain(block.get("label") or ("" if block_id else target), 40)
     # A label can be another pane's by now: the ID decides, when it's known
-    opened = _opened(block_id) if block_id else target in _rex_panes
+    opened = _opened(block_id) if block_id else target in rex_panes
     whose = f"{'' if opened else 'not '}opened by this session"
     block_id = plain(block_id, 80)
     if not label:
@@ -336,7 +336,7 @@ def _connects(line: str, unsure: bool) -> str | None:
 
 def _shows_connect(rex: str, target: str) -> str | None:
     """The same for what the pane shows: a line brought back or completed there, or the questions that follow it."""
-    code, output = _run([rex, "capture", "-b", target, "--trim"], timeout=15)
+    code, output = run_program([rex, "capture", "-b", target, "--trim"], timeout=15)
     if code == 0 and CONNECT.search("\n".join(output.splitlines()[-_SCREEN_LINES:])):
         return f"The pane shows a `/connect` line, which this could send or answer. {CONNECTS}"
     return None
@@ -463,7 +463,7 @@ def _tail(block_id: str) -> str:
 
 
 def _opened(block_id: str) -> bool:
-    return any(_tail(str(pane)) == _tail(block_id) for pane in _rex_panes)
+    return any(_tail(str(pane)) == _tail(block_id) for pane in rex_panes)
 
 
 def _workers() -> list[str]:
@@ -500,7 +500,7 @@ def _no_pane(anchor: str) -> ValueError:
 
 def _inspect(rex: str, pane: str) -> tuple[str, dict, str]:
     """The Rex session and the block of a pane, by its ID or label, or why it can't be told."""
-    code, output = _run([rex, "block", "inspect", "--json", "--", pane], timeout=15)
+    code, output = run_program([rex, "block", "inspect", "--json", "--", pane], timeout=15)
     if code != 0:
         return "", {}, output.strip() or f"exit {code}"
     try:
@@ -540,7 +540,7 @@ def _even_out(rex: str, pane: str, workers: list[str]) -> None:
         if not split or split["direction"] != "vertical":
             return 1
         above, below = even(split["before"]), even(split["after"])
-        _run([rex, "api", "call", "session.resize_pane", json.dumps({
+        run_program([rex, "api", "call", "session.resize_pane", json.dumps({
             "session_id": session, "direction": "vertical", "before_block_id": leaves(split["before"])[-1],
             "after_block_id": leaves(split["after"])[0], "ratio": round(above / (above + below), 4)})], timeout=15)
         return above + below
@@ -548,7 +548,7 @@ def _even_out(rex: str, pane: str, workers: list[str]) -> None:
     session, _, problem = _inspect(rex, pane)
     if problem:
         return
-    code, output = _run([rex, "api", "call", "session.view", json.dumps({"session_id": session})], timeout=15)
+    code, output = run_program([rex, "api", "call", "session.view", json.dumps({"session_id": session})], timeout=15)
     if code != 0:
         return
     try:
@@ -599,10 +599,10 @@ def open_terminal(command: Annotated[str, "Shell command to run in the new pane 
     if direction and direction not in REX_DIRECTIONS:
         raise ValueError(f"direction must be one of {', '.join(REX_DIRECTIONS)}")
     if command:
-        _refuse_denied(command)
-        secrets = _secrets_in(command)
+        refuse_denied(command)
+        secrets = secrets_in(command)
         if secrets:
-            _secrets_allowed(secrets)
+            secrets_allowed(secrets)
     asked_for = command
     if command:
         command = _as_worker(with_coauthor(command))
@@ -651,7 +651,7 @@ def open_terminal(command: Annotated[str, "Shell command to run in the new pane 
 
 def _split(rex: str, direction: str, beside: str, options: list[str]) -> tuple[int, str]:
     anchor = ["-b", beside] if beside else []
-    return _run([rex, "split", f"--split={direction}", "--cwd", str(workspace()), "--json", *anchor, *options], timeout=15)
+    return run_program([rex, "split", f"--split={direction}", "--cwd", str(workspace()), "--json", *anchor, *options], timeout=15)
 
 
 def _opened_pane(code: int, output: str, where: str, label: str, command: str, worker: bool) -> str:
@@ -670,7 +670,7 @@ def _opened_pane(code: int, output: str, where: str, label: str, command: str, w
     except ValueError:
         pass
     if block_id:
-        _rex_panes.add(block_id)
+        rex_panes.add(block_id)
         if label:
             _rex_labels.add(label)
         if worker:
@@ -701,10 +701,10 @@ def close_terminal(block: Annotated[str, "The block ID or label of the Rex pane 
     pane = _usable_pane(rex, target, "close", "Close", "close this Rex terminal pane", "closing another Rex terminal pane")
     from modulus.core.git import merge_queue
     merges = [str(e["branch"]) for e in merge_queue.queued() if e.get("pane") and _tail(e["pane"]) == _tail(pane)]
-    code, output = _run([rex, "block", "close", pane], timeout=15)
+    code, output = run_program([rex, "block", "close", pane], timeout=15)
     if code != 0:
         raise ValueError(f"rex block close failed (exit {code}): {output.strip() or 'no output'}")
-    _rex_panes.difference_update([known for known in _rex_panes if _tail(str(known)) == _tail(pane)])
+    rex_panes.difference_update([known for known in rex_panes if _tail(str(known)) == _tail(pane)])
     return f"closed Rex pane {target}" + (
         f". Its session still had work queued to merge ({', '.join(merges)}), which stops with it: a report says whether "
         f"it landed, and where the work is" if merges else "")
@@ -729,7 +729,7 @@ def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
 
     stripped = text.strip()
     if stripped:
-        _refuse_denied(stripped)    # whatever pane it is
+        refuse_denied(stripped)    # whatever pane it is
 
     # Nothing runs before the approval, but for finding the pane of a label, and the label of a pane for a rule or the
     # question. From here on the pane goes by its ID: a label may be another pane's by the time a question is answered
@@ -749,7 +749,7 @@ def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
     def allowed(why: str | None) -> None:
         approve(lambda name: send_action(found, text, why, name) if text else _key_action(found, key, why, name))
 
-    if secrets := _secrets_in(stripped):
+    if secrets := secrets_in(stripped):
         approve(lambda name: _typed_secrets_action(secrets, stripped, name))
 
     opened = _ours(target, pane)
@@ -769,17 +769,17 @@ def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
     _typed[pane] = typed
 
     if text:
-        code, output = _run([rex, "send", "-b", pane, "--", text], timeout=15)
+        code, output = run_program([rex, "send", "-b", pane, "--", text], timeout=15)
         if code != 0:
             raise ValueError(f"rex send failed (exit {code}): {output.strip() or 'no output'}")
         if enter:
-            code, output = _run([rex, "send-key", "-b", pane, "enter"], timeout=15)
+            code, output = run_program([rex, "send-key", "-b", pane, "enter"], timeout=15)
             if code != 0:
                 raise ValueError(f"rex send-key failed (exit {code}): {output.strip() or 'no output'}")
             _typed.pop(pane, None)
         return f"sent text to Rex pane {target}"
 
-    code, output = _run([rex, "send-key", "-b", pane, key], timeout=15)
+    code, output = run_program([rex, "send-key", "-b", pane, key], timeout=15)
     if code != 0:
         raise ValueError(f"rex send-key failed (exit {code}): {output.strip() or 'no output'}")
     if _is_enter(key):
@@ -812,7 +812,7 @@ def watch_terminal(block: Annotated[str, "The block ID or label of the Rex pane"
     timeout = max(1, min(int(timeout), 600))
     pane = _usable_pane(rex, target, "watch", "Watch", "watch this Rex terminal pane", "watching another Rex terminal pane")
 
-    stopped = _stop_flag()
+    stopped = stop_flag()
     deadline = time.monotonic() + timeout
     last_text: str | None = None
     last_change = time.monotonic()

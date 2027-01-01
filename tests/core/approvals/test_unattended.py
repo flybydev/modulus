@@ -31,7 +31,7 @@ from tests.support.sessions import make_chat
 from tests.support.tool_parts import shell
 
 # The real one: tests find none (no_cheap_model in conftest.py)
-get_classifier_llm = classifier._get_classifier_llm
+get_classifier_llm = classifier.get_classifier_llm
 
 
 def test_auto_turn_run_command_waits_for_the_person_without_blocking(tmp_path, monkeypatch):
@@ -100,7 +100,7 @@ def test_classifier_policy_approves_pytest_and_refuses_push_and_dangerous(tmp_pa
                 return LLMResponse(text=json.dumps({"decision": "allow", "reason": "local test run"}))
             return LLMResponse(text=json.dumps({"decision": "ask", "reason": "pushes to remote"}))
 
-    monkeypatch.setattr(classifier, "_get_classifier_llm", lambda: FakeClassifierLLM())
+    monkeypatch.setattr(classifier, "get_classifier_llm", lambda: FakeClassifierLLM())
 
     reported: list[str] = []
     with unattended(reported.append):
@@ -188,14 +188,14 @@ def test_classifier_policy_from_modulus_toml_vars_and_real_llm_builder(tmp_path,
 
     # In ask mode only the file's own setting can say so
     monkeypatch.setenv("CODE_APPROVALS", "ask")
-    assert saved_rules._unattended_approval_policy() == "classifier"
+    assert saved_rules.unattended_approval_policy() == "classifier"
     llm = get_classifier_llm()
     assert isinstance(llm, LLM)
     # Second call returns the cached instance without re-loading the project
     assert get_classifier_llm() is llm
 
     # Builder errors are never an allow
-    monkeypatch.setattr(classifier, "_get_classifier_llm", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    monkeypatch.setattr(classifier, "get_classifier_llm", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
     verdict = classifier.classify(shell.command_action("pytest -q"))
     assert verdict.answer == "none"
     assert "boom" in verdict.reason
@@ -266,7 +266,7 @@ def _classifier(monkeypatch, decision, reason="because"):
         def chat(self, messages, system=None, tools=None, timeout=None):
             asked.append(messages[-1].content)
             return LLMResponse(text=json.dumps({"decision": decision, "reason": reason}))
-    monkeypatch.setattr(classifier, "_get_classifier_llm", lambda: Fake())
+    monkeypatch.setattr(classifier, "get_classifier_llm", lambda: Fake())
     return asked
 
 
@@ -763,7 +763,7 @@ def test_a_yes_holds_once_and_the_longer_ones_as_always(inbox):
         assert shell._approve("touch b.txt") is None            # the session's answer covers `touch`
         shell._approve("mkdir c.d")
         _answer(inbox, "yes, always in every project")
-        assert shell._approve("mkdir other.d") is None and "mkdir" in saved_rules._user_file().read_text()
+        assert shell._approve("mkdir other.d") is None and "mkdir" in saved_rules.user_rules_file().read_text()
         # The yes was for one action, not for others like it
         shell._approve("make a")
         _answer(inbox, "yes")
@@ -858,7 +858,7 @@ def test_a_classifier_that_gives_no_clear_answer_leaves_the_question(inbox, monk
             if isinstance(answer, Exception):
                 raise answer
             return LLMResponse(text=answer)
-    monkeypatch.setattr(classifier, "_get_classifier_llm", lambda: None if answer is None else Fake())
+    monkeypatch.setattr(classifier, "get_classifier_llm", lambda: None if answer is None else Fake())
     with unattended():
         assert "not done" in (shell._approve("touch a.txt") or "")
     assert len(inbox.box.kept_questions()) == 1

@@ -7,10 +7,10 @@ What /permissions shows and changes: what's allowed for the session (`session`, 
 own answers suggest (`suggest`, `allow <n>`), which a question's hint counts too.
 """
 
-from code_tools.approvals.actions import YES_ALWAYS, YES_SESSION, Action, _lasts
+from code_tools.approvals.actions import YES_ALWAYS, YES_SESSION, Action, can_be_saved
 from code_tools.approvals.decision_log import decisions_file
-from code_tools.approvals.saved_rules import PERMISSIONS, _permission_workspace, _rules, save_rule
-from code_tools.state import _approved
+from code_tools.approvals.saved_rules import PERMISSIONS, permission_workspace, rules_in_force, save_rule
+from code_tools.state import approved_keys
 from modulus.core.approvals.allow_rules import Suggestion, matches, suggestions
 
 # What /permissions session and /permissions suggest listed last, by conversation and workspace, so a number means what
@@ -23,12 +23,12 @@ _HINT_LOG_BYTES = 1_000_000
 
 def _list_key() -> tuple[str, str]:
     from modulus.core.sessions.bus import current_conversation
-    return current_conversation(), str(_permission_workspace())
+    return current_conversation(), str(permission_workspace())
 
 
 def session_approvals(_args: str = "") -> str:
     """/permissions session: what the person allowed for this chat session, numbered for /permissions forget."""
-    listed = _listed_grants[_list_key()] = sorted(_approved)
+    listed = _listed_grants[_list_key()] = sorted(approved_keys)
     if not listed:
         return f"Nothing is allowed for this session: '{YES_SESSION}' in a question adds to it"
     return "\n".join(["Allowed for this session, also after /new. /permissions forget <n> or all asks about it again:",
@@ -38,8 +38,8 @@ def session_approvals(_args: str = "") -> str:
 def forget_approval(args: str) -> str:
     """/permissions forget <n | all>: ask again about what /permissions session listed as n, or about everything."""
     if args.strip().lower() == "all":
-        count = len(_approved)
-        _approved.clear()
+        count = len(approved_keys)
+        approved_keys.clear()
         return f"Forgot {count} for this session. Rules in {PERMISSIONS} stay"
     listed = _listed_grants.get(_list_key())
     if listed is None:
@@ -49,7 +49,7 @@ def forget_approval(args: str) -> str:
         raise ValueError(f"/permissions forget takes a number from 1 to {len(listed)}, or all: /permissions session "
                          "lists them" if listed else "nothing is allowed for this session (/permissions session)")
     key = listed[int(args) - 1]
-    _approved.discard(key)
+    approved_keys.discard(key)
     return f"Forgot `{key}`: it's asked about again, unless a rule in {PERMISSIONS} covers it"
 
 
@@ -60,11 +60,11 @@ def suggested(tail: int | None = None) -> list[Suggestion]:
     """
     from modulus.core.insights import load_decisions
 
-    allow, deny = _rules()
+    allow, deny = rules_in_force()
 
     def settled(pattern: str, _workspace: str | None) -> bool:
         return any(rule == pattern or matches(pattern, rule) for rule in (*allow, *deny))
-    here = str(_permission_workspace())
+    here = str(permission_workspace())
     return [s for s in suggestions(load_decisions(decisions_file(), tail=tail), settled) if s.workspace in (None, here)]
 
 
@@ -97,7 +97,7 @@ def allow_suggested(args: str) -> str:
 
 def hint(action: Action) -> str:
     """A line for a question about something the person always allows, or ""."""
-    if not action.keys or not _lasts(action) or action.destructive:
+    if not action.keys or not can_be_saved(action) or action.destructive:
         return ""
     try:
         counts = {s.pattern: s.count for s in suggested(tail=_HINT_LOG_BYTES)}

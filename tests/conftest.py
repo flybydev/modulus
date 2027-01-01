@@ -318,7 +318,7 @@ def no_cheap_model(monkeypatch):
     test scripts one. no_network doesn't stop a model that's reached through a program, such as Claude Code.
     """
     # By its path: code_tools can't be imported at the top of this file, which is what puts its folder on sys.path
-    monkeypatch.setattr("code_tools.approvals.classifier._get_classifier_llm", lambda: None)
+    monkeypatch.setattr("code_tools.approvals.classifier.get_classifier_llm", lambda: None)
 
 
 @pytest.fixture(autouse=True)
@@ -363,8 +363,8 @@ def repo(tmp_path, monkeypatch, _template_repo):
     code("stop_all")()
     # stop_all leaves the last process ID as it was, because a session never gives an ID twice
     monkeypatch.setattr("code_tools.shell.commands._process_seq", 0)
-    for state in ("_approved", "_read", "_baseline", "_results", "_static_results", "_targeted_results",
-                  "_passed_related", "_todos", "_edits_allowed", "_plans", "_step_stopped"):
+    for state in ("approved_keys", "files_read", "baselines", "suite_results", "static_results", "targeted_results",
+                  "passed_related", "_todos", "edits_allowed", "plans", "_step_stopped"):
         code(state).clear()
     monkeypatch.setenv("CODE_TEST_COMMAND", f"{sys.executable} -m pytest -q -p no:cacheprovider")
     yield root

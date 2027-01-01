@@ -16,8 +16,8 @@ from collections import Counter
 from collections.abc import Iterable, Iterator
 from typing import NamedTuple
 
-from code_tools.git.change_since import _untracked, is_test_file
-from code_tools.state import _baseline, _run, workspace
+from code_tools.git.change_since import is_test_file, untracked_files
+from code_tools.state import baselines, run_program, workspace
 
 # Patterns that weaken tests when removed from or added to a test file's diff since the baseline.
 # Any match sends the change to the reviewer regardless of size (still capped by REVIEW_ROUNDS).
@@ -233,7 +233,7 @@ def _settle_gone(findings: list[str], gone: list[tuple[int, str, str]], added: d
     name: one still in its file only has other arguments and isn't a finding, one added to another file was moved there,
     and its finding says so. Each added test accounts for one that went.
     """
-    for name in sorted(set(_untracked()) - set(_baseline.get(workspace(), {}).get("untracked", []))):
+    for name in sorted(set(untracked_files()) - set(baselines.get(workspace(), {}).get("untracked", []))):
         if is_test_file(name):
             added[name] = _tests_in(name)
     for name in added:
@@ -293,7 +293,7 @@ class _TestFiles:
     """The changed test files, as they were at the baseline and as they are now."""
 
     def __init__(self) -> None:
-        self._snapshot = _baseline.get(workspace(), {}).get("snapshot")
+        self._snapshot = baselines.get(workspace(), {}).get("snapshot")
         self._before: dict[str, str | None] = {}
         self._code: dict[tuple[str, bool], tuple[list[str], list[str]] | None] = {}
         self._loops: dict[str, list[tuple[ast.FunctionDef, int]]] = {}
@@ -301,7 +301,7 @@ class _TestFiles:
     def before(self, name: str) -> str | None:
         """A file's text at the baseline, or None when it wasn't there."""
         if name not in self._before:
-            got, source = _run(["git", "show", f"{self._snapshot}:{name}"], 10)
+            got, source = run_program(["git", "show", f"{self._snapshot}:{name}"], 10)
             self._before[name] = source if got == 0 else None
         return self._before[name]
 
@@ -401,7 +401,7 @@ def _fewer_cases(name: str, files: _TestFiles) -> tuple[list[str], int]:
     return findings, in_loops
 
 
-def _test_weakening(diff_command: str | None, before_count: int | None, after_count: int | None) -> list[str]:
+def find_weakening(diff_command: str | None, before_count: int | None, after_count: int | None) -> list[str]:
     """
     What the diff since the baseline takes from the tests: assertions and tests removed, skips added, test files renamed,
     parametrized tests with fewer cases, and fewer tests collected than the `before_count` of the baseline.
@@ -409,7 +409,7 @@ def _test_weakening(diff_command: str | None, before_count: int | None, after_co
     files, lines = _TestFiles(), []
     if diff_command:
         # With every line of the files, for the ones that stayed but are in a string now
-        diff = _run(["git", "-c", "core.quotePath=false", *diff_command.split()[1:], "-U1000000"], 60)[1]
+        diff = run_program(["git", "-c", "core.quotePath=false", *diff_command.split()[1:], "-U1000000"], 60)[1]
         lines = [*_test_lines(diff)]
     findings, in_loops = _weaker_lines(lines, files), 0
     for name in sorted({line.file for line in lines if isinstance(line, _Line)}):

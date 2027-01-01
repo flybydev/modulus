@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from code_tools.approvals.paths import decides_what_runs
-from code_tools.approvals.saved_rules import _folder, _permission_workspace
+from code_tools.approvals.saved_rules import permission_workspace, workspace_or_start
 from code_tools.state import readable_outside, workspace
 
 SEPARATORS = {"&&", "||", ";", "|", ";;"}
@@ -40,17 +40,17 @@ SHELL_BEHAVIOR_VARS = {"IFS", "CDPATH", "BASH_ENV", "ENV", "PROMPT_COMMAND", "PS
 
 # Of SAFE_ENV, the ones that can still load other code. A test run may start with them, but they aren't left out of
 # what the person allows
-_LOADS_CODE = {"PYTHONPATH", "PYTEST_ADDOPTS", "GOFLAGS"}
+LOADS_CODE = {"PYTHONPATH", "PYTEST_ADDOPTS", "GOFLAGS"}
 # Settings that change what runs whatever their value is
-_CHANGES_PROGRAMS = re.compile(r"(?:LD|DYLD|BASH|GIT|PYTHON|NODE|RUBY|PERL|NPM_CONFIG)\w*|PATH|SHELL", re.IGNORECASE)
+CHANGES_PROGRAMS = re.compile(r"(?:LD|DYLD|BASH|GIT|PYTHON|NODE|RUBY|PERL|NPM_CONFIG)\w*|PATH|SHELL", re.IGNORECASE)
 # A switch or a number names no program, file or option
-_SWITCH = re.compile(r"\d*|true|false|yes|no|on|off", re.IGNORECASE)
+SWITCH_VALUE = re.compile(r"\d*|true|false|yes|no|on|off", re.IGNORECASE)
 
-# Names that can change what a program that only reads (_PLAIN_READERS in rules.py) runs, loads or writes, on top
-# of _CHANGES_PROGRAMS: where programs, libraries and settings are found (GCONV_PATH, HOME, XDG_CONFIG_HOME,
+# Names that can change what a program that only reads (PLAIN_READERS in rules.py) runs, loads or writes, on top
+# of CHANGES_PROGRAMS: where programs, libraries and settings are found (GCONV_PATH, HOME, XDG_CONFIG_HOME,
 # RIPGREP_CONFIG_PATH), programs others start (PAGER, EDITOR, SSH_ASKPASS, LESSOPEN), options added to a program's own,
 # and logs the loader or allocator writes
-_REACHES_PROGRAMS = re.compile(r"\w*(?:PATH|PAGER|EDITOR|ASKPASS|COMMAND|CMD|OPTIONS|OPTS|FLAGS|CONFIG|CONF|HOME|FILE|"
+REACHES_PROGRAMS = re.compile(r"\w*(?:PATH|PAGER|EDITOR|ASKPASS|COMMAND|CMD|OPTIONS|OPTS|FLAGS|CONFIG|CONF|HOME|FILE|"
                                r"DIR|SHELL|(?i:PROXY))|VISUAL|BROWSER|LESS\w*|XDG_\w*|(?i:MALLOC)\w*|GLIBC\w*|"
                                r"OPENSSL\w*|PWD|OLDPWD|SSH\w*|COMMAND_MODE|TOOLCHAINS|SDKROOT|MAGIC|HOSTALIASES|"
                                r"POSIXLY_CORRECT")
@@ -58,20 +58,20 @@ _REACHES_PROGRAMS = re.compile(r"\w*(?:PATH|PAGER|EDITOR|ASKPASS|COMMAND|CMD|OPT
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh"}
 
 
-def _has_short_flag(arg: str, flag: str) -> bool:
+def has_short_flag(arg: str, flag: str) -> bool:
     return arg.startswith("-") and not arg.startswith("--") and flag in arg[1:]
 
 
-_GIT_VALUES = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"}
+GIT_VALUES = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"}
 
 
-def _joined(tokens: list[str]) -> str:
+def joined_tokens(tokens: list[str]) -> str:
     """Tokens as a key, quoted where they hold spaces, so `a 'b c'` and `a b c` aren't the same one."""
     return " ".join(shlex.quote(token) if re.search(r"\s", token) else token for token in tokens)
 
 
 # Shell words that set variables for the commands after them
-_EXPORTS = {"export", "declare", "typeset", "readonly", "local"}
+EXPORTS = {"export", "declare", "typeset", "readonly", "local"}
 
 # ssh's options without a value, and with one, that don't run anything here or open a tunnel
 _SSH_FLAGS = set("46anqTtvxCk")
@@ -81,7 +81,7 @@ _SSH_SETTINGS = {"batchmode", "connecttimeout", "connectionattempts", "loglevel"
 _SSH_HOST = re.compile(r"[A-Za-z0-9_][\w.@:-]*")
 
 
-def _ssh_parts(args: list[str]) -> tuple[str | None, str, bool]:
+def ssh_parts(args: list[str]) -> tuple[str | None, str, bool]:
     """
     An ssh command's host (with the user and port, which it's approved for), the command it runs there, and
     whether every option is one that's fine to allow. The remote command is "" for a login shell.
@@ -124,7 +124,7 @@ def _ssh_parts(args: list[str]) -> tuple[str | None, str, bool]:
 _HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|(\\?)(\w+))")
 
 
-def _strip_heredocs(command: str) -> str | None:
+def strip_heredocs(command: str) -> str | None:
     """
     The command without its here-documents: `<<WORD` and the body up to the closing WORD line are removed,
     since the body is the program's input, not commands. None when one can't be read safely (no closing
@@ -191,11 +191,11 @@ def _strip_heredocs(command: str) -> str | None:
     return None if pending else "".join(out)
 
 
-def _prepare(command: str) -> str | None:
+def prepare_command(command: str) -> str | None:
     """The command as it is checked: here-documents removed and the harmless 2>&1 and 2>/dev/null dropped."""
-    if _PRIVATE.search(command):
+    if PRIVATE_USE.search(command):
         return None    # it could pass for one of the marks below
-    stripped = _strip_heredocs(command)
+    stripped = strip_heredocs(command)
     if stripped is None:
         return None
     # As words of their own: `a2>&1x` writes the file 1x
@@ -207,32 +207,32 @@ SUBSTITUTED = "\ue000"
 # After SUBSTITUTED: it's the folder a `mktemp -d` just made. By itself, a variable holding that folder
 TEMP_FOLDER = "\ue001"
 # The output of a command that prints no option: names of files, commits or branches
-_LISTED = SUBSTITUTED + "\ue002"
-_ANY_TEXT = re.compile("\ue000(?!\ue002)")
+LISTED_OUTPUT = SUBSTITUTED + "\ue002"
+ANY_TEXT = re.compile("\ue000(?!\ue002)")
 _OPERATORS = "();<>|&\n"
 # Stand for an operator, the $ of a variable or the = of a setting that quotes or a backslash make plain text
 _AS_TEXT = {ord(c): 0xE100 + ord(c) for c in _OPERATORS + "$="}
 # The $ of a variable in double quotes: its value stays one word there
-_QUOTED_DOLLAR = "\ue200"
-_FROM_TEXT = {**{mark: c for c, mark in _AS_TEXT.items()}, ord(_QUOTED_DOLLAR): "$"}
-_PRIVATE = re.compile("[\ue000-\uf8ff]")
+QUOTED_DOLLAR = "\ue200"
+MARKS_TO_TEXT = {**{mark: c for c, mark in _AS_TEXT.items()}, ord(QUOTED_DOLLAR): "$"}
+PRIVATE_USE = re.compile("[\ue000-\uf8ff]")
 _BEFORE_COMMENT = " \t\r\n" + _OPERATORS
 # Allowed programs that some options make write, delete or show secrets: their rules look for those options, which a
 # substitution's output could hold (and ssh's arguments run on the other host)
-_OPTIONS_MATTER = {"find", "sed", "ps", "ssh"}
+OPTIONS_MATTER = {"find", "sed", "ps", "ssh"}
 # An argument that may turn into another option than it reads as: `$UNSET-delete`, `-$X`, `{-delete,x}`, `${X:--delete}`
-_HIDES_OPTION = re.compile(r"^(?:\$(?:\w+|\{\w+\}|[@*!]))+-|^-[^=]*\$|^(?:-+\w*)?\{[^}]*,|\$\{(?!\w+\})")
-_MAX_NESTING = 8
+HIDES_OPTION = re.compile(r"^(?:\$(?:\w+|\{\w+\}|[@*!]))+-|^-[^=]*\$|^(?:-+\w*)?\{[^}]*,|\$\{(?!\w+\})")
+MAX_NESTING = 8
 
 
-def _take_substitutions(text: str, start: int = 0, depth: int = 0,
+def take_substitutions(text: str, start: int = 0, depth: int = 0,
                         inside: bool = False) -> tuple[str, list[str], int] | None:
     """
     The text with SUBSTITUTED in place of each $(...) and backticks, the commands inside those, and where it
     stopped: the end or, `inside` a $(...), its closing parenthesis. None when it can't be read for certain
     (unclosed, a comment, $'...', ${x:-...}, arithmetic, a subshell), so the command asks.
     """
-    if depth > _MAX_NESTING:
+    if depth > MAX_NESTING:
         return None
     out: list[str] = []
     inner: list[str] = []
@@ -256,13 +256,13 @@ def _take_substitutions(text: str, start: int = 0, depth: int = 0,
             if not m or (quoted and '\\"' in m.group(1)):
                 return None
             contents = re.sub(r"\\([$`\\])", r"\1", m.group(1))
-            if _take_substitutions(contents, 0, depth + 1) is None:
+            if take_substitutions(contents, 0, depth + 1) is None:
                 return None
             inner.append(contents)
             out.append(SUBSTITUTED)
             i = m.end()
         elif text.startswith("$(", i):
-            found = _take_substitutions(text, i + 2, depth + 1, inside=True)
+            found = take_substitutions(text, i + 2, depth + 1, inside=True)
             if found is None:
                 return None
             inner.append(text[i + 2:found[2]])
@@ -289,31 +289,31 @@ def _take_substitutions(text: str, start: int = 0, depth: int = 0,
 Known = Mapping[str, set[str] | None]
 
 
-def _split(command: str, outer: Known | None = None) -> tuple[list[list[str]], list[str], Known] | None:
+def split_command(command: str, outer: Known | None = None) -> tuple[list[list[str]], list[str], Known] | None:
     """
     A command's parts, as _parse gives them, the commands in its substitutions, and what the variables hold in those;
     None if it can't be read. `outer` is for a command in a substitution: the variables of the one around it.
     """
-    cleaned = _prepare(command)
+    cleaned = prepare_command(command)
     if cleaned is None:
         return None
     inner: list[str] = []
     if "`" in cleaned or "$(" in cleaned:
         # Quotes nest in a substitution, which finding here-documents doesn't follow
-        found = None if "<<" in command else _take_substitutions(cleaned)
+        found = None if "<<" in command else take_substitutions(cleaned)
         if found is None:
             return None
         cleaned, inner, _ = found
         marks = iter([SUBSTITUTED + TEMP_FOLDER if _MAKES_TEMP_FOLDER.fullmatch(part)
                       else "$PWD" if part.strip() == "pwd"
-                      else _LISTED if _lists_names(part) else SUBSTITUTED for part in inner])
+                      else LISTED_OUTPUT if lists_names(part) else SUBSTITUTED for part in inner])
         cleaned = re.sub(SUBSTITUTED, lambda mark: next(marks), cleaned)
     parsed = _parse(cleaned, outer=outer)
     if parsed is None:
         return None
     segments, known = parsed
     # A file a substitution redirects to is in the folder the command is in by then
-    if any(re.search("[<>]", _prepare(part) or ">") for part in inner) and not _stays_inside(segments):
+    if any(re.search("[<>]", prepare_command(part) or ">") for part in inner) and not _stays_inside(segments):
         return None
     return segments, inner, known
 
@@ -329,16 +329,16 @@ _NAMES_ONLY = {"diff": "--name-only", "branch": "--show-current", "log": "%"}
 _NAME_FILTERS = {"grep": r"-[viEFw]+", "head": r"-\d+|-n", "tail": r"-\d+|-n", "sort": r"-u", "uniq": r"(?!)"}
 
 
-def _lists_names(command: str) -> bool:
+def lists_names(command: str) -> bool:
     """
     Whether a command prints only names of files, commits or branches, so none of its output is an option: one of git's
     commands for that, through nothing but filters that leave out whole lines.
     """
-    lexed = _lex(_prepare(command) or "", files=True)
+    lexed = _lex(prepare_command(command) or "", files=True)
     if not lexed or not lexed[0] or lexed[1]:
         return False
     first, *filters = lexed[0]
-    if any(re.search(rf"^[*?\[]|\{{|[${_QUOTED_DOLLAR}](?=[\w{{@*!?#$-])|[{SUBSTITUTED}`]", word)
+    if any(re.search(rf"^[*?\[]|\{{|[${QUOTED_DOLLAR}](?=[\w{{@*!?#$-])|[{SUBSTITUTED}`]", word)
            for part in lexed[0] for word in part.words):
         return False    # a variable or pattern could add options to these
     sub, args = first.words[1] if len(first.words) > 1 else "", first.words[2:]
@@ -370,7 +370,7 @@ def _redirect_target_ok(target: str, writing: bool) -> bool:
         return False
     try:
         root = workspace().resolve()
-        resolved = _no_circle(_no_circle(root / target).resolve())
+        resolved = no_circle(no_circle(root / target).resolve())
         if not writing and readable_outside(resolved):
             return True
         inside = resolved.relative_to(root)
@@ -379,7 +379,7 @@ def _redirect_target_ok(target: str, writing: bool) -> bool:
     return not (writing and (".modulus" in map(str.casefold, inside.parts) or decides_what_runs(resolved)))
 
 
-def _mark_quoted(text: str) -> str | None:
+def mark_quoted(text: str) -> str | None:
     """
     The text with what quotes or a backslash make plain text marked (see _AS_TEXT), continued lines joined as the shell
     does, and the 2 of `2>` left out. None where shlex would find other words than the shell: an unclosed quote, a
@@ -421,7 +421,7 @@ def _mark_quoted(text: str) -> str | None:
                 if digits and (digits == len(out) or out[-digits - 1] in _BEFORE_COMMENT):
                     del out[-digits:]
         if quoted:
-            out.append(_QUOTED_DOLLAR if c == "$" else c.translate(_AS_TEXT))
+            out.append(QUOTED_DOLLAR if c == "$" else c.translate(_AS_TEXT))
         else:
             out.append(c if whole or c != "=" else c.translate(_AS_TEXT))
         i += 1
@@ -440,7 +440,7 @@ def _lex(command: str, files: bool) -> tuple[list[_Part], list[bool]] | None:
     The command's parts, with marks for quoted operators still in them, and for each redirect other than /dev/null
     whether it writes the file. None when it can't be split, or a redirect or operator needs asking.
     """
-    marked = _mark_quoted(command)
+    marked = mark_quoted(command)
     if marked is None:
         return None
     try:
@@ -464,7 +464,7 @@ def _lex(command: str, files: bool) -> tuple[list[_Part], list[bool]] | None:
         # Punctuation runs together into one token: ";\n", "&&\n\n"
         operator = token.replace("\n", "")
         if token in (">", ">>", "<"):
-            target = tokens[i].translate(_FROM_TEXT) if i < len(tokens) else ""
+            target = tokens[i].translate(MARKS_TO_TEXT) if i < len(tokens) else ""
             if not (_redirect_target_ok(target, token != "<") if files else target == "/dev/null"):
                 return None
             if target != "/dev/null":
@@ -506,12 +506,12 @@ def _settable(name: str) -> bool:
     """Whether a loop may set this variable: one that no program or shell (zsh's `path` is PATH) takes notice of."""
     return bool(re.fullmatch(r"[A-Za-z_]\w*", name)) and not _SHELL_FILLS_IN.fullmatch(name) and name not in (
         os.environ.keys() | SHELL_BEHAVIOR_VARS | SAFE_ENV | {"path", "cdpath", "fpath"}) and not (
-        name.isupper() and (_CHANGES_PROGRAMS.fullmatch(name) or _REACHES_PROGRAMS.fullmatch(name)))
+        name.isupper() and (CHANGES_PROGRAMS.fullmatch(name) or REACHES_PROGRAMS.fullmatch(name)))
 
 
 def _read_names(words: list[str]) -> list[str] | None:
     """The variables a `read` in a loop's condition sets (`IFS= read -r line`), or None when it's anything else."""
-    if words[0].startswith("IFS=") and not re.search(rf"[${_QUOTED_DOLLAR}{SUBSTITUTED}]", words[0]):
+    if words[0].startswith("IFS=") and not re.search(rf"[${QUOTED_DOLLAR}{SUBSTITUTED}]", words[0]):
         words = words[1:]
     if words[:1] != ["read"]:
         return None
@@ -545,7 +545,7 @@ def _unloop(parts: list[_Part]) -> tuple[list[_Part], list[_Set]] | None:
                 if len(words) < 3 or words[2] != "in" or not _settable(words[1]):
                     return None
                 open_loops.append((next(numbers), "for", False))
-                known = all(word == _LISTED or _LOOP_WORD.fullmatch(word) for word in words[3:])
+                known = all(word == LISTED_OUTPUT or _LOOP_WORD.fullmatch(word) for word in words[3:])
                 sets += [_Set(words[1], word, at, open_loops[-1][0]) for word in (words[3:] if known else [None])]
                 words = []
             elif words[0] == "do":
@@ -572,7 +572,7 @@ def _unloop(parts: list[_Part]) -> tuple[list[_Part], list[_Set]] | None:
 def _stays_inside(segments: list[list[str]]) -> bool:
     """Whether every `cd` goes to a folder of the workspace, so a redirect after it is still to a file in there."""
     return all(len(words) == 2 and ".." not in Path(words[1]).parts and _redirect_target_ok(words[1], writing=True)
-               for words in map(_unwrapped, segments) if words and words[0] in ("cd", "pushd", "popd", "builtin"))
+               for words in map(unwrapped, segments) if words and words[0] in ("cd", "pushd", "popd", "builtin"))
 
 
 def _literal_settings(words: list[str], at: int) -> list[_Set] | None:
@@ -580,36 +580,36 @@ def _literal_settings(words: list[str], at: int) -> list[_Set] | None:
     sets = []
     for word in words:
         name, _, value = word.partition("=")
-        literal = re.fullmatch(rf"[\w./+{_LISTED}{TEMP_FOLDER}-]+", value)
+        literal = re.fullmatch(rf"[\w./+{LISTED_OUTPUT}{TEMP_FOLDER}-]+", value)
         # Shell-only variables change how later commands run, and one the environment has (PATH, ...) how programs do
         if name not in SAFE_ENV and (name in SHELL_BEHAVIOR_VARS or name in os.environ or not literal
                                      or _SHELL_FILLS_IN.fullmatch(name)):
             return None
-        if name in _LOADS_CODE and name in os.environ:
+        if name in LOADS_CODE and name in os.environ:
             return None    # programs get it already, so they get the new value too
         # A folder of its own and a list of names keep their marks: the text isn't known, but what it is
-        unknown = not literal or (SUBSTITUTED in value and value not in (SUBSTITUTED + TEMP_FOLDER, _LISTED))
+        unknown = not literal or (SUBSTITUTED in value and value not in (SUBSTITUTED + TEMP_FOLDER, LISTED_OUTPUT))
         sets.append(_Set(name, None if unknown else value, at))
     return sets
 
 
 # Shell commands that can set a variable in a way that isn't followed here
-_SETS_VARIABLES = _EXPORTS | {"read", "printf", "eval", "source", ".", "let", "mapfile", "readarray", "getopts", "unset",
+SETS_VARIABLES = EXPORTS | {"read", "printf", "eval", "source", ".", "let", "mapfile", "readarray", "getopts", "unset",
                               "set", "shopt", "alias", "trap", "hash", "enable", "command", "builtin", "select"}
-_VARIABLE = re.compile(rf"[${_QUOTED_DOLLAR}](?:(\w+)|\{{(\w+)\}})")
+VARIABLE = re.compile(rf"[${QUOTED_DOLLAR}](?:(\w+)|\{{(\w+)\}})")
 _MAKES_TEMP_FOLDER = re.compile(r"\s*mktemp\s+-d(?:\s+-t\s+[A-Za-z0-9_][\w.-]*)?\s*")
 # More ways to fill in a part's variables than this, and they count as any text
 _MAX_WAYS = 64
 
 
 def _sets_variables(words: list[str]) -> bool:
-    words = _unwrapped(words)
-    return bool(words) and os.path.basename(words[0]) in _SETS_VARIABLES
+    words = unwrapped(words)
+    return bool(words) and os.path.basename(words[0]) in SETS_VARIABLES
 
 
 def _formats_files(words: list[str]) -> bool:
     """`go fmt` and the like: they run without asking by themselves, but a loop that writes files asks."""
-    words = _unwrapped(words)
+    words = unwrapped(words)
     return bool(words) and os.path.basename(words[0]) in ("go", "cargo", "npm") and "fmt" in words[1:]
 
 
@@ -675,18 +675,18 @@ def _parse(command: str, files: bool = True, outer: Known | None = None) -> tupl
         understood = settled and len(others) == written[name]
         if understood and values == {SUBSTITUTED + TEMP_FOLDER} and len(its) == 1 and name not in known:
             folders.add(name)
-        plain = {value for value in values if value == _LISTED or (value and SUBSTITUTED not in value)}
+        plain = {value for value in values if value == LISTED_OUTPUT or (value and SUBSTITUTED not in value)}
         around = known.get(name, set())
         known[name] = plain | around if understood and len(plain) == len(values) and around is not None else None
     # What ${a[x]} and ${a:x} make of any text can run commands
-    if (SUBSTITUTED in command or any(texts is None or _LISTED in texts for texts in known.values())) and any(
-            re.search(rf"[${_QUOTED_DOLLAR}]\{{(?!\w+\}})", word) for _, part in left for word in part.words):
+    if (SUBSTITUTED in command or any(texts is None or LISTED_OUTPUT in texts for texts in known.values())) and any(
+            re.search(rf"[${QUOTED_DOLLAR}]\{{(?!\w+\}})", word) for _, part in left for word in part.words):
         return None
 
     segments: list[list[str]] = []
     for at, part in left:
         words = _own_folders_deleted(part.words, folders) or part.words
-        used = {a or b for word in words for a, b in _VARIABLE.findall(word)} & known.keys()
+        used = {a or b for word in words for a, b in VARIABLE.findall(word)} & known.keys()
         may_be: dict[str, list[str]] = {}
         for name in sorted(used):
             texts = known[name]
@@ -711,7 +711,7 @@ def _own_folders_deleted(words: list[str], folders: set[str]) -> list[str] | Non
     if words[0] != "rm" or not re.fullmatch(r"(?:/[\w./+-]*)?", os.environ.get("TMPDIR", "")):
         return None    # a space or pattern in the folder's path would make an unquoted $d more than one
     flags = list(itertools.takewhile(re.compile(r"-[rRf]+").fullmatch, words[1:]))
-    targets = [_VARIABLE.fullmatch(word) for word in words[1 + len(flags):]]
+    targets = [VARIABLE.fullmatch(word) for word in words[1 + len(flags):]]
     if not targets or not all(target and (target[1] or target[2]) in folders for target in targets):
         return None
     return ["rm", *flags, *[TEMP_FOLDER] * len(targets)]
@@ -721,21 +721,21 @@ def _filled_in(words: list[str], values: dict[str, str], used: set[str]) -> list
     """A part's words with these values for its variables, and SUBSTITUTED after a word with one of the other `used`."""
     filled = []
     for word in words:
-        names = {a or b for a, b in _VARIABLE.findall(word)}
-        text = _VARIABLE.sub(lambda m: values.get(m[1] or m[2], m[0]), word)
+        names = {a or b for a, b in VARIABLE.findall(word)}
+        text = VARIABLE.sub(lambda m: values.get(m[1] or m[2], m[0]), word)
         # Outside quotes, a file a pattern finds (`a -delete`) can be more than one word
         splits = any(m[0][0] == "$" and re.search(r"[*?]", values.get(m[1] or m[2], ""))
-                     for m in _VARIABLE.finditer(word))
+                     for m in VARIABLE.finditer(word))
         if splits or (names & used) - values.keys():
             text += SUBSTITUTED
         if text.startswith("PATH="):
             text = text.replace(chr(_AS_TEXT[ord("$")]), "\\$")    # '$PATH' in single quotes isn't the variable
         if text or not names:    # an unquoted variable without a value is no word at all
-            filled.append(text.translate(_FROM_TEXT))
+            filled.append(text.translate(MARKS_TO_TEXT))
     return filled
 
 
-def _segments(command: str, files: bool = True) -> list[list[str]] | None:
+def command_segments(command: str, files: bool = True) -> list[list[str]] | None:
     """The commands a command without substitutions runs (see _parse)."""
     parsed = _parse(command, files)
     return None if parsed is None else parsed[0]
@@ -743,20 +743,20 @@ def _segments(command: str, files: bool = True) -> list[list[str]] | None:
 
 # Allowed programs that run code of the folder they work in, or programs that its settings name: tests and builds, and
 # git (core.fsmonitor)
-_RUNS_FOLDERS_CODE = {"git", "pytest", "mypy", "python", "python3", "npm", "npx", "tsc", "eslint", "pyright", "go", "cargo", "uv",
+RUNS_FOLDERS_CODE = {"git", "pytest", "mypy", "python", "python3", "npm", "npx", "tsc", "eslint", "pyright", "go", "cargo", "uv",
                       "modulus"}
 # A command that begins with a `cd` and goes on in that folder
 _BEGINS_WITH_CD = re.compile(r"\s*cd\s+[^\s;&|()<>]+\s*(?:&&|;|\n)")
 # Text whose value isn't there to read: a variable, a substitution, a brace list. For `search`: a list is found by its last {,
 # so that a word of many isn't read again to its end from each one
-_UNREAD = re.compile(rf"\$[\w{{(@*]|`|\{{[^{{}}]*,|{SUBSTITUTED}")
+UNREAD = re.compile(rf"\$[\w{{(@*]|`|\{{[^{{}}]*,|{SUBSTITUTED}")
 # Links that lead back up give a folder ever more names
-_MOST_FOLDERS = 100
-_PWD = re.compile(r"\$PWD\b|\$\{PWD\}")
-_GLOB = re.compile(r"[*?\[]")
+MOST_FOLDERS = 100
+PWD = re.compile(r"\$PWD\b|\$\{PWD\}")
+GLOB = re.compile(r"[*?\[]")
 
 
-def _closed(pattern: str) -> str:
+def with_brackets_closed(pattern: str) -> str:
     """
     A pattern with each [ that nothing closes written as [[], which matches the same: fnmatch reads on to the end of the
     pattern from every one.
@@ -772,7 +772,7 @@ def _closed(pattern: str) -> str:
     return pattern
 
 
-def _no_circle(path: Path) -> Path:
+def no_circle(path: Path) -> Path:
     """The path itself. Raises OSError when links in it go in a circle: from Python 3.13 on, Path.resolve() doesn't."""
     try:
         path.stat()
@@ -782,32 +782,32 @@ def _no_circle(path: Path) -> Path:
     return path
 
 
-def _inside(path: Path) -> bool:
+def inside_checkout(path: Path) -> bool:
     """Whether a path is in the workspace or the checkout it came from."""
     try:
-        path = _no_circle(_no_circle(path).resolve())
+        path = no_circle(no_circle(path).resolve())
         if path != path.resolve():
             return False    # resolve() can leave the links after a circle as they are: nowhere/../circle/../link
     except (OSError, RuntimeError, ValueError):
         return False    # links in a circle, or a name that's too long
     # Not `root in path.parents`, which writes each of them out
-    return any(path.parts[:len(root.parts)] == root.parts for root in {_folder(), _permission_workspace()})
+    return any(path.parts[:len(root.parts)] == root.parts for root in {workspace_or_start(), permission_workspace()})
 
 
-def _folders(command: str, segments: list[list[str]], start: Collection[Path] | None = ()) -> set[Path] | None:
+def folders_run_in(command: str, segments: list[list[str]], start: Collection[Path] | None = ()) -> set[Path] | None:
     """
     The folders a command's parts may run in, all of them in the workspace or the checkout it came from: `start` (the
     workspace when it's empty) and where each `cd` leads. None when one may lead elsewhere, or can't be told.
     """
     if start is None:
         return None
-    folders = set(start) or {_folder()}
+    folders = set(start) or {workspace_or_start()}
     targets: list[str] = []
-    for words in map(_unwrapped, segments):
+    for words in map(unwrapped, segments):
         if words and words[0] in ("cd", "pushd", "popd", "builtin"):
-            args = [_PWD.sub(".", word) for word in words[1:] if word not in ("-P", "-L", "--")]
-            if words[0] != "cd" or len(args) != 1 or args[0].startswith("-") or _GLOB.search(args[0]) or (
-                    _UNREAD.search(args[0]) or "CDPATH" in os.environ):
+            args = [PWD.sub(".", word) for word in words[1:] if word not in ("-P", "-L", "--")]
+            if words[0] != "cd" or len(args) != 1 or args[0].startswith("-") or GLOB.search(args[0]) or (
+                    UNREAD.search(args[0]) or "CDPATH" in os.environ):
                 return None
             targets.append(os.path.expanduser(args[0]))
     # A loop goes through its parts again, and a part written twice is in `segments` once
@@ -822,7 +822,7 @@ def _folders(command: str, segments: list[list[str]], start: Collection[Path] | 
             led = {folder / target for folder in folders}
             if goes_up:
                 led |= {Path(os.path.normpath(path)) for path in led}
-            if len(led) > _MOST_FOLDERS or not all(map(_inside, led)):
+            if len(led) > MOST_FOLDERS or not all(map(inside_checkout, led)):
                 return None
             led = {path.resolve() for path in led} | {path for path in led if goes_up and ".." not in path.parts}
             there = set(filter(os.path.isdir, led))
@@ -836,10 +836,10 @@ def _folders(command: str, segments: list[list[str]], start: Collection[Path] | 
 
 
 # A shell that reads its commands from a here-document
-_SHELL_READS_HEREDOC = re.compile(r"\b(?:ba|z|da|k|c|tc)?sh\b[^\n]*<<")
+SHELL_READS_HEREDOC = re.compile(r"\b(?:ba|z|da|k|c|tc)?sh\b[^\n]*<<")
 
 # Programs that run the command after them: their one-letter options that take a value, and their long ones
-_WRAPPERS: dict[str, tuple[str, set[str]]] = {
+WRAPPERS: dict[str, tuple[str, set[str]]] = {
     "sudo": ("ugCDRThprtU", {"--user", "--group", "--close-from", "--chdir", "--chroot", "--command-timeout", "--host",
                              "--prompt", "--role", "--type", "--other-user"}),
     "doas": ("uC", set()),
@@ -854,14 +854,14 @@ _WRAPPERS: dict[str, tuple[str, set[str]]] = {
     "command": ("", set()), "nohup": ("", set()), "setsid": ("", set()),
 }
 # Shell words a command can follow in the same segment
-_SHELL_KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "{", "!"}
+SHELL_KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "{", "!"}
 # The last four are zsh's, which a terminal pane may run
-_REDIRECT_OPS = {">", ">>", ">|", "&>", "&>>", ">&", "<", "<<", "<<<", "<>", ">>|", "&>|", "&>>|", ">&|"}
+REDIRECT_OPS = {">", ">>", ">|", "&>", "&>>", ">&", "<", "<<", "<<<", "<>", ">>|", "&>|", "&>>|", ">&|"}
 _OPERATOR = re.compile(r"(?:&>>|&>|>&|>>|>)\|?|<<<|<<|<>|<|&&|\|\||;;|[();|&\n]")
-_SUBSHELL_CMD = re.compile(r"\$\(([^()]+)\)|`([^`]+)`")
+SUBSHELL_CMD = re.compile(r"\$\(([^()]+)\)|`([^`]+)`")
 
 
-def _split_for_danger(command: str, redirects: bool = False) -> list[list[str]]:
+def split_for_danger(command: str, redirects: bool = False) -> list[list[str]]:
     """
     Split a command into segments for danger inspection, handling subshells, &, and redirects. With `redirects`, their
     operators and files stay among the words.
@@ -896,7 +896,7 @@ def _split_for_danger(command: str, redirects: bool = False) -> list[list[str]]:
             segments.append([])
             i += 1
             continue
-        if tok in _REDIRECT_OPS:
+        if tok in REDIRECT_OPS:
             if segments[-1] and segments[-1][-1].isdigit():
                 segments[-1].pop()
             if tokens[i + 1:i + 2] == ["("]:
@@ -915,16 +915,16 @@ def _split_for_danger(command: str, redirects: bool = False) -> list[list[str]]:
     return [s for s in segments if s]
 
 
-def _unwrapped(tokens: list[str]) -> list[str]:
+def unwrapped(tokens: list[str]) -> list[str]:
     """The command a segment really runs, without settings, shell keywords and wrappers (sudo -u x, timeout 60)."""
     while tokens:
         name = os.path.basename(tokens[0])
-        if ASSIGNMENT.match(tokens[0]) or name in _SHELL_KEYWORDS:
+        if ASSIGNMENT.match(tokens[0]) or name in SHELL_KEYWORDS:
             tokens = tokens[1:]
             continue
-        if name not in _WRAPPERS:
+        if name not in WRAPPERS:
             break
-        letters, words = _WRAPPERS[name]
+        letters, words = WRAPPERS[name]
         tokens = tokens[1:]
         while tokens and tokens[0].startswith("-"):
             flag, tokens = tokens[0], tokens[1:]
@@ -955,25 +955,25 @@ def _unwrapped(tokens: list[str]) -> list[str]:
     return tokens
 
 
-def _inner_commands(command: str) -> Iterator[tuple[list[str], str | None]]:
+def inner_commands(command: str) -> Iterator[tuple[list[str], str | None]]:
     """Every part of a command, with the ones it runs through ssh, a shell, sudo, xargs or $(...), and the ssh host."""
     def walk(text: str, host: str | None, depth: int) -> Iterator[tuple[list[str], str | None]]:
         if depth > 4:
             return
-        for match in _SUBSHELL_CMD.finditer(text):
+        for match in SUBSHELL_CMD.finditer(text):
             yield from walk(match.group(1) or match.group(2), host, depth + 1)
-        for tokens in _split_for_danger(_strip_heredocs(text) or text):
-            tokens = _unwrapped(tokens)
+        for tokens in split_for_danger(strip_heredocs(text) or text):
+            tokens = unwrapped(tokens)
             if not tokens:
                 continue
             program, args = os.path.basename(tokens[0]), tokens[1:]
             yield [program, *args], host
             if program == "ssh":
-                there, remote, _ = _ssh_parts(args)
+                there, remote, _ = ssh_parts(args)
                 yield from walk(remote, there or "another host", depth + 1)
             elif program == "eval":
                 yield from walk(" ".join(args), host, depth + 1)
             elif program in SHELLS:
-                at = next((i for i, a in enumerate(args) if _has_short_flag(a, "c")), len(args))
+                at = next((i for i, a in enumerate(args) if has_short_flag(a, "c")), len(args))
                 yield from walk(" ".join(args[at + 1:at + 2]), host, depth + 1)
     return walk(command, None, 0)

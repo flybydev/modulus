@@ -7,7 +7,7 @@ import os
 import subprocess
 
 import pytest
-from code_tools.state import _tree_state
+from code_tools.state import tree_state
 
 from modulus.cli.commands.init import HOME_TEMPLATE
 from tests.support.tool_parts import code
@@ -133,27 +133,27 @@ def test_the_state_of_the_files_shows_each_kind_of_change_and_never_a_failed_loo
         "a submodule's next commit": lambda: git("commit", "-qm", "c", "--allow-empty", cwd=repo / "sub"),
     }
     for what, change in changes.items():
-        before = _tree_state()
+        before = tree_state()
         change()
-        assert _tree_state() != before, what
-    before = _tree_state()
+        assert tree_state() != before, what
+    before = tree_state()
     git("switch", "-qc", "another-name-for-the-same-commit")
     os.utime(repo / "dirty.py")
-    assert _tree_state() == before
+    assert tree_state() == before
     # In a folder of the repository too, where git still names files from its top
     token = WORKSPACE_OVERRIDE.set(str(repo / "pkg"))
     try:
         (repo / "pkg/sums.py").write_text("a = 1\n")
-        before = _tree_state()
-        assert before == _tree_state() and not before.startswith("unknown")
+        before = tree_state()
+        assert before == tree_state() and not before.startswith("unknown")
         (repo / "pkg/sums.py").write_text("a = 2\n")
-        assert _tree_state() != before
+        assert tree_state() != before
     finally:
         WORKSPACE_OVERRIDE.reset(token)
     # When git can't tell, two looks in a row don't say that nothing changed; outside a repository there's no state
     index = (repo / ".git/index").read_bytes()
     (repo / ".git/index").write_bytes(b"broken")
-    assert _tree_state() and _tree_state() != _tree_state()
+    assert tree_state() and tree_state() != tree_state()
     (repo / ".git/index").write_bytes(index)
     monkeypatch.setenv("CODE_WORKSPACE", str(repo.parent))
-    assert _tree_state() == ""
+    assert tree_state() == ""

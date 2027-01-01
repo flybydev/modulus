@@ -11,14 +11,14 @@ from collections.abc import Iterable
 from typing import Any
 
 from code_tools.git import last_change
-from code_tools.state import _baseline, _is_git, _json, _run, workspace
+from code_tools.state import baselines, is_git, loads_dict, run_program, workspace
 
 
-def _current_branch() -> str:
-    return _run(["git", "branch", "--show-current"], 10)[1].strip() if _is_git() else ""
+def current_branch() -> str:
+    return run_program(["git", "branch", "--show-current"], 10)[1].strip() if is_git() else ""
 
 
-def _keep_change(ctx, facts: dict, output: str = "") -> None:
+def keep_change(ctx, facts: dict, output: str = "") -> None:
     """Keep the request's change for questions about it, with `output`, what the step that's running found of it."""
     if str(facts.get("why_not_merged") or "").startswith(NOTHING_CHANGED):
         return      # an answer without a change: the last change is still an earlier one
@@ -26,12 +26,12 @@ def _keep_change(ctx, facts: dict, output: str = "") -> None:
     last_change.keep(ctx, rounds(steps), facts)
 
 
-def _coding_steps(trace: list[dict]) -> list[dict]:
+def coding_steps(trace: list[dict]) -> list[dict]:
     """The steps of the last run of the coding flow (flows/coding.toml) in a run's trace, wherever it's nested."""
     if any(step.get("step") == "route" for step in trace):
         return trace
     for entry in reversed(trace):
-        steps = _coding_steps(entry.get("steps") or entry.get("trace") or [])
+        steps = coding_steps(entry.get("steps") or entry.get("trace") or [])
         if steps:
             return steps
     return []
@@ -39,7 +39,7 @@ def _coding_steps(trace: list[dict]) -> list[dict]:
 
 def _sent_back(step: dict) -> str:
     """Why a step of the coding flow sent the change back to its agent, "" when it didn't."""
-    name, data = str(step.get("step") or ""), _json(step.get("output"))
+    name, data = str(step.get("step") or ""), loads_dict(step.get("output"))
     verdict = data.get("verdict")
     said = next((line for line in str(data.get("summary") or "").splitlines() if line.strip()), "")
     if name == "review" and verdict == "revise":
@@ -67,7 +67,7 @@ def rounds(trace: list[dict]) -> list[dict[str, str]]:
     and why it went back to work after it. Those whose work is in a commit already too (unlike _lead_rounds).
     """
     found: list[dict[str, str]] = []
-    for step in _coding_steps(trace):
+    for step in coding_steps(trace):
         output = step.get("output")
         if step.get("step") in ("quick", "lead"):
             if isinstance(output, str) and output.strip() and not re.match(r"\s*ESCALATE:", output):
@@ -83,7 +83,7 @@ def rounds(trace: list[dict]) -> list[dict[str, str]]:
 NOTHING_CHANGED = "nothing changed"
 
 
-def _not_merged(why: str, branch: str | None = None, worktree: str | None = None) -> dict:
+def not_merged(why: str, branch: str | None = None, worktree: str | None = None) -> dict:
     """What the `merge` event says of work that didn't land on the origin branch: why, and where it is."""
     return {"merged": False, "why_not_merged": why, **({"branch": branch} if branch else {}),
             **({"worktree": worktree} if worktree else {})}
@@ -93,20 +93,20 @@ def _not_merged(why: str, branch: str | None = None, worktree: str | None = None
 PROOF_FILES = 50
 
 
-def _proof(files: Iterable[str]) -> dict[str, Any]:
+def merge_proof(files: Iterable[str]) -> dict[str, Any]:
     """
-    What the `merge` event says of a change besides what became of it: `tests`, the run that decided it (see _tests_fact;
+    What the `merge` event says of a change besides what became of it: `tests`, the run that decided it (see tests_fact;
     the merge's, else the check's), and `files`, those it changed: how many, and the names of the first PROOF_FILES.
     """
     names = sorted(files)
     if not names:
         return {}
-    info = _baseline.get(workspace(), {})
+    info = baselines.get(workspace(), {})
     tests = info.get("merge_tests") or info.get("tests_run")
     return {**({"tests": tests} if tests else {}), "files": {"count": len(names), "paths": names[:PROOF_FILES]}}
 
 
-def _tell_merge(ctx, facts: dict | None) -> None:
+def tell_merge(ctx, facts: dict | None) -> None:
     """Tell whoever follows the request what became of its work, as data (the chat puts it in `task_done`)."""
     emit = getattr(ctx, "emit", None)
     if facts and emit is not None:

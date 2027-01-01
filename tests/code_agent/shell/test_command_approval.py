@@ -282,8 +282,8 @@ def test_a_chained_command_asks_about_each_part_that_needs_approval(repo):
         code("run_command")("git add pkg/calc.py && git commit -qm two --allow-empty")
 
     # With `git add` allowed but not `git commit`, the question names the commit, and nothing else
-    code("_approved").clear()
-    code("_approved").add("git add")
+    code("approved_keys").clear()
+    code("approved_keys").add("git add")
     asked.clear()
     with asking(lambda q, c: asked.append((q, c)) or "no"), refused("declined"):
         code("run_command")("git add pkg/calc.py && git commit -qm three --allow-empty")
@@ -461,7 +461,7 @@ def test_a_worktree_may_use_the_environment_of_the_checkout_it_came_from(repo, v
 def test_a_yes_for_a_script_covers_it_with_the_projects_own_environment(venv):
     with_path = f"PATH={venv}:$PATH scripts/check.sh"
     assert not shell.command_is_safe(with_path) and shell.command_action(with_path).keys == ("check.sh",)
-    file = saved_rules._user_file()
+    file = saved_rules.user_rules_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('allow = ["check.sh"]\ndeny = ["git push"]\n')
     assert shell.command_is_safe(with_path) and shell.command_is_safe(f"{with_path} fast")
@@ -477,7 +477,7 @@ def test_a_program_in_the_projects_environment_doesnt_stand_in_for_a_system_comm
     for name in ("ls", "git", "head"):
         program(repo / folder / name)
     assert not any(map(shell.command_is_safe, commands)) and not shell._only_reads("ls")
-    file = saved_rules._user_file()
+    file = saved_rules.user_rules_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('allow = ["ls"]\n')
     assert not shell.command_is_safe("ls")

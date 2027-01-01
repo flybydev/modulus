@@ -14,59 +14,59 @@ from pathlib import Path
 from code_tools.approvals.actions import ONLY_THIS, Action
 from code_tools.approvals.classifier_facts import stays_inside
 from code_tools.approvals.delete_targets import rules_for
-from code_tools.approvals.paths import LEAVE_SETTINGS, _named, _tilde
+from code_tools.approvals.paths import LEAVE_SETTINGS, settings_file_name, with_tilde
 from code_tools.approvals.permissions import permit
-from code_tools.approvals.saved_rules import _rules
+from code_tools.approvals.saved_rules import rules_in_force
 from code_tools.processes import sandbox_network, sandbox_on
 from code_tools.shell.dangers import dangerous_reason, destructive_reason
-from code_tools.shell.git_calls import CONNECTS, _changes_stash, _in_flow_worktree, reaches_beyond
-from code_tools.shell.named_files import PYTHON_BETWEEN, _scripts_outside, _secrets_in
-from code_tools.shell.parsing import SUBSTITUTED, _folders, _inner_commands, _prepare, _segments
+from code_tools.shell.git_calls import CONNECTS, changes_stash, in_flow_worktree, reaches_beyond
+from code_tools.shell.named_files import PYTHON_BETWEEN, scripts_outside, secrets_in
+from code_tools.shell.parsing import SUBSTITUTED, command_segments, folders_run_in, inner_commands, prepare_command
 from code_tools.shell.rules import (
     READ_ONLY,
     SAFE_COMMANDS,
     Grant,
-    _grant,
-    _program,
-    _segment_safe,
-    _ssh_grants,
-    _without_own_path,
     command_is_safe,
     denied_by,
+    grant_for,
+    program_and_args,
+    segment_safe,
     settings_changed,
+    ssh_grants,
+    without_own_path,
 )
 from code_tools.state import workspace
 from modulus.core.resources.human import AGENT_SAYS
 from modulus.core.resources.tool import call_purpose
 
 
-def _unapproved(command: str) -> list[Grant] | None:
+def unapproved(command: str) -> list[Grant] | None:
     """
     What "don't ask again" would cover for a command: the program and subcommand of each part of it (between
     &&, ||, ; and |) that isn't allowed already. None when the command can't be split into such parts
     (redirects, substitution), so only the command as it is can be approved.
     """
-    cleaned = _prepare(command)
+    cleaned = prepare_command(command)
     if cleaned is None or "`" in cleaned or "$(" in cleaned:
         return None
-    segments = _segments(cleaned)
+    segments = command_segments(cleaned)
     if not segments:
         return None
-    allow = _rules()[0]
-    folders = _folders(command, segments)
+    allow = rules_in_force()[0]
+    folders = folders_run_in(command, segments)
     count = rules_for(command, segments, allow)
     needed: list[Grant] = []
     for segment in segments:
-        if _segment_safe(segment, count(segment), folders=folders):
+        if segment_safe(segment, count(segment), folders=folders):
             continue
         if any(SUBSTITUTED in token for token in segment):
             return None
-        segment = _without_own_path(segment) or segment
-        program, args = _program(segment)
+        segment = without_own_path(segment) or segment
+        program, args = program_and_args(segment)
         if program == "ssh":
-            found = _ssh_grants(args, allow)
+            found = ssh_grants(args, allow)
         else:
-            grant = _grant(segment)
+            grant = grant_for(segment)
             found = None if grant is None else [grant]
         if found is None:
             return None
@@ -121,7 +121,7 @@ def _sandbox_contains(command: str) -> bool:
     if dangerous_reason(command) or destructive_reason(command):
         return False
     offline = not sandbox_network()
-    for (program, *args), host in _inner_commands(command):
+    for (program, *args), host in inner_commands(command):
         name = os.path.basename(program)
         if host or name in REMOTE_PROGRAMS:
             return False
@@ -134,7 +134,7 @@ def _sandbox_contains(command: str) -> bool:
     return True
 
 
-def _refuse_denied(command: str) -> None:
+def refuse_denied(command: str) -> None:
     """
     Raise when a deny rule forbids a command (permit() checks too; this is for commands that run without it), or when it
     changes the stash from a flow's worktree, which no rule, answer or mode allows.
@@ -143,14 +143,14 @@ def _refuse_denied(command: str) -> None:
     if rule:
         raise ValueError(f"the permission rule deny = {rule!r} forbids this command. Don't try to get around it: "
                          f"do without it, or ask the person")
-    if _in_flow_worktree() and _changes_stash(command):
+    if in_flow_worktree() and changes_stash(command):
         raise ValueError("not run: the git stash is shared by all worktrees of the repository, so this could take or "
                          "change an entry of the person or another session. To put edits aside, use checkpoint and "
                          "undo_to_checkpoint; to try the code from before, run_tests with before_change=true, or "
                          "`git archive <commit>` into a temporary folder")
 
 
-def _sandbox_or_approve(command: str) -> str | None:
+def sandbox_or_approve(command: str) -> str | None:
     """None when a command that runs in the sandbox, if that's on, may run; else why not."""
     if sandbox_on() and _sandbox_contains(command):
         return permit(command_action(command, contained=True))
@@ -189,7 +189,7 @@ def command_action(command: str, contained: bool = False, pane: str = "") -> Act
     danger = dangerous_reason(command)
     settings = settings_changed(command)
     beyond = reaches_beyond(command)
-    needed = [] if danger or settings or beyond else _unapproved(command)
+    needed = [] if danger or settings or beyond else unapproved(command)
     keys = [grant.key for grant in needed or []]
     named = ", ".join(f"`{k}`" for k in keys)
     destroys = destructive_reason(command)
@@ -202,11 +202,11 @@ def command_action(command: str, contained: bool = False, pane: str = "") -> Act
     else:
         needs = ""
     if settings:
-        needs += (f"\n\nIt may change {_tilde(settings)}, {_named(settings)}, which decides what runs without a question, so it's "
+        needs += (f"\n\nIt may change {with_tilde(settings)}, {settings_file_name(settings)}, which decides what runs without a question, so it's "
                   f"asked about each time.")
     if beyond:
         needs += f"\n\n{beyond}. That's asked about each time."
-    secrets = _secrets_in(command) or _secrets_in(command, PYTHON_BETWEEN)
+    secrets = secrets_in(command) or secrets_in(command, PYTHON_BETWEEN)
     as_it_is = not danger and not settings and not beyond and (needed is None or bool(destroys or secrets))
     where = f"{pane}, typed as text" if pane else _where_shown()
     opening = f"Type into {pane}?" if pane else f"Run this command in {where}?"
@@ -219,7 +219,7 @@ def command_action(command: str, contained: bool = False, pane: str = "") -> Act
         details["title"] = f"Type {'a destructive command' if danger or destroys else 'text'} into a pane"
     if beyond:
         details["hint"] = f"{beyond}. That's asked about each time"
-    scripts = _scripts_outside(command) if _reports_to_another() else []
+    scripts = scripts_outside(command) if _reports_to_another() else []
     if scripts:
         details["scripts"] = scripts
     action = Action(
@@ -240,5 +240,5 @@ def command_action(command: str, contained: bool = False, pane: str = "") -> Act
             otherwise="" if beyond == CONNECTS else
             "From a worktree, a rule for git counts for such a command only when it names it exactly, without a *")
     return replace(action, contained=False, person_decides=True, otherwise=LEAVE_SETTINGS,
-                   needs=f"this command may change {settings}, {_named(settings)}, which needs a person's approval, and no one can "
+                   needs=f"this command may change {settings}, {settings_file_name(settings)}, which needs a person's approval, and no one can "
                          f"approve it here")

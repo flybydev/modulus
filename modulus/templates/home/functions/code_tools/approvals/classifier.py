@@ -44,7 +44,7 @@ def _load_classifier_prompt() -> str:
     )
 
 
-def _get_classifier_llm() -> "LLM | None":
+def get_classifier_llm() -> "LLM | None":
     global _CLASSIFIER_CACHE
     from modulus.core import settings
     from modulus.core.build import build_llms, build_providers
@@ -109,7 +109,7 @@ def _job() -> dict[str, Any]:
             "scope": str(current_scope() or "") or None}
 
 
-def _unclear(action: Action) -> str:
+def why_unclear(action: Action) -> str:
     """Why nobody can tell what the action deletes, or "": then no model decides on it."""
     return unclear_delete(action.command) if action.command else ""
 
@@ -123,7 +123,7 @@ def classify(action: Action, find: Callable[[Action], dict[str, Any]] | None = N
         return Verdict("ask", "it's too long to judge")
     request, earlier = _conversation()
     try:
-        if unclear := _unclear(action):
+        if unclear := why_unclear(action):
             return Verdict("ask", unclear)
         asked = {
             "workspace": str(workspace()), **(find or classifier_facts.facts)(action), **auto_settings.person_setup(),
@@ -136,7 +136,7 @@ def classify(action: Action, find: Callable[[Action], dict[str, Any]] | None = N
             "unattended": is_unattended(),
             **({"job": _job()} if is_unattended() else {}),
         }
-        llm = _get_classifier_llm()
+        llm = get_classifier_llm()
         if llm is None:
             return Verdict("none", "classifier model unavailable")
         # JSON, so nothing in a command or a message can pass for another field

@@ -4,7 +4,7 @@
 
 """
 Which saved rules let a command through, and which ones auto mode sets aside because they're broad (allow_rules.broad):
-for those the model decides, as it does without a rule. saved_rules._rules leaves them out for everyone who asks.
+for those the model decides, as it does without a rule. saved_rules.rules_in_force leaves them out for everyone who asks.
 """
 
 from collections.abc import Collection, Iterator
@@ -12,10 +12,10 @@ from pathlib import Path
 
 from code_tools.approvals.actions import ONLY_THIS, Action
 from code_tools.approvals.delete_targets import rules_for
-from code_tools.approvals.saved_rules import PERMISSIONS, _all_rules, _rules, approval_mode
-from code_tools.shell.parsing import Known, _folders, _split
-from code_tools.shell.rules import _segment_safe
-from code_tools.state import _approved
+from code_tools.approvals.saved_rules import PERMISSIONS, all_rules, approval_mode, rules_in_force
+from code_tools.shell.parsing import Known, folders_run_in, split_command
+from code_tools.shell.rules import segment_safe
+from code_tools.state import approved_keys
 from modulus.core.approvals.allow_rules import broad
 
 # The conversations that were told of a rule set aside
@@ -28,15 +28,15 @@ def _open_parts(command: str, allow: list[str], unknown: bool = False, outer: Kn
     The parts of a command that need a rule, those in its substitutions too: each with the folders it may run in and
     the rules that count for it. None for a part that can't be read. `unknown`: where the command starts isn't known.
     """
-    split = _split(command, outer)
+    split = split_command(command, outer)
     if split is None:
         yield None
         return
     segments, inner, known = split
-    folders = _folders(command, segments, start)
+    folders = folders_run_in(command, segments, start)
     count = rules_for(command, segments, allow, None if unknown else start)
     for words in segments:
-        if not _segment_safe(words, [], folders=folders):
+        if not segment_safe(words, [], folders=folders):
             yield words, folders, count(words)
     for text in inner:
         yield from _open_parts(text, allow, unknown, known, folders)
@@ -47,22 +47,22 @@ def rules_behind(command: str, typed: bool = False) -> list[str] | None:
     The saved rules it takes to let a command through (none when the person's answers for the session do), or None when
     they don't. `typed`: into a pane, whose shell may be in any folder by now.
     """
-    if ONLY_THIS + command in _approved:
+    if ONLY_THIS + command in approved_keys:
         return []
     used: list[str] = []
-    for part in _open_parts(command, _rules()[0], unknown=typed):
+    for part in _open_parts(command, rules_in_force()[0], unknown=typed):
         if part is None:
             return None
         words, folders, allow = part
-        if not _segment_safe(words, allow, folders=folders):
+        if not segment_safe(words, allow, folders=folders):
             return None
-        found = [rule for rule in allow if _segment_safe(words, [rule], folders=folders)][:1]
+        found = [rule for rule in allow if segment_safe(words, [rule], folders=folders)][:1]
         if not found:
             # One command on another host can take several
             found = list(allow)
             for rule in allow:
                 fewer = [other for other in found if other != rule]
-                if _segment_safe(words, fewer, folders=folders):
+                if segment_safe(words, fewer, folders=folders):
                     found = fewer
         used += [rule for rule in found if rule not in used]
     return used
@@ -72,7 +72,7 @@ def set_aside() -> dict[str, str]:
     """The person's allow rules that auto mode sets aside, with why. None in another mode: there they count."""
     if approval_mode() != "auto":
         return {}
-    return {rule: why for rule in _all_rules()[0] if (why := broad(rule))}
+    return {rule: why for rule in all_rules()[0] if (why := broad(rule))}
 
 
 def say_set_aside(action: Action) -> None:
@@ -83,15 +83,15 @@ def say_set_aside(action: Action) -> None:
     session = current_conversation()
     if session in _told or not action.command or action.person_decides or not (aside := set_aside()):
         return
-    counted = _rules()[0]
+    counted = rules_in_force()[0]
     for part in _open_parts(action.command, []):
         if part is None:
             return
         words, folders, _ = part
-        if _segment_safe(words, counted, folders=folders):
+        if segment_safe(words, counted, folders=folders):
             continue
         for rule, why in aside.items():
-            if _segment_safe(words, [*counted, rule], folders=folders):
+            if segment_safe(words, [*counted, rule], folders=folders):
                 _told.add(session)
                 report_progress(f"Auto mode sets your rule `{rule}` aside ({why}), so the model decides. /permissions "
                                 f"lists such rules")

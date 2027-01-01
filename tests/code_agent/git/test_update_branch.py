@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from code_tools.git import rewind, update_branch
-from code_tools.state import _baseline
+from code_tools.state import baselines
 
 from modulus.core.git.worktree import LEFTOVER_MESSAGE, SNAPSHOT_MESSAGE, _commit_leftovers
 from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
@@ -230,7 +230,7 @@ def test_an_update_put_back_by_a_later_request_leaves_nothing_of_main(make, repo
     assert _commit_leftovers(str(request.wt), "flow", f"{LEFTOVER_MESSAGE} r1") is None
     if restarted:
         update_branch._before_update.clear()
-        _baseline.clear()
+        baselines.clear()
     request.begin()
     request.update("put_back")
     assert request.state() == before and request.diff() == diff
@@ -245,11 +245,11 @@ def test_what_was_said_about_full_runs_goes_with_the_old_files_and_comes_back_wi
     key = request.wt.resolve()
     full_runs = {"full_run_due": True, "full_tree": "a" * 40, "merge_run": "Checked at the merge: 3 passed",
                  "merge_flaky": ["tests/test_a.py::test_a"]}
-    _baseline[key].update(full_runs)
+    baselines[key].update(full_runs)
     request.update()
-    assert not full_runs.keys() & _baseline[key].keys()
+    assert not full_runs.keys() & baselines[key].keys()
     request.update("put_back")
-    assert {name: _baseline[key].get(name) for name in full_runs} == full_runs
+    assert {name: baselines[key].get(name) for name in full_runs} == full_runs
 
 
 def test_static_findings_main_brought_in_are_not_the_requests(make, repo, tmp_path, monkeypatch):
@@ -264,12 +264,12 @@ def test_static_findings_main_brought_in_are_not_the_requests(make, repo, tmp_pa
     _edit(request, "work.py", "x = 1\n")
     _edit(request, "shared.txt", START.replace("seven", "seven OURS"))
     assert request.check()["new_failures"] == ["shared.txt | F401 | OURS"]
-    assert _baseline[request.wt.resolve()]["check_findings"] == []
+    assert baselines[request.wt.resolve()]["check_findings"] == []
     commit_texts(repo, "main moved", shared=START.replace("one", "one MAINS"))
     request.update()
-    assert "check_findings" not in _baseline[request.wt.resolve()]
+    assert "check_findings" not in baselines[request.wt.resolve()]
     assert request.check()["new_failures"] == ["shared.txt | F401 | OURS"]
-    assert _baseline[request.wt.resolve()]["check_findings"] == ["shared.txt | F401 | MAINS"]
+    assert baselines[request.wt.resolve()]["check_findings"] == ["shared.txt | F401 | MAINS"]
 
 
 @pytest.mark.parametrize("conflict", [False, True])
@@ -371,7 +371,7 @@ def test_a_test_main_broke_does_not_count_against_the_change(make, repo, monkeyp
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "a test")
     request = make()
-    _baseline[request.wt.resolve()].update(failing=[], ok=True, summary="1 passed")
+    baselines[request.wt.resolve()].update(failing=[], ok=True, summary="1 passed")
     _edit(request, "work.txt", "work\n")
     _edit(request, "work.py", "x = 1\n")
     (repo / "tests" / "test_main.py").write_text("def test_main():\n    assert False\n")

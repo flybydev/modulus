@@ -140,7 +140,7 @@ def test_a_restarting_terminal_is_told_the_workers_current_session(live):
 
 def test_a_worker_is_still_the_coordinators_after_it_restarts(live, monkeypatch):
     # What a restarted coordinator knows of the panes it opened
-    monkeypatch.setattr(rex, "_rex_panes", set())
+    monkeypatch.setattr(rex, "rex_panes", set())
     got: list[str] = []
     worker = chat_as(WORKER, BOSS, lambda text: (got.append(text), "done")[1])
 
@@ -191,11 +191,11 @@ def test_open_terminal_links_the_modulus_chats_it_starts(live, monkeypatch, comm
     def fake_rex(args, timeout=30):
         ran.append(args[-1])
         return 0, '{"block_ids": ["block:new"]}'
-    monkeypatch.setattr(rex, "_rex_available", lambda: "rex")
+    monkeypatch.setattr(rex, "rex_available", lambda: "rex")
     monkeypatch.setattr(rex, "_approve_rex_open", lambda command, direction: None)
     monkeypatch.setattr(rex, "with_coauthor", lambda command: command)
-    monkeypatch.setattr(rex, "_rex_panes", set())
-    monkeypatch.setattr(rex, "_run", fake_rex)
+    monkeypatch.setattr(rex, "rex_panes", set())
+    monkeypatch.setattr(rex, "run_program", fake_rex)
     boss = SessionBusServer(session_id=BOSS, deployment="code", folder=str(live), on_message=lambda *a: 1)
     boss.start()
     try:

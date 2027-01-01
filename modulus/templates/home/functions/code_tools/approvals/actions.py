@@ -97,6 +97,6 @@ class Verdict:
     again: bool = False
 
 
-def _lasts(action: Action) -> bool:
+def can_be_saved(action: Action) -> bool:
     """Whether the answer can be saved as a rule: never for a key as broad as `python3`, which auto mode wouldn't count."""
     return action.lasting and not any(map(broad, action.keys))

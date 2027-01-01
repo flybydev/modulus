@@ -24,7 +24,7 @@ _READS = frozenset("""
     log ls-files ls-remote ls-tree merge-base name-rev patch-id range-diff request-pull rev-list rev-parse shortlog show
     show-branch show-index show-ref status stripspace var verify-commit verify-pack verify-tag version whatchanged
 """.split())
-# `stash` is here as what changes the stash is refused before anyone is asked (shell._refuse_denied)
+# `stash` is here as what changes the stash is refused before anyone is asked (shell.refuse_denied)
 _HERE = frozenset("""
     add am apply archive bugreport checkout-index cherry-pick clean clone commit commit-tree diagnose
     fast-export format-patch hash-object interpret-trailers mailinfo mailsplit merge-file merge-index merge-octopus

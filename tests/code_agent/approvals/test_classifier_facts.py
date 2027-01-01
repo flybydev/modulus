@@ -109,7 +109,7 @@ def test_a_pane_that_opens_starts_in_the_workspace_and_typed_text_may_go_anywher
     model = classifier(says("allow"))
     with asking(lambda question, choices: pytest.fail(question)):
         rex.open_terminal("npm run dev")
-        assert model.asked == [] and rex._rex_panes == {"block:1"}
+        assert model.asked == [] and rex.rex_panes == {"block:1"}
         rex.open_terminal("cp a ~/.zshrc")
         rex.send_terminal("block:1", "npm run dev")
         assert len(model.asked) == 1
@@ -160,7 +160,7 @@ def test_the_shell_agrees_on_what_is_a_comment(tmp_path):
                     "echo \\' # '\necho e", "# it's\necho f", "echo a # b \\\necho g", "(echo h)# i"):
         for run in ("bash", "sh"):
             whole, without = (subprocess.run([run, "-c", text], cwd=tmp_path, capture_output=True, text=True).stdout
-                              for text in (command, classifier_facts._uncommented(command)))
+                              for text in (command, classifier_facts.without_comments(command)))
             assert whole == without, (run, command)
 
 
@@ -419,7 +419,7 @@ def test_a_site_counts_as_read_when_a_page_leads_there_and_a_search_and_a_connec
             assert code("permit_connection")("desk", "say", {}, True, "server") is None
         assert classifier_facts.read_from() == ["127.0.0.1", "localhost", "the connection desk"]
         monkeypatch.setattr(classifier_facts, "_reads", {})
-        monkeypatch.setattr(web, "_var", lambda name: f"{url}there" if name == "WEB_SEARCH_URL" else None)
+        monkeypatch.setattr(web, "project_var", lambda name: f"{url}there" if name == "WEB_SEARCH_URL" else None)
         with asking(Person("yes")):
             code("web_search")("x")
         assert classifier_facts.read_from() == ["127.0.0.1"]

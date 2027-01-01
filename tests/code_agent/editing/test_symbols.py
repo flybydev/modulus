@@ -60,7 +60,7 @@ def test_symbols_per_language(rm, path, source, expected):
 
 def located(rm, source):
     """Every definition in a Java file as (name, line): one too many or too few shows."""
-    return [(name, line) for _, _, name, line, _ in rm._extract_located("Demo.java", source)]
+    return [(name, line) for _, _, name, line, _ in rm.extract_located("Demo.java", source)]
 
 
 def test_java_fields_are_not_taken_for_methods_and_abstract_methods_are_found(rm):
@@ -288,8 +288,8 @@ def test_cache_is_used_and_invalidated_by_mtime_and_size(rm, repo):
 @pytest.fixture
 def in_worktree(rm, repo, tmp_path, monkeypatch):
     """Index a new worktree of `repo`, as a flow does: the index, and the files whose symbols were worked out for it."""
-    parsed, real = [], rm._extract_located
-    monkeypatch.setattr(rm, "_extract_located", lambda name, text: parsed.append(name) or real(name, text))
+    parsed, real = [], rm.extract_located
+    monkeypatch.setattr(rm, "extract_located", lambda name, text: parsed.append(name) or real(name, text))
 
     def mapped(name, prepare=lambda path: None):
         path = tmp_path / name
@@ -428,10 +428,10 @@ def test_definition_tool_returns_file_line_and_code(rm, repo):
 
 
 def test_definition_guards_secrets_clips_long_lines_and_handles_closing_brace(rm, repo, monkeypatch):
-    # 1. Sensitive file triggers _secrets_allowed
+    # 1. Sensitive file triggers secrets_allowed
     make(repo, {".secrets/keys.py": "def api_key():\n    return 'supersecret'\n"})
     seen: list[str] = []
-    monkeypatch.setattr(rm, "_secrets_allowed", lambda what, path: seen.append(what))
+    monkeypatch.setattr(rm, "secrets_allowed", lambda what, path: seen.append(what))
     code("definition")("api_key")
     assert seen == [".secrets/keys.py"]
 

@@ -67,7 +67,7 @@ def says(decision, reason="because"):
 
 
 def write_rules(text):
-    file = saved_rules._user_file()
+    file = saved_rules.user_rules_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(text)
 

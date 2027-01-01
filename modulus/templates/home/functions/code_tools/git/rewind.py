@@ -29,7 +29,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from code_tools.approvals.secret_names import SENSITIVE
-from code_tools.state import _is_git, _run, workspace
+from code_tools.state import is_git, run_program, workspace
 from modulus.core.git.run import git, git_bytes
 from modulus.core.resources.human import NoOneToAsk
 from modulus.core.resources.human import ask_user as ask_person
@@ -80,7 +80,7 @@ def _store(session: str | None = None) -> Path:
     return _origin() / ".modulus" / "rewind" / key
 
 
-def _hash(file: Path) -> str | None:
+def file_hash(file: Path) -> str | None:
     try:
         return hashlib.sha256(file.read_bytes()).hexdigest()
     except OSError:
@@ -100,9 +100,9 @@ def _save(folder: Path, data: dict) -> None:
 
 def _hide_from_git(root: Path) -> None:
     """Keep the snapshots out of `git status` (and so out of the checks), without touching the project's .gitignore."""
-    if not _is_git():
+    if not is_git():
         return
-    code, out = _run(["git", "rev-parse", "--git-path", "info/exclude"], 10)
+    code, out = run_program(["git", "rev-parse", "--git-path", "info/exclude"], 10)
     if code != 0 or not out.strip():
         return
     path = root / out.strip()
@@ -226,7 +226,7 @@ def _changed_at(folder: Path) -> float:
     return latest
 
 
-def _remove_empty(folder: Path) -> None:
+def remove_empty(folder: Path) -> None:
     with _unless_gone(folder):
         if any(folder.iterdir()):
             return
@@ -292,8 +292,8 @@ def _prune_tree() -> None:
         shutil.rmtree(oldest, ignore_errors=True)
     for first in _folders_in(base):
         for second in _folders_in(first):
-            _remove_empty(second)
-        _remove_empty(first)
+            remove_empty(second)
+        remove_empty(first)
 
 
 def _name(file: Path) -> str:
@@ -331,7 +331,7 @@ def back_up(file: Path) -> Path | None:
     if not file.is_file():
         return None
     listed = _outside().get(file.as_posix())
-    if listed and listed.get("wrote") == _hash(file):
+    if listed and listed.get("wrote") == file_hash(file):
         latest = [listed["backup"], *listed["later"]][-1]
         if latest is None:
             return None
@@ -363,7 +363,7 @@ def note_outside(file: Path, backup: Path | None) -> None:
         entry = listed.setdefault(file.as_posix(), {"backup": kept, "later": []})
         if kept and kept not in (entry["backup"], *entry["later"]):
             entry["later"].append(kept)
-        entry["wrote"] = _hash(file)
+        entry["wrote"] = file_hash(file)
         at.write_text(json.dumps(listed), encoding="utf-8")
 
 
@@ -372,7 +372,7 @@ def outside_changes() -> list[tuple[Path, Path | None]]:
     found = []
     for name, entry in sorted(_outside().items()):
         file, backup = Path(name), Path(entry["backup"]) if entry["backup"] else None
-        if _hash(file) != (_hash(backup) if backup else None):
+        if file_hash(file) != (file_hash(backup) if backup else None):
             found.append((file, backup))
     return found
 
@@ -442,7 +442,7 @@ def wrote(file: Path) -> None:
     rel = _name(file)
     data = _manifest(folder)
     if rel in data["files"]:
-        data["files"][rel]["wrote"] = _hash(file)
+        data["files"][rel]["wrote"] = file_hash(file)
         _save(folder, data)
 
 
@@ -503,7 +503,7 @@ def on_new_base(names: list[str], old: str, new: str, was: dict[str, str | None]
         for rel in sorted(set(names) & set(data["files"])):
             entry = data["files"][rel]
             if "wrote" in entry and entry["wrote"] == was.get(rel):
-                entry["wrote"] = _hash(root / rel)
+                entry["wrote"] = file_hash(root / rel)
             if entry.get("skipped"):
                 continue
             original = _blob(folder, rel).read_bytes() if entry["existed"] else None
@@ -531,9 +531,9 @@ def _brought_along(original: bytes | None, old: bytes | None, new: bytes | None)
 
 def _tree() -> dict[str, tuple[int, int]] | None:
     """(mtime, size) of tracked and untracked files, or None outside git or in a very large tree."""
-    if not _is_git():
+    if not is_git():
         return None
-    names = _run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], 30)[1].split("\0")
+    names = run_program(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], 30)[1].split("\0")
     names = [n for n in names if n and not n.startswith(".modulus/")]
     if len(names) > MAX_SCANNED:
         return None
@@ -550,7 +550,7 @@ def _tree() -> dict[str, tuple[int, int]] | None:
 
 def _dirty() -> set[str]:
     """Paths git reports as changed. -z gives raw names (no quoting); a rename or copy is followed by its source."""
-    parts = _run(["git", "status", "--porcelain", "-z"], 30)[1].split("\0")
+    parts = run_program(["git", "status", "--porcelain", "-z"], 30)[1].split("\0")
     out: set[str] = set()
     i = 0
     while i < len(parts):
@@ -675,7 +675,7 @@ def restore(since: float, session: str | None = None, into: Path | None = None) 
             skipped.append(rel)
             continue
         wrote_hash = newest_wrote.get(rel)
-        current = _hash(file) if file.exists() else None
+        current = file_hash(file) if file.exists() else None
         if wrote_hash is not None and current != wrote_hash:
             try:
                 answer = ask_person(f"{rel} changed since modulus last wrote it. Overwrite it with the earlier version?",

@@ -13,9 +13,9 @@ from datetime import UTC
 from pathlib import Path
 
 from code_tools.checks.running_tests import test_command
-from code_tools.coordination.rex import _rex_available
+from code_tools.coordination.rex import rex_available
 from code_tools.git.stopped_work import on_hold
-from code_tools.state import _is_git, _run, session_folder, workspace
+from code_tools.state import is_git, run_program, session_folder, workspace
 from code_tools.todos import load_todos
 from modulus.core.approvals.scope import current_scope
 from modulus.core.git.run import git
@@ -25,7 +25,7 @@ GUIDES = ("AGENTS.md", "CLAUDE.md")
 GUIDE_CHARS = 16000
 
 # Folders of dependencies, builds and caches: notes git ignores there aren't the project's
-_NOT_NOTES = (".venv", "venv", "env", "node_modules", "site-packages", ".git", "dist", "build", ".modulus",
+NOT_NOTES = (".venv", "venv", "env", "node_modules", "site-packages", ".git", "dist", "build", ".modulus",
               "__pycache__", ".tox", ".pytest_cache", ".mypy_cache", ".ruff_cache", "target", "vendor")
 PLANNING_NOTES_SHOWN = 12
 
@@ -40,7 +40,7 @@ def environment() -> str:
     root = workspace()
     parts = ["## The repository you're working in",
              "A git repository: where it is and the state of its files come with each request."
-             if _is_git() else "Not a git repository: changes can't be undone with git."]
+             if is_git() else "Not a git repository: changes can't be undone with git."]
     for name in GUIDES:
         guide = root / name
         if guide.is_file():
@@ -64,7 +64,7 @@ def environment_brief() -> str:
     """
     root = workspace()
     parts = ["## The repository you're working in",
-             "A git repository." if _is_git() else "Not a git repository."]
+             "A git repository." if is_git() else "Not a git repository."]
     guide = next((name for name in GUIDES if (root / name).is_file()), None)
     if guide:
         parts.append(f"The repository's guide is {guide}: read it (or the part you need, with search) when a question "
@@ -92,7 +92,7 @@ def planning_notes() -> list[Path]:
         root = Path(ORIGIN_WORKSPACE.get() or workspace()).resolve()
     except ValueError:
         return []
-    excluded = [f":(exclude,glob)**/{name}/**" for name in _NOT_NOTES]
+    excluded = [f":(exclude,glob)**/{name}/**" for name in NOT_NOTES]
     try:
         out = git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", "*.md", *excluded,
                   timeout=10)
@@ -100,7 +100,7 @@ def planning_notes() -> list[Path]:
         return []
     if out.returncode != 0:
         return []
-    names = sorted(n for n in out.stdout.split("\0") if n and not set(Path(n).parts) & set(_NOT_NOTES))
+    names = sorted(n for n in out.stdout.split("\0") if n and not set(Path(n).parts) & set(NOT_NOTES))
     return [root / n for n in names[:PLANNING_NOTES_SHOWN]]
 
 
@@ -123,7 +123,7 @@ def place() -> str:
     command = test_command()
     parts = ["## Where you're working", f"Workspace: {workspace()}",
              f"Test command: {command}" if command else "No test command found (TEST_COMMAND isn't set)."]
-    if _rex_available():
+    if rex_available():
         block = os.environ.get("REX_BLOCK", "").strip()
         parts.append(f"Terminal: Rex{f' (this pane: {block})' if block else ''}.")
     return "\n".join(parts)
@@ -138,9 +138,9 @@ def now(with_todos: bool = True) -> str:
     parts = []
     orig_br = ORIGIN_BRANCH.get()
     orig_ws = ORIGIN_WORKSPACE.get()
-    if _is_git():
-        branch = _run(["git", "branch", "--show-current"], 10)[1].strip() or "(detached HEAD)"
-        status = _run(["git", "status", "--short"], 30)[1].splitlines()
+    if is_git():
+        branch = run_program(["git", "branch", "--show-current"], 10)[1].strip() or "(detached HEAD)"
+        status = run_program(["git", "status", "--short"], 30)[1].splitlines()
         parts.append(f"Branch {branch}. "
                      + (f"{len(status)} changed or new file(s) not committed:" if status else "No uncommitted changes."))
         if orig_br and orig_ws and orig_br != branch:
@@ -152,7 +152,7 @@ def now(with_todos: bool = True) -> str:
                              f"(commit {base[:10]}): work on those files as they are. A change that needs them is "
                              "applied to the person's working tree uncommitted, and one that doesn't is committed "
                              "without them.")
-            ahead = _run(["git", "rev-list", "--count", "HEAD", f"^{orig_br}", *([f"^{base}"] if base else [])], 10)[1].strip()
+            ahead = run_program(["git", "rev-list", "--count", "HEAD", f"^{orig_br}", *([f"^{base}"] if base else [])], 10)[1].strip()
             if ahead.isdigit() and int(ahead):
                 parts.append(f"{branch} has {ahead} commit(s) that {orig_br} doesn't, left by earlier work in this "
                              f"conversation: " + (f"{why}. They and what you add stay on the branch, until a request "
@@ -165,7 +165,7 @@ def now(with_todos: bool = True) -> str:
         # Without the commits Modulus's own worktrees make (a snapshot of the person's uncommitted files, a stopped
         # run's leftovers): they aren't anyone's work, and an agent took one for the latest change
         from modulus.core.git.worktree import LEFTOVER_MESSAGE, SNAPSHOT_MESSAGE
-        lines = _run(["git", "log", "--oneline", "-12"], 10)[1].strip().splitlines()
+        lines = run_program(["git", "log", "--oneline", "-12"], 10)[1].strip().splitlines()
         log = "\n".join([line for line in lines
                           if not line.split(" ", 1)[-1].startswith((SNAPSHOT_MESSAGE, LEFTOVER_MESSAGE))][:8])
         if log:

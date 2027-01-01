@@ -16,21 +16,21 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Annotated, Any, TextIO
 
-from code_tools.approvals.secret_files import _secrets_allowed
+from code_tools.approvals.secret_files import secrets_allowed
 from code_tools.checks.running_tests import TEST_TIMEOUT
 from code_tools.editing.diagnostics import tells_errors
 from code_tools.git import rewind
 from code_tools.git.coauthor import with_coauthor
 from code_tools.processes import StillRunning, command_env, run_process, sandbox_on, sandboxed
-from code_tools.shell.approval import _refuse_denied, _sandbox_or_approve
-from code_tools.shell.dangers import _EDIT_TOOLS, _PYTHON_WRITES, trap_reason, workaround_reason
-from code_tools.shell.named_files import PYTHON_BETWEEN, _secrets_in, _without_attributes
-from code_tools.shell.parsing import SEPARATORS, _folders
-from code_tools.shell.rules import REMOTE_READS, _program, _remote_segments, _stood_in_for, command_is_safe
-from code_tools.shell.suite_turn import _turn
+from code_tools.shell.approval import refuse_denied, sandbox_or_approve
+from code_tools.shell.dangers import EDIT_TOOLS, PYTHON_WRITES, trap_reason, workaround_reason
+from code_tools.shell.named_files import PYTHON_BETWEEN, secrets_in, without_attributes
+from code_tools.shell.parsing import SEPARATORS, folders_run_in
+from code_tools.shell.rules import REMOTE_READS, command_is_safe, program_and_args, remote_segments, stood_in_for
+from code_tools.shell.suite_turn import turn_for
 from code_tools.shell.watching import ExitWatch, PatternWatch
-from code_tools.state import _processes, _read, _resolve, output_file, with_origin, workspace
-from code_tools.stopping import _stop_flag
+from code_tools.state import background_processes, files_read, output_file, resolve_in_workspace, with_origin, workspace
+from code_tools.stopping import stop_flag
 from modulus.core.git.worktree import in_read_only_checkout
 from modulus.core.hooks import MAX_OUTPUT
 from modulus.core.resources.tool import function
@@ -46,16 +46,16 @@ def _only_reads(command: str) -> bool:
     plain name (a path could be a script of the repository's), with no substitution and no redirect to a file. Git only
     in this checkout: the settings of another folder can name programs it runs.
     """
-    segments = _remote_segments(command)
-    folders = _folders(command, segments or [])
+    segments = remote_segments(command)
+    folders = folders_run_in(command, segments or [])
     for tokens in segments or []:
-        program, args = _program(tokens)
+        program, args = program_and_args(tokens)
         if program is None or not any(token == program for token in tokens[:len(tokens) - len(args)]):
             return False
         rule = REMOTE_READS.get(program, False)
         if rule is False or (rule is not None and not rule(args)):
             return False
-        if _stood_in_for(program) or (program == "git" and folders is None):
+        if stood_in_for(program) or (program == "git" and folders is None):
             return False
         # grep -O runs a program on what it finds, `remote -v update` fetches, and `reflog expire` deletes entries
         if program == "git" and (any(a.startswith("-O") for a in args) or (args[0] == "remote" and len(args) > 2)
@@ -98,11 +98,11 @@ def run_command(command: Annotated[str, "The command line"],
     cooldown = float(notify_cooldown)
     if cooldown < 0:
         raise ValueError("notify_cooldown must be >= 0")
-    _refuse_denied(command)
-    secrets = _secrets_in(command)
+    refuse_denied(command)
+    secrets = secrets_in(command)
     if secrets:
         # Even an otherwise safe command (cat) would send a secret file to the model's provider
-        _secrets_allowed(secrets)
+        secrets_allowed(secrets)
     trap = trap_reason(command)
     if trap:
         raise ValueError(f"not run: {trap}")
@@ -118,12 +118,12 @@ def run_command(command: Annotated[str, "The command line"],
                              "from reading, or if the answer takes running it, call hand_over: it asks the person, "
                              "and on their yes the quick agent runs it in a worktree")
     elif not command_is_safe(command, saved=False):    # what a saved rule covers goes through permit, which logs it
-        refused = _sandbox_or_approve(command)
+        refused = sandbox_or_approve(command)
         if refused:
             raise ValueError(refused)
     command = with_coauthor(command)
     # Tests take their turn or their cores on this machine first: the wait isn't part of the command's own time
-    with nullcontext() if read_only else _turn(command) as suite:
+    with nullcontext() if read_only else turn_for(command) as suite:
         if background:
             return _start_background(command, notify=notify, notify_on=compiled_pattern, notify_cooldown=cooldown,
                                      suite=suite)
@@ -132,13 +132,13 @@ def run_command(command: Annotated[str, "The command line"],
 
 def _run_to_the_end(command: str, timeout: int, read_only: bool = False, suite: MachineLock | None = None,
                     env: dict[str, str] | None = None) -> str:
-    """Run a command and return its output, or leave it in the background when it goes quiet (with its `suite`: _turn)."""
+    """Run a command and return its output, or leave it in the background when it goes quiet (with its `suite`: turn_for)."""
     seconds = max(1, min(int(timeout or COMMAND_TIMEOUT), TEST_TIMEOUT))
     # Nothing it does needs undoing, and what the person saves meanwhile isn't this request's
     scanned = None if read_only else rewind.before_command()
     try:
         use_sandbox = sandbox_on()
-        code, output = run_process(command, workspace(), seconds, _stop_flag(), env=env, sandbox=use_sandbox,
+        code, output = run_process(command, workspace(), seconds, stop_flag(), env=env, sandbox=use_sandbox,
                                    quiet=_quiet_limit())
     except StillRunning as e:
         rewind.after_command(scanned)
@@ -195,13 +195,13 @@ def run_python(
     folder = workspace()
     python_bin = _project_python(folder)
     cmd = f"{shlex.quote(python_bin)} -c {shlex.quote(code)}"
-    _refuse_denied(cmd)
-    touched = _secrets_in(_without_attributes(code), PYTHON_BETWEEN)
+    refuse_denied(cmd)
+    touched = secrets_in(without_attributes(code), PYTHON_BETWEEN)
     if touched:
-        _secrets_allowed(touched)
-    if _PYTHON_WRITES.search(code):
-        raise ValueError(f"not run: Write files in the workspace with {_EDIT_TOOLS}")
-    refused = _sandbox_or_approve(cmd)
+        secrets_allowed(touched)
+    if PYTHON_WRITES.search(code):
+        raise ValueError(f"not run: Write files in the workspace with {EDIT_TOOLS}")
+    refused = sandbox_or_approve(cmd)
     if refused:
         raise ValueError(refused)
     return _run_to_the_end(cmd, timeout, env={"PYTHONPATH": _pythonpath_for(folder)})
@@ -241,9 +241,9 @@ def _note_reads(command: str) -> None:
         if token.startswith("-"):
             continue
         try:
-            file = _resolve(token)
+            file = resolve_in_workspace(token)
             if file.is_file():
-                _read[file] = file.stat().st_mtime_ns
+                files_read[file] = file.stat().st_mtime_ns
         except (OSError, ValueError):
             continue        # outside, or too long for a name: the command has run, and its output counts
 
@@ -291,7 +291,7 @@ def _show_shell(pid: str, entry: dict) -> None:
     def stop() -> None:
         # One that survived stays listed, for another try and for stop_all
         if _stop(entry) is not None:
-            _processes.pop(pid, None)
+            background_processes.pop(pid, None)
 
     inbox.add_shell(Shell(id=pid, command=entry["command"], since=entry["started"], poll=entry["process"].poll,
                           tail=lambda lines: "".join(entry["output"][-lines:]) if lines > 0 else "", stop=stop,
@@ -299,17 +299,17 @@ def _show_shell(pid: str, entry: dict) -> None:
 
 
 def _new_id(process: subprocess.Popen, suite: MachineLock | None) -> str:
-    """The id of a command that goes on in the background, which modulus stops when it exits. It keeps its `suite` (_turn)."""
+    """The id of a command that goes on in the background, which modulus stops when it exits. It keeps its `suite` (turn_for)."""
     import atexit
     if suite is not None:
         suite.keep_until_exit(process)
-    if not _processes:
+    if not background_processes:
         atexit.register(stop_all)
     return _next_process_id()
 
 
 def _entry(command: str, process: subprocess.Popen, output: list[str], suite: MachineLock | None, **more: Any) -> dict:
-    """What `_processes` keeps of a command in the background, whose `output` so far the agent was shown."""
+    """What `background_processes` keeps of a command in the background, whose `output` so far the agent was shown."""
     return {"process": process, "output": output, "read": len(output), "size": 0, "dropped": 0, "command": command,
             "started": time.time(), "stop_watchers": None,
             "suite_in": workspace() if suite is not None and suite.name == FULL_TEST_RUN else None, **more}
@@ -318,9 +318,9 @@ def _entry(command: str, process: subprocess.Popen, output: list[str], suite: Ma
 def _keep_in_background(command: str, running: StillRunning, suite: MachineLock | None = None) -> str:
     """Carry on with a command run_process handed over, as one started in the background."""
     pid = _new_id(running.process, suite)
-    _processes[pid] = _entry(command, running.process, running.output, suite, started=time.time() - running.elapsed,
+    background_processes[pid] = _entry(command, running.process, running.output, suite, started=time.time() - running.elapsed,
                              reader=running.reader)
-    _show_shell(pid, _processes[pid])
+    _show_shell(pid, background_processes[pid])
     return pid
 
 
@@ -402,7 +402,7 @@ def _start_background(
     entry["reader"] = threading.Thread(target=_read_output, args=(entry, log_path.open("w", encoding="utf-8"), lines),
                                        daemon=True)
     entry["reader"].start()
-    _processes[pid] = entry
+    background_processes[pid] = entry
     _show_shell(pid, entry)
     if exits is not None:
         exits.follow(entry)
@@ -446,7 +446,7 @@ def _machine_note() -> str:
             busy.append(f"{free / 1e9:.1f} GB of {total / 1e9:.0f} GB memory free")
     if not busy:
         return ""
-    running = [pid for pid, entry in _processes.items() if entry["process"].poll() is None]
+    running = [pid for pid, entry in background_processes.items() if entry["process"].poll() is None]
     mine = f"; {len(running)} of your background commands are running ({', '.join(running)})" if len(running) > 1 else ""
     return (f"Note: this machine is busy ({', '.join(busy)}{mine}). More heavy jobs at once may slow them all or "
             f"run it out of memory: consider waiting for one to finish (list_processes).")
@@ -481,10 +481,10 @@ def _new_output(entry: dict) -> str:
 
 
 def _process(pid: str) -> dict:
-    if pid not in _processes:
-        known = ", ".join(f"{k} ({v['command'][:40]})" for k, v in _processes.items()) or "none"
+    if pid not in background_processes:
+        known = ", ".join(f"{k} ({v['command'][:40]})" for k, v in background_processes.items()) or "none"
         raise ValueError(f"no background command {pid!r}. Started so far: {known}")
-    return _processes[pid]
+    return background_processes[pid]
 
 
 @function("Show what a command started with run_command(background=true) printed since you last looked, and "
@@ -493,7 +493,7 @@ def _process(pid: str) -> dict:
 def read_process(id: Annotated[str, "The id run_command gave, like p1"],
                  wait: Annotated[int, "Seconds to wait for new output (at most 60)"] = 0) -> str:
     entry = _process(id)
-    stopped = _stop_flag()
+    stopped = stop_flag()
     deadline = time.monotonic() + max(0, min(int(wait or 0), 60))
     while time.monotonic() < deadline and entry["process"].poll() is None and len(entry["output"]) <= entry["read"]:
         if stopped is not None and stopped():
@@ -512,10 +512,10 @@ def read_process(id: Annotated[str, "The id run_command gave, like p1"],
           "when they went quiet): id, status, how long they've run, the command, and the file their output is "
           "logged to.", read_only=True)
 def list_processes() -> str:
-    if not _processes:
+    if not background_processes:
         return "No commands are running in the background."
     lines = []
-    for pid, entry in _processes.items():
+    for pid, entry in background_processes.items():
         code = entry["process"].poll()
         status = "running" if code is None else f"exited with code {code}"
         # Not the terminal's duration(): the agent gets minutes and two digits of seconds, however long it runs
@@ -531,7 +531,7 @@ def stop_process(id: Annotated[str, "The id run_command gave, like p1"]) -> str:
     entry = _process(id)
     code = _stop(entry)
     output = _new_output(entry)
-    _processes.pop(id, None)
+    background_processes.pop(id, None)
     return f"Stopped {id} (exit code {code}): {entry['command']}\n{clip_middle(output, 4000)}".rstrip()
 
 
@@ -558,5 +558,5 @@ def _stop(entry: dict) -> int | None:
 
 def stop_all() -> None:
     """Stop every background command (when modulus exits)."""
-    for pid in list(_processes):
-        _stop(_processes.pop(pid))
+    for pid in list(background_processes):
+        _stop(background_processes.pop(pid))

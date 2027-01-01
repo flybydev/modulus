@@ -17,39 +17,39 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from code_tools.checks.evidence import _with_checks
-from code_tools.checks.running_tests import _known
+from code_tools.checks.evidence import with_checks
+from code_tools.checks.running_tests import known_failures
 from code_tools.coordination.ownership import note_outside
 from code_tools.git import last_change, rewind
 from code_tools.git.change_report import (
     EARLIER_REQUEST,
     NOTHING_CHANGED,
-    _current_branch,
-    _keep_change,
-    _not_merged,
-    _proof,
-    _tell_merge,
+    current_branch,
+    keep_change,
+    merge_proof,
+    not_merged,
+    tell_merge,
 )
 from code_tools.git.change_since import changed_files_since_baseline
-from code_tools.git.coauthor import _author_args, _coauthor_trailer_args
-from code_tools.git.commit_intent import _full_run_at_merge, _hold_branch, _stays_uncommitted
-from code_tools.git.commit_step import _choose_message, _unfold_leftovers
-from code_tools.git.held_back import _gate_new_files
+from code_tools.git.coauthor import author_args, coauthor_trailer_args
+from code_tools.git.commit_intent import full_run_at_merge, hold_branch, stays_uncommitted
+from code_tools.git.commit_step import choose_message, unfold_leftovers
+from code_tools.git.held_back import gate_new_files
 from code_tools.git.land import (
     PERSON_SIDE,
-    _branch_for_detached,
-    _Change,
-    _ended,
-    _hand_over,
-    _land,
-    _leave_uncommitted,
-    _paragraphs,
-    _to_fix,
+    CommittedChange,
+    branch_for_detached,
+    hand_over_files,
+    land_change,
+    leave_uncommitted,
+    merge_ended,
+    paragraphs,
+    sent_back_to_fix,
 )
 from code_tools.git.stopped_work import held_back, on_hold
 from code_tools.routing import APPROVALS
-from code_tools.state import _baseline, _is_git, _run, _tree_state, _var, git_names, workspace
-from code_tools.stopping import _after_request, _merge_in_time, _watch_step
+from code_tools.state import baselines, git_names, is_git, project_var, run_program, tree_state, workspace
+from code_tools.stopping import after_request, merge_in_time, watch_step
 from modulus.core.git.branches import already_on, is_ancestor, landed_by_hand, merge_trees, work_start
 from modulus.core.git.run import git
 from modulus.core.resources.human import ask_user
@@ -64,16 +64,16 @@ def merge(text: str, ctx) -> str:
     """
     rejected: dict = {}
     files: list[str] = []
-    with _merge_in_time(ctx):
+    with merge_in_time(ctx):
         result = _merge(text, ctx, rejected, files)
     data = json.loads(result)
     if data.get("merge"):
         if data["verdict"] != "queued":      # that one is kept before its merge can end
-            _keep_change(ctx, data["merge"])
-        data["merge"].update(_proof(files))
+            keep_change(ctx, data["merge"])
+        data["merge"].update(merge_proof(files))
         note_outside(files)
         result = json.dumps(data)
-    _tell_merge(ctx, data.get("merge"))
+    tell_merge(ctx, data.get("merge"))
     if rejected:
         data["commit_message"] = rejected
         result = json.dumps(data)
@@ -81,7 +81,7 @@ def merge(text: str, ctx) -> str:
     if not note:
         return result
     if data["verdict"] not in ("fix", "recheck"):    # those come back here
-        data["answer"] = _paragraphs(data["answer"], note)
+        data["answer"] = paragraphs(data["answer"], note)
     return json.dumps(data)
 
 
@@ -89,25 +89,25 @@ def _merge(text: str, ctx, rejected: dict, files: list[str]) -> str:
     """
     Flow step: commit uncommitted work in the isolated worktree and merge the flow branch into the
     origin branch. Returns JSON with "verdict" ("merged", "nothing", "recheck", or "fix") and "answer".
-    A merge that runs out of time (see _merge_in_time) is "nothing", with where the work is in the answer. For a session
+    A merge that runs out of time (see merge_in_time) is "nothing", with where the work is in the answer. For a session
     that reports to a coordinator it's "queued": the merge goes on after the request (see _queue_merge).
     When the request ends here, "merge" holds what became of its work: `merged`, and the `commit` and `branch` it's on,
     or `why_not_merged` and the `branch` or folder (`worktree`) that has it, if any.
     `rejected` is filled in when a message of the commit agent's was: each one with why, and the subject used instead.
-    `files` gets the files of the change, once it's known that there is one (for _proof).
+    `files` gets the files of the change, once it's known that there is one (for merge_proof).
     """
     from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE
 
-    _watch_step(ctx)
+    watch_step(ctx)
     quick = getattr(ctx, "step", "") == "merge_quick"
     answer = _said_so_far(text, ctx, quick)
     orig_ws = ORIGIN_WORKSPACE.get()
     orig_br = ORIGIN_BRANCH.get()
-    before = _baseline.get(workspace(), {})
+    before = baselines.get(workspace(), {})
     before.pop("merge_run", None)
-    if not orig_ws or not orig_br or not _is_git():
+    if not orig_ws or not orig_br or not is_git():
         files += changed_files_since_baseline() or []
-        return _ended("nothing", _with_checks(answer), _not_merged(
+        return merge_ended("nothing", with_checks(answer), not_merged(
             "it worked in the folder itself, with no branch to merge", worktree=str(workspace())))
 
     root = workspace()
@@ -115,38 +115,38 @@ def _merge(text: str, ctx, rejected: dict, files: list[str]) -> str:
     base = ORIGIN_BASE.get()
     start = before.get("start")
     # Before the leftovers are taken apart: that's no change of this request
-    untouched = bool(start and on_hold() and _tree_state() == start)
-    _unfold_leftovers(base or orig_br)
-    status = _run(["git", "status", "--porcelain"], 30)[1].strip()
-    ahead_out = _run(["git", "rev-list", "--count", f"{base or orig_br}..HEAD"], 10)[1].strip()
+    untouched = bool(start and on_hold() and tree_state() == start)
+    unfold_leftovers(base or orig_br)
+    status = run_program(["git", "status", "--porcelain"], 30)[1].strip()
+    ahead_out = run_program(["git", "rev-list", "--count", f"{base or orig_br}..HEAD"], 10)[1].strip()
     has_commits = ahead_out.isdigit() and int(ahead_out) > 0
     if not status and not has_commits:
         began = before.get("began") or before.get("snapshot")
         if began and landed_by_hand(root, orig_br, began):
-            return _ended("merged", _paragraphs(_with_checks(answer), f"This work is already on {orig_br}: there was nothing "
+            return merge_ended("merged", paragraphs(with_checks(answer), f"This work is already on {orig_br}: there was nothing "
                                                                       "left to merge."),
-                          {"merged": True, "branch": orig_br, "commit": _run(["git", "rev-parse", orig_br], 10)[1].strip()})
-        return _ended("nothing", answer, _not_merged(NOTHING_CHANGED))
+                          {"merged": True, "branch": orig_br, "commit": run_program(["git", "rev-parse", orig_br], 10)[1].strip()})
+        return merge_ended("nothing", answer, not_merged(NOTHING_CHANGED))
     request = str(getattr(ctx, "request", "") or "")
-    branch = _current_branch()
+    branch = current_branch()
     stays = held_back(request.partition(EARLIER_REQUEST)[0], branch, orig_br, untouched)
     # This request changed nothing: what's on the branch is an earlier request's unmerged work, which waits to be asked
     # for rather than going in with an answer to something else
-    earlier = bool(has_commits and not status and start and _tree_state() == start)
+    earlier = bool(has_commits and not status and start and tree_state() == start)
     if earlier:
-        waits, why = ("", "") if stays else _stays_uncommitted(
+        waits, why = ("", "") if stays else stays_uncommitted(
             request, _own_files(orig_br, work_start(root, orig_br, base) if base else None), earlier)
         if stays or waits:
             note = f"Earlier unmerged work is still on {branch} (`git diff {orig_br}...{branch}` shows it): " + (
                 f"{stays}." if stays else
                 f"{why and why + '. To have it merged, '}say \"merge it\" to merge it into {orig_br}.")
-            return _ended("nothing", _paragraphs(answer, note), _not_merged(
+            return merge_ended("nothing", paragraphs(answer, note), not_merged(
                 stays or f"{NOTHING_CHANGED}, and an earlier request's work still isn't merged", branch))
 
-    state = _tree_state()
+    state = tree_state()
     due = bool(before.get("full_run_due"))
     if state and before.get("checked_state") != state \
-            or due and not _full_run_at_merge(ctx, changed_files_since_baseline() or []):
+            or due and not full_run_at_merge(ctx, changed_files_since_baseline() or []):
         # The files changed since the check, or a setting did and the merge won't run what the check left to it
         return json.dumps({"verdict": "recheck", "answer": answer})
 
@@ -154,7 +154,7 @@ def _merge(text: str, ctx, rejected: dict, files: list[str]) -> str:
     caches: list[str] = []
     left_out = ""
     if status:
-        caches, held, unclear = _gate_new_files()
+        caches, held, unclear = gate_new_files()
         if held:
             note = ", ".join(f"{f} ({why})" for f, why in held.items())
             left_out = (f"\n\nNew files left out of the commit, copied to your working tree uncommitted for you to "
@@ -163,52 +163,52 @@ def _merge(text: str, ctx, rejected: dict, files: list[str]) -> str:
         if _stage(left_out=[*caches, *held]):
             code, said = _commit(text, ctx, quick, request, rejected)
             if code != 0:
-                return _to_fix(answer, "git commit", f"Could not commit changes: {said}", branch, said)
-            answer = _paragraphs(answer, said)
+                return sent_back_to_fix(answer, "git commit", f"Could not commit changes: {said}", branch, said)
+            answer = paragraphs(answer, said)
         elif not has_commits:
-            _hand_over(held, caches, orig_ws)
+            hand_over_files(held, caches, orig_ws)
             files += held
-            return _ended("nothing", answer, _not_merged(
+            return merge_ended("nothing", answer, not_merged(
                 "it only made new files that were left out of the commit, uncommitted in the checkout",
-                worktree=orig_ws) if held else _not_merged(NOTHING_CHANGED))
+                worktree=orig_ws) if held else not_merged(NOTHING_CHANGED))
     if not branch:
-        branch, problem = _branch_for_detached()
+        branch, problem = branch_for_detached()
         if problem is not None:
-            return _to_fix(answer, "git checkout", f"Could not put detached HEAD on a branch: {problem}", branch, problem)
+            return sent_back_to_fix(answer, "git checkout", f"Could not put detached HEAD on a branch: {problem}", branch, problem)
     if branch == orig_br:
         files += changed_files_since_baseline() or []
-        tip = _run(["git", "rev-parse", "HEAD"], 10)[1].strip()
-        return _ended("nothing", _with_checks(answer), {"merged": True, "commit": tip, "branch": branch})
+        tip = run_program(["git", "rev-parse", "HEAD"], 10)[1].strip()
+        return merge_ended("nothing", with_checks(answer), {"merged": True, "commit": tip, "branch": branch})
 
     since = work_start(root, orig_br, base)
     files += _own_files(orig_br, since if base else None)
-    where, why = ("", "") if stays else _stays_uncommitted(request, files, earlier)
+    where, why = ("", "") if stays else stays_uncommitted(request, files, earlier)
     if not stays:
-        _hold_branch(branch, (why or "the request asked not to commit it") if where else "")
+        hold_branch(branch, (why or "the request asked not to commit it") if where else "")
     if where == "branch":
         stays = f"{why}. To have it merged, send \"merge it\""
     if stays:
-        _hand_over(held, caches, orig_ws)
-        return _ended("nothing", _paragraphs(_with_checks(answer),
+        hand_over_files(held, caches, orig_ws)
+        return merge_ended("nothing", paragraphs(with_checks(answer),
                                              f"Left on branch {branch}, not merged into {orig_br}: {stays}."),
-                      _not_merged(stays, branch))
+                      not_merged(stays, branch))
     if where:
-        said, facts = _leave_uncommitted(_with_checks(answer), branch, orig_ws, orig_br, base, why, held, caches)
-        return _ended("nothing", said, facts)
+        said, facts = leave_uncommitted(with_checks(answer), branch, orig_ws, orig_br, base, why, held, caches)
+        return merge_ended("nothing", said, facts)
     decided = _merge_decision(branch, orig_br, since)
     if decided is not None:
         verdict, said = decided
         if verdict == "fix":
-            return _to_fix(answer, "merge approval", f"The person didn't merge it yet, and said: {said}", branch, said)
-        _hand_over(held, caches, orig_ws)
-        return _ended("nothing", _paragraphs(_with_checks(answer), said), _not_merged(
+            return sent_back_to_fix(answer, "merge approval", f"The person didn't merge it yet, and said: {said}", branch, said)
+        hand_over_files(held, caches, orig_ws)
+        return merge_ended("nothing", paragraphs(with_checks(answer), said), not_merged(
             'left on its branch for the person to merge (MERGE_APPROVAL = "ask")', branch))
-    since, tree = _run(["git", "rev-parse", f"{since}^{{commit}}", "HEAD^{tree}"], 10)[1].split()[-2:]
+    since, tree = run_program(["git", "rev-parse", f"{since}^{{commit}}", "HEAD^{tree}"], 10)[1].split()[-2:]
     # A full run at the check counts only for exactly the files being merged: not when some were left out of the commit,
     # or a commit hook changed them
     due = due or before.get("full_tree", tree) != tree
-    change = _Change(answer, branch, orig_ws, orig_br, base, root, held, caches, left_out, since, due, tuple(files))
-    return _queue_merge(change, ctx) or _land(change, ctx)
+    change = CommittedChange(answer, branch, orig_ws, orig_br, base, root, held, caches, left_out, since, due, tuple(files))
+    return _queue_merge(change, ctx) or land_change(change, ctx)
 
 
 def _said_so_far(text: str, ctx, quick: bool) -> str:
@@ -217,23 +217,23 @@ def _said_so_far(text: str, ctx, quick: bool) -> str:
         answer = text or ""
     else:
         answer = ("" if quick else ctx.outputs.get("lead")) or ctx.outputs.get("quick") or ""
-    if _known():
-        answer += "\n\nLeft failing as known issues, as you chose:\n" + "\n".join(f"- {name}" for name in sorted(_known()))
+    if known_failures():
+        answer += "\n\nLeft failing as known issues, as you chose:\n" + "\n".join(f"- {name}" for name in sorted(known_failures()))
     return answer
 
 
 def _stage(left_out: list[str]) -> bool:
     """Stage all changes but these new files: whether that leaves anything to commit."""
-    _run(["git", "add", "-A"], 60)
+    run_program(["git", "add", "-A"], 60)
     if left_out:
-        _run(["git", "reset", "-q", "--", *left_out], 60)
-    return _run(["git", "diff", "--cached", "--quiet"], 30)[0] != 0
+        run_program(["git", "reset", "-q", "--", *left_out], 60)
+    return run_program(["git", "diff", "--cached", "--quiet"], 30)[0] != 0
 
 
 def _commit(text: str, ctx, quick: bool, request: str, rejected: dict) -> tuple[int, str]:
     """Commit what's staged: git's exit code, and what it said when it failed, else what to say of the message."""
-    message, wrong = _choose_message(text, ctx, quick, request, rejected)
-    code, out = _run(["git", *_author_args(), "commit", *_coauthor_trailer_args(message), "-m", message], 60)
+    message, wrong = choose_message(text, ctx, quick, request, rejected)
+    code, out = run_program(["git", *author_args(), "commit", *coauthor_trailer_args(message), "-m", message], 60)
     return code, wrong if code == 0 else out.strip()
 
 
@@ -246,7 +246,7 @@ def _own_files(orig_br: str, base: str | None) -> list[str]:
 
 
 def _asks_before_merging() -> bool:
-    return (_var("MERGE_APPROVAL") or "off").lower() == "ask"
+    return (project_var("MERGE_APPROVAL") or "off").lower() == "ask"
 
 
 def _merge_decision(branch: str, origin_branch: str, since: str) -> tuple[str, str] | None:
@@ -260,7 +260,7 @@ def _merge_decision(branch: str, origin_branch: str, since: str) -> tuple[str, s
 
     if not _asks_before_merging():
         return None
-    stat = _run(["git", "diff", "--stat", f"{since}..HEAD"], 30)[1].strip()
+    stat = run_program(["git", "diff", "--stat", f"{since}..HEAD"], 30)[1].strip()
     keep = (f"Left on branch {branch}, not merged into {origin_branch}. Look at it with `git diff "
             f"{origin_branch}...{branch}`, and merge it with `git merge {branch}`.")
     yes, no = "merge", "keep it on its branch"
@@ -282,7 +282,7 @@ def _merge_decision(branch: str, origin_branch: str, since: str) -> tuple[str, s
 QUEUED_MERGE_SECONDS = 2100
 
 
-def _conflicting_files(change: _Change) -> list[str]:
+def _conflicting_files(change: CommittedChange) -> list[str]:
     """
     The files in which a committed change conflicts with the origin branch as it is now, for the lead to settle. None
     when that can't be told, or when it isn't the lead's to settle: then the merge finds out, and says so.
@@ -312,7 +312,7 @@ def _conflicting_files(change: _Change) -> list[str]:
         return []
 
 
-def _conflicts_ahead(queued, change: _Change) -> str:
+def _conflicts_ahead(queued, change: CommittedChange) -> str:
     """A sentence on the merges ahead of a queued one that it conflicts with, "" when there are none or it can't be told."""
     try:
         found = queued.conflicts_ahead(change.orig_ws)
@@ -326,7 +326,7 @@ def _conflicts_ahead(queued, change: _Change) -> str:
             if named else "")
 
 
-def _queue_merge(change: _Change, ctx) -> str | None:
+def _queue_merge(change: CommittedChange, ctx) -> str | None:
     """
     For a session that reports to a coordinator: queue the merge of a committed change (modulus/core/git/merge_queue.py),
     which goes on after the request and takes over its worktree. How it ends is told to the coordinator, not to the
@@ -347,20 +347,20 @@ def _queue_merge(change: _Change, ctx) -> str | None:
         why = (f"Merge conflict merging {change.branch} into {change.orig_br}: commits made to {change.orig_br} since "
                f"conflict with the change in {', '.join(conflicts)}. It wasn't queued to merge: bring {change.orig_br} "
                f"into the branch with update_branch, settle the conflict, and report again.")
-        return _to_fix(change.answer, "merge", why, change.branch, why)
+        return sent_back_to_fix(change.answer, "merge", why, change.branch, why)
     # The merge's own copy: it reads whether the full run is due, and notes that run and its flaky tests
-    info = copy.deepcopy(_baseline.get(change.root, {}))
+    info = copy.deepcopy(baselines.get(change.root, {}))
     teller = _Teller(change, coordinator.session_id, session, last_change.file_of(ctx))
 
     def work(stopped: Callable[[], bool]) -> tuple[dict, str]:
-        _after_request.set(True)
+        after_request.set(True)
         with tree.entered(), with_session_context(**session):
-            _baseline[change.root] = info
+            baselines[change.root] = info
             try:
                 facts, said = _land_queued(change, stopped, teller.landed)
-                return {**facts, **_proof(change.files)}, said
+                return {**facts, **merge_proof(change.files)}, said
             finally:
-                _baseline.pop(change.root, None)
+                baselines.pop(change.root, None)
 
     try:
         # On a context of its own, with nothing of the request's: its stop flag, its clocks, its agent
@@ -374,8 +374,8 @@ def _queue_merge(change: _Change, ctx) -> str | None:
     except OSError:
         queued.withdraw()
         return None
-    facts = {**_not_merged("it's queued to merge", change.branch, str(change.root)), "queued": True}
-    _keep_change(ctx, facts)
+    facts = {**not_merged("it's queued to merge", change.branch, str(change.root)), "queued": True}
+    keep_change(ctx, facts)
     tree.hand_over()
     queued.start(tree.released)
     after = f", after {queued.ahead} other merge{'' if queued.ahead == 1 else 's'}" if queued.ahead else ""
@@ -385,30 +385,30 @@ def _queue_merge(change: _Change, ctx) -> str | None:
     if change.left_out:
         copied = "copied to your working tree uncommitted"
         answer = answer.replace(change.left_out, change.left_out.replace(copied, f"{copied} once it merges"))
-    return _ended("queued", _paragraphs(_with_checks(answer), note), facts)
+    return merge_ended("queued", paragraphs(with_checks(answer), note), facts)
 
 
-def _land_queued(change: _Change, stopped: Callable[[], bool], on_landed: Callable[[str], None]) -> tuple[dict, str]:
-    """Land a queued change when its turn comes: what became of it (see _not_merged), and the rest of what to say."""
+def _land_queued(change: CommittedChange, stopped: Callable[[], bool], on_landed: Callable[[str], None]) -> tuple[dict, str]:
+    """Land a queued change when its turn comes: what became of it (see not_merged), and the rest of what to say."""
     from modulus.core.git.worktree import remove_worktree, uncommitted_files
 
     where = (change.branch, str(change.root))
     if _asks_before_merging():
-        return _not_merged('MERGE_APPROVAL was set to "ask" while it was queued, so the person decides', *where), ""
+        return not_merged('MERGE_APPROVAL was set to "ask" while it was queued, so the person decides', *where), ""
     ctx = SimpleNamespace(timeout=QUEUED_MERGE_SECONDS, stopped=stopped)
-    with _merge_in_time(ctx):
+    with merge_in_time(ctx):
         # The request's answer has the lead's words already
-        done = json.loads(_land(replace(change, answer="", left_out=""), ctx, on_landed))
+        done = json.loads(land_change(replace(change, answer="", left_out=""), ctx, on_landed))
     if done["verdict"] == "fix":
         # Its first line says what failed; the tests or the conflict follow it
         why = done["summary"].splitlines()[0]
-        facts, said = _not_merged(why, *where), "" if why == done["summary"] else done["summary"]
-        said = _paragraphs(said, done["answer"])
+        facts, said = not_merged(why, *where), "" if why == done["summary"] else done["summary"]
+        said = paragraphs(said, done["answer"])
     else:
         facts, said = done["merge"], done["answer"]
     if done["verdict"] != "merged":
         # The folder stays with the work in it, and nothing that would keep it from being tidied away one day
-        _hand_over({}, change.caches, change.orig_ws)
+        hand_over_files({}, change.caches, change.orig_ws)
         facts = {**facts, "worktree": str(change.root)}
     elif not uncommitted_files(str(change.root)):       # a held-back file the checkout has one of its own for stays here
         remove_worktree({"path": str(change.root), "repo_root": change.orig_ws})
@@ -418,7 +418,7 @@ def _land_queued(change: _Change, stopped: Callable[[], bool], on_landed: Callab
 class _Teller:
     """What a queued merge tells the coordinator, through the mailbox its requests' outcomes go to."""
 
-    def __init__(self, change: _Change, coordinator: str, session: dict, kept: Path | None = None):
+    def __init__(self, change: CommittedChange, coordinator: str, session: dict, kept: Path | None = None):
         self._change, self._coordinator = change, coordinator
         # Where the change is kept for questions about it (last_change.py)
         self._kept = kept
@@ -430,7 +430,7 @@ class _Teller:
     def _push(self, facts: dict, said: str, if_gone: Path | None = None) -> str | None:
         from modulus.terminal.sessions.outcomes import push_merge
 
-        said = _paragraphs(said.strip(), *self._notes(facts))
+        said = paragraphs(said.strip(), *self._notes(facts))
         return push_merge(self._coordinator, self._change.branch, facts, said, if_gone=if_gone, **self._who)
 
     def _notes(self, facts: dict) -> Iterator[str]:
@@ -460,7 +460,7 @@ class _Teller:
         """It joined the queue: leave what is to be told if this process dies before the merge has ended."""
         self._lock = lock
         problem = self._push(
-            _not_merged("the worker's session ended without closing, before its merge did", self._change.branch,
+            not_merged("the worker's session ended without closing, before its merge did", self._change.branch,
                         str(self._change.root)),
             f"It may have been cut off while it landed: `git log {self._change.orig_br}` shows whether it did, and "
             f"`git stash list` whether uncommitted work in {self._change.orig_ws} was put aside for it.", if_gone=lock)
@@ -468,7 +468,7 @@ class _Teller:
             raise OSError(problem)
 
     def landed(self, commit: str) -> None:
-        self._commit, self._proved = commit, _proof(self._change.files)
+        self._commit, self._proved = commit, merge_proof(self._change.files)
         self._push(self._merged(), "The worker's session ended right after that.", if_gone=self._lock)
 
     def _merged(self) -> dict:

@@ -586,7 +586,7 @@ def test_a_job_with_parts_left_is_told_as_left_and_never_as_done(live, monkeypat
 
 
 def test_a_fresh_task_reaches_a_busy_worker_after_the_new_that_came_with_it(live, monkeypatch):
-    monkeypatch.setattr(rex, "_rex_panes", set())
+    monkeypatch.setattr(rex, "rex_panes", set())
     turns, gate, held_in = [], Gate(), []
     chat = chat_of(turns, gate, reports_to=BOSS)
     push = chat.deployment.push

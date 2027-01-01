@@ -58,7 +58,7 @@ def test_a_stopped_command_leaves_the_live_count(shell, inbox, how):
         found.stop()
     assert background_of(inbox).shell_count == 0
     assert found.row()["status"] == "exited"
-    assert found.id not in shell._processes
+    assert found.id not in shell.background_processes
 
 
 def test_a_command_that_survives_a_stop_is_kept_and_can_be_stopped_again(shell, inbox, monkeypatch):
@@ -73,10 +73,10 @@ def test_a_command_that_survives_a_stop_is_kept_and_can_be_stopped_again(shell, 
         patch.setattr(shell.os, "killpg", refused)
         assert stop_one(background_of(inbox), "shell", found.id) == f"{found.id} is still running: it could not be stopped"
     # Where stop_process and the end of the session look for it
-    assert found.live and found.id in shell._processes
+    assert found.live and found.id in shell.background_processes
 
     assert stop_one(background_of(inbox), "shell", found.id) == f"stopped {found.id}"
-    assert not found.live and found.id not in shell._processes
+    assert not found.live and found.id not in shell.background_processes
 
 
 def test_a_command_moved_to_the_background_when_it_went_quiet_is_a_shell_too(shell, inbox):

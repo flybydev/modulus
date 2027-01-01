@@ -57,8 +57,8 @@ def test_a_background_command_keeps_running_until_stopped(repo):
 def test_with_the_sandbox_on_commands_write_only_in_the_workspace(repo, tmp_path, monkeypatch):
     run = code("run_command")
     sandbox = lambda name, **kw: "on" if name == "SANDBOX" else None  # noqa: E731
-    monkeypatch.setitem(run.__globals__, "_var", sandbox)
-    monkeypatch.setattr(processes, "_var", sandbox)
+    monkeypatch.setitem(run.__globals__, "project_var", sandbox)
+    monkeypatch.setattr(processes, "project_var", sandbox)
     outside = Path.home() / f".modulus-sandbox-test-{os.getpid()}"
     try:
         with asking(lambda question, choices: "yes"):
@@ -237,10 +237,10 @@ def test_starting_a_background_job_on_a_busy_machine_says_so(repo, monkeypatch):
 ])
 def test_with_the_sandbox_on_only_commands_it_cant_contain_ask(repo, monkeypatch, command, network, asks):
     settings = {"SANDBOX": "on", "SANDBOX_NETWORK": network}
-    monkeypatch.setattr(processes, "_var", lambda name: settings.get(name))
+    monkeypatch.setattr(processes, "project_var", lambda name: settings.get(name))
     asked = []
     with asking(lambda q, c: asked.append(q) or "no"):
-        shell._sandbox_or_approve(command)
+        shell.sandbox_or_approve(command)
     assert bool(asked) is asks
 
 
@@ -273,7 +273,7 @@ def test_run_python_uses_workspace_pythonpath_and_project_venv(repo, tmp_path, m
     (repo / "mymod.py").write_text("VALUE = 42\n", encoding="utf-8")
     (repo / "src").mkdir()
     (repo / "src" / "srcmod.py").write_text("SRC_VALUE = 99\n", encoding="utf-8")
-    monkeypatch.setattr(shell, "_sandbox_or_approve", lambda _cmd: None)
+    monkeypatch.setattr(shell, "sandbox_or_approve", lambda _cmd: None)
     monkeypatch.setattr(shell, "sandbox_on", lambda: False)
 
     out = code("run_python")("import mymod, srcmod; print(mymod.VALUE + srcmod.SRC_VALUE)")
@@ -300,12 +300,12 @@ def test_run_python_uses_workspace_pythonpath_and_project_venv(repo, tmp_path, m
 
 
 def test_run_python_guards_secrets_file_writes_and_still_running(repo, monkeypatch):
-    monkeypatch.setattr(shell, "_sandbox_or_approve", lambda _cmd: None)
+    monkeypatch.setattr(shell, "sandbox_or_approve", lambda _cmd: None)
     monkeypatch.setattr(shell, "sandbox_on", lambda: False)
 
-    # Secret file access triggers _secrets_allowed
+    # Secret file access triggers secrets_allowed
     seen: list[str] = []
-    monkeypatch.setattr(shell, "_secrets_allowed", lambda path: seen.append(path))
+    monkeypatch.setattr(shell, "secrets_allowed", lambda path: seen.append(path))
     monkeypatch.setattr(shell, "run_process", lambda *a, **kw: (0, "ok"))
     code("run_python")("print(open('.env').read())")
     assert seen == [".env"]

@@ -41,8 +41,8 @@ def ran(repo, monkeypatch):
             commands.append(args[-1])
         return 0, "block:new-1\n"
     monkeypatch.setattr(shell, "run_process", run)
-    monkeypatch.setattr(rex, "_run", run_rex)
-    monkeypatch.setattr(rex, "_rex_available", lambda: "/usr/bin/rex")
+    monkeypatch.setattr(rex, "run_program", run_rex)
+    monkeypatch.setattr(rex, "rex_available", lambda: "/usr/bin/rex")
     monkeypatch.setattr(rex, "_shows_connect", lambda *_: None)
     monkeypatch.setattr(rex, "_ours", lambda *_: True)
     monkeypatch.setattr(rex, "_pane_id", lambda target, *_: target)
@@ -147,7 +147,7 @@ def test_a_broad_key_is_never_offered_or_saved_as_a_rule(ran, monkeypatch):
         run("npx")
         in_new_pane("npm run")
     assert person.asked and not any("always" in choice for _, choices in person.asked for choice in choices)
-    assert not saved_rules._user_file().exists()
+    assert not saved_rules.user_rules_file().exists()
 
 
 def test_a_rule_set_aside_is_said_once_in_a_session_and_listed(ran, monkeypatch, classifier, approvals_chat):
@@ -167,7 +167,7 @@ def test_a_rule_set_aside_is_said_once_in_a_session_and_listed(ran, monkeypatch,
     assert "python3: `python3` runs any code" in listed and "git push:" not in listed
     mode(monkeypatch, "ask")
     assert "runs any code" not in approvals_chat("/permissions")
-    assert saved_rules._user_file().read_text() == text
+    assert saved_rules.user_rules_file().read_text() == text
 
 
 # --- The log ---

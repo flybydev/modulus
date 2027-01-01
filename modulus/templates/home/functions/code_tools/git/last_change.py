@@ -33,7 +33,7 @@ def file_of(ctx) -> Path | None:
     return conversation_file((Path(root) / FOLDER).absolute(), getattr(ctx, "session_id", None)) if root is not None else None
 
 
-def _clip(text: str, limit: int) -> str:
+def clip_scrubbed(text: str, limit: int) -> str:
     """Without secrets, and `limit` characters of the text itself: the mark comes on top, unlike in clip()."""
     text = scrub_secrets(text.strip())
     return text if len(text) <= limit else f"{text[:limit]} [cut: {len(text)} characters in all]"
@@ -42,7 +42,7 @@ def _clip(text: str, limit: int) -> str:
 def _cleaned(work: dict[str, Any]) -> dict[str, Any]:
     """The merge facts, with a reason that can hold a test's or git's output made short and without secrets."""
     reason = work.get("why_not_merged")
-    return {**work, "why_not_merged": _clip(str(reason), REASON_CHARS)} if reason else work
+    return {**work, "why_not_merged": clip_scrubbed(str(reason), REASON_CHARS)} if reason else work
 
 
 def _locked(folder: Path) -> IO[bytes]:
@@ -66,9 +66,9 @@ def keep(ctx, rounds: list[dict[str, str]], work: dict[str, Any]) -> None:
     last = len(rounds) - 1
     limits = [LAST_CHARS if n == last else FIRST_CHARS if n == 0 else BETWEEN_CHARS // (last - 1) for n in range(last + 1)]
     change = {
-        "note": NOTE, "request": _clip(str(getattr(ctx, "request", "") or ""), REQUEST_CHARS),
-        "answers": [{"round": n, "answer": _clip(one["answer"], limit),
-                     **({"then": _clip(one["why"], 200)} if one["why"] else {})}
+        "note": NOTE, "request": clip_scrubbed(str(getattr(ctx, "request", "") or ""), REQUEST_CHARS),
+        "answers": [{"round": n, "answer": clip_scrubbed(one["answer"], limit),
+                     **({"then": clip_scrubbed(one["why"], 200)} if one["why"] else {})}
                     for n, (one, limit) in enumerate(zip(rounds, limits, strict=True), 1)],
         "work": _cleaned(work)}
     try:

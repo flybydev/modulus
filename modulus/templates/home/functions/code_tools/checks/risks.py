@@ -9,8 +9,8 @@ an agent's words aren't searched for it.
 from typing import Any
 
 from code_tools.checks.review import not_read
-from code_tools.git.change_report import _coding_steps
-from code_tools.state import _json
+from code_tools.git.change_report import coding_steps
+from code_tools.state import loads_dict
 
 
 def risks(trace: list[dict]) -> list[str]:
@@ -20,8 +20,8 @@ def risks(trace: list[dict]) -> list[str]:
     """
     known: dict[str, None] = {}
     review: dict[str, Any] = {}
-    for step in _coding_steps(trace):
-        data = _json(step.get("output"))
+    for step in coding_steps(trace):
+        data = loads_dict(step.get("output"))
         if step.get("step") == "give_up" and data.get("verdict") == "known":
             known.update(dict.fromkeys(str(name) for name in data.get("known_issues") or []))
         elif step.get("step") == "review":

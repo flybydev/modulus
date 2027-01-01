@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 from weakref import WeakKeyDictionary
 
 from code_tools.approvals import classifier, permissions
-from code_tools.approvals.decision_log import _log
+from code_tools.approvals.decision_log import log_decision
 from modulus.core.resources.human import can_ask_now, is_unattended
 from modulus.core.resources.inbox import current_inbox
 
@@ -62,14 +62,14 @@ def _tried(action: "Action") -> "Verdict | None":
         avoided = _here()
         if avoided is None or not avoided.tried:
             return None
-    key = permissions._same_action(action)
+    key = permissions.action_identity(action)
     with _lock:
         return avoided.tried.get(key)
 
 
 def _count(action: "Action", verdict: "Verdict") -> bool:
     """Count an answer of the classifier. Whether it's an `avoid` that the agent may still act on by itself."""
-    key = permissions._same_action(action) if verdict.answer == "avoid" else ""
+    key = permissions.action_identity(action) if verdict.answer == "avoid" else ""
     with _lock:
         avoided = _here()
         if avoided is None:
@@ -102,6 +102,6 @@ def judge(action: "Action") -> "tuple[Verdict, str | None]":
     verdict = classifier.classify(action)
     if not _count(action, verdict) or not _second_try_is_asked():
         return verdict, None
-    _log(action, verdict, None, "avoided")
+    log_decision(action, verdict, None, "avoided")
     return verdict, (f"{ADVISED} ({verdict.reason}). Do it another way, or do without it. If it's really needed, try "
                      f"exactly the same again: the person is asked then")

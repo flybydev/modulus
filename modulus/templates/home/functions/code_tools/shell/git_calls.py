@@ -15,27 +15,27 @@ from collections.abc import Collection, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
-from code_tools.approvals.saved_rules import _folder, _rules
+from code_tools.approvals.saved_rules import rules_in_force, workspace_or_start
 from code_tools.shell.git_reach import reach
 from code_tools.shell.parsing import (
-    _GIT_VALUES,
-    _LISTED,
-    _PWD,
-    _SHELL_KEYWORDS,
-    _SHELL_READS_HEREDOC,
-    _SUBSHELL_CMD,
-    _UNREAD,
+    GIT_VALUES,
+    LISTED_OUTPUT,
+    PWD,
+    SHELL_KEYWORDS,
+    SHELL_READS_HEREDOC,
     SHELLS,
+    SUBSHELL_CMD,
     SUBSTITUTED,
-    _folders,
-    _has_short_flag,
-    _lists_names,
-    _no_circle,
-    _split,
-    _split_for_danger,
-    _strip_heredocs,
-    _take_substitutions,
-    _unwrapped,
+    UNREAD,
+    folders_run_in,
+    has_short_flag,
+    lists_names,
+    no_circle,
+    split_command,
+    split_for_danger,
+    strip_heredocs,
+    take_substitutions,
+    unwrapped,
 )
 from modulus.core.text import one_line
 
@@ -66,8 +66,8 @@ _RUNS_AFTER = {"-exec", "-execdir", "-ok", "-okdir"}
 
 def _led_to(places: Collection[Path] | None, to: str) -> set[Path] | None:
     """Where a path leads from each of some folders, or None when that can't be told."""
-    to = _PWD.sub(".", to)
-    return None if places is None or _UNREAD.search(to) else {place / os.path.expanduser(to) for place in places}
+    to = PWD.sub(".", to)
+    return None if places is None or UNREAD.search(to) else {place / os.path.expanduser(to) for place in places}
 
 
 def _all_here(places: Collection[Path] | None) -> bool:
@@ -75,8 +75,8 @@ def _all_here(places: Collection[Path] | None) -> bool:
     if places is None:
         return False
     try:
-        root = _folder().resolve()
-        return all(path == root or root in path.parents for path in (_no_circle(p).resolve() for p in places))
+        root = workspace_or_start().resolve()
+        return all(path == root or root in path.parents for path in (no_circle(p).resolve() for p in places))
     except (OSError, RuntimeError, ValueError):
         return False
 
@@ -91,20 +91,20 @@ def _git_calls(command: str, depth: int = 0, start: Collection[Path] | None = ()
         if "git" in command:
             yield _GitCall([command], command, True, True, True)
         return
-    text = command if _SHELL_READS_HEREDOC.search(command) else _strip_heredocs(command) or command
+    text = command if SHELL_READS_HEREDOC.search(command) else strip_heredocs(command) or command
     text = text.replace("\\\n", "")
     # In single quotes, $(...) and backticks are only text
-    found = _take_substitutions(text)
+    found = take_substitutions(text)
     if found:
         text, inner = found[:2]
-        marks = iter([_LISTED if _lists_names(part) else SUBSTITUTED for part in inner])
+        marks = iter([LISTED_OUTPUT if lists_names(part) else SUBSTITUTED for part in inner])
         text = re.sub(SUBSTITUTED, lambda mark: next(marks, SUBSTITUTED), text)
     else:
-        inner = [m.group(1) or m.group(2) for m in _SUBSHELL_CMD.finditer(text)]
-    parts = _split_for_danger(text)
-    folders = _folders(text, parts, start)
+        inner = [m.group(1) or m.group(2) for m in SUBSHELL_CMD.finditer(text)]
+    parts = split_for_danger(text)
+    folders = folders_run_in(text, parts, start)
     # With what variables hold filled in too: `for c in push; do git $c; done`
-    filled = _split(command)
+    filled = split_command(command)
     parts += [part for part in (filled[0] if filled else []) if part not in parts]
 
     def points(words: list[str]) -> bool:
@@ -113,17 +113,17 @@ def _git_calls(command: str, depth: int = 0, start: Collection[Path] | None = ()
                    for m in map(_GIT_PLACES.fullmatch, words))
     set_in = [points(words) for words in parts]
     for i, part in enumerate(parts):
-        words = _unwrapped(part)
+        words = unwrapped(part)
         program, args = (os.path.basename(words[0]), words[1:]) if words else ("", [])
         if program == "eval":
             inner.append(" ".join(args))
         elif program in SHELLS:
-            at = next((i for i, arg in enumerate(args) if _has_short_flag(arg, "c")), len(args))
+            at = next((i for i, arg in enumerate(args) if has_short_flag(arg, "c")), len(args))
             inner += args[at + 1:at + 2]
         elif program == "find":
             inner += [shlex.join(args[at + 1:]) for at, arg in enumerate(args) if arg in _RUNS_AFTER]
         elif program == "git":
-            bare = list(itertools.dropwhile(_SHELL_KEYWORDS.__contains__, part))
+            bare = list(itertools.dropwhile(SHELL_KEYWORDS.__contains__, part))
             written = " ".join(["git", *args] if len(bare) == len(words) else bare)
             before = part[:max(0, len(part) - len(words))]
             if any(os.path.basename(word) == "xargs" for word in before):
@@ -133,14 +133,14 @@ def _git_calls(command: str, depth: int = 0, start: Collection[Path] | None = ()
             points_out = False
             while args and args[0].startswith("-"):
                 option, given, value = args[0].partition("=")
-                takes_next = option in _GIT_VALUES and not given
+                takes_next = option in GIT_VALUES and not given
                 value, args = ("".join(args[1:2]), args[2:]) if takes_next else (value, args[1:])
                 if option in ("-C", "--git-dir", "--work-tree"):
                     led = _led_to(places, value)
                     points_out = points_out or not _all_here(led)
                     places = led if option == "-C" else places
                 elif option in ("-c", "--config-env"):
-                    points_out = points_out or bool(_REACHING_SETTINGS.match(value) or _UNREAD.match(value)
+                    points_out = points_out or bool(_REACHING_SETTINGS.match(value) or UNREAD.match(value)
                                                     or re.match(r"\{[^}]*,", value))
             if args[:2] == ["bisect", "run"]:
                 inner.append(shlex.join(args[2:]))
@@ -150,7 +150,7 @@ def _git_calls(command: str, depth: int = 0, start: Collection[Path] | None = ()
         yield from _git_calls(part, depth + 1, folders, pointed or any(set_in))
 
 
-def _in_flow_worktree() -> bool:
+def in_flow_worktree() -> bool:
     from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE
     return bool(ORIGIN_WORKSPACE.get() and ORIGIN_BRANCH.get())
 
@@ -167,8 +167,8 @@ def types_connect(command: str, depth: int = 0) -> bool:
     """Whether a command has a /connect line and a program that could type it. A script it runs isn't looked into."""
     if not CONNECT.search(command):
         return False
-    for part in _split_for_danger(command):
-        words = _unwrapped(part)
+    for part in split_for_danger(command):
+        words = unwrapped(part)
         program = os.path.basename(words[0]) if words else ""
         inner = " ".join(itertools.dropwhile(lambda word: word.startswith("-"), words[1:]))
         if program in _TYPES or (program.startswith("python") and _TYPES & set(re.findall(r"\w+", inner))):
@@ -186,10 +186,10 @@ def reaches_beyond(command: str) -> str | None:
     """
     if types_connect(command):
         return CONNECTS
-    if not _in_flow_worktree():
+    if not in_flow_worktree():
         return None
     for call in _git_calls(command):
-        how = reach(call.args, _folder())
+        how = reach(call.args, workspace_or_start())
         shown = one_line(call.written, 80)
         if call.pointed:
             why = f"`{shown}` is pointed at another folder or repository, or given settings that can make it do anything"
@@ -207,11 +207,11 @@ def reaches_beyond(command: str) -> str | None:
 
 def _named_exactly(written: str) -> bool:
     """Whether a saved rule is this very command, and not one it's an example of."""
-    return not _UNREAD.search(written) and any(
-        " ".join(rule.split()) == written and not re.search(r"[*?]", rule) for rule in _rules()[0])
+    return not UNREAD.search(written) and any(
+        " ".join(rule.split()) == written and not re.search(r"[*?]", rule) for rule in rules_in_force()[0])
 
 
-def _changes_stash(command: str) -> bool:
+def changes_stash(command: str) -> bool:
     """Whether a command changes this repository's stash, also in a loop, a substitution or a shell it starts."""
     # Alone or with only options it's `push`
     return any(call.args[:1] == ["stash"] and call.args[1:2] not in (["list"], ["show"], ["create"], ["-h"], ["--help"])

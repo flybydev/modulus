@@ -7,9 +7,9 @@
 from pathlib import Path
 
 from code_tools.checks import impact
-from code_tools.checks.static_checks import _parse_configured_checks
+from code_tools.checks.static_checks import parse_configured_checks
 from code_tools.git.change_since import is_doc_file, is_test_file
-from code_tools.state import _baseline, _var_raw, git_names, workspace
+from code_tools.state import baselines, git_names, project_var_raw, workspace
 
 
 def _named_tests(changed: list[str]) -> list[str]:
@@ -57,17 +57,17 @@ def related_selection(changed: list[str]) -> tuple[list[str], str | None]:
     impact.RELATED_MAX files. Also why passing them isn't enough to settle the change (None when it is): a changed
     module or conftest.py no test reaches by import, code other than Python, or too many tests for a quick run.
     """
-    return _selection(changed)[:2]
+    return selected_tests(changed)[:2]
 
 
-def _selection(changed: list[str]) -> tuple[list[str], str | None, dict[str, list[str]]]:
+def selected_tests(changed: list[str]) -> tuple[list[str], str | None, dict[str, list[str]]]:
     """What related_selection says, and the tests that read a data file, by test file (see impact.recorded_tests)."""
     found = _named_tests(changed)
     # Folders git lists as untracked (a __pycache__/) and compiled files aren't part of the change
     changed = [name for name in changed if not name.endswith("/") and "__pycache__" not in Path(name).parts
                and Path(name).suffix not in (".pyc", ".pyo")]
     code = [name for name in changed if not is_doc_file(name) and not is_test_file(name)]
-    since = _baseline.get(workspace(), {}).get("snapshot") or "HEAD"
+    since = baselines.get(workspace(), {}).get("snapshot") or "HEAD"
     # Prompts may be Markdown or text, which is documentation elsewhere
     recorded = impact.recorded_tests(workspace(), since, [name for name in changed if not is_test_file(name)])
     found += [f for f in recorded if f not in found]
@@ -86,17 +86,17 @@ def _selection(changed: list[str]) -> tuple[list[str], str | None, dict[str, lis
     elif others and gap is None:
         gap = f"the import graph doesn't cover {', '.join(others[:3])}"
     if len(found) > impact.RELATED_MAX:
-        found = _changed_first(found, changed)[:impact.RELATED_MAX]
+        found = changed_first(found, changed)[:impact.RELATED_MAX]
         gap = f"the change reaches more than {impact.RELATED_MAX} test files"
     return found, gap, recorded
 
 
-def _changed_first(files: list[str], changed: list[str]) -> list[str]:
+def changed_first(files: list[str], changed: list[str]) -> list[str]:
     """Test files with the ones the change itself touches first, else in the order they were."""
     return sorted(files, key=lambda name: name not in changed)
 
 
-def _first_look(files: list[str], changed: list[str], counts: dict[str, int],
+def first_look(files: list[str], changed: list[str], counts: dict[str, int],
                 recorded: dict[str, list[str]] | None = None) -> list[str]:
     """
     The related tests worth running when the whole suite runs at the merge anyway: the ones that read a data file made
@@ -117,7 +117,7 @@ def _first_look(files: list[str], changed: list[str], counts: dict[str, int],
     own = {*changed, *_named_tests(changed)}     # these run whole
     split = [name for name in files if name in first and name not in own]
     picked: list[str] = []
-    for name in [*_changed_first([name for name in files if name not in split], changed),
+    for name in [*changed_first([name for name in files if name not in split], changed),
                  *(name for name in split if first[name] != [name])]:
         room -= counts.get(name, 0)
         if picked and room < 0 and name not in changed:
@@ -127,30 +127,30 @@ def _first_look(files: list[str], changed: list[str], counts: dict[str, int],
     return [*ahead, *(name for name in picked if name in split), *(name for name in picked if name not in split)]
 
 
-def _rule_tests() -> tuple[list[str], str]:
+def rule_tests() -> tuple[list[str], str]:
     """
     The test files RULE_TESTS in [vars] names, which run whatever changed, and a note of the ones that aren't there. When
     none is, there's no note: the setting is for every repository the agent works on, and is about another one.
     """
-    named = dict.fromkeys(Path(name).as_posix() for name in _parse_configured_checks(_var_raw("RULE_TESTS")) or [])
+    named = dict.fromkeys(Path(name).as_posix() for name in parse_configured_checks(project_var_raw("RULE_TESTS")) or [])
     there = [name for name in named if (workspace() / name).is_file()]
     missing = [name for name in named if name not in there]
     return there, f"; named in RULE_TESTS but not there: {', '.join(missing)}" if there and missing else ""
 
 
-def _with_rules(tests: list[str], rules: list[str]) -> list[str]:
+def with_rule_tests(tests: list[str], rules: list[str]) -> list[str]:
     """Some tests, then the files of `rules` that aren't among them: each of those runs whole, and once."""
     others = [name for name in tests if name in rules or name.split("::")[0] not in rules]
     return [*others, *(name for name in rules if name not in others)]
 
 
-def _files_of(tests: list[str]) -> list[str]:
+def files_of_tests(tests: list[str]) -> list[str]:
     """The test files of some tests, each a file or one test in it (tests/test_a.py::test_x)."""
     return list(dict.fromkeys(name.split("::")[0] for name in tests))
 
 
-def _tests_changed_since(tree: str, now: str) -> list[str] | None:
-    """The test files added or changed between two git trees (see _files_tree), or None when git can't tell."""
+def tests_changed_since(tree: str, now: str) -> list[str] | None:
+    """The test files added or changed between two git trees (see files_tree), or None when git can't tell."""
     names = git_names("diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", tree, now)
     return None if names is None else [
         name for name in names if Path(name).suffix == ".py"
@@ -165,6 +165,6 @@ def related_tests(changed: list[str]) -> list[str]:
 # How many test functions that read a data file made from what changed a first look puts before all others
 RECORDED_TESTS = 20
 # Related tests that can't settle the change are only a first look, before a run that repeats them: at most this share
-# of the suite's test functions, or this many where that's more (see _first_look)
+# of the suite's test functions, or this many where that's more (see first_look)
 FIRST_LOOK_SHARE = 0.1
 FIRST_LOOK_TESTS = 100

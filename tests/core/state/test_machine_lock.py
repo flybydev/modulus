@@ -81,7 +81,7 @@ def test_two_sessions_never_run_the_whole_suite_at_once(said, monkeypatch):
         assert go.wait(30)
         running.pop()
         return {"command": command, **PASSED}
-    monkeypatch.setattr(git_and_checks, "_run_tests_in", run)
+    monkeypatch.setattr(git_and_checks, "run_tests_in", run)
     first, first_result = in_thread(code("run_tests"))
     wait_until(lambda: running)
     second, second_result = in_thread(code("run_tests"))
@@ -105,13 +105,13 @@ def _check(repo, said):
 
 
 def _verify_merged(repo, said):
-    return git_and_checks._verify_merged(str(repo), [])
+    return git_and_checks.verify_merged_tree(str(repo), [])
 
 
 @pytest.mark.parametrize("full_run", [_check, _verify_merged])
 def test_the_flows_own_full_runs_wait_their_turn(repo, said, monkeypatch, full_run):
     runs = []
-    monkeypatch.setattr(git_and_checks, "_run_tests_in",
+    monkeypatch.setattr(git_and_checks, "run_tests_in",
                         lambda folder, command, label=None: runs.append(command) or {"command": command, **PASSED})
     other = machine_lock.hold(NAME)
     thread, result = in_thread(lambda: full_run(repo, said))
@@ -124,13 +124,13 @@ def test_the_flows_own_full_runs_wait_their_turn(repo, said, monkeypatch, full_r
 
 def test_tests_that_passed_before_the_wait_run_again_when_the_files_changed_during_it(repo, said, monkeypatch):
     runs = []
-    monkeypatch.setattr(git_and_checks, "_run_tests_in",
+    monkeypatch.setattr(git_and_checks, "run_tests_in",
                         lambda folder, command, label=None: runs.append(command) or {"command": command, **PASSED})
     for change in (False, True):
-        git_and_checks._results.clear()
+        git_and_checks.suite_results.clear()
         said.clear()
         other = machine_lock.hold(NAME)
-        thread, _ = in_thread(lambda: git_and_checks._test_run(skip_files=["tests/test_calc.py"]))
+        thread, _ = in_thread(lambda: git_and_checks.suite_result(skip_files=["tests/test_calc.py"]))
         wait_until(lambda: WAITING in said)
         if change:
             (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a * b\n")
@@ -169,15 +169,15 @@ def test_the_merges_reruns_of_failing_tests_do_not_wait(repo, said, monkeypatch)
         if len(runs) == 2:      # passes on the origin branch, fails on the merged tree
             return {"command": command, **PASSED}
         return {"command": command, "ok": False, "code": 1, "failing": [name], "summary": "1 failed", "output": ""}
-    monkeypatch.setattr(git_and_checks, "_run_tests_in", run)
-    real = git_and_checks._full_suite
+    monkeypatch.setattr(git_and_checks, "run_tests_in", run)
+    real = git_and_checks.full_suite_turn
 
     @contextmanager
     def then_another_session_takes_it():
         with real():
             yield
         others.append(machine_lock.hold(NAME))
-    monkeypatch.setattr(git_and_checks, "_full_suite", lambda: real() if others else then_another_session_takes_it())
+    monkeypatch.setattr(git_and_checks, "full_suite_turn", lambda: real() if others else then_another_session_takes_it())
     thread, result = in_thread(lambda: _verify_merged(repo, said))
     thread.join(30)
     waited = thread.is_alive()
@@ -193,7 +193,7 @@ def test_a_failing_test_the_origin_branch_does_not_have_does_not_hide_its_old_fa
     (repo / "tests/test_calc.py").write_text(
         (repo / "tests/test_calc.py").read_text() + "\n\ndef test_new():\n    assert False\n")
     _merge_commit(repo)
-    problem = git_and_checks._verify_merged(str(repo), [])
+    problem = git_and_checks.verify_merged_tree(str(repo), [])
     assert problem and "origin branch: tests/test_calc.py::test_new\n" in problem
 
 
@@ -212,17 +212,17 @@ def test_a_run_that_stopped_at_its_first_failure_does_not_pass_the_merge_when_th
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-qm", "tests"], cwd=repo, check=True)
     _merge_commit(repo)
-    assert git_and_checks._verify_merged(str(repo), []) is not None
+    assert git_and_checks.verify_merged_tree(str(repo), []) is not None
 
 
 def test_tests_the_origin_branch_does_not_have_are_set_aside_in_one_go(repo, said, monkeypatch):
     path = repo / "tests/test_calc.py"
     path.write_text(path.read_text() + "".join(f"\n\ndef test_new_{n}():\n    assert False\n" for n in range(9)))
     _merge_commit(repo)
-    runs, real = [], git_and_checks._run_tests_in
-    monkeypatch.setattr(git_and_checks, "_run_tests_in", lambda folder, command, label=None:
+    runs, real = [], git_and_checks.run_tests_in
+    monkeypatch.setattr(git_and_checks, "run_tests_in", lambda folder, command, label=None:
                         runs.append(folder == repo) or real(folder, command, label))
-    problem = git_and_checks._verify_merged(str(repo), [])
+    problem = git_and_checks.verify_merged_tree(str(repo), [])
     assert problem and all(f"test_new_{n}" in problem for n in range(9))
     assert "test_add" not in problem.splitlines()[0]
     assert runs == [True, False, False, True]
@@ -230,9 +230,9 @@ def test_tests_the_origin_branch_does_not_have_are_set_aside_in_one_go(repo, sai
 
 def test_reruns_that_cannot_run_are_given_up_on(repo, said, monkeypatch):
     runs, names = [], [f"tests/test_calc.py::test_{n}" for n in range(60)]
-    monkeypatch.setattr(git_and_checks, "_run_tests_in", lambda folder, command, label=None: runs.append(command) or {
+    monkeypatch.setattr(git_and_checks, "run_tests_in", lambda folder, command, label=None: runs.append(command) or {
         "command": command, "ok": False, "code": 3, "failing": [], "summary": "failed", "output": "broken"})
-    failing, unknown, _ = git_and_checks._failing_again(repo, "pytest", names, "")
+    failing, unknown, _ = git_and_checks.failing_again(repo, "pytest", names, "")
     assert (failing, unknown) == (set(), set(names)) and len(runs) == git_and_checks.RERUN_RUNS
 
 
@@ -240,24 +240,24 @@ def test_without_test_names_to_run_again_the_whole_suite_is_compared(repo, said,
     _merge_commit(repo)
     monkeypatch.setenv("CODE_TEST_COMMAND", "go test ./...")
     runs = []
-    monkeypatch.setattr(git_and_checks, "_run_tests_in", lambda folder, command, label=None: runs.append(command) or {
+    monkeypatch.setattr(git_and_checks, "run_tests_in", lambda folder, command, label=None: runs.append(command) or {
         "command": command, "ok": False, "code": 1, "failing": ["TestOld"], "summary": "failed", "output": ""})
-    assert git_and_checks._verify_merged(str(repo), []) is None
+    assert git_and_checks.verify_merged_tree(str(repo), []) is None
     assert runs == ["go test ./..."] * 2
 
 
 def test_the_full_run_on_the_merged_result_uses_every_core(repo, said, monkeypatch):
     runs = []
-    monkeypatch.setattr(git_and_checks, "_parallel", lambda command: " -n auto")
-    monkeypatch.setattr(git_and_checks, "_run_tests_in",
+    monkeypatch.setattr(git_and_checks, "parallel_option", lambda command: " -n auto")
+    monkeypatch.setattr(git_and_checks, "run_tests_in",
                         lambda folder, command, label=None: runs.append(command) or {"command": command, **PASSED})
-    assert git_and_checks._verify_merged(str(repo), []) is None
+    assert git_and_checks.verify_merged_tree(str(repo), []) is None
     assert len(runs) == 1 and runs[0].endswith(" -n auto")
 
 
 def test_a_stopped_request_stops_waiting_and_runs_nothing(said, monkeypatch):
     runs, stop = [], threading.Event()
-    monkeypatch.setattr(git_and_checks, "_run_tests_in", lambda *args: runs.append(args))
+    monkeypatch.setattr(git_and_checks, "run_tests_in", lambda *args: runs.append(args))
     monkeypatch.setitem(git_and_checks._step_stopped, "now", stop.is_set)
     with machine_lock.hold(NAME):
         thread, result = in_thread(code("run_tests"))
@@ -342,7 +342,7 @@ def test_waiting_for_another_merge_does_not_count_against_a_time_limit(repo):
 # ----------------------------
 
 def test_a_dead_holders_turn_is_taken_over_at_once(said, monkeypatch):
-    monkeypatch.setattr(git_and_checks, "_run_tests_in", lambda folder, command, label=None: {"command": command, **PASSED})
+    monkeypatch.setattr(git_and_checks, "run_tests_in", lambda folder, command, label=None: {"command": command, **PASSED})
     gone = subprocess.Popen([sys.executable, "-c", ""])
     gone.wait()
     assert leases.acquire(machine_lock.machine_store(), NAME, f"{socket.gethostname()}:{gone.pid}:x", ttl=3600)
@@ -449,7 +449,7 @@ def test_a_command_with_its_own_number_of_processes_says_that_it_waits_beside_a_
                                                                                          monkeypatch):
     monkeypatch.setattr(machine_lock, "SHARE_WAIT", 0.1)
     full = machine_lock.hold(NAME)
-    with shell._turn("pytest -n auto tests/test_calc.py"):
+    with shell.turn_for("pytest -n auto tests/test_calc.py"):
         assert any("waiting for free cores, beside a full test run" in line for line in said)
     full.release()
 
@@ -538,11 +538,11 @@ def test_without_the_shared_state_tests_run_as_if_alone(said, tmp_path, monkeypa
 def test_the_checks_related_run_uses_the_cores_it_gets_and_more_time_when_that_saves_a_full_run(said, monkeypatch,
                                                                                                ten_cores):
     runs: list = []
-    monkeypatch.setattr(git_and_checks, "_run_tests_in", lambda folder, command, label=None, limit=0, so_far=False:
+    monkeypatch.setattr(git_and_checks, "run_tests_in", lambda folder, command, label=None, limit=0, so_far=False:
                         runs.append((command, limit, len(taken()))) or {"command": command, **PASSED})
 
     def run(settles):
-        git_and_checks._cached_targeted_run("pytest a", "", limit=120, parallel=True, settles=settles)
+        git_and_checks.cached_targeted_run("pytest a", "", limit=120, parallel=True, settles=settles)
         return runs[-1]
     assert run(True) == run(False) == ("pytest a -n 4", 120, 4)
     full = machine_lock.hold(NAME)
@@ -692,7 +692,7 @@ def test_skipped_slow_tests_are_told_on_several_cores(repo, said, ten_cores, all
 ])
 def test_how_many_cores_a_command_counts_for(ten_cores, command, processes):
     assert shell._processes_of_some_tests(command) == processes
-    assert git_and_checks._processes_of("go test ./parser") == 10         # there's no telling
+    assert git_and_checks.processes_of("go test ./parser") == 10         # there's no telling
 
 
 def test_some_tests_in_the_background_keep_their_core_until_they_exit(repo, said, monkeypatch, ten_cores):
@@ -704,22 +704,22 @@ def test_some_tests_in_the_background_keep_their_core_until_they_exit(repo, said
     # It isn't a full run, so the agent can start one
     with monkeypatch.context() as inside:
         inside.setattr(agents, "running_agent", lambda: SimpleNamespace(cancel=None))
-        shell._full_suite().release()
+        shell.full_suite_turn().release()
     code("stop_process")(pid)
     wait_until(lambda: taken() == [])
 
 
 def test_reruns_of_failing_tests_share_the_cores(repo, said, monkeypatch, ten_cores):
     runs: list = []
-    monkeypatch.setattr(git_and_checks, "_parallel", lambda command: " -n auto")
-    monkeypatch.setattr(git_and_checks, "_run_tests_in", lambda folder, command, label=None:
+    monkeypatch.setattr(git_and_checks, "parallel_option", lambda command: " -n auto")
+    monkeypatch.setattr(git_and_checks, "run_tests_in", lambda folder, command, label=None:
                         runs.append((command, len(taken()))) or {"command": command, **PASSED})
-    git_and_checks._failing_again(repo, "pytest", ["a.py::one"], "")
-    git_and_checks._failing_again(repo, "pytest", [f"a.py::t{n}" for n in range(30)], "")
+    git_and_checks.failing_again(repo, "pytest", ["a.py::one"], "")
+    git_and_checks.failing_again(repo, "pytest", [f"a.py::t{n}" for n in range(30)], "")
     assert runs[0] == ("pytest a.py::one", 1) and runs[1][0].startswith("pytest -n 9 ") and runs[1][1] == 9
     # Inside the full run they belong to, they take no more
-    with git_and_checks._full_suite():
-        git_and_checks._failing_again(repo, "pytest", ["a.py::one", "a.py::two"], "")
+    with git_and_checks.full_suite_turn():
+        git_and_checks.failing_again(repo, "pytest", ["a.py::one", "a.py::two"], "")
     assert runs[2] == ("pytest -n 2 a.py::one a.py::two", 0)
 
 

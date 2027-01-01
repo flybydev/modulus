@@ -233,7 +233,7 @@ def test_whether_a_repository_uses_type_prefixes(rules, recent, uses):
 
 
 def test_a_subject_whose_prefix_is_taken_off_starts_as_the_recent_ones_do():
-    usable, message = git_and_checks._usable_commit_message, "fix(profile): apply kept profile"
+    usable, message = git_and_checks.usable_commit_message, "fix(profile): apply kept profile"
     assert usable(message, "", PLAIN)[0] == "Apply kept profile"
     assert usable(message, "Don't use `feat:` prefixes.", PREFIXED)[0] == "apply kept profile"
 
@@ -266,11 +266,11 @@ def test_risky_new_files_are_left_out_of_the_commit_but_not_lost(gated, repo):
 
 
 def test_a_made_up_key_is_told_from_a_random_one():
-    _secret_line = git_and_checks._secret_line
-    assert _secret_line('log = "FAILED with sk-ant-secret1234567890abcdef"\n') is None
-    assert _secret_line("KEY = 'ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'") is None
-    assert _secret_line("a\nb\nkey = sk-ant-api03-Qm9vK2pLr8sTzW4yN7hJcVbX1dF5gA\n") == 3
-    assert _secret_line("-----BEGIN RSA PRIVATE KEY-----\n") == 1
+    secret_line = git_and_checks.secret_line
+    assert secret_line('log = "FAILED with sk-ant-secret1234567890abcdef"\n') is None
+    assert secret_line("KEY = 'ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'") is None
+    assert secret_line("a\nb\nkey = sk-ant-api03-Qm9vK2pLr8sTzW4yN7hJcVbX1dF5gA\n") == 3
+    assert secret_line("-----BEGIN RSA PRIVATE KEY-----\n") == 1
 
 
 def test_the_person_can_have_risky_new_files_committed_too(gated, repo):

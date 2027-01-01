@@ -42,7 +42,7 @@ PIECES = ["password", "Passwd", "TOKEN", "secret", "api-key", "api_key", "apikey
 @example("sshpass sshpassx -p hunter2; mysql mysql -p -p hunter2 mariadb-mysql -phunter2 mysql -p'a b'")
 @example("mysql -pa;mysql -phunter2 --token \"a b\"--secret=hunter2")
 def test_the_linear_patterns_hide_exactly_what_the_first_ones_did(text):
-    for before, (now, clean) in zip(BEFORE, decision_log._CREDENTIALS, strict=True):
+    for before, (now, clean) in zip(BEFORE, decision_log.CREDENTIALS, strict=True):
         assert now.sub(clean, text) == before.sub(r"\1<redacted>", text), now.pattern
 
 
@@ -54,7 +54,7 @@ def test_scrubbing_a_very_long_word_is_fast():
         for start in ("", "--", "mysql ", "token", "token=", "authorization: ", "cookie:"):
             text = start + piece * (30_000 // len(piece))
             before = time.thread_time()
-            decision_log._scrubbed(text)
+            decision_log.scrubbed(text)
             if (took := time.thread_time() - before) > 0.5:
                 slow[start, piece] = took
     assert not slow
@@ -88,7 +88,7 @@ def test_sessions_side_by_side_leave_only_whole_lines(tmp_path):
     script = ("import json, sys; from pathlib import Path; from code_tools.approvals.decision_log import _append\n"
               "for n in range(500):\n"
               "    try: _append(Path(sys.argv[1]), json.dumps({'by': sys.argv[2], 'n': n, 'x': 'x' * 200}) + '\\n', int(sys.argv[3]))\n"
-              "    except OSError: pass    # another one is renaming it, or just did: _log skips both\n")
+              "    except OSError: pass    # another one is renaming it, or just did: log_decision skips both\n")
     sessions = [start_python("-c", script, str(file), str(who), str(limit), code_tools=True) for who in range(4)]
     assert [session.wait(60) for session in sessions] == [0] * 4
     older = tmp_path / "allowed.1.jsonl"

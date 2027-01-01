@@ -279,7 +279,7 @@ def test_files_that_mention_a_name_are_found_when_git_grep_fails(diagnostics, re
     (repo / "uses.py").write_text("from calc import wanted\n")
     language = diagnostics.language_server.PYTHON
     assert diagnostics._others(repo, language, {"calc.py"}, {"wanted"}) == ["uses.py"]
-    monkeypatch.setattr(diagnostics, "_run", lambda *args: failure)
+    monkeypatch.setattr(diagnostics, "run_program", lambda *args: failure)
     assert diagnostics._others(repo, language, {"calc.py"}, {"wanted"}) == ["uses.py"]
 
 
@@ -529,7 +529,7 @@ def test_a_repository_without_a_checker_or_a_server_gets_nothing(server, diagnos
 
 def test_edit_diagnostics_off_starts_nothing(pyright, diagnostics, monkeypatch):
     pyright()
-    monkeypatch.setattr(diagnostics, "_var", lambda name: "off" if name == "EDIT_DIAGNOSTICS" else None)
+    monkeypatch.setattr(diagnostics, "project_var", lambda name: "off" if name == "EDIT_DIAGNOSTICS" else None)
     assert "caused" not in edit("shop/price.py", "total(amount)", "total(amount, tax)")
     assert not pyright.log() and not diagnostics._jobs
 
@@ -593,7 +593,7 @@ def test_only_problems_an_edit_introduces_are_reported(repo, monkeypatch):
     out = module.after_edit("pkg/a.py", "import os\n", "import os\nnope\n")
     assert "line 9: F821 Undefined name `nope`" in out and "F401" not in out
     assert module.after_edit("pkg/a.py", "import os\n", "import os\n") == ""
-    monkeypatch.setattr(module, "_var", lambda name: "off")
+    monkeypatch.setattr(module, "project_var", lambda name: "off")
     assert module.after_edit("pkg/a.py", "import os\n", "import os\nnope\n") == ""
 
 

@@ -49,11 +49,11 @@ ADDED_KEPT = 20
 _lock = threading.RLock()
 
 
-def _file(session: str | None, root: Path | str = ".") -> Path | None:
+def job_file(session: str | None, root: Path | str = ".") -> Path | None:
     return conversation_file(Path(root) / JOBS, session)
 
 
-def _read(file: Path | None) -> dict[str, Any]:
+def read_job(file: Path | None) -> dict[str, Any]:
     """
     The job in a file: {"asked": [{"request", "task"}], "plan": [...], "decisions": [...], "last_decision": n}, empty
     without one. `last_decision` is the highest number a decision had, 0 when an older version wrote the file.
@@ -74,7 +74,7 @@ def _current() -> Path | None:
     from modulus.core.resources.agent import current_request
 
     request = current_request()
-    return _file(request.session_id) if request is not None else None
+    return job_file(request.session_id) if request is not None else None
 
 
 def _under_way(job: dict[str, Any]) -> bool:
@@ -93,14 +93,14 @@ def begin(ctx, task: str = "", replace: bool = True) -> None:
     With replace=False it's always added: a message that went straight to the coordinator, without a task, is about the
     job that sent it there, whose workers may still be open when its plan is done.
     """
-    file = _file(getattr(ctx, "session_id", None), ctx.root)
+    file = job_file(getattr(ctx, "session_id", None), ctx.root)
     if file is None:
         return
     request = (getattr(ctx, "request", "") or "").strip()
     # A wake-up can lead to a job too, but what a program wrote isn't the person's words
     entry = {"request": "" if is_automatic(request) else request, "task": task.strip()}
     with _lock:
-        job = _read(file)
+        job = read_job(file)
         if _under_way(job) or (job["asked"] and not replace):
             if entry not in job["asked"][-1:]:
                 job["asked"].append(entry)
@@ -152,7 +152,7 @@ def write_plan(items: Annotated[list[str] | None, "The whole plan: every item, l
     if file is None and items is None:
         raise ValueError("there's no conversation that a plan is kept for: write the whole plan with items")
     with _lock:
-        job = _read(file)
+        job = read_job(file)
         plan = [str(item) for item in job["plan"]] if items is None else [_plan_item(item) for item in items]
         if (change or remove) and not 1 <= (change or remove) <= len(plan):
             raise ValueError(f"the plan has no item {change or remove}: it has {len(plan)}")
@@ -210,7 +210,7 @@ def record_decision(decision: Annotated[str, "The decision and why, in a sentenc
     if file is None:
         raise ValueError("there's no conversation to keep it for: write it in your answer")
     with _lock:
-        job = _read(file)
+        job = read_job(file)
         # With one request there's no earlier job to drop: its decisions are this one's
         dropped = job["asked"][:-1] if new_job else []
         if dropped:
@@ -260,7 +260,7 @@ def _asked(entry: dict[str, str], request_chars: int, task_chars: int) -> str:
 def job_environment() -> str:
     """The coordinator's `context`: where it works, then the job it's on."""
     parts = [environment()]
-    asked = _read(_current())["asked"]
+    asked = read_job(_current())["asked"]
     if asked:
         parts.append("## Your job\n\nKept here until the job is replaced, however long the conversation gets.\n\n"
                      + _asked(asked[0], REQUEST_CHARS, TASK_CHARS))
@@ -280,7 +280,7 @@ def job_now() -> str:
         return now()
     # Its own plan instead of the workspace's todo list, which another chat in this checkout may have written
     parts = [now(with_todos=False)]
-    job = _read(file)
+    job = read_job(file)
     items = [str(item) for item in job["plan"]]
     plan = _numbered_plan(items)
     if plan:
@@ -336,5 +336,5 @@ def edit_own_file(path: Annotated[str, OWN_FILE],
     def updated(before: str | None) -> str:
         if before is None:
             raise ValueError(f"{path} doesn't exist: create it with write_file")
-        return files._replace(before, path, old, new, replace_all)[0]
+        return files.apply_edit(before, path, old, new, replace_all)[0]
     return minor_edits.make(path, commit_subject, updated, lambda: files.edit_file(path, old, new, replace_all))

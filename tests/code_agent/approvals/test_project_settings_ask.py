@@ -44,7 +44,7 @@ def project(repo, monkeypatch):
 @pytest.fixture
 def allowed(project):
     """Everything the person can allow beforehand, in the shell."""
-    file = saved_rules._user_file()
+    file = saved_rules.user_rules_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(RULES)
     return project
@@ -136,16 +136,16 @@ WRITES = [
 
 
 def test_every_redirect_is_read_as_one_operator():
-    assert "&>>" in shell._REDIRECT_OPS
-    for operator in shell._REDIRECT_OPS:
+    assert "&>>" in shell.REDIRECT_OPS
+    for operator in shell.REDIRECT_OPS:
         assert shell._OPERATOR.findall(operator) == [operator]
-        assert shell._split_for_danger(f"echo x {operator} file", redirects=True) == [["echo", "x", operator, "file"]]
-        assert shell._split_for_danger(f"echo x {operator} file") == [["echo", "x"]]
+        assert shell.split_for_danger(f"echo x {operator} file", redirects=True) == [["echo", "x", operator, "file"]]
+        assert shell.split_for_danger(f"echo x {operator} file") == [["echo", "x"]]
 
 
 def test_no_saved_rule_covers_a_command_that_changes_them(allowed, asked, tmp_path, monkeypatch):
     (allowed / "change.patch").write_text("--- a/modulus.toml\n+++ b/modulus.toml\n")
-    home, wrong = saved_rules._user_file().parent, []
+    home, wrong = saved_rules.user_rules_file().parent, []
     for number, command in enumerate(WRITES):
         # A project and a home of its own: an answer that's kept reaches no other case
         project = tmp_path / f"case{number}" / "repo"
@@ -154,7 +154,7 @@ def test_no_saved_rule_covers_a_command_that_changes_them(allowed, asked, tmp_pa
         monkeypatch.setenv("CODE_WORKSPACE", str(project))
         monkeypatch.setenv("MODULUS_HOME", str(project.parent / "home"))
         monkeypatch.chdir(project)
-        shell._approved.clear()
+        shell.approved_keys.clear()
         asked.clear()
         try:
             assert shell.command_is_safe("make x"), "the saved rule isn't in force"
@@ -185,12 +185,12 @@ def test_reading_them_and_changing_other_files_needs_nothing_new(allowed, comman
     # Only a rule that names it covers a delete on another machine, or of what can't be read
     unnamed = command in ("rm $f", "ssh host rm modulus.toml")
     assert shell.command_is_safe(command) == (
-        not unnamed and not shell.dangerous_reason(command) and shell._split(command) is not None)
+        not unnamed and not shell.dangerous_reason(command) and shell.split_command(command) is not None)
 
 
 def test_neither_a_yes_for_the_session_nor_the_sandbox_covers_it(project, asked, monkeypatch):
     monkeypatch.setattr(shell, "sandbox_on", lambda: True)
-    shell._approved.update({"sed", "rm", shell.ONLY_THIS + "rm modulus.toml"})
+    shell.approved_keys.update({"sed", "rm", shell.ONLY_THIS + "rm modulus.toml"})
     for command in ("sed -i s/ask/allow/ modulus.toml", "rm modulus.toml"):
         with refused("declined"):
             shell.run_command(command)
@@ -275,7 +275,7 @@ def test_from_another_workspace_a_saved_folder_doesnt_open_them(repo, tmp_path, 
     (home / "modulus.toml").write_text(ASK)
     monkeypatch.chdir(home)
     if way == "rule":
-        saved_rules._user_file().write_text(f'allow = ["write: {home}"]\n')
+        saved_rules.user_rules_file().write_text(f'allow = ["write: {home}"]\n')
     else:
         monkeypatch.setenv("CODE_ADDED_DIRS", str(home))
     files.write_file(str(home / "notes.txt"), "x\n")

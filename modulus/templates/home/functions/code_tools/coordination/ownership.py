@@ -20,9 +20,9 @@ from pathlib import Path
 from typing import Any
 
 from code_tools.approvals.actions import Action
-from code_tools.approvals.paths import _first_lines
+from code_tools.approvals.paths import first_lines
 from code_tools.approvals.permissions import permit
-from code_tools.state import _checkout, git_ignores, workspace
+from code_tools.state import checkout_of, git_ignores, workspace
 from modulus.core.git.run import git
 from modulus.core.sessions.brief import current_brief
 
@@ -41,12 +41,12 @@ def matcher(names: Iterable[str], top: Path) -> Callable[[str], bool]:
     in it, or a glob. All of them start at the top, also `*.py`, which is the ones there. A link names its target too, as
     that's the file an edit through it changes.
     """
-    from code_tools.editing.files import _glob_regex  # it imports this module
+    from code_tools.editing.files import glob_regex  # it imports this module
 
     names = list(names)
     targets = [(top / name).resolve() for name in names if (top / name).exists()]
     names = [_same(name) for name in (*names, *(t.relative_to(top).as_posix() for t in targets if top in t.parents))]
-    globs = [_glob_regex(f"./{name}") for name in names]
+    globs = [glob_regex(f"./{name}") for name in names]
 
     def matches(path: str) -> bool:
         path = _same(path)
@@ -65,7 +65,7 @@ def _owners(repository: Path, coordinator: str) -> dict[str, dict[str, Any]]:
 
     found = {}
     for entry in workers_of(coordinator):
-        theirs = _checkout(Path(str(entry.get("folder") or "/")).resolve()) if _files_of(entry) else None
+        theirs = checkout_of(Path(str(entry.get("folder") or "/")).resolve()) if _files_of(entry) else None
         if theirs is not None and theirs[1] == repository:
             found[str(entry["session_id"])] = entry
     return found
@@ -91,7 +91,7 @@ def permit_edit(file: Path, change: Callable[[], str]) -> str | None:
     what whoever decides is shown.
     """
     coordinator, me = _coordinator_and_me()
-    here = _checkout(file.parent) if coordinator else None
+    here = checkout_of(file.parent) if coordinator else None
     if here is None:
         return None
     top, repository = here
@@ -107,7 +107,7 @@ def permit_edit(file: Path, change: Callable[[], str]) -> str | None:
     shown = change()
     return permit(Action(
         "write", f"{path} belongs to {whose}, which {'is' if len(theirs) == 1 else 'are'} at work. Edit it all the same?\n\n"
-                 f"{_first_lines(shown)}",
+                 f"{first_lines(shown)}",
         # No `path`: a rule or mode that lets the agent write in a folder says nothing about whose the file is
         summary=f"edit {path}, which belongs to {whose}", change=shown,
         keys=tuple(f"file: {path} of {address}" for address in theirs), covers=f"`{path}` while it belongs to {whose}",
@@ -117,7 +117,7 @@ def permit_edit(file: Path, change: Callable[[], str]) -> str | None:
 
 def overlaps(names: list[str], target: dict[str, Any], coordinator: str) -> str:
     """What to tell a coordinator that gives the worker `target` these files: which of them another worker has now."""
-    here = _checkout(Path(str(target.get("folder") or "/")).resolve())
+    here = checkout_of(Path(str(target.get("folder") or "/")).resolve())
     if here is None:
         return ". `files` does nothing there: its folder isn't in a git repository"
     top, repository = here
@@ -162,7 +162,7 @@ def note_outside(files: Iterable[str]) -> None:
 
 def _outside(names: tuple[str, ...], files: Iterable[str]) -> list[dict[str, str]]:
     coordinator, me = _coordinator_and_me()
-    here = _checkout(workspace()) if coordinator else None
+    here = checkout_of(workspace()) if coordinator else None
     top = here[0] if here is not None else workspace()
     workers = _owners(here[1], coordinator) if here is not None else {}
     workers.pop(me, None)

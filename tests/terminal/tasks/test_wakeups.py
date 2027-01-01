@@ -546,7 +546,7 @@ def test_task_runner_queued_message_formatting():
 
 def test_notify_on_validation_errors(tmp_path, monkeypatch):
     monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
-    monkeypatch.setattr(shell, "_approved", {"python3 -c"})
+    monkeypatch.setattr(shell, "approved_keys", {"python3 -c"})
     delivered: list[str] = []
     inbox = TaskInbox(delivered.append)
 
@@ -557,10 +557,10 @@ def test_notify_on_validation_errors(tmp_path, monkeypatch):
         shell.run_command("python3 -c 'print(1)'", background=True, notify_on="1", notify_cooldown=-1.0)
 
     with with_inbox(inbox):
-        before = len(shell._processes)
+        before = len(shell.background_processes)
         with pytest.raises(ValueError, match="invalid notify_on regex"):
             shell.run_command("python3 -c 'print(1)'", background=True, notify_on="[unclosed")
-        assert len(shell._processes) == before
+        assert len(shell.background_processes) == before
 
     with pytest.raises(NoInbox):
         shell.run_command("python3 -c 'print(1)'", background=True, notify_on="READY")
@@ -568,7 +568,7 @@ def test_notify_on_validation_errors(tmp_path, monkeypatch):
 
 def test_notify_on_wakes_while_running_ignores_non_matching_and_stop_ends_it(tmp_path, monkeypatch):
     monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
-    monkeypatch.setattr(shell, "_approved", {f"{Path(sys.executable).name} -c"})
+    monkeypatch.setattr(shell, "approved_keys", {f"{Path(sys.executable).name} -c"})
     delivered: list[str] = []
     woke = threading.Event()
 
@@ -596,7 +596,7 @@ def test_notify_on_wakes_while_running_ignores_non_matching_and_stop_ends_it(tmp
         assert "SERVER READY on 8080" in delivered[0]
         assert "booting" in delivered[0]  # context line included
         # Process is still running
-        assert shell._processes[pid]["process"].poll() is None
+        assert shell.background_processes[pid]["process"].poll() is None
 
         # /watchers lists the pattern and match count
         watchers = inbox.list_watchers()
@@ -617,7 +617,7 @@ def test_notify_on_wakes_while_running_ignores_non_matching_and_stop_ends_it(tmp
 
 def test_notify_on_cooldown_batches_matches_with_context(tmp_path, monkeypatch):
     monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
-    monkeypatch.setattr(shell, "_approved", {f"{Path(sys.executable).name} -c"})
+    monkeypatch.setattr(shell, "approved_keys", {f"{Path(sys.executable).name} -c"})
     delivered: list[str] = []
     second_delivery = threading.Event()
 
@@ -657,7 +657,7 @@ def test_notify_on_cooldown_batches_matches_with_context(tmp_path, monkeypatch):
 
 def test_notify_and_notify_on_both_work(tmp_path, monkeypatch):
     monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
-    monkeypatch.setattr(shell, "_approved", {f"{Path(sys.executable).name} -c"})
+    monkeypatch.setattr(shell, "approved_keys", {f"{Path(sys.executable).name} -c"})
     delivered: list[str] = []
     both_done = threading.Event()
 
@@ -686,7 +686,7 @@ def test_notify_and_notify_on_both_work(tmp_path, monkeypatch):
 
 def test_notify_on_cancelled_with_task_inbox(tmp_path, monkeypatch):
     monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
-    monkeypatch.setattr(shell, "_approved", {f"{Path(sys.executable).name} -c"})
+    monkeypatch.setattr(shell, "approved_keys", {f"{Path(sys.executable).name} -c"})
     delivered: list[str] = []
     inbox = TaskInbox(delivered.append)
     script = "import time; time.sleep(1.0); print('ALERT late', flush=True)"
@@ -707,7 +707,7 @@ def test_notify_on_cancelled_with_task_inbox(tmp_path, monkeypatch):
 def test_background_process_ids_are_monotonic(tmp_path, monkeypatch):
     """Stopping an earlier background process must not cause the next ID to collide with a running one."""
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(shell, "_approved", {"python3 -c"})
+    monkeypatch.setattr(shell, "approved_keys", {"python3 -c"})
     monkeypatch.setattr(shell, "_process_seq", 0)
     try:
         out1 = shell.run_command("python3 -c 'import time; time.sleep(5)'", background=True)
@@ -717,8 +717,8 @@ def test_background_process_ids_are_monotonic(tmp_path, monkeypatch):
         shell.stop_process("p1")
         out3 = shell.run_command("python3 -c 'import time; time.sleep(5)'", background=True)
         assert out3.startswith("Started p3 ")
-        assert "p2" in shell._processes
-        assert "p3" in shell._processes
+        assert "p2" in shell.background_processes
+        assert "p3" in shell.background_processes
     finally:
         shell.stop_all()
 

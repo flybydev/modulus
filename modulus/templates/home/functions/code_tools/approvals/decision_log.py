@@ -16,8 +16,8 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import Literal
 
-from code_tools.approvals.actions import ONLY_THIS, Action, Verdict, _lasts
-from code_tools.approvals.saved_rules import _permission_workspace, approval_mode
+from code_tools.approvals.actions import ONLY_THIS, Action, Verdict, can_be_saved
+from code_tools.approvals.saved_rules import approval_mode, permission_workspace
 from modulus.core.text import one_line
 
 # What went ahead by a rule or a mode is only counted, so there's a limit to it: past this many bytes the file becomes
@@ -27,7 +27,7 @@ ALLOWED_LIMIT = 5_000_000
 # Passwords as command lines hold them, on top of the key shapes scrub_secrets knows. Each pattern takes time in
 # proportion to the text, whatever is in it: it tries a word (or a stretch of text) once, from its start, and doesn't
 # go back into it (`(?>...)`, `*+`).
-_CREDENTIALS = [
+CREDENTIALS = [
     # scheme://user:password@host
     (re.compile(r"((?<![^@\s])(?>[^@\s]*?://[^/\s:@]*:))[^@\s]++(?=@)"), r"\1<redacted>"),
     # --db-password word: a word with a dash before the name it ends with (`api-key` has one of its own)
@@ -75,11 +75,11 @@ def _append(file: Path, line: str, limit: int | None = None) -> None:
         os.close(handle)
 
 
-def _scrubbed(text: str, limit: int = 300) -> str:
+def scrubbed(text: str, limit: int = 300) -> str:
     from modulus.core.crash import scrub_secrets
     # Before cutting it: half a key doesn't look like one
     text = scrub_secrets(text)
-    for pattern, clean in _CREDENTIALS:
+    for pattern, clean in CREDENTIALS:
         text = pattern.sub(clean, text)
     return one_line(text, limit)
 
@@ -87,10 +87,10 @@ def _scrubbed(text: str, limit: int = 300) -> str:
 def _logged_key(key: str, action: str) -> str:
     """A key for the log. Its subcommand is a guess (`deploy --password word`): a word that was scrubbed goes here too."""
     first, *rest = key.split()
-    return _scrubbed(key if all(word.strip(":") in action for word in rest) else f"{first} <redacted>")
+    return scrubbed(key if all(word.strip(":") in action for word in rest) else f"{first} <redacted>")
 
 
-def _log(action: "Action", verdict: "Verdict | None", person: str | None, outcome: str, hard: bool = False,
+def log_decision(action: "Action", verdict: "Verdict | None", person: str | None, outcome: str, hard: bool = False,
          question: str = "", batched: bool = False, scope: str = "", by: Literal["", "rule", "mode"] = "",
          rules: Collection[str] = ()) -> None:
     """
@@ -104,21 +104,21 @@ def _log(action: "Action", verdict: "Verdict | None", person: str | None, outcom
     from modulus.core.resources.human import is_unattended
     from modulus.core.sessions.bus import current_conversation
 
-    whole = _scrubbed(action.brief, limit=len(action.brief) + 1000)
+    whole = scrubbed(action.brief, limit=len(action.brief) + 1000)
     line = json.dumps({
         "at": round(time.time(), 3),
         "session": current_conversation() or None,
         # The whole path: another repository's folder can have the same name
-        "workspace": str(_permission_workspace()),
+        "workspace": str(permission_workspace()),
         "kind": action.kind,
         "action": one_line(whole, 300),
         "keys": [_logged_key(key, whole) for key in action.keys if not key.startswith(ONLY_THIS)],
-        "lasting": bool(action.keys and not hard and _lasts(action)),
+        "lasting": bool(action.keys and not hard and can_be_saved(action)),
         "mode": approval_mode(),
         "unattended": is_unattended(),
         "hard_limit": hard,
         "destructive": bool(action.danger or action.destructive),
-        "classifier": {"answer": verdict.answer, "reason": _scrubbed(verdict.reason)} if verdict is not None else None,
+        "classifier": {"answer": verdict.answer, "reason": scrubbed(verdict.reason)} if verdict is not None else None,
         "person": person,
         "outcome": outcome,
         # The second try of what the classifier said to avoid: `person` and `outcome` say what came of it
@@ -128,7 +128,7 @@ def _log(action: "Action", verdict: "Verdict | None", person: str | None, outcom
         **({"batched": True} if batched else {}),
         **({"scope": scope} if scope else {}),
         **({"by": by} if by else {}),
-        **({"rules": [_scrubbed(rule) for rule in rules]} if rules else {}),
+        **({"rules": [scrubbed(rule) for rule in rules]} if rules else {}),
     }, ensure_ascii=False) + "\n"
     try:
         if by:

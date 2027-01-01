@@ -17,30 +17,30 @@ from collections.abc import Callable, Collection, Iterable
 from pathlib import Path
 from typing import NamedTuple
 
-from code_tools.approvals.paths import _too_broad
-from code_tools.approvals.saved_rules import _folder
+from code_tools.approvals.paths import too_broad
+from code_tools.approvals.saved_rules import workspace_or_start
 from code_tools.shell.parsing import (
-    _GLOB,
-    _MOST_FOLDERS,
-    _PWD,
-    _UNREAD,
+    GLOB,
+    MOST_FOLDERS,
+    PWD,
     SHELLS,
     SUBSTITUTED,
     TEMP_FOLDER,
-    _closed,
-    _has_short_flag,
-    _inner_commands,
-    _split,
+    UNREAD,
+    has_short_flag,
+    inner_commands,
+    split_command,
+    with_brackets_closed,
 )
 from code_tools.state import session_folder
 
 # Where temporary files go besides $TMPDIR
 _TEMPORARY = ("/tmp",)
-_DELETERS = {"rm", "rmdir", "unlink", "shred", "truncate"}
+DELETERS = {"rm", "rmdir", "unlink", "shred", "truncate"}
 # These change what a link leads to; the others delete the link
 _THROUGH_LINKS = {"shred", "truncate", "rsync"}
 # What these are told is only text or names: any other program may run a delete it's given (`caffeinate rm -rf x`)
-_RUNS_NOTHING = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "ls", "cat", "head", "tail", "wc", "sort", "diff", "sed", "which",
+RUNS_NOTHING = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "ls", "cat", "head", "tail", "wc", "sort", "diff", "sed", "which",
                  "type", "man", "git", "gh", "touch", "mkdir", "test", "[", "cd"}
 # What ssh, eval and a shell's -c run is found as parts of its own, down to four of them in each other
 _READ_AS_PARTS = {"ssh", "eval", *SHELLS}
@@ -67,7 +67,7 @@ class Deleted(NamedTuple):
 
 def is_outside(path: Path) -> bool:
     """Whether a resolved path is outside the workspace, the session's folder and the temporary folders."""
-    if any(path.parts[:len(root.parts)] == root.parts for root in (_folder(), session_folder()) if root is not None):
+    if any(path.parts[:len(root.parts)] == root.parts for root in (workspace_or_start(), session_folder()) if root is not None):
         return False
     # Not `in path.parents`, which writes each of them out
     temps = [Path(temp).resolve() for temp in (tempfile.gettempdir(), *_TEMPORARY)]
@@ -87,18 +87,18 @@ def rules_for(command: str, segments: list[list[str]], allow: list[str],
     places, links = _places(parts, command, start), _makes_links(parts)
 
     def count(words: list[str]) -> list[str]:
-        gone = _deletes(list(_inner_commands(shlex.join(words))), command, places, links)
+        gone = _deletes(list(inner_commands(shlex.join(words))), command, places, links)
         return [rule for rule in allow if all(_names(rule, item) for item in gone)]
     return count
 
 
 def _parts(command: str, depth: int = 0) -> list[Part]:
-    """Every part of a command (see _inner_commands), with its variables filled in where they can be."""
-    split = _split(command) if depth < 5 else None
+    """Every part of a command (see inner_commands), with its variables filled in where they can be."""
+    split = split_command(command) if depth < 5 else None
     if split is None:
-        return list(_inner_commands(command))
+        return list(inner_commands(command))
     segments, inner, _ = split
-    return [part for words in segments for part in _inner_commands(shlex.join(words))] + [
+    return [part for words in segments for part in inner_commands(shlex.join(words))] + [
         part for text in inner for part in _parts(text, depth + 1)]
 
 
@@ -112,7 +112,7 @@ def _places(parts: Iterable[Part], command: str, start: Collection[Path] | None)
     Every folder the parts of a command may run in: where it starts, and where each `cd` leads from any of them. Which
     `cd` comes before which part isn't followed, so a delete is only inside when it is from each of them.
     """
-    places: Places = {None} if start is None else set(start) or {_folder()}
+    places: Places = {None} if start is None else set(start) or {workspace_or_start()}
     if _ELSEWHERE.search(re.sub(r"[\\'\"]", "", command)):
         places.add(None)
     for (program, *args), host in parts:
@@ -120,10 +120,10 @@ def _places(parts: Iterable[Part], command: str, start: Collection[Path] | None)
             program, *args = args or [""]
         if host or program not in ("cd", "pushd", "popd"):
             continue
-        to = [_PWD.sub(".", arg) for arg in args if arg not in ("-P", "-L", "--")] or ["~"]
+        to = [PWD.sub(".", arg) for arg in args if arg not in ("-P", "-L", "--")] or ["~"]
         folder = os.path.expanduser(to[0])
-        if program == "popd" or len(to) > 1 or folder.startswith(("-", "+", "~")) or _GLOB.search(folder) or (
-                _UNREAD.search(folder)) or not os.path.isabs(folder) and (
+        if program == "popd" or len(to) > 1 or folder.startswith(("-", "+", "~")) or GLOB.search(folder) or (
+                UNREAD.search(folder)) or not os.path.isabs(folder) and (
                 "CDPATH" in os.environ or "CDPATH" in command or ".." in folder and _AGAIN.search(command)):
             places.add(None)
             continue
@@ -131,7 +131,7 @@ def _places(parts: Iterable[Part], command: str, start: Collection[Path] | None)
         # `cd ..` in a link's folder goes to where the link is, `cd -P ..` to above where it leads
         places |= {path.resolve() for path in led} | {Path(os.path.normpath(path)) for path in led} if (
             os.path.isabs(folder) or None not in places or len(places) > 1) else {None}
-        if len(places) > _MOST_FOLDERS:
+        if len(places) > MOST_FOLDERS:
             places.add(None)
             break
     return places
@@ -147,7 +147,7 @@ def _deletes(parts: Iterable[Part], command: str, places: Places, links: bool) -
         program, args = words[0], words[1:]
         if program in {*SHELLS, "source", "."} and _script_unseen(args) and _MAY_DELETE.search(command):
             found.append(Deleted("what the shell reads from its input", host=host))
-        targets = _targets(program, args)
+        targets = targets_of(program, args)
         if targets is None:
             continue
         if piped or links:
@@ -167,16 +167,16 @@ def _script_unseen(args: list[str]) -> bool:
     for arg in words:
         if arg in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
             next(words, None)
-        elif _has_short_flag(arg, "c"):
+        elif has_short_flag(arg, "c"):
             return next(words, "-").startswith(("-", "+"))    # `bash -c -- '...'`: more options before the script
-        elif _has_short_flag(arg, "s"):
+        elif has_short_flag(arg, "s"):
             return True
         elif not arg.startswith(("-", "+")):
             return arg.startswith(("/dev/", "/proc/"))
     return True
 
 
-def _find_targets(args: list[str]) -> list[str] | None:
+def targets_of_find(args: list[str]) -> list[str] | None:
     """What a `find` deletes: all under the folders it looks in, and what the commands it runs name themselves."""
     deletes, named = "-delete" in args, []
     for i, arg in enumerate(args):
@@ -184,7 +184,7 @@ def _find_targets(args: list[str]) -> list[str] | None:
             continue
         end = next((j for j in range(i + 1, len(args)) if args[j] in (";", "+")), len(args))
         program, *rest = args[i + 1:end] or [""]
-        inner = _targets(os.path.basename(program), rest)
+        inner = targets_of(os.path.basename(program), rest)
         if program and os.path.basename(program) in _READ_AS_PARTS and _MAY_DELETE.search(" ".join(rest)):
             inner = [""]
         if inner is not None:
@@ -209,27 +209,27 @@ def _rsync_targets(args: list[str]) -> list[str]:
     if not any(arg.startswith("--remove-s") for arg in args):
         # The folder it copies to comes last, or before an option: that option's value may be the last word
         named = [arg for arg, after in zip(args, [*args[1:], "-"], strict=True) if after.startswith("-") and not arg.startswith("-")]
-    if any(_has_short_flag(arg, "K") or arg.startswith("--keep-d") for arg in args):
+    if any(has_short_flag(arg, "K") or arg.startswith("--keep-d") for arg in args):
         named.append("")    # it goes through links in the folder
     # `host:path` is on another machine
     return ["" if ":" in arg.split("/")[0] else arg for arg in named]
 
 
-def _targets(program: str, args: list[str]) -> list[str] | None:
+def targets_of(program: str, args: list[str]) -> list[str] | None:
     """What a program is told to delete, or None when it deletes nothing. An empty text is a target that can't be read."""
-    if program in _DELETERS:
+    if program in DELETERS:
         at = args.index("--") if "--" in args else len(args)
         return [arg for arg in args[:at] if not arg.startswith("-")] + args[at + 1:]
     if program == "find":
-        return _find_targets(args)
+        return targets_of_find(args)
     if program == "git":
         at = next((i for i, arg in enumerate(args) if not arg.startswith("-") and (
             i == 0 or args[i - 1] not in ("-C", "-c", "--git-dir", "--work-tree"))), len(args))
         rest = args[at + 1:] if args[at:at + 1] == ["rm"] else args[at + 2:] if args[at:at + 2] == ["worktree", "remove"] else None
         return None if rest is None else [arg for arg in rest if not arg.startswith("-")]
     named = _rsync_targets(args) if program == "rsync" else []
-    if program not in _RUNS_NOTHING | _READ_AS_PARTS and any(
-            os.path.basename(arg) in _DELETERS or re.search(r"[\s;]", arg) and _MAY_DELETE.search(arg) or (
+    if program not in RUNS_NOTHING | _READ_AS_PARTS and any(
+            os.path.basename(arg) in DELETERS or re.search(r"[\s;]", arg) and _MAY_DELETE.search(arg) or (
                 os.path.basename(arg) in ("find", "rsync") and _MAY_DELETE.search(" ".join(args))) for arg in args):
         named.append("")
     return named or None
@@ -239,18 +239,18 @@ def _located(target: str, through: bool, places: Places) -> list[Deleted]:
     """Where a target is, for each place it may be meant from, when that's outside."""
     unread = [Deleted(target or "names that can't be read")]
     made = target.removeprefix(SUBSTITUTED)
-    if made.startswith(TEMP_FOLDER) and ".." not in made and not _UNREAD.search(made.removeprefix(TEMP_FOLDER)):
+    if made.startswith(TEMP_FOLDER) and ".." not in made and not UNREAD.search(made.removeprefix(TEMP_FOLDER)):
         return []    # a folder this command makes with `mktemp -d`
-    word = os.path.expanduser(_PWD.sub(".", target))
-    if not word or _UNREAD.search(word) or TEMP_FOLDER in word or word.startswith("~"):
+    word = os.path.expanduser(PWD.sub(".", target))
+    if not word or UNREAD.search(word) or TEMP_FOLDER in word or word.startswith("~"):
         return unread
     if not os.path.isabs(word) and None in places:
         return unread
     base, pattern = _before_pattern(word)
     # What nothing closes is closed here, for glob: the same names are found
-    look = "/".join(map(_closed, word.split("/")))
+    look = "/".join(map(with_brackets_closed, word.split("/")))
     # `.?` finds `..` too, and so does what comes back up after a pattern
-    if any(part == ".." or part.startswith(".") and _GLOB.search(part) for part in pattern.split("/")[:-1]) or (
+    if any(part == ".." or part.startswith(".") and GLOB.search(part) for part in pattern.split("/")[:-1]) or (
             pattern.split("/")[-1] == ".."):
         return unread
     found = []
@@ -273,7 +273,7 @@ def _located(target: str, through: bool, places: Places) -> list[Deleted]:
 def _before_pattern(word: str) -> tuple[str, str]:
     """The folder a word's pattern looks in, and the pattern ("" when it has none)."""
     parts = word.split("/")
-    at = next((i for i, part in enumerate(parts) if _GLOB.search(part)), None)
+    at = next((i for i, part in enumerate(parts) if GLOB.search(part)), None)
     return (word, "") if at is None else ("/".join(parts[:at]) or ("/" if at else "."), "/".join(parts[at:]))
 
 
@@ -294,14 +294,14 @@ def _names(rule: str, item: Deleted) -> bool:
     except ValueError:
         words = rule.split()
     for word in map(os.path.expanduser, words[1:]):
-        if not os.path.isabs(word) or _UNREAD.search(word):
+        if not os.path.isabs(word) or UNREAD.search(word):
             continue
         base, pattern = _before_pattern(word)
         try:
             if not pattern:
                 if item.path in (_real(Path(word), False), Path(word).resolve()):
                     return True
-            elif not _too_broad(Path(base).resolve()) and fnmatch.fnmatchcase(
+            elif not too_broad(Path(base).resolve()) and fnmatch.fnmatchcase(
                     str(item.path), f"{glob.escape(str(Path(base).resolve()))}/{pattern}"):
                 return True
         except (OSError, RuntimeError, ValueError):

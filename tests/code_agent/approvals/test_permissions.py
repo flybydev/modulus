@@ -40,7 +40,7 @@ from tests.support.fakes import ScriptedLLM, tool_call
 from tests.support.tool_parts import code, git_and_checks, refused, shell
 
 # The real one: tests find none (no_cheap_model in conftest.py)
-real_classifier_llm = classifier_module._get_classifier_llm
+real_classifier_llm = classifier_module.get_classifier_llm
 
 
 @pytest.mark.parametrize("value", ["allow", "auto", "ask"])
@@ -70,7 +70,7 @@ def test_a_yes_to_a_dangerous_command_is_never_remembered(repo):
     with asking(person):
         assert shell._approve("git reset --hard") is None
         assert shell._approve("git reset --hard") is None
-    assert len(person.asked) == 2 and not state._approved and not saved_rules._user_file().exists()
+    assert len(person.asked) == 2 and not state.approved_keys and not saved_rules.user_rules_file().exists()
 
 
 def test_secrets_ask_the_person_and_never_the_classifier(repo, monkeypatch, classifier):
@@ -88,7 +88,7 @@ def test_secrets_ask_the_person_and_never_the_classifier(repo, monkeypatch, clas
 def test_a_deny_rule_beats_an_allow_rule_and_the_classifier_isnt_called(repo, classifier):
     model = classifier(says("allow"))
     write_rules('allow = ["touch *"]\ndeny = ["touch *"]\n')
-    state._approved.add("touch")
+    state.approved_keys.add("touch")
     with asking(lambda q, c: pytest.fail("asked")):
         with refused("forbids this command"):
             code("run_command")(ORDINARY)
@@ -109,8 +109,8 @@ def test_yes_for_this_session_stops_the_next_ask_in_this_session_only(repo, monk
             "yes", "yes, for this session: `touch` with any arguments",
             "yes, always in this workspace: `touch` with any arguments", "no",
             "yes, always in every project: `touch` with any arguments"]
-        assert not saved_rules._user_file().exists()
-        state._approved.clear()        # a new session
+        assert not saved_rules.user_rules_file().exists()
+        state.approved_keys.clear()        # a new session
         code("run_command")("touch c.txt")
     assert len(person.asked) == 2
 
@@ -121,9 +121,9 @@ def test_yes_always_is_saved_for_the_person_and_a_fresh_session_in_another_proje
     write_rules('# mine\n[workspace."/somewhere"]\nallow = ["make"]\n')
     with asking(Person("yes, always in every project")):
         code("run_command")("touch a.txt")
-    saved = saved_rules._user_file().read_text()
+    saved = saved_rules.user_rules_file().read_text()
     assert "# mine" in saved and '"make"' in saved
-    state._approved.clear()
+    state.approved_keys.clear()
     other = tmp_path / "other"
     other.mkdir()
     monkeypatch.setenv("CODE_WORKSPACE", str(other))
@@ -156,7 +156,7 @@ def test_mode_allow_covers_ordinary_actions_in_the_workspace_only(repo, tmp_path
 def test_what_the_sandbox_contains_runs_without_the_classifier(repo, monkeypatch, classifier):
     monkeypatch.setattr(shell, "sandbox_on", lambda: True)
     model = classifier(says("ask"))
-    assert shell._sandbox_or_approve(ORDINARY) is None and model.asked == []
+    assert shell.sandbox_or_approve(ORDINARY) is None and model.asked == []
     # A Rex pane runs outside the sandbox, so there it contains nothing
     with asking(Person("no")):
         assert shell._approve(ORDINARY) and len(model.asked) == 1
@@ -183,19 +183,19 @@ def test_the_home_templates_commented_out_defaults_are_the_ones_the_code_uses(tm
     lines = re.findall(r"^# ([A-Z_]+ = .*)$", (HOME_TEMPLATE / "modulus.toml").read_text(), re.MULTILINE)
     said = tomllib.loads("\n".join(lines))
     # An empty list or text means "not set" to these three
-    assert said.pop("TEST_COMMAND") == "" and git_and_checks._parse_configured_checks(said.pop("CHECK_COMMANDS")) is None
-    assert said.pop("RULE_TESTS") == [] and git_and_checks._rule_tests() == ([], "")
+    assert said.pop("TEST_COMMAND") == "" and git_and_checks.parse_configured_checks(said.pop("CHECK_COMMANDS")) is None
+    assert said.pop("RULE_TESTS") == [] and git_and_checks.rule_tests() == ([], "")
     used = {"CODE_APPROVALS": saved_rules.approval_mode(),
-            "UNATTENDED_APPROVAL_POLICY": saved_rules._unattended_approval_policy(),
+            "UNATTENDED_APPROVAL_POLICY": saved_rules.unattended_approval_policy(),
             "SANDBOX": "on" if processes.sandbox_on() else "off",
             "COMMIT_COAUTHOR": coauthor.COMMIT_COAUTHOR,
             "COORDINATOR_EDITS": ", ".join(minor_edits.allowed_kinds()),
             "NOTIFY_PERSON": "on" if parse_enabled(None) else "off",
             "NOTIFY_PERSON_MAX_PER_HOUR": str(parse_max_per_hour(None))}
-    # The others are read where they're used, as _var("NAME") or <default>
+    # The others are read where they're used, as project_var("NAME") or <default>
     sources = "\n".join(p.read_text() for p in (HOME_TEMPLATE / "functions" / "code_tools").rglob("*.py"))
     for name in said.keys() - used.keys():
-        found = set(re.findall(rf'_var\("{name}"\) or ("\w+"|[A-Z_]+)', sources))
+        found = set(re.findall(rf'project_var\("{name}"\) or ("\w+"|[A-Z_]+)', sources))
         values = {f.strip('"') if f.startswith('"') else str(getattr(git_and_checks, f)) for f in found}
         assert len(values) == 1, (name, values)
         used[name] = values.pop()
@@ -203,7 +203,7 @@ def test_the_home_templates_commented_out_defaults_are_the_ones_the_code_uses(tm
 
 
 def test_auto_without_a_classifier_model_asks(repo, monkeypatch):
-    monkeypatch.setattr(classifier_module, "_get_classifier_llm", lambda: None)
+    monkeypatch.setattr(classifier_module, "get_classifier_llm", lambda: None)
     person = Person("yes")
     with asking(person):
         assert "exit code 0" in code("run_command")(ORDINARY)
@@ -214,7 +214,7 @@ def test_auto_runs_what_the_classifier_allows_without_asking(repo, classifier):
     classifier(says("allow"))
     with asking(lambda q, c: pytest.fail("asked")):
         assert "exit code 0" in code("run_command")(ORDINARY)
-    assert (repo / "made.txt").exists() and not state._approved     # allowed this once
+    assert (repo / "made.txt").exists() and not state.approved_keys     # allowed this once
 
 
 @pytest.mark.parametrize("reply", [
@@ -347,7 +347,7 @@ def test_a_folder_outside_the_workspace_is_remembered_with_whats_in_it(repo, tmp
     with asking(person):
         assert permissions.permit(ask("write", folder / "a.md")) is None
     assert str(folder) in person.asked[0][0] and person.asked[0][1] == SHORT_CHOICES
-    state._approved.clear()
+    state.approved_keys.clear()
     with asking(Person("no")):
         for kind in ("write", "read"):
             assert permissions.permit(ask(kind, folder / "deep/b.md")) is None
@@ -387,7 +387,7 @@ def test_a_profiles_approvals_reach_the_code_agent(tmp_path, monkeypatch):
         '[vars]\nCODE_APPROVALS = "ask"\nTEST_SCOPE = "full"\n[profile.x]\nCODE_APPROVALS = "allow"\n')
     assert saved_rules.approval_mode() == "ask"
     settings.use_profile("x")
-    assert saved_rules.approval_mode() == "allow" and state._var("TEST_SCOPE") == "full"
+    assert saved_rules.approval_mode() == "allow" and state.project_var("TEST_SCOPE") == "full"
     settings.set_var("CODE_APPROVALS", "auto")
     assert saved_rules.approval_mode() == "auto"
 
@@ -487,7 +487,7 @@ def test_a_site_is_asked_about_through_the_ladder(repo, classifier):
     ("web_fetch", "WEB_FETCH", "https://example.com/x"), ("web_search", "WEB_SEARCH", "anything")])
 def test_a_deny_rule_for_a_site_holds_when_the_setting_allows_every_site(repo, monkeypatch, tool, setting, given):
     monkeypatch.setattr(web, "_public_host", lambda host: None)
-    monkeypatch.setattr(web, "_var", {setting: "allow", "WEB_SEARCH_URL": "https://example.com/search"}.get)
+    monkeypatch.setattr(web, "project_var", {setting: "allow", "WEB_SEARCH_URL": "https://example.com/search"}.get)
     write_rules('deny = ["web: example.com"]\n')
     person = Person("yes")
     with asking(person), pytest.raises(ValueError, match="forbids"):
@@ -554,7 +554,7 @@ STARTS_A_SESSION = [
 def test_a_yes_to_modulus_run_doesnt_cover_a_session_with_its_own_approval_mode(repo, monkeypatch, command):
     mode(monkeypatch, "ask")
     write_rules('allow = ["modulus", "modulus *", "env *", "uv run", "uv *", "python -m modulus.main"]\n')
-    state._approved.update(["modulus", "modulus run", "env modulus run", "uv run", "python -m modulus.main"])
+    state.approved_keys.update(["modulus", "modulus run", "env modulus run", "uv run", "python -m modulus.main"])
     assert shell.command_is_safe("modulus run code -m 'fix it, *all* of it'")
     person = Person("yes, for this session")
     with asking(person):
@@ -568,7 +568,7 @@ def test_a_yes_to_modulus_run_doesnt_cover_a_session_with_its_own_approval_mode(
 def test_xargs_can_hand_a_session_its_approval_mode_so_only_the_whole_command_is_allowed(repo, monkeypatch):
     mode(monkeypatch, "ask")
     write_rules('allow = ["xargs *"]\n')
-    state._approved.update(["modulus run", "xargs modulus run"])
+    state.approved_keys.update(["modulus run", "xargs modulus run"])
     command, person = "echo --approvals allow | xargs modulus run code", Person("yes, for this session")
     with asking(person):
         assert shell._approve(command) is None and shell._approve(command) is None
@@ -584,7 +584,7 @@ def test_a_folder_named_modulus_is_not_a_session(repo, command):
 
 def test_a_pane_that_starts_a_session_with_its_own_approval_mode_asks_after_a_yes_to_panes(repo, monkeypatch):
     mode(monkeypatch, "ask")
-    state._approved.update(["rex:open", "modulus run"])
+    state.approved_keys.update(["rex:open", "modulus run"])
     person = Person("no")
     with asking(person):
         assert rex._approve_rex_open("modulus run code", "right") is None and person.asked == []

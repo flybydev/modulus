@@ -13,21 +13,21 @@ import shlex
 from pathlib import Path
 
 from code_tools.approvals.paths import decides_what_runs
-from code_tools.approvals.saved_rules import _permission_workspace
+from code_tools.approvals.saved_rules import permission_workspace
 from code_tools.shell.parsing import (
-    _SHELL_KEYWORDS,
-    _SHELL_READS_HEREDOC,
-    _SUBSHELL_CMD,
     ASSIGNMENT,
+    SHELL_KEYWORDS,
+    SHELL_READS_HEREDOC,
     SHELLS,
-    _has_short_flag,
-    _inner_commands,
-    _split_for_danger,
-    _ssh_parts,
-    _strip_heredocs,
-    _unwrapped,
+    SUBSHELL_CMD,
+    has_short_flag,
+    inner_commands,
+    split_for_danger,
+    ssh_parts,
+    strip_heredocs,
+    unwrapped,
 )
-from code_tools.state import _resolve, workspace
+from code_tools.state import resolve_in_workspace, workspace
 
 SYSTEM_DIRS = {
     "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/opt", "/proc", "/root",
@@ -62,7 +62,7 @@ def _dangerous_delete_target(target: str) -> str | None:
     if candidate and not any(c in candidate for c in ("$", "*", "?", "`")):
         try:
             resolved = (workspace() / os.path.expanduser(candidate)).resolve()
-            roots = {workspace(), _permission_workspace()}
+            roots = {workspace(), permission_workspace()}
             for root in roots:
                 if resolved == root or resolved in root.parents:
                     return "deletes the current workspace or a parent directory"
@@ -75,7 +75,7 @@ def _segment_dangerous_reason(tokens: list[str], _depth: int = 0) -> str | None:
     """Why a single command segment is dangerous, or None."""
     if _depth > 4:
         return None
-    tokens = _unwrapped(tokens)
+    tokens = unwrapped(tokens)
     if not tokens:
         return None
     program = os.path.basename(tokens[0])
@@ -86,14 +86,14 @@ def _segment_dangerous_reason(tokens: list[str], _depth: int = 0) -> str | None:
 
     if program in SHELLS:
         for i, a in enumerate(args):
-            if _has_short_flag(a, "c") and i + 1 < len(args):
+            if has_short_flag(a, "c") and i + 1 < len(args):
                 reason = dangerous_reason(args[i + 1], _depth=_depth + 1)
                 if reason:
                     return reason
                 break
 
     if program == "ssh":
-        host, remote, _ = _ssh_parts(args)
+        host, remote, _ = ssh_parts(args)
         reason = dangerous_reason(remote, _depth=_depth + 1)
         return f"on {host or 'another host'}: {reason}" if reason else None
 
@@ -180,8 +180,8 @@ def dangerous_reason(command: str, _depth: int = 0) -> str | None:
         return None
     # A here-document's body is the program's input; when it can't be read, the whole text is checked
     # A shell reading its commands from the body runs it, so then the original text is scanned
-    stripped = _strip_heredocs(command)
-    if stripped and not _SHELL_READS_HEREDOC.search(command):
+    stripped = strip_heredocs(command)
+    if stripped and not SHELL_READS_HEREDOC.search(command):
         command = stripped
     if _FORK_BOMB.search(command):
         return "looks like a fork bomb"
@@ -189,13 +189,13 @@ def dangerous_reason(command: str, _depth: int = 0) -> str | None:
         return "writes directly to a block device"
     if _PIPE_TO_SHELL.search(command):
         return "pipes a remote download directly into a shell"
-    for match in _SUBSHELL_CMD.finditer(command):
+    for match in SUBSHELL_CMD.finditer(command):
         inner = match.group(1) or match.group(2)
         if inner:
             reason = dangerous_reason(inner, _depth=_depth + 1)
             if reason:
                 return reason
-    for segment in _split_for_danger(command):
+    for segment in split_for_danger(command):
         reason = _segment_dangerous_reason(segment, _depth=_depth)
         if reason:
             return reason
@@ -210,7 +210,7 @@ def destructive_reason(command: str) -> str | None:
     danger = dangerous_reason(command)
     if danger:
         return danger
-    for (program, *args), host in _inner_commands(command):
+    for (program, *args), host in inner_commands(command):
         what = None
         words = [a for a in args if not a.startswith("-")]
         flags = "".join(a[1:] for a in args if a.startswith("-") and not a.startswith("--"))
@@ -251,15 +251,15 @@ def trap_reason(command: str) -> str | None:
     `ssh host 'pkill -f "name"'`: the remote shell running it has "name" in its own command line, so it's
     stopped too and the connection drops (exit code 255) before the rest runs.
     """
-    for (program, *args), host in _inner_commands(command):
+    for (program, *args), host in inner_commands(command):
         if program != "ssh":
             continue
-        remote = _ssh_parts(args)[1]
-        inner = [(p, a) for (p, *a), _ in _inner_commands(remote)]
+        remote = ssh_parts(args)[1]
+        inner = [(p, a) for (p, *a), _ in inner_commands(remote)]
         kills = any(p in ("kill", "pkill", "killall") for p, _ in inner)
         for name, rest in inner:
             if name not in ("pkill", "pgrep") or not kills or not any(
-                    a == "--full" or _has_short_flag(a, "f") for a in rest):
+                    a == "--full" or has_short_flag(a, "f") for a in rest):
                 continue
             pattern = next((a for a in reversed(rest) if not a.startswith("-")), "")
             try:
@@ -278,7 +278,7 @@ def trap_reason(command: str) -> str | None:
 _DETACHERS = {"nohup", "setsid", "disown"}
 # A sleep this long or longer is waiting, not pacing a retry loop
 LONG_SLEEP = 10
-_LONE_AMPERSAND = re.compile(r"(?<![&>|])&(?![&>])")
+LONE_AMPERSAND = re.compile(r"(?<![&>|])&(?![&>])")
 _DURATION = re.compile(r"^(\d+(?:\.\d+)?)([smhd]?)$")
 
 
@@ -299,8 +299,8 @@ _WRITE_TARGET = re.compile(r"(?:(?<![0-9&])>>?|\btee\s+(?:-a\s+)?)\s*(['\"]?)([^
 # A Python program given on stdin that writes files
 _REMOTE_COMMAND = re.compile(r"\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:ssh|scp|rsync)\b")
 _PYTHON_HEREDOC = re.compile(r"\bpython[0-9.]*\s+-\s*<<")
-_PYTHON_WRITES = re.compile(r"\.write_(?:text|bytes)\(|\bopen\([^)\n]*,\s*['\"][wa]")
-_EDIT_TOOLS = ("write_file (a new file, or all of one) or edit_file and multi_edit (part of one): they need no "
+PYTHON_WRITES = re.compile(r"\.write_(?:text|bytes)\(|\bopen\([^)\n]*,\s*['\"][wa]")
+EDIT_TOOLS = ("write_file (a new file, or all of one) or edit_file and multi_edit (part of one): they need no "
                "approval, show the change, and /undo can take it back, while a shell script that writes files "
                "asks each time and its edits can't be reviewed")
 
@@ -314,13 +314,13 @@ def _writes_workspace_files(command: str) -> bool:
             if target in ("/dev/null", "-") or target.startswith("&"):
                 continue
             try:
-                file = _resolve(target)
+                file = resolve_in_workspace(target)
             except ValueError:
                 continue
             if decides_what_runs(file):
                 continue    # the file tools don't change it
             return True
-    return bool(_PYTHON_HEREDOC.search(command) and _PYTHON_WRITES.search(command))
+    return bool(_PYTHON_HEREDOC.search(command) and PYTHON_WRITES.search(command))
 
 
 def workaround_reason(command: str, background: bool = False) -> str | None:
@@ -332,8 +332,8 @@ def workaround_reason(command: str, background: bool = False) -> str | None:
     and waits for them, so it's left alone, as is anything inside an ssh command (a remote job).
     """
     if _writes_workspace_files(command):
-        return f"Write files in the workspace with {_EDIT_TOOLS}"
-    text = _strip_heredocs(command) or command
+        return f"Write files in the workspace with {EDIT_TOOLS}"
+    text = strip_heredocs(command) or command
     try:
         lexer = shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")
         lexer.whitespace = " \t\r"
@@ -346,16 +346,16 @@ def workaround_reason(command: str, background: bool = False) -> str | None:
     detached = False
     for token in tokens:
         if token and all(c in ";|&\n()" for c in token):
-            if _LONE_AMPERSAND.search(token):
+            if LONE_AMPERSAND.search(token):
                 detached = True
             segments.append([])
         else:
             segments[-1].append(token)
     programs = []
     for segment in segments:
-        words = [w for w in segment if not ASSIGNMENT.match(w) and w not in _SHELL_KEYWORDS]
+        words = [w for w in segment if not ASSIGNMENT.match(w) and w not in SHELL_KEYWORDS]
         if words:
-            programs.append((os.path.basename(words[0]), _unwrapped(segment)))
+            programs.append((os.path.basename(words[0]), unwrapped(segment)))
     if any(name == "wait" for name, _ in programs):
         detached = False
     if detached or any(name in _DETACHERS for name, _ in programs):
