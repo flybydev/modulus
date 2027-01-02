@@ -657,7 +657,7 @@ class TaskInbox:
     def cancel(self, watcher_id: str) -> bool:
         """Cancel one pending watcher or wake-up by its ID (e.g. ``w1``). A monitor stays listed as stopped."""
         with self._lock:
-            entry = self._pending.pop(watcher_id, None)
+            entry = self._pending.pop(watcher_id, None) or self._firing.pop(watcher_id, None)
             if entry is None:
                 return False
             self._keep_ended_locked(entry, "stopped")

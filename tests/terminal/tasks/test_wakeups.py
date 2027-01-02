@@ -155,14 +155,15 @@ def test_schedule_wakeup_delivers_and_cancels():
     assert got2 == []
 
 
-def test_a_wakeup_cancelled_while_it_is_delivered_leaves_nothing_behind():
+@pytest.mark.parametrize("everything", [True, False])
+def test_a_wakeup_cancelled_while_it_is_delivered_does_not_say_it_fired(everything):
     left, ended = [], []
-    inbox = TaskInbox(lambda _m: left.append(inbox.cancel_all()), on_end=ended.append)
+    inbox = TaskInbox(lambda _m: left.append(inbox.cancel_all() if everything else inbox.monitors()[0].stop()), on_end=ended.append)
     before = set(threading.enumerate())
     inbox.schedule_wakeup(0.05, "check server")
-    for timer in set(threading.enumerate()) - before:
-        timer.join(timeout=5.0)
-    assert (left, inbox.monitors(), ended) == ([0], [], [])
+    _ = [timer.join(timeout=5.0) for timer in set(threading.enumerate()) - before]
+    reasons = [m.ended and m.ended["reason"] for m in inbox.monitors()]
+    assert (left, reasons, ended) == (([0], [], []) if everything else ([True], ["stopped"], []))
 
 
 def test_schedule_wakeup_respects_20_cap():
@@ -848,4 +849,3 @@ def test_new_command_clears_persisted_watchers(tmp_path, monkeypatch):
     assert old_saved[0]["session_id"] == "sess-new"
     new_saved = session_tasks("code", str(tmp_path), chat.conversation)
     assert chat.conversation != "sess-new" and not any(t.get("watchers") for t in new_saved)
-
