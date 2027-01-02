@@ -16,14 +16,7 @@ from typer.testing import CliRunner
 
 from modulus.cli.commands.pr import pr_command
 from modulus.cli.main import app
-from modulus.core.git.github_pr import (
-    CheckFailure,
-    PRError,
-    PRInfo,
-    build_fix_prompt,
-    inspect_pr,
-    push_branch,
-)
+from modulus.core.git.github_pr import CheckFailure, PRError, PRInfo, build_fix_prompt, inspect_pr, push_branch
 
 
 def _ok(stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess[str]:
@@ -43,21 +36,11 @@ def test_inspect_pr_collects_failing_checks_and_scrubs_logs():
         "baseRefName": "main",
         "state": "OPEN",
         "statusCheckRollup": [
-            {
-                "name": "pytest",
-                "conclusion": "FAILURE",
-                "detailsUrl": "https://github.com/org/repo/actions/runs/999111/job/123",
-            },
-            {
-                "name": "lint",
-                "conclusion": "SUCCESS",
-                "detailsUrl": "https://github.com/org/repo/actions/runs/999112/job/124",
-            },
-            {
-                "name": "external-ci",
-                "state": "ERROR",
-                "targetUrl": "https://ci.example.com/build/7",
-            },
+            {"name": "pytest", "conclusion": "FAILURE",
+             "detailsUrl": "https://github.com/org/repo/actions/runs/999111/job/123"},
+            {"name": "lint", "conclusion": "SUCCESS",
+             "detailsUrl": "https://github.com/org/repo/actions/runs/999112/job/124"},
+            {"name": "external-ci", "state": "ERROR", "targetUrl": "https://ci.example.com/build/7"},
         ],
     }
     calls: list[list[str]] = []

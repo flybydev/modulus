@@ -100,6 +100,20 @@ def test_it_is_named_whatever_setting_did_it_and_when_the_change_takes_that_away
     assert f"notes.txt ({f'mergeOptions {by}' if options else 'merge=ours'}, 1 line)" in said, said
 
 
+def test_a_file_the_change_only_renamed_is_not_called_left_out(repo, tmp_path):
+    main, tree = git(repo, "branch", "--show-current"), tmp_path / "tree"
+    git(repo, "config", f"branch.{main}.mergeOptions", "--no-ff")
+    commit_texts(repo, "the notes", notes="one\ntwo\nthree\n")
+    # So unlike main's that git, merging the change once more, doesn't see the rename and has a conflict
+    (repo / "notes.txt").write_text("the person's\ntwo\n")
+    base = snapshot_working_tree(str(repo))
+    git(repo, "worktree", "add", "-q", "-b", BRANCH, str(tree), base)
+    git(tree, "mv", "notes.txt", "renamed.txt")
+    commit_all(tree, "rename the notes")
+    landed, said = merge_flow_branch(str(repo), main, BRANCH, worktree=str(tree), base=base)
+    assert landed and "left part" not in said and not flow_branches(repo), said
+
+
 @pytest.mark.parametrize("queued", [False, True])
 @pytest.mark.usefixtures("quick_merge_queue")
 def test_the_answer_or_the_queues_report_says_what_was_left_out(gated, repo, request, queued):

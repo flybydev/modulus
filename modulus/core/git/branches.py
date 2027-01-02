@@ -208,7 +208,7 @@ def left_out(folder: str | Path, head: str, landed: str, start: str, tip: str, i
         by = next((f"merge={driver}" for driver in asked if driver in drivers), options and f"mergeOptions {options}")
         texts = [git_bytes(folder, "show", f"{commit}:{file}")
                  for commit, file in ((start, old), (tip, new), (head, other), (landed, name))]
-        if not by or name not in missing and texts[3].returncode != 0:
+        if not by or name not in missing and (texts[3].returncode != 0 or texts[0].stdout == texts[1].stdout):
             continue
         was, work, theirs, now = (Counter(filter(bytes.strip, text.stdout.split(b"\n"))) for text in texts)
         count = missing.get(name, 0)
