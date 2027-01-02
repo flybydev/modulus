@@ -23,6 +23,7 @@ from modulus.core.resources.inbox import TaskInbox, with_inbox
 from modulus.core.sessions.bus import AttachConnection
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from tests.support.background import collect, in_a_chat
+from tests.support.python_process import run_python
 from tests.support.sessions import first_task_transcript, make_chat
 from tests.support.waiting import happened, wait_for
 
@@ -253,6 +254,26 @@ def test_a_wakeup_that_cannot_reach_the_task_is_listed_with_the_error(every):
     # The crash log comes after that, and would go to the next test's folder
     assert happened(list_crashes)
     assert [crash["exception_message"] for crash in list_crashes()] == ["the queue is gone"]
+
+
+def test_a_test_that_leaves_its_folder_does_not_leave_it_to_the_next_ones(tmp_path):
+    """Crash logs go by the current folder, so the test above found those of the tests before it."""
+    (tmp_path / "test_inner.py").write_text("""
+import os, pytest
+START = os.getcwd()
+
+@pytest.mark.parametrize("how", ["left", "deleted", "failed", "monkeypatch", "last"])
+def test_it(how, tmp_path, monkeypatch):
+    assert os.getcwd() == START
+    os.chdir(tmp_path)
+    if how == "deleted":
+        tmp_path.rmdir()
+    if how == "monkeypatch":
+        monkeypatch.chdir("/")
+    assert how != "failed", "on purpose"
+""")
+    done = run_python("-m", "pytest", "-q", "-p", "tests.conftest", "test_inner.py", cwd=tmp_path)
+    assert "1 failed, 4 passed" in done.stdout and "AssertionError: on purpose" in done.stdout, done.stdout + done.stderr
 
 
 def test_a_wakeup_that_fired_and_a_command_that_exited_say_so_in_the_chat(live_home, shell):

@@ -212,7 +212,9 @@ def no_crash_logs_in_the_checkout(tmp_path_factory, monkeypatch):
     """
     A crash log that would go to the checkout's own .modulus, as the tests run there, goes to a folder of the test's own:
     other tests and runs would read it as theirs, and it pushes out the person's. Elsewhere, the real rule holds.
+    It goes by the current folder, which the CLI changes for good: monkeypatch puts back the one from its first chdir.
     """
+    monkeypatch.chdir(os.getcwd())
     from modulus.core import crash
 
     real, own = crash.crashes_dir, tmp_path_factory.mktemp("crashes")
