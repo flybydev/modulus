@@ -10,7 +10,7 @@ import re
 import tempfile
 import threading
 import time
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from pathlib import Path
 from typing import Any
 
@@ -52,18 +52,12 @@ def _last_touched(path: str) -> float:
     git_dir = git(path, "rev-parse", "--absolute-git-dir")
     places = [path] + ([os.path.join(git_dir.stdout.strip(), n) for n in ("HEAD", "index", "logs/HEAD")]
                        if git_dir.returncode == 0 else [])
-    for place in places:
-        try:
-            newest = max(newest, os.path.getmtime(place))
-        except OSError:
-            pass
     for folder, dirs, files in os.walk(path):
         dirs[:] = [d for d in dirs if d not in (".git", "node_modules", ".venv", "__pycache__")]
-        for name in files:
-            try:
-                newest = max(newest, os.path.getmtime(os.path.join(folder, name)))
-            except OSError:
-                pass
+        places += [os.path.join(folder, name) for name in files]
+    for place in places:
+        with suppress(OSError):
+            newest = max(newest, os.path.getmtime(place))
     return newest
 
 
@@ -83,10 +77,9 @@ class _Landed:
         self._until = time.monotonic() + TIDY_SECONDS
         common = git(repo_root, "rev-parse", "--git-common-dir").stdout.strip()
         self._file = Path(repo_root) / (common or ".git") / _NOT_LANDED
-        try:
+        known = {}
+        with suppress(OSError, ValueError):
             known = json.loads(self._file.read_text())
-        except (OSError, ValueError):
-            known = {}
         # By tip: the origin branch's then, when that was, and the files
         self._known: dict[str, tuple[str, float, list[str]]] = {}
         for tip, seen in known.items() if isinstance(known, dict) else ():
@@ -193,7 +186,7 @@ def _remove_left_worktrees(repo_root: str, landed: _Landed, runs: Runs, queued: 
         held = hold_worktree(path, only_if_free=True) if marked else None
         if marked and held is None:
             continue
-        try:
+        with held or nullcontext():
             # A branch without commits of its own is a request that has only begun, not one that landed
             done = ((not branch or bool(_FLOW_BRANCH.fullmatch(branch)) and not is_ancestor(repo_root, tip, landed.origin))
                     and landed(path, "HEAD", tip))
@@ -209,9 +202,6 @@ def _remove_left_worktrees(repo_root: str, landed: _Landed, runs: Runs, queued: 
                 continue
             if git(path, "rev-parse", "HEAD").stdout.strip() == tip:
                 git(repo_root, *all_files, "worktree", "remove", path)
-        finally:
-            if held is not None:
-                held.close()
 
 
 def tidy_flow_branches(repo_root: str, origin_branch: str, store: Any = None) -> list[str]:
@@ -271,12 +261,9 @@ def tidy_in_background(repo_root: str, origin_branch: str, store: Any = None) ->
     Nothing waits for it, and nothing is said when it fails or the process ends first: the next flow tidies again.
     """
     def work() -> None:
-        try:
-            with repo_lock(repo_root, _TIDY_LOCK, wait=False) as mine:
-                if mine:
-                    tidy_flow_branches(repo_root, origin_branch, store)
-        except Exception:
-            pass
+        with suppress(Exception), repo_lock(repo_root, _TIDY_LOCK, wait=False) as mine:
+            if mine:
+                tidy_flow_branches(repo_root, origin_branch, store)
     threading.Thread(target=work, name=_TIDY_THREAD, daemon=True).start()
 
 

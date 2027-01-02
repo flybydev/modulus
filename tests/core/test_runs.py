@@ -80,26 +80,42 @@ routes = [{ label = "again", to = "w", when = "w" }, { label = "ok", to = "@exit
     assert [e["step"] for e in result.trace] == ["w", "v", "w", "v", "w", "v"]
 
 
-def test_a_flow_inside_a_flow_carries_on_too(tmp_path):
-    team = agents(router=["ROUTE: inner"], a=["A"], b=["B"])
-    flows = {}
-    parser = TomlParser()
-    flows["outer"] = Flow(parser.parse_flow_text("outer", '''
-[node.router]
-agent = "router"
-routes = [{ label = "inner", to = "inner", when = "x" }, { label = "no", to = "@exit", when = "y" }]
-[node.inner]
-flow = "inner"'''), team, flows=flows)
+def test_a_flow_in_a_loop_runs_again_each_round_and_a_stopped_round_carries_on(tmp_path):
+    team: dict[str, Any] = agents(a=["A1", "A2"], b=["B1", "B2"], judge=["again", "fine"])
+    parser, flows = TomlParser(), {}
     flows["inner"] = Flow(parser.parse_flow_text("inner", '[node.a]\nagent = "a"\nnext = ["b"]\n[node.b]\nagent = "b"'),
                           team, flows=flows)
-    record = new_run(tmp_path)
-    cancel = threading.Event()
+    flows["outer"] = Flow(parser.parse_flow_text("outer", '''
+[flow]
+start = "in"
+[node.in]
+flow = "inner"
+next = ["judge"]
+[node.judge]
+agent = "judge"
+routes = [{ label = "again", to = "in", contains = "again" }, { label = "ok", to = "@exit", contains = "fine" }]'''),
+                          team, flows=flows)
+    record, cancel, seen = new_run(tmp_path), threading.Event(), []
+
+    def stop_in_round_two(event):
+        seen.append(event.get("step") if event["event"] == "step" else None)
+        if seen.count("b") == 2:
+            cancel.set()
     with pytest.raises(FlowError):
-        flows["outer"].run("go", on_event=stop_at("b", cancel), cancel=cancel, checkpoint=record.checkpoint("outer"))
-    assert set(record.data["flows"]) == {"outer", "outer/inner"}
+        flows["outer"].run("go", on_event=stop_in_round_two, cancel=cancel, checkpoint=record.checkpoint("outer"))
+    assert set(record.data["flows"]) == {"outer", "outer/in", "outer/in#2"} and len(team["judge"].llm.messages) == 1
     result = flows["outer"].run("go", checkpoint=record.checkpoint("outer"))
-    assert result.output == "B"
-    assert len(team["router"].llm.messages) == 1 and len(team["a"].llm.messages) == 1
+    assert result.output == "fine" and len(team["judge"].llm.messages) == 2        # what had finished isn't run again
+    assert [(e["step"], e["output"]) for e in result.trace] == [("in", "B1"), ("judge", "again"), ("in", "B2"), ("judge", "fine")]
+    assert len(team["a"].llm.messages) == 2         # once a round: the stopped round didn't start over
+
+
+def test_no_two_flows_of_a_run_share_a_checkpoint_whatever_their_steps_are_called(tmp_path):
+    top = new_run(tmp_path).checkpoint("chat")
+    keys = [top.child("a", 1).key, top.child("a", 2).key, top.child("a#2", 1).key, top.child("a%232", 1).key,
+            top.child("a/b", 1).key, top.child("a", 1).child("b", 1).key, top.child("a", 2).child("b", 1).key,
+            top.child("a", 1).child("b", 2).key]
+    assert len(set(keys)) == len(keys) and keys[0] == "chat/a"      # the first round's is as older records have it
 
 
 def test_a_deployment_keeps_paused_and_failed_runs_and_resumes_them(tmp_path):

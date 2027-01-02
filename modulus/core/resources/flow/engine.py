@@ -29,13 +29,13 @@ Flow.run() below goes from batch to batch of ready steps. What one run has done 
 (run.py); batch.py runs a batch, steps.py one step, and delivery.py passes on what a step answered.
 """
 import threading
-from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
 from modulus.core.context import bound
-from modulus.core.git.flow_worktree import open_flow_worktree, read_only_checkout
+from modulus.core.git.flow_worktree import open_flow_worktree, read_only_checkout, saved_worktree
 from modulus.core.invariants import invariant
 from modulus.core.models.flow import FlowConfig, StepConfig
 from modulus.core.nodes import NodeTypes
@@ -135,10 +135,9 @@ class Flow:
         argument replaces it for this run); `budget` is the budget of whatever runs this flow (a flow
         step, or the chat's session limit), which this run spends from too.
         """
-        with _working_in(workspace), ExitStack() as workspaces:
+        with bound(WORKSPACE_OVERRIDE, workspace or WORKSPACE_OVERRIDE.get()), ExitStack() as workspaces:
             isolate = None
-            # Also for a flow run as a node: its worktree branches from the folder that it was started in. When the run
-            # has a record that names a worktree already, the outer flow's say, it works in that one (open_flow_worktree)
+            # Also for a flow run as a node, in another isolated flow too: its own worktree, from the folder it starts in
             if self.config.isolation == "worktree":
                 isolate = self._isolation(workspaces, checkpoint, on_event)
             limit = self.config.params.get("max_cost") if max_cost is None else max_cost
@@ -160,19 +159,31 @@ class Flow:
         """
         Start an isolated run in its worktree, or, when some steps don't need one (isolation = "none"), in the
         person's checkout, read-only: then this returns what makes the worktree, to call before the first step that
-        needs it. A run that has a worktree already (it's resumed, or carries on from work its session's last
-        request left unmerged) starts in that one, so every step sees that work and the record keeps it.
+        needs it. A flow that has a worktree already (it's resumed, or carries on from work its session's last
+        request left unmerged) starts in that one, so every step sees that work and the record keeps it. One that
+        had finished before the run stopped gets none.
         """
         def enter() -> None:
             workspaces.close()
             workspaces.enter_context(open_flow_worktree(self.name, checkpoint=checkpoint, on_event=on_event))
 
-        has_one = checkpoint is not None and checkpoint.record.data.get("worktree")
-        if has_one or all(step.isolation != "none" for step in self.config.steps.values()):
+        has_one = checkpoint is not None and saved_worktree(checkpoint)
+        if not has_one and checkpoint is not None and (checkpoint.load() or {}).get("done"):
+            return None
+        if has_one or all(map(self._needs_worktree, self.config.steps.values())):
             enter()
             return None
         workspaces.enter_context(read_only_checkout(checkpoint))
         return enter
+
+    def _needs_worktree(self, step: StepConfig) -> bool:
+        """Whether a step of this isolated flow does: also one that runs an isolated flow, whose work lands in it."""
+        return step.isolation != "none" or self._runs_isolated(step, ())
+
+    def _runs_isolated(self, step: StepConfig, seen: tuple[str, ...]) -> bool:
+        flow = self.flows.get(step.flow) if step.is_flow and not step.params.get("workspace") else None
+        return flow is not None and flow.name not in seen and (flow.config.isolation == "worktree" or any(
+            flow._runs_isolated(inner, (*seen, flow.name)) for inner in flow.config.steps.values()))
 
     def _check_can_run(self, depth: int) -> None:
         if not self.starts:
@@ -200,7 +211,7 @@ class Flow:
             steps = [self.config.steps[name] for name in batch]
             if over and any(step.is_agent or step.is_flow for step in steps):
                 raise FlowError(over, self.name, None, run.trace)
-            if isolate is not None and any(step.isolation != "none" for step in steps):
+            if isolate is not None and any(map(self._needs_worktree, steps)):
                 isolate()
                 isolate = None
             steps_run += len(batch)
@@ -235,13 +246,3 @@ class Flow:
                       "join step ran with upstream step still pending",
                       lambda name=name: f"step '{name}' of flow '{self.name}'")
         return inboxes
-
-
-@contextmanager
-def _working_in(folder: str | None) -> Iterator[None]:
-    """Work in `folder` meanwhile, when there is one."""
-    if folder is None:
-        yield
-        return
-    with bound(WORKSPACE_OVERRIDE, folder):
-        yield

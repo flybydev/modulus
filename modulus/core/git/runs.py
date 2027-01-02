@@ -40,7 +40,7 @@ class Runs:
                     continue
                 if not isinstance(data, dict):
                     continue
-                for left in (data.get("worktree"), data.get("kept_branch")):
+                for left in (data.get("worktree"), data.get("kept_branch"), *(data.get("worktrees") or {}).values()):
                     if isinstance(left, dict):
                         named = {str(left["branch"])} if left.get("branch") else set()
                         named |= {os.path.realpath(left["path"])} if left.get("path") else set()

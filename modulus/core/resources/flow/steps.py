@@ -227,7 +227,7 @@ def _run_subflow(run: FlowRun, done: StepDone, inbox: list[Arrival]) -> str:
             else _node_context(run, step, inbox).render(str(template)))
     nested = (lambda event: watched({**event, "depth": event.get("depth", 0) + 1})) if watched else None
     workspace = _workspace_of(run.flow, step)
-    checkpoint = run.checkpoint.child(done.name) if run.checkpoint is not None else None
+    checkpoint = run.checkpoint.child(done.name, done.entry["round"]) if run.checkpoint is not None else None
 
     def answer(stop: threading.Event | None) -> str:
         try:

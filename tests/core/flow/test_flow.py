@@ -5,19 +5,26 @@
 """
 Flow and deployment tests. Each agent gets a scripted LLM, so these run without models.
 """
+import json
+import shutil
 import threading
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 
+from modulus.core.git import flow_worktree
+from modulus.core.git.flow_worktree import current_flow_worktree, in_read_only_checkout
+from modulus.core.git.tidying import tidy_flow_branches, wait_for_tidying
 from modulus.core.models import DeploymentConfig, FlowConfig, NodeConfig, RouteConfig, StepConfig
 from modulus.core.models.flow import EXIT
 from modulus.core.parser import TomlParser
-from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE, Agent
+from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE, Agent
 from modulus.core.resources.flow import Flow, FlowError, merge_flow_branch, pick_route
 from modulus.core.resources.human import Waiting
 from modulus.core.resources.memory import LocalConversationMemory
 from modulus.core.resources.tool import Function
+from modulus.core.runs import RunStore
 from modulus.core.serving.deployment import Deployment
 from tests.support.fakes import ScriptedLLM, look
 from tests.support.git_repos import commit_texts, flow_branches, git, init_repo
@@ -141,24 +148,14 @@ routes = [{ label = "ok", to = "@exit", when = "x" }, { label = "a", to = "a", w
     assert flow.loops == {("gate", "a"), ("gate", "b"), ("gate", "c")}
 
 
-def test_parallel_ends_are_combined():
+def test_steps_with_no_incoming_edges_all_get_the_input_and_parallel_ends_are_combined():
     team = agents(a=["A"], b=["B"], c=["C"])
     flow = Flow(FlowConfig("f", steps={
-        "a": StepConfig("a", "a", next=["b", "c"]),
+        "a": StepConfig("a", "a", next=["c"]),
         "b": StepConfig("b", "b"),
         "c": StepConfig("c", "c"),
     }), team)
     assert flow.run("go").output == "## b\n\nB\n\n## c\n\nC"
-
-
-def test_steps_with_no_incoming_edges_all_get_the_input():
-    team = agents(a=["A"], b=["B"], c=["C"])
-    flow = Flow(FlowConfig("f", steps={
-        "a": StepConfig("a", "a", next=["c"]),
-        "b": StepConfig("b", "b", next=["c"]),
-        "c": StepConfig("c", "c"),
-    }), team)
-    flow.run("go")
     assert last_input(team["a"]) == last_input(team["b"]) == "go"
 
 
@@ -441,94 +438,45 @@ def test_one_chat_page_reaches_every_running_deployment():
 
 def test_branches_that_are_ready_together_run_at_the_same_time():
     import time
-
-    class SyncLLM(ScriptedLLM):
-        def __init__(self, *responses, barrier=None):
-            super().__init__(*responses)
-            self.barrier = barrier
-            self.threads = set()
-            self.lock = threading.Lock()
-            self.active = 0
-            self.max_active = 0
-
-        def chat(self, *args, **kwargs):
-            with self.lock:
-                self.threads.add(threading.current_thread().name)
-                self.active += 1
-                self.max_active = max(self.max_active, self.active)
-            try:
-                if self.barrier is not None:
-                    self.barrier.wait()
-                return super().chat(*args, **kwargs)
-            finally:
-                with self.lock:
-                    self.active -= 1
-
     fan = FlowConfig("fan", start=["split"], steps={
         "split": StepConfig("split", "split", next=["left", "right"]),
         "left": StepConfig("left", "left", next=["join"]),
         "right": StepConfig("right", "right", next=["join"]),
         "join": StepConfig("join", "join"),
     })
-    barrier = threading.Barrier(2, timeout=2.0)
-    team = {"split": Agent("split", ScriptedLLM("S")), "left": Agent("left", SyncLLM("L", barrier=barrier)),
-            "right": Agent("right", SyncLLM("R", barrier=barrier)), "join": Agent("join", ScriptedLLM("J"))}
-    events = []
-    result = Flow(fan, team).run("go", on_event=events.append)
+    barrier, seen = threading.Barrier(2, timeout=2.0), []
+
+    def meet(text):
+        seen.append(threading.current_thread().name)
+        barrier.wait()
+        return text
+    team = agents(split=["S"], left=[lambda: meet("L")], right=[lambda: meet("R")], join=["J"])
+    result = Flow(fan, team).run("go")
     assert result.output == "J"
     # The trace and the join's input keep the file's order, whichever branch finished first
     assert [e["step"] for e in result.trace] == ["split", "left", "right", "join"]
     assert last_input(team["join"]) == "## Request\n\ngo\n\n## From left\n\nL\n\n## From right\n\nR"
-    assert team["left"].llm.threads != {threading.current_thread().name}
+    assert len(set(seen)) == 2
 
     # parallel = false: one at a time, as before
     fan.params["parallel"] = False
-    order_lock = threading.Lock()
-    active = [0]
-    max_active = [0]
-    seq_events = []
+    order = []
 
-    class TrackingLLM(ScriptedLLM):
-        def __init__(self, label, *responses):
-            super().__init__(*responses)
-            self.label = label
-
-        def chat(self, *args, **kwargs):
-            with order_lock:
-                active[0] += 1
-                max_active[0] = max(max_active[0], active[0])
-                seq_events.append(("start", self.label))
-            time.sleep(0.05)    # long enough for the other branch to start, if it may
-            try:
-                return super().chat(*args, **kwargs)
-            finally:
-                with order_lock:
-                    seq_events.append(("end", self.label))
-                    active[0] -= 1
-
-    team["left"] = Agent("left", TrackingLLM("left", "L"))
-    team["right"] = Agent("right", TrackingLLM("right", "R"))
-    team["split"].llm.responses, team["join"].llm.responses = ["S"], ["J"]
-    Flow(fan, team).run("go")
-    assert max_active[0] == 1
-    assert seq_events == [("start", "left"), ("end", "left"), ("start", "right"), ("end", "right")]
+    def alone(label):
+        order.append(("start", label))
+        time.sleep(0.05)    # long enough for the other branch to start, if it may
+        order.append(("end", label))
+        return label
+    Flow(fan, agents(split=["S"], left=[lambda: alone("left")], right=[lambda: alone("right")], join=["J"])).run("go")
+    assert order == [("start", "left"), ("end", "left"), ("start", "right"), ("end", "right")]
 
 
 def test_one_agent_can_run_in_two_steps_at_the_same_time():
-    import threading
-
     barrier = threading.Barrier(2, timeout=2.0)
-
-    class BarrierLLM(ScriptedLLM):
-        def chat(self, *args, **kwargs):
-            barrier.wait()
-            return super().chat(*args, **kwargs)
-
     both = FlowConfig("both", start=["a", "b"], steps={
         "a": StepConfig("a", "worker"), "b": StepConfig("b", "worker")})
-    worker = Agent("worker", BarrierLLM("one", "two"))
-    result = Flow(both, {"worker": worker}).run("go")
-    assert sorted(e["output"] for e in result.trace) == ["one", "two"]
+    result = Flow(both, agents(worker=[lambda: str(barrier.wait())] * 2)).run("go")
+    assert sorted(e["output"] for e in result.trace) == ["0", "1"]
     assert [e["step"] for e in result.trace] == ["a", "b"]
 
 
@@ -561,10 +509,22 @@ def checkout(tmp_path, monkeypatch):
     return tmp_path / "repo"
 
 
+def here():
+    return Path(WORKSPACE_OVERRIDE.get() or "")
+
+
+def isolated(works, **flows):
+    """The first of these isolated flows, which run one another. Each agent does its `works`, one each time it's run."""
+    team = agents(**{name: [lambda do=do: do() or "done" for do in todo] for name, todo in ({"before": []} | works).items()})
+    made = {}
+    for name, nodes in flows.items():
+        made[name] = Flow(TomlParser().parse_flow_text(name, f'[flow]\nisolation = "worktree"\n{nodes}'), team, flows=made)
+    return next(iter(made.values()))
+
+
 def run_isolated(work):
     """Run a flow in a worktree, whose agent does `work` in it."""
-    config = TomlParser().parse_flow_text("myflow", '[flow]\nisolation = "worktree"\n[node.a]\nagent = "a"')
-    Flow(config, {"a": Agent("a", ScriptedLLM(lambda: work(Path(WORKSPACE_OVERRIDE.get() or "")) or "done"))}).run("hi")
+    isolated({"a": [lambda: work(here())]}, myflow='[node.a]\nagent = "a"').run("hi")
 
 
 def test_flow_isolation_worktree_runs_in_separate_worktree(checkout):
@@ -595,41 +555,158 @@ def test_flow_isolation_worktree_deletes_merged_branch_and_detached_head(checkou
     assert len(seen[1]) == 1 and not flow_branches(checkout)
 
 
-def test_an_isolated_flow_run_by_another_has_its_own_worktree_and_merges_into_the_others(checkout):
-    """In a run without a record: with one, both work in the worktree that the record names."""
-    folders = {}
+OUTER = '[node.a]\nagent = "before"\nnext = ["b"]\n[node.b]\nflow = "inner"\nnext = ["c"]\n[node.c]\nagent = "after"\n'
 
-    def enter(name):
-        folders[name] = Path(WORKSPACE_OVERRIDE.get() or "")
-        return folders[name]
+
+def checkpoint_in(tmp_path):
+    return RunStore(tmp_path, "d").create("r", "chat", "go", "s").checkpoint("chat")
+
+
+def land(name):
+    """Commit a file in the flow running here and merge it, as its merge step does."""
+    commit_texts(here(), name, **{name: "1\n"})
+    merged, message = merge_flow_branch(ORIGIN_WORKSPACE.get() or "", ORIGIN_BRANCH.get() or "",
+                                        git(here(), "branch", "--show-current"), worktree=str(here()), base=ORIGIN_BASE.get())
+    assert merged, message
+
+
+@pytest.mark.parametrize("recorded", [False, True])
+def test_an_isolated_flow_run_by_another_has_its_own_worktree_and_merges_into_the_others(checkout, tmp_path, recorded):
+    folders, states = [], []
+
+    def before():
+        folders.append(here())
+        commit_texts(here(), "outer", outer="outer\n")
+        for name in ("staged", "a", "notes"):
+            (here() / f"{name}.txt").write_text("the outer's\n")
+        git(here(), "add", "staged.txt")
+        states.append(git(here(), "status", "--porcelain"))
 
     def inner():
-        folder = enter("inner")
-        assert (folder / "outer.txt").exists()      # it starts from the outer flow's work
-        commit_texts(folder, "inner", inner="inner\n")
-        merged, message = merge_flow_branch(ORIGIN_WORKSPACE.get() or "", ORIGIN_BRANCH.get() or "",
-                                            git(folder, "branch", "--show-current"), worktree=str(folder))
-        assert merged, message
-        return "done"
+        folders.append(here())
+        assert (here() / "outer.txt").exists() and current_flow_worktree() is None     # so its merge isn't queued
+        assert [(here() / f"{name}.txt").read_text() for name in ("staged", "a", "notes")] == ["the outer's\n"] * 3
+        land("inner")
 
     def after():
-        assert (enter("after") / "inner.txt").exists() and not folders["inner"].exists()
-        return "done"
-
-    team = {"before": Agent("before", ScriptedLLM(lambda: commit_texts(enter("before"), "outer", outer="outer\n"))),
-            "inner": Agent("inner", ScriptedLLM(inner)), "after": Agent("after", ScriptedLLM(after))}
-    nodes = {"inner": '[node.a]\nagent = "inner"',
-             "outer": '[node.a]\nagent = "before"\nnext = ["b"]\n[node.b]\nflow = "inner"\nnext = ["c"]\n[node.c]\nagent = "after"'}
-    flows = {}
-    for name, text in nodes.items():
-        config = TomlParser().parse_flow_text(name, f'[flow]\nisolation = "worktree"\n{text}')
-        flows[name] = Flow(config, team, flows=flows)
-    assert flows["outer"].run("go").output == "done"
-    assert folders["before"] == folders["after"] != folders["inner"]
+        folders.append(here())
+        assert (here() / "inner.txt").exists() and not folders[1].exists() and current_flow_worktree()
+        assert states == [git(here(), "status", "--porcelain")] and "A  staged.txt" in states[0]
+        git(here(), "reset", "-q", "--hard")
+        (here() / "notes.txt").unlink()
+    flow = isolated({"before": [before], "inner": [inner], "after": [after]}, outer=OUTER, inner='[node.a]\nagent = "inner"')
+    assert flow.run("go", checkpoint=checkpoint_in(tmp_path) if recorded else None).output == "done"
+    assert folders[0] == folders[2] != folders[1]
     # Nothing merged the outer flow's work, so its branch is kept, with the inner one's work on it
     [branch] = flow_branches(checkout)
     assert git(checkout, "log", "--format=%s", f"main..{branch}").splitlines() == ["inner", "outer"]
-    assert not (checkout / "inner.txt").exists() and not folders["before"].exists()
+    assert not (checkout / "inner.txt").exists() and not folders[0].exists()
+
+
+@pytest.mark.parametrize("reads_first", [False, True])
+def test_an_isolated_flow_works_in_the_repository_its_node_names_inside_another(checkout, tmp_path, reads_first):
+    """Also while the outer flow has no worktree yet, and the checkout is read-only."""
+    init_repo(tmp_path / "other")
+    outer = OUTER.replace('"inner"', f'"inner"\nworkspace = "{tmp_path / "other"}"')
+    outer = outer.replace('"before"', '"before"\nisolation = "none"').replace(
+        'flow =', 'isolation = "none"\nflow =') if reads_first else outer
+
+    def inner():
+        assert current_flow_worktree() and not in_read_only_checkout()     # its merge may be queued, as in any checkout
+        land("inner")
+    flow = isolated({"inner": [inner], "after": [lambda: commit_texts(here(), "outer", outer="1\n")]},
+                    outer=outer, inner='[node.a]\nagent = "inner"')
+    flow.run("go", checkpoint=(checkpoint := checkpoint_in(tmp_path)))
+    assert "merged_commit" not in checkpoint.record.data       # it would be taken for one of the outer's repository
+    assert (tmp_path / "other" / "inner.txt").exists() and not flow_branches(tmp_path / "other")
+    assert git(checkout, "log", "--format=%s", f"main..{flow_branches(checkout)[0]}") == "outer"
+
+
+@pytest.mark.parametrize("lands_again", [False, True])
+def test_an_inner_flows_work_isnt_lost_when_the_outer_one_has_merged_before_it(checkout, tmp_path, lands_again):
+    (checkout / "notes.txt").write_text("the person's\n")
+    isolated({"before": [lambda: land("outer")], "inner": [lambda: land("inner")],
+              "after": [(lambda: land("last")) if lands_again else lambda: None]}, outer=OUTER, inner='[node.a]\nagent = "inner"').run("go")
+    on = "main" if lands_again else flow_branches(checkout)[0]
+    assert git(checkout, "show", f"{on}:inner.txt") == "1" and len(flow_branches(checkout)) == (not lands_again)
+
+
+@pytest.mark.parametrize("runs", ["inner", "plain"])
+def test_a_node_that_runs_an_isolated_flow_has_the_outer_ones_worktree_made_whatever_it_says(checkout, tmp_path, runs):
+    """Also through a flow that isn't isolated: else the work would land on the person's branch."""
+    nodes = '[node.a]\nagent = "before"\nisolation = "none"\nnext = ["b"]\n[node.b]\nisolation = "none"\nflow = '
+    folders = []
+    flow = isolated({"before": [lambda: folders.append(here())], "inner": [lambda: land("inner")]}, outer=f'{nodes}"{runs}"',
+                    plain='[node.a]\nflow = "inner"', inner='[node.a]\nagent = "inner"')
+    flow.flows["plain"].config.isolation = None
+    flow.run("go", checkpoint=checkpoint_in(tmp_path))
+    assert folders[0].resolve() == checkout.resolve() and not (checkout / "inner.txt").exists()
+    assert [git(checkout, "show", f"{branch}:inner.txt") for branch in flow_branches(checkout)] == ["1"]
+
+
+@pytest.mark.parametrize("how", ["as it was", "old record", "folders gone"])
+def test_a_resumed_run_finds_the_worktree_of_each_flow_and_makes_none_for_a_finished_one(checkout, tmp_path, monkeypatch, how):
+    """A record from before flows had one each names the outer flow's: the inner one gets its own on the way."""
+    seen, made, stop, new = [], [], threading.Event(), flow_worktree._new_place
+    monkeypatch.setattr(flow_worktree, "_new_place", lambda name, *rest: made.append(name) or new(name, *rest))
+
+    def note(then=lambda: None):
+        return lambda: seen.append(here()) or then()
+    flow = isolated({"before": [note()], "inner": [note(stop.set)], "more": [note(lambda: land("more"))], "after": [note(lambda: 1 / 0), note()]},
+                    outer=OUTER, inner='[node.a]\nagent = "inner"\nnext = ["b"]\n[node.b]\nagent = "more"')
+    checkpoint = checkpoint_in(tmp_path)
+    with pytest.raises(FlowError, match="Stopped"):
+        flow.run("go", checkpoint=checkpoint, cancel=stop)
+    if how == "old record":
+        data = checkpoint.record.data
+        data.pop("worktrees", None)
+        data["worktree"].pop("flow", None)
+    for folder in set(seen) if how == "folders gone" else ():
+        shutil.rmtree(folder)
+    for error in ("division by zero", None):        # the second time, the inner flow has finished
+        checkpoint.record.save()
+        checkpoint.record.data = json.loads(checkpoint.record.path.read_text())
+        with pytest.raises(FlowError, match=error) if error else nullcontext():
+            flow.run("go", checkpoint=checkpoint)
+    outer, inner, more, *after = seen
+    assert len({outer, *after}) == 1 + (how == "folders gone") and not {outer, *after} & {inner, more}
+    assert after[0] == after[1] and (inner == more) == (how == "as it was")
+    assert made == ["outer", "inner"] + ["inner"] * (how == "old record")
+    assert not checkpoint.record.data.get("worktree") and not checkpoint.record.data.get("worktrees")
+
+
+def test_the_same_isolated_flow_twice_at_once_and_inside_itself_has_a_worktree_each_time(checkout, tmp_path):
+    both, folders, landed = threading.Barrier(2), [], []
+
+    def work(name):
+        folders.append(here())
+        name == "deep" or both.wait(30)     # both have their worktree before either merges
+        land(name)
+
+    def after():
+        folders.append(here())
+        landed.extend(path.stem for path in here().glob("*.txt"))
+    isolated({"twice": [lambda: work("one"), lambda: work("two")], "after": [after],
+              "again": [lambda: folders.append(here()) or "deeper", lambda: work("deep"), lambda: land("back")]},
+             outer='[node.a]\nflow = "twice"\nnext = ["c"]\n[node.b]\nflow = "twice"\nnext = ["c"]\n'
+                   '[node.c]\nflow = "again"\nnext = ["d"]\n[node.d]\nagent = "after"',
+             twice='[node.a]\nagent = "twice"',
+             again='[node.a]\nagent = "again"\nnext = [{ to = "b", if = { contains = "deeper" } }, { to = "@exit", else = true }]\n'
+                   '[node.b]\nflow = "again"\nnext = ["c"]\n[node.c]\nagent = "again"').run("go", checkpoint=checkpoint_in(tmp_path))
+    assert len(set(folders)) == len(folders) == 5 and sorted(landed) == ["a", "b", "back", "deep", "one", "two"]
+
+
+def test_work_an_inner_flow_doesnt_merge_stays_on_its_branch_and_a_warning_names_it(checkout, tmp_path, capfd):
+    def after():
+        assert not (here() / "inner.txt").exists()
+        land("outer")
+    isolated({"inner": [lambda: (here() / "inner.txt").write_text("1\n") and None], "after": [after]}, outer=OUTER,
+             inner='[node.a]\nagent = "inner"').run("go", checkpoint=checkpoint_in(tmp_path))
+    wait_for_tidying()
+    assert tidy_flow_branches(str(checkout), "main") == [] and (checkout / "outer.txt").exists()
+    [branch] = flow_branches(checkout)
+    assert git(checkout, "show", f"{branch}:inner.txt") == "1" and (
+        f"kept branch {branch} with unmerged commits: the next steps of the flow around it don't have that work" in capfd.readouterr().err)
 
 
 def branch_with(checkout, name, **files):
@@ -640,29 +717,17 @@ def branch_with(checkout, name, **files):
     return f"modulus/{name}", str(folder)
 
 
-def test_merge_flow_branch_with_dirty_origin_preserves_edits(checkout):
+@pytest.mark.parametrize("edits", [{"b": "b1-uncommitted\n", "notes": "wip\n"}, {"a": "from-user-uncommitted\n"}],
+                         ids=["tracked and untracked", "on the same line"])
+def test_merge_flow_branch_with_dirty_origin_preserves_edits_and_rolls_back_on_a_conflict(checkout, edits):
     branch, folder = branch_with(checkout, "dirty", a="line1-from-branch\n")
-    # Dirty the origin checkout with both tracked and untracked edits
-    (checkout / "b.txt").write_text("b1-uncommitted\n")
-    (checkout / "notes.txt").write_text("wip\n")
-
+    for name, text in edits.items():
+        (checkout / f"{name}.txt").write_text(text)
     ok, msg = merge_flow_branch(str(checkout), "main", branch, worktree=folder)
-    assert ok, msg
-    assert (checkout / "a.txt").read_text() == "line1-from-branch\n"
-    assert (checkout / "b.txt").read_text() == "b1-uncommitted\n"
-    assert (checkout / "notes.txt").read_text() == "wip\n"
-    assert not flow_branches(checkout)
-
-
-def test_merge_flow_branch_dirty_origin_conflict_rolls_back(checkout):
-    branch, folder = branch_with(checkout, "conflict", a="from-branch\n")
-    # Conflicting uncommitted edit on the same line in origin
-    (checkout / "a.txt").write_text("from-user-uncommitted\n")
-
-    ok, msg = merge_flow_branch(str(checkout), "main", branch, worktree=folder)
-    assert not ok and "conflict" in msg.lower()
-    assert (checkout / "a.txt").read_text() == "from-user-uncommitted\n"
-    assert flow_branches(checkout) == [branch]
+    assert ok is ("a" not in edits) and (ok or "conflict" in msg.lower()), msg
+    for name, text in {"a": "line1-from-branch\n", **edits}.items():
+        assert (checkout / f"{name}.txt").read_text() == text
+    assert flow_branches(checkout) == ([] if ok else [branch])
 
 
 def test_merge_flow_branch_concurrent_merges_serialize(checkout):

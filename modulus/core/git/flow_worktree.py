@@ -31,19 +31,19 @@ from modulus.core.git.worktree import (
 )
 from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 
-# The record of the run whose flow worktree this is, for merge_flow_branch to note the commit it landed
+# The record of the run whose flow worktree this is, for merge_flow_branch to note the commit it landed: not in a flow
+# inside another isolated one, whose merge isn't where the run's change landed
 FLOW_RUN: ContextVar[Any] = ContextVar("modulus_flow_run", default=None)
 
 
 class FlowWorktree:
     """The worktree a flow runs in, which one of its steps can take over for work that goes on after the request."""
 
-    def __init__(self, path: str, origin: str, origin_branch: str, base: str | None, run: Any):
-        self.path = path
-        self._origin, self._origin_branch, self._base, self._run = origin, origin_branch, base, run
+    def __init__(self, place: "_Place", run: Any):
+        self.path, self.inside = place.path, place.inside
+        self.place, self._run = place, run
         self.handed_over = False
-        # Set once the flow is done with a worktree that was handed over
-        self.released = threading.Event()
+        self.released = threading.Event()   # set once the flow is done with a worktree that was handed over
 
     def hand_over(self) -> None:
         """From here on the flow leaves the folder and its branch alone when it ends: whoever took it removes it."""
@@ -52,9 +52,10 @@ class FlowWorktree:
     @contextmanager
     def entered(self):
         """Work in it as the flow did, on a thread that has none of the flow's context."""
+        place = self.place
         values: list[tuple[ContextVar[Any], Any]] = [
-            (WORKSPACE_OVERRIDE, self.path), (ORIGIN_WORKSPACE, self._origin), (ORIGIN_BRANCH, self._origin_branch),
-            (ORIGIN_BASE, self._base), (FLOW_RUN, self._run)]
+            (WORKSPACE_OVERRIDE, self.path), (ORIGIN_WORKSPACE, place.repo_root), (ORIGIN_BRANCH, place.origin_branch),
+            (ORIGIN_BASE, place.base), (FLOW_RUN, self._run), (_READ_ONLY_CHECKOUT, False)]
         tokens = [(var, var.set(value)) for var, value in values]
         try:
             yield
@@ -67,8 +68,12 @@ _FLOW_WORKTREE: ContextVar[FlowWorktree | None] = ContextVar("modulus_flow_workt
 
 
 def current_flow_worktree() -> FlowWorktree | None:
-    """The worktree of the isolated flow running here, or None outside one."""
-    return _FLOW_WORKTREE.get()
+    """
+    The worktree of the isolated flow running here, for work that goes on after the request. None outside one, and in
+    one whose work lands in another flow's worktree: that may be gone by then.
+    """
+    here = _FLOW_WORKTREE.get()
+    return None if here is None or here.inside else here
 
 
 # Set while an isolated flow runs nodes that don't need its worktree (isolation = "none") in the person's checkout
@@ -89,15 +94,39 @@ def read_only_checkout(checkpoint=None):
     if checkpoint is not None:
         # A run that ends without a worktree spent nothing on one; making one replaces this
         checkpoint.record.data.setdefault("worktree_seconds", {"total": 0.0, "snapshot": 0.0})
-    base = WORKSPACE_OVERRIDE.get() or os.environ.get("MODULUS_CWD") or os.getcwd()
-    top = git(base, "rev-parse", "--show-toplevel")
-    tok_ws = WORKSPACE_OVERRIDE.set(top.stdout.strip() if top.returncode == 0 else WORKSPACE_OVERRIDE.get())
+    tok_ws = WORKSPACE_OVERRIDE.set(_repo_root() or WORKSPACE_OVERRIDE.get())
     tok_read = _READ_ONLY_CHECKOUT.set(True)
     try:
         yield
     finally:
         _READ_ONLY_CHECKOUT.reset(tok_read)
         WORKSPACE_OVERRIDE.reset(tok_ws)
+
+
+def _repo_root() -> str:
+    """The root of the checkout or worktree that work happens in here; "" outside a repository."""
+    folder = WORKSPACE_OVERRIDE.get() or os.environ.get("MODULUS_CWD") or os.getcwd()
+    return git(folder, "rev-parse", "--show-toplevel").stdout.strip()
+
+
+def _nested() -> bool:
+    """Whether another isolated flow runs the flow that starts or ends here."""
+    return _FLOW_WORKTREE.get() is not None or in_read_only_checkout()
+
+
+def _around(root: str) -> "_Place | None":
+    """The flow around the one that starts here, when `root` is its worktree, which work from here lands in then."""
+    outer = _FLOW_WORKTREE.get()
+    return outer.place if outer is not None and os.path.realpath(outer.path) == os.path.realpath(root) else None
+
+
+def _branch_around(root: str) -> str | None:
+    """That flow's branch, made again when its own merge step landed and deleted it: a commit on no branch would be lost."""
+    if (outer := _around(root)) is None:
+        return None
+    if git(root, "checkout", "-q", "-b", outer.branch).returncode == 0:         # it fails when there is one
+        outer.base = git(root, "rev-parse", "HEAD").stdout.strip() or None      # what's there so far has landed
+    return outer.branch
 
 
 def included(files: list[str]) -> str:
@@ -110,8 +139,7 @@ def included(files: list[str]) -> str:
 
 def _commit_leftovers(wt_dir: str, branch: str, message: str) -> str | None:
     """Commit every changed and new file in a flow's worktree to its branch: git's error if that failed, or None."""
-    # If merge_flow_branch(..., delete_branch=True) detached HEAD, reattach to `branch`
-    # before committing so dirty files are not orphaned on a detached HEAD.
+    # merge_flow_branch may have detached HEAD: reattach to `branch`, so the commit isn't orphaned
     head_ref = git(wt_dir, "symbolic-ref", "--short", "-q", "HEAD")
     if head_ref.returncode != 0 or head_ref.stdout.strip() != branch:
         git(wt_dir, "checkout", "-B", branch)
@@ -133,6 +161,11 @@ class _Place:
     origin_branch: str
     base: str | None = None             # the snapshot of the person's files it started from
     held: IO[bytes] | None = None       # see hold_worktree
+
+    @property
+    def inside(self) -> bool:
+        """Whether its work lands in the worktree of the flow around it (asked where the flow starts, not in it)."""
+        return _around(self.repo_root) is not None
 
     def recorded(self) -> dict[str, str]:
         """The branch as the run's record keeps it."""
@@ -177,15 +210,13 @@ def _new_place(flow_name: str, took: dict[str, float], store: Any) -> tuple[_Pla
     A new worktree and branch from the person's checkout as it is, and their uncommitted files that are in it. No place
     outside a repository, or when git can't make one. `took` gets how long the snapshot took.
     """
-    folder = WORKSPACE_OVERRIDE.get() or os.environ.get("MODULUS_CWD") or os.getcwd()
-    top = git(folder, "rev-parse", "--show-toplevel")
-    if top.returncode != 0:
+    root = _repo_root()
+    if not root:
         return None, []
-    root = top.stdout.strip()
     current = git(root, "rev-parse", "--abbrev-ref", "HEAD")
     name = _safe_name(flow_name)
     place = _Place(tempfile.mkdtemp(prefix=f"modulus-flow-{name}-"), f"modulus/{name}-{secrets.token_hex(4)}", root,
-                   current.stdout.strip() if current.returncode == 0 else "HEAD")
+                   _branch_around(root) or (current.stdout.strip() if current.returncode == 0 else "HEAD"))
     snapshotting = time.monotonic()
     files = uncommitted_files(root)
     if files:
@@ -199,7 +230,8 @@ def _new_place(flow_name: str, took: dict[str, float], store: Any) -> tuple[_Pla
         added = git(root, "worktree", "add", "-b", place.branch, place.path, place.base or "HEAD")
     if added.returncode != 0:
         shutil.rmtree(place.path, ignore_errors=True)
-        tidy_in_background(root, place.origin_branch, store)
+        if not place.inside:
+            tidy_in_background(root, place.origin_branch, store)
         return None, []
     return place, files
 
@@ -237,56 +269,78 @@ def _remove_or_keep(place: _Place, preserved: bool) -> dict[str, str] | None:
     if ahead.stdout.strip() == "0":
         git(root, "branch", "-D", branch)
         return None
-    if not preserved:
-        print(f"[modulus] warning: kept branch {branch} with unmerged commits", file=sys.stderr)
+    if _nested() or not preserved:
+        missing = ": the next steps of the flow around it don't have that work" if _nested() else ""
+        print(f"[modulus] warning: kept branch {branch} with unmerged commits{missing}", file=sys.stderr)
     return place.recorded()
 
 
-def _forget_worktree(record: Any, kept: dict[str, str] | None = None) -> None:
-    """Take the worktree off the run's record, and note the branch that's `kept` instead."""
-    with record._lock:
-        record.data.pop("worktree", None)
-        if kept:
+def saved_worktree(checkpoint: Any) -> dict | None:
+    """
+    The worktree the run's record names for the flow with this checkpoint: "worktree" is the outermost isolated flow's,
+    "worktrees" has the others' by key. One that names no flow (an older record's, or the last request's) is the
+    outermost's, unless that had finished.
+    """
+    data, key, done = checkpoint.record.data, checkpoint.key, (checkpoint.load() or {}).get("done")
+    with checkpoint.record._lock:
+        first = data.get("worktree")
+        if isinstance(first, dict) and not first.get("flow") and not done and not _nested():
+            first["flow"] = key
+        return first if isinstance(first, dict) and first.get("flow") == key else data.get("worktrees", {}).get(key)
+
+
+def _save_worktree(checkpoint: Any, worktree: dict[str, str] | None, kept: dict[str, str] | None = None) -> None:
+    """Note this flow's worktree on the run's record, or take it off, and note the branch that's `kept` instead."""
+    data, key = checkpoint.record.data, checkpoint.key
+    with checkpoint.record._lock:
+        first = data.get("worktree")
+        free = not isinstance(first, dict) and not _nested() and key not in data.get("worktrees", {})
+        mine = free or isinstance(first, dict) and first.get("flow") == key
+        place, name = (data, "worktree") if mine else (data.setdefault("worktrees", {}), key)
+        place.pop(name, None)
+        if worktree:
+            place[name] = {**worktree, "flow": key}
+        if kept and not _nested():
             # Not under "worktree": another isolated flow of this run must not start on it
-            record.data["kept_branch"] = kept
-    record.save()
+            data["kept_branch"] = kept
+    checkpoint.record.save()
 
 
 @contextmanager
 def open_flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], None] | None = None):
     """
-    Run a flow in its own git worktree and branch so concurrent flow runs (or multiple terminal
-    instances) don't collide on the working tree. Subagents with isolation = "worktree" inherit
-    WORKSPACE_OVERRIDE and automatically branch from this flow's branch.
+    Run a flow in its own git worktree and branch so concurrent flow runs (or multiple terminal instances) don't collide
+    on the working tree. Subagents with isolation = "worktree" inherit WORKSPACE_OVERRIDE and branch from its branch.
 
-    On exit, any uncommitted changes in the worktree are committed to the run branch so work is
-    never lost (even on a normal give-up exit). When a run exits via exception (stopped, paused,
-    or failed), the worktree and branch are kept so a subsequent resume reuses them. When a run
-    finishes normally, the worktree directory is removed and the branch is deleted only if it has
-    no unmerged commits relative to the origin branch; a kept branch stays on the run's record, so the
-    session's next request carries on from it (see RunStore.carry_worktree).
+    On exit, any uncommitted changes in the worktree are committed to the run branch so work is never lost (even on a
+    normal give-up exit). When a run exits via exception (stopped, paused, or failed), the worktree and branch are kept
+    so a subsequent resume reuses them. When a run finishes normally, the worktree directory is removed and the branch
+    is deleted only if it has no unmerged commits relative to the origin branch; a kept branch stays on the run's
+    record, so the session's next request carries on from it (see RunStore.carry_worktree).
+
+    A flow inside another isolated one starts from that one's worktree as it is then, or from the repository its node's
+    `workspace` names. The branch there is its origin branch, and only a merge step of its own brings its work to it.
 
     A worktree that a step handed over (FlowWorktree.hand_over) is left as it is, however the run ends, and isn't on
     its record any more: the session's next request starts in a new one.
 
-    When the person's checkout has uncommitted or untracked files, a new worktree starts from a snapshot of it (a
-    commit on top of HEAD, made without touching their index), so the agents see what the person sees. The
-    snapshot is the run's `base`: merge_flow_branch lands only the work after it.
+    When the person's checkout has uncommitted or untracked files, a new worktree starts from a snapshot of it (a commit
+    on top of HEAD, made without touching their index), so the agents see what the person sees. The snapshot is the
+    run's `base`: merge_flow_branch lands only the work after it. `on_event` is told of it, and of a start on a kept
+    branch, as "warning" events.
 
-    `on_event` is told, as "warning" events, when the run starts on a kept branch and when the worktree includes
-    the person's uncommitted files.
-
-    The run's record keeps how long its first worktree took to be ready (`worktree_seconds`: the total, and in it
-    the snapshot), for `modulus insights`. Tidying up after earlier flows isn't in it: that starts once the worktree is
-    there, in the background.
+    The run's record keeps how long its first worktree took to be ready (`worktree_seconds`: the total, and in it the
+    snapshot), for `modulus insights`. Tidying up after earlier flows isn't in it: that goes on in the background.
     """
     started = time.monotonic()
     took = {"snapshot": 0.0}
     record = checkpoint.record if checkpoint is not None else None
     store = record.store if record is not None else None
-    saved = record.data.get("worktree") if record is not None else None
+    saved = saved_worktree(checkpoint) if checkpoint is not None else None
     if not isinstance(saved, dict) or (saved.get("carried") and not has_work(saved)):
         saved = {}
+    elif branch := _branch_around(root := _repo_root()):    # which may be another folder now, or be there only now
+        saved = {**saved, "repo_root": root, "origin_branch": branch}
     place = _saved_place(saved, flow_name) if saved.get("repo_root") and saved.get("branch") else None
     carried = place is not None and bool(saved.get("carried"))
     made_new, snapshot_of = place is None, []
@@ -303,10 +357,9 @@ def open_flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict
         if not (record.data.get("worktree_seconds") or {}).get("total"):
             took["total"] = time.monotonic() - started
             record.data["worktree_seconds"] = {k: round(v, 3) for k, v in took.items()}
-        record.set(worktree={"path": place.path, **place.recorded()})
-    if place.held is None:
-        place.held = hold_worktree(place.path)
-    if made_new:
+        _save_worktree(checkpoint, {"path": place.path, **place.recorded()})
+    place.held = place.held or hold_worktree(place.path)
+    if made_new and not place.inside:       # what landed on another flow's branch may not be anywhere else yet
         tidy_in_background(place.repo_root, place.origin_branch, store)
     if carried:
         _commit_earlier_work(place)
@@ -315,10 +368,10 @@ def open_flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict
             on_event({"event": "warning", "flow": flow_name,
                       "text": f"carrying on from branch {place.branch}, where this conversation's last request left "
                               f"unmerged work (/new starts from {place.origin_branch})"})
-        if snapshot_of:
+        if snapshot_of and not place.inside:
             on_event({"event": "warning", "flow": flow_name, "text": included(snapshot_of)})
 
-    here = FlowWorktree(place.path, place.repo_root, place.origin_branch, place.base, record)
+    here = FlowWorktree(place, None if _nested() else record)
     completed = False
     try:
         with here.entered():
@@ -332,7 +385,7 @@ def open_flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict
         if here.handed_over:
             here.released.set()
             if record is not None:
-                _forget_worktree(record)
+                _save_worktree(checkpoint, None)
         else:
             preserved = False
             status = git(place.path, "status", "--porcelain")
@@ -344,5 +397,5 @@ def open_flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict
             if completed:
                 kept = _remove_or_keep(place, preserved)
                 if record is not None:
-                    _forget_worktree(record, kept)
+                    _save_worktree(checkpoint, None, kept)
         place.release()

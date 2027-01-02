@@ -247,7 +247,7 @@ def test_a_commit_made_on_a_branch_while_it_is_looked_at_is_kept(origin, monkeyp
     assert _tidy(origin) == [] and git(origin, "rev-parse", "modulus/coding-0000000a") == work
 
 
-def test_a_landed_branch_is_kept_while_a_run_is_at_work_on_it_or_its_runs_cant_be_read(origin, flow, tmp_path):
+def test_a_landed_branch_is_kept_while_a_run_is_at_work_on_it_or_its_runs_or_the_lock_cant_be_had(origin, flow, tmp_path):
     name = _landed_branch(origin, flow, "0000000a")
     runs = RunStore(tmp_path / "project", "code")
     record = runs.create("r1", "n", "do it", "s")
@@ -258,16 +258,11 @@ def test_a_landed_branch_is_kept_while_a_run_is_at_work_on_it_or_its_runs_cant_b
     def unreadable(prefix):
         raise OSError("no such disk")
     assert _tidy(origin, SimpleNamespace(root="gone", list=unreadable)) == []
-    assert _tidy(origin, runs.store) == [name]
-
-
-def test_no_branch_is_deleted_without_the_lock_that_keeps_new_worktrees_out(origin, flow):
-    name = _landed_branch(origin, flow, "0000000a")
-    lock = origin / ".git" / worktree.BRANCHES_LOCK
+    lock = origin / ".git" / worktree.BRANCHES_LOCK      # it keeps new worktrees out
     lock.mkdir()        # so it can't be opened
-    assert _tidy(origin) == []
+    assert _tidy(origin, runs.store) == []
     lock.rmdir()
-    assert _tidy(origin) == [name]
+    assert _tidy(origin, runs.store) == [name]
 
 
 def test_a_branch_named_modulus_is_not_a_flow_branch(origin):
@@ -386,13 +381,15 @@ def test_a_worktree_no_flow_marked_goes_once_idle_and_no_merge_of_it_is_queued(o
     assert _tidy(origin) == ["modulus/coding-0000000a"] and not path.exists()
 
 
-def test_a_worktree_with_landed_work_goes_with_its_branch_once_no_run_waits_in_it(origin, flow, tmp_path):
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_worktree_with_landed_work_goes_with_its_branch_once_no_run_waits_in_it(origin, flow, tmp_path, nested):
     path = flow("0000000a")
     _squash(origin, commit_texts(path, "work", new="1\n"))
     _mark(path)
     runs = RunStore(tmp_path / "project", "code")
     record = runs.create("r1", "n", "do it", "s")
-    record.set(status="waiting", worktree={"path": str(path), "branch": "modulus/coding-0000000a"})
+    named = {"path": str(path), "branch": "modulus/coding-0000000a"}
+    record.set(status="waiting", **({"worktrees": {"n/b": named}} if nested else {"worktree": named}))
     assert _tidy(origin, runs.store) == [] and path.is_dir()
     record.set(status="failed")
     assert _tidy(origin, runs.store) == ["modulus/coding-0000000a"] and not path.exists()

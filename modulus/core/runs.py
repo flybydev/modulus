@@ -26,6 +26,7 @@ import json
 import os
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -128,8 +129,8 @@ class RunRecord:
         self.save()
 
     def remove(self) -> None:
-        if wt := self.data.get("worktree"):
-            from modulus.core.git.worktree import remove_worktree
+        from modulus.core.git.worktree import remove_worktree
+        for wt in (*(self.data.get("worktrees") or {}).values(), self.data.get("worktree")):
             remove_worktree(wt)
         self.store.delete(self.name)
 
@@ -159,17 +160,13 @@ class RunRecord:
             self.data["usage"] = usage
         if time.monotonic() - self._usage_saved >= USAGE_SAVE_INTERVAL:
             self._usage_saved = time.monotonic()
-            try:
+            with suppress(OSError):
                 self.save()
-            except OSError:
-                pass
 
     def finish(self, output: str | None, cost: float, trace: list[dict[str, Any]]) -> None:
         """Done: kept as history with its answer, cost and trace (the checkpoints aren't needed any more)."""
-        self.data.pop("flows", None)
-        self.data.pop("agent_steps", None)
-        self.data.pop("wait", None)
-        self.data.pop("wait_answers", None)
+        for section in ("flows", "agent_steps", "wait", "wait_answers"):
+            self.data.pop(section, None)
         self.set(status="done", output=output, cost=round(cost, 6), trace=trace, error=None, finished=time.time())
 
     def record_outcome(self, cost: float, trace: list[dict[str, Any]]) -> None:
@@ -215,9 +212,11 @@ class Checkpoint:
         state = json.loads(json.dumps(state, ensure_ascii=False, default=str))
         self.record.put(self.section, self.key, state)
 
-    def child(self, step: str) -> Checkpoint:
-        """The checkpoint of the flow a flow step runs."""
-        return Checkpoint(self.record, f"{self.key}/{step}")
+    def child(self, step: str, round_: int) -> Checkpoint:
+        """The checkpoint of the flow a flow step runs: each round of a loop has its own, and the first has no number."""
+        # A step's name may have any character: escaped, "a/b" isn't step b of the flow that step a runs
+        step = step.replace("%", "%25").replace("/", "%2F").replace("#", "%23")
+        return Checkpoint(self.record, f"{self.key}/{step}" + (f"#{round_}" if round_ > 1 else ""))
 
     def agent(self, step: str) -> Checkpoint:
         """Where the agent a step runs saves its progress inside the request (kept apart from the flows')."""
@@ -287,7 +286,7 @@ class RunStore:
             if earlier.status in ("running", "waiting"):
                 return
             if isinstance(left, dict) and has_work(left):
-                record.set(worktree={**left, "carried": True})
+                record.set(worktree={k: v for k, v in left.items() if k != "flow"} | {"carried": True})
                 return
 
     def prune(self, now: float | None = None) -> None:
@@ -302,11 +301,9 @@ class RunStore:
             record.remove()
 
     def get(self, run_id: str) -> RunRecord | None:
-        try:
+        with suppress(OSError):
             found = _read_record(self.store, f"{self.prefix}{run_id}.json")
-        except OSError:
-            return None
-        return found[0] if found else None
+            return found[0] if found else None
 
     def _ids(self) -> builtins.list[str]:
         names = [name[len(self.prefix):] for name in self.store.list(self.prefix)]
