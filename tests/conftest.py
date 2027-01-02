@@ -2,6 +2,8 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import asyncio
+import inspect
 import ipaddress
 import os
 import shutil
@@ -55,6 +57,15 @@ def _without_apples_git_stub() -> None:
 
 
 _without_apples_git_stub()
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_pyfunc_call(pyfuncitem):
+    """A test written as `async def` runs in an event loop of its own. Without this hook, pytest fails it."""
+    if not inspect.iscoroutinefunction(pyfuncitem.obj):
+        return None
+    asyncio.run(pyfuncitem.obj(**{name: pyfuncitem.funcargs[name] for name in pyfuncitem._fixtureinfo.argnames}))
+    return True
 
 
 @pytest.hookimpl(optionalhook=True)     # without pytest-xdist there is no such hook

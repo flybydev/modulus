@@ -24,6 +24,8 @@ Pushing the tag starts `.github/workflows/publish.yml`, which asserts that the t
   machine, the code agent's included, and says so when it waits (`tests/support/suite_lock.py`). Runs of some tests (paths,
   `-k`) don't. The lock is in `~/.modulus`, so the CI-like run above, with a home folder of its own, waits for nobody:
   start it when no other full run is going.
+- A test written as `async def` runs in an event loop of its own (`pytest_pyfunc_call` in `tests/conftest.py`), so it needs
+  no `asyncio.run` and no plugin. One that calls `asyncio.run` itself stays a plain function.
 - A test still running after 300 seconds is ended as hung, with its name and every thread's stack in the output
   (`tests/support/time_limit.py`).
 

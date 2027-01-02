@@ -265,7 +265,7 @@ def _asking_chat(ask, answers: list[str], sent: list[str]):
     return make_chat(responder=responder)
 
 
-def test_send_waits_its_turn_and_never_answers_an_open_question(short_home: Path, monkeypatch: pytest.MonkeyPatch):
+async def test_send_waits_its_turn_and_never_answers_an_open_question(short_home: Path, monkeypatch: pytest.MonkeyPatch):
     answers: list[str] = []
     sent: list[str] = []
 
@@ -275,36 +275,34 @@ def test_send_waits_its_turn_and_never_answers_an_open_question(short_home: Path
     chat = _asking_chat(ask, answers, sent)
     attach_live(chat, short_home, monkeypatch, "live-send-1")
 
-    async def _run() -> None:
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)):
-            app._dispatch_text("work")
-            task = chat.tasks.current
-            assert await wait_for(lambda: task.questions)
-            result = await asyncio.to_thread(_send_from_a_program, "live-send-1", "yes")
-            assert result.exit_code == 0, result.output
-            [line] = _lines(result.output)
-            assert line == {"task": 1, "accepted": True, "kept": True, "queued": True, "id": line["id"],
-                            "state": "queued"}
-            assert not answers and task.questions
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)):
+        app._dispatch_text("work")
+        task = chat.tasks.current
+        assert await wait_for(lambda: task.questions)
+        result = await asyncio.to_thread(_send_from_a_program, "live-send-1", "yes")
+        assert result.exit_code == 0, result.output
+        [line] = _lines(result.output)
+        assert line == {"task": 1, "accepted": True, "kept": True, "queued": True, "id": line["id"],
+                        "state": "queued"}
+        assert not answers and task.questions
 
-            # A command runs at once, and says what it printed
-            result = await asyncio.to_thread(_send_from_a_program, "live-send-1", "/budget off", "--task", "1")
-            line = _lines(result.output)[0]
-            assert line["queued"] is False and "Each reply may cost any amount" in line["output"]
-            assert not answers and task.questions
+        # A command runs at once, and says what it printed
+        result = await asyncio.to_thread(_send_from_a_program, "live-send-1", "/budget off", "--task", "1")
+        line = _lines(result.output)[0]
+        assert line["queued"] is False and "Each reply may cost any amount" in line["output"]
+        assert not answers and task.questions
 
-            listed = await asyncio.to_thread(_invoke, ["answer", "live-send-1"])
-            asked = _lines(listed.output)[0]
-            assert {k: asked[k] for k in ("agent", "role", "helper_task", "caller", "destructive", "danger", "kind")} == {
-                "agent": "code_worker", "role": "delegate", "helper_task": "Fix the parser", "caller": "code",
-                "destructive": True, "danger": "deletes files (rm)", "kind": "approval"}
-            assert asked["task_title"] == task.title and asked["task_title"]
+        listed = await asyncio.to_thread(_invoke, ["answer", "live-send-1"])
+        asked = _lines(listed.output)[0]
+        assert {k: asked[k] for k in ("agent", "role", "helper_task", "caller", "destructive", "danger", "kind")} == {
+            "agent": "code_worker", "role": "delegate", "helper_task": "Fix the parser", "caller": "code",
+            "destructive": True, "danger": "deletes files (rm)", "kind": "approval"}
+        assert asked["task_title"] == task.title and asked["task_title"]
 
-            await asyncio.to_thread(_invoke, ["answer", "live-send-1", asked["id"], "no"])
-            assert await wait_for(lambda: answers == ["no"])
-            assert await wait_for(lambda: sent == ["work", "yes"])   # then the message, as the next request
-    asyncio.run(_run())
+        await asyncio.to_thread(_invoke, ["answer", "live-send-1", asked["id"], "no"])
+        assert await wait_for(lambda: answers == ["no"])
+        assert await wait_for(lambda: sent == ["work", "yes"])   # then the message, as the next request
 
 
 def test_send_reports_what_the_session_refuses(short_home: Path, monkeypatch: pytest.MonkeyPatch):

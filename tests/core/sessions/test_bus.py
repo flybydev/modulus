@@ -259,7 +259,7 @@ def test_session_message_prefix_is_automatic_and_routes_to_lead():
     assert routed["route"] == "task"
 
 
-def test_textual_chat_delivers_session_message_to_right_task_and_cleans_up(live):
+async def test_textual_chat_delivers_session_message_to_right_task_and_cleans_up(live):
     seen_inputs: list[str] = []
     done = threading.Event()
 
@@ -274,39 +274,36 @@ def test_textual_chat_delivers_session_message_to_right_task_and_cleans_up(live)
     t2 = chat.tasks.new()
     t2.title = "worker"
 
-    async def _run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)):
-            sessions = list_live_sessions(live)
-            assert any(s["session_id"] == "live-chat-1234" for s in sessions)
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)):
+        sessions = list_live_sessions(live)
+        assert any(s["session_id"] == "live-chat-1234" for s in sessions)
 
-            # Bad task number is rejected
-            res_bad = send_session_message("live-chat-1234", "nope", to_task=77, home=live)
-            assert res_bad["ok"] is False
-            assert "unknown task #77" in res_bad["error"]
+        # Bad task number is rejected
+        res_bad = send_session_message("live-chat-1234", "nope", to_task=77, home=live)
+        assert res_bad["ok"] is False
+        assert "unknown task #77" in res_bad["error"]
 
-            # Valid message to task 2 lands and runs when idle
-            res = send_session_message(
-                "live-chat-1234",
-                "hello task 2",
-                to_task=t2.id,
-                from_info={"session": "peer-5678", "task": 1},
-                home=live,
-            )
-            assert res == {"ok": True, "task": t2.id, "id": res["id"], "state": "queued"}
+        # Valid message to task 2 lands and runs when idle
+        res = send_session_message(
+            "live-chat-1234",
+            "hello task 2",
+            to_task=t2.id,
+            from_info={"session": "peer-5678", "task": 1},
+            home=live,
+        )
+        assert res == {"ok": True, "task": t2.id, "id": res["id"], "state": "queued"}
 
-            assert await wait_for(done.is_set)
-            assert any("[from session peer-567 task #1]" in s and "hello task 2" in s for s in seen_inputs)
+        assert await wait_for(done.is_set)
+        assert any("[from session peer-567 task #1]" in s and "hello task 2" in s for s in seen_inputs)
 
-        # After unmount / quit, socket and registry entry are removed
-        assert list_live_sessions(live) == []
-        assert not (live_dir(live) / "live-chat-1234.sock").exists()
-        assert not (live_dir(live) / "live-chat-1234.json").exists()
-
-    asyncio.run(_run())
+    # After unmount / quit, socket and registry entry are removed
+    assert list_live_sessions(live) == []
+    assert not (live_dir(live) / "live-chat-1234.sock").exists()
+    assert not (live_dir(live) / "live-chat-1234.json").exists()
 
 
-def test_session_message_waits_while_question_is_open(live):
+async def test_session_message_waits_while_question_is_open(live):
     question_opened = threading.Event()
     question_answer: list[str] = []
     bus_ran = threading.Event()
@@ -326,60 +323,54 @@ def test_session_message_waits_while_question_is_open(live):
     chat = make_chat(responder=responder)
     chat.session_id = "live-chat-ask"
 
-    async def _run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)) as pilot:
-            # Start a turn that opens a question
-            app._dispatch_text("ask me")
-            assert await wait_for(lambda: question_opened.is_set() and chat.tasks.current.questions)
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)) as pilot:
+        # Start a turn that opens a question
+        app._dispatch_text("ask me")
+        assert await wait_for(lambda: question_opened.is_set() and chat.tasks.current.questions)
 
-            # Send a session message while the question is open
-            res = send_session_message(
-                "live-chat-ask",
-                "from peer",
-                to_task=1,
-                from_info={"session": "peer-1111", "task": 1},
-                home=live,
-            )
-            assert res == {"ok": True, "task": 1, "id": res["id"], "state": "queued"}
+        # Send a session message while the question is open
+        res = send_session_message(
+            "live-chat-ask",
+            "from peer",
+            to_task=1,
+            from_info={"session": "peer-1111", "task": 1},
+            home=live,
+        )
+        assert res == {"ok": True, "task": 1, "id": res["id"], "state": "queued"}
 
-            # Give the tick loop time to run — the message must NOT answer the question or run yet
-            await asyncio.sleep(0.25)
-            assert chat.tasks.current.questions
-            assert question_answer == []
-            assert not bus_ran.is_set()
+        # Give the tick loop time to run — the message must NOT answer the question or run yet
+        await asyncio.sleep(0.25)
+        assert chat.tasks.current.questions
+        assert question_answer == []
+        assert not bus_ran.is_set()
 
-            # Answer the question via the UI
-            await pilot.press("1", "enter")
-            assert await wait_for(bus_ran.is_set)
-            assert question_answer == ["yes"]
-
-    asyncio.run(_run())
+        # Answer the question via the UI
+        await pilot.press("1", "enter")
+        assert await wait_for(bus_ran.is_set)
+        assert question_answer == ["yes"]
 
 
-def test_registry_updates_task_titles_and_new_keeps_the_session(live):
+async def test_registry_updates_task_titles_and_new_keeps_the_session(live):
     """list_live_sessions() reflects /rename title updates, and /new changes the conversation there, not the session_id."""
     chat = make_chat(lambda text, *a, **kw: "ok")
     chat.session_id = "live-chat-titles"
 
-    async def _run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)):
-            chat.rename_command("my renamed task")
-            sessions = list_live_sessions(home=live)
-            assert len(sessions) == 1
-            assert sessions[0]["tasks"][0]["title"] == "my renamed task"
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)):
+        chat.rename_command("my renamed task")
+        sessions = list_live_sessions(home=live)
+        assert len(sessions) == 1
+        assert sessions[0]["tasks"][0]["title"] == "my renamed task"
 
-            before = sessions[0]["conversation"]
-            chat.handle("/new")
-            sessions = list_live_sessions(home=live)
-            assert [s["session_id"] for s in sessions] == [chat.session_id] == ["live-chat-titles"]
-            assert sessions[0]["conversation"] == chat.conversation != before == "live-chat-titles"
-
-    asyncio.run(_run())
+        before = sessions[0]["conversation"]
+        chat.handle("/new")
+        sessions = list_live_sessions(home=live)
+        assert [s["session_id"] for s in sessions] == [chat.session_id] == ["live-chat-titles"]
+        assert sessions[0]["conversation"] == chat.conversation != before == "live-chat-titles"
 
 
-def test_session_message_respects_automatic_cap(live):
+async def test_session_message_respects_automatic_cap(live):
     """Once automatic turns are capped, session messages return an error instead of ok=True."""
     chat = make_chat(lambda text, *a, **kw: "ok")
     chat.session_id = "live-chat-cap"
@@ -389,20 +380,17 @@ def test_session_message_respects_automatic_cap(live):
     inbox.max_turns_per_hour = 1
     inbox.record_auto_turn(0.0)
 
-    async def _run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)):
-            res = send_session_message(
-                "live-chat-cap",
-                "should be capped",
-                to_task=1,
-                from_info={"session": "peer-3333", "task": 1},
-                home=live,
-            )
-            assert res["ok"] is False
-            assert "paused" in res["error"].lower()
-
-    asyncio.run(_run())
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)):
+        res = send_session_message(
+            "live-chat-cap",
+            "should be capped",
+            to_task=1,
+            from_info={"session": "peer-3333", "task": 1},
+            home=live,
+        )
+        assert res["ok"] is False
+        assert "paused" in res["error"].lower()
 
 
 def test_no_socket_for_piped_input_or_api_deployment(live, monkeypatch):
@@ -497,7 +485,7 @@ def test_start_session_bus_prints_warning_on_oserror(live, monkeypatch):
     assert any("[modulus] warning: session messaging unavailable: bind failed" in line for line in printed)
 
 
-def test_sessions_switch_keeps_the_session_and_dismiss_syncs_tasks(live):
+async def test_sessions_switch_keeps_the_session_and_dismiss_syncs_tasks(live):
     """/sessions <n> shows the conversation switched to in the registry, under the same session_id, and dismissing a task updates the registry."""
     chat = make_chat(lambda text, *a, **kw: "ok")
     chat.session_id = "sess-a111"
@@ -506,25 +494,22 @@ def test_sessions_switch_keeps_the_session_and_dismiss_syncs_tasks(live):
     t2 = chat.tasks.new("extra task")
     t2.status = "done"
 
-    async def _run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)):
-            # Dismiss task 2 via _dismiss_selected_task and check registry tasks updated
-            chat._selected_task = t2.id
-            chat._dismiss_selected_task()
-            [session] = list_live_sessions(home=live)
-            assert [t["id"] for t in session["tasks"]] == [1]
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)):
+        # Dismiss task 2 via _dismiss_selected_task and check registry tasks updated
+        chat._selected_task = t2.id
+        chat._dismiss_selected_task()
+        [session] = list_live_sessions(home=live)
+        assert [t["id"] for t in session["tasks"]] == [1]
 
-            # Switch to sess-b222 via /sessions
-            chat.handle("/sessions sess-b222")
-            assert chat.conversation == "sess-b222"
-            sessions = list_live_sessions(home=live)
-            assert [(s["session_id"], s["conversation"]) for s in sessions] == [("sess-a111", "sess-b222")]
-
-    asyncio.run(_run())
+        # Switch to sess-b222 via /sessions
+        chat.handle("/sessions sess-b222")
+        assert chat.conversation == "sess-b222"
+        sessions = list_live_sessions(home=live)
+        assert [(s["session_id"], s["conversation"]) for s in sessions] == [("sess-a111", "sess-b222")]
 
 
-def test_session_tools_end_to_end_and_approval_once_per_target(live):
+async def test_session_tools_end_to_end_and_approval_once_per_target(live):
     """Two chats exchange a message through list_sessions and send_to_session; approval is asked once."""
     received_b: list[str] = []
     got_second = threading.Event()
@@ -549,46 +534,43 @@ def test_session_tools_end_to_end_and_approval_once_per_target(live):
         offered.append(choices)
         return "yes, for this session"
 
-    async def _run():
-        app_a = ModulusTerminalApp(chat_a)
-        app_b = ModulusTerminalApp(chat_b)
-        async with app_a.run_test(size=(100, 30)):
-            async with app_b.run_test(size=(100, 30)):
-                with with_session_context(chat_a.session_id, 1, str(live)):
-                    listing = list_sessions()
-                    assert "aaaa1111 (this session)" in listing
-                    assert "bbbb3333" in listing
+    app_a = ModulusTerminalApp(chat_a)
+    app_b = ModulusTerminalApp(chat_b)
+    async with app_a.run_test(size=(100, 30)):
+        async with app_b.run_test(size=(100, 30)):
+            with with_session_context(chat_a.session_id, 1, str(live)):
+                listing = list_sessions()
+                assert "aaaa1111 (this session)" in listing
+                assert "bbbb3333" in listing
 
-                    # Refuses to message itself
-                    self_err = send_to_session("aaaa", "hi self")
-                    assert "Error:" in self_err and "itself" in self_err
+                # Refuses to message itself
+                self_err = send_to_session("aaaa", "hi self")
+                assert "Error:" in self_err and "itself" in self_err
 
-                    # Unknown prefix
-                    unk_err = send_to_session("zzzz", "hi nobody")
-                    assert "Error:" in unk_err and "no live session" in unk_err
+                # Unknown prefix
+                unk_err = send_to_session("zzzz", "hi nobody")
+                assert "Error:" in unk_err and "no live session" in unk_err
 
-                    # First send asks for approval once
-                    with asking(fake_ask):
-                        r1 = send_to_session("bbbb", "first ping")
-                        assert "Sent message to session bbbb3333 task #1" in r1
-                        assert len(questions_asked) == 1
-                        assert "Send a message to session bbbb3333 in" in questions_asked[0]
-                        assert "first ping" in questions_asked[0]
-                        covers = "messages to session bbbb3333"
-                        assert offered == [["yes", f"yes, for this session: {covers}",
-                                            f"yes, always in this workspace: {covers}", "no",
-                                            f"yes, always in every project: {covers}"]]
+                # First send asks for approval once
+                with asking(fake_ask):
+                    r1 = send_to_session("bbbb", "first ping")
+                    assert "Sent message to session bbbb3333 task #1" in r1
+                    assert len(questions_asked) == 1
+                    assert "Send a message to session bbbb3333 in" in questions_asked[0]
+                    assert "first ping" in questions_asked[0]
+                    covers = "messages to session bbbb3333"
+                    assert offered == [["yes", f"yes, for this session: {covers}",
+                                        f"yes, always in this workspace: {covers}", "no",
+                                        f"yes, always in every project: {covers}"]]
 
-                        # Second send to same target does NOT ask again
-                        r2 = send_to_session("bbbb", "second ping")
-                        assert "Sent message to session bbbb3333 task #1" in r2
-                        assert len(questions_asked) == 1
+                    # Second send to same target does NOT ask again
+                    r2 = send_to_session("bbbb", "second ping")
+                    assert "Sent message to session bbbb3333 task #1" in r2
+                    assert len(questions_asked) == 1
 
-                assert await wait_for(got_second.is_set)
-                assert any("[from session aaaa1111 task #1] first ping" in m for m in received_b)
-                assert any("[from session aaaa1111 task #1] second ping" in m for m in received_b)
-
-    asyncio.run(_run())
+            assert await wait_for(got_second.is_set)
+            assert any("[from session aaaa1111 task #1] first ping" in m for m in received_b)
+            assert any("[from session aaaa1111 task #1] second ping" in m for m in received_b)
 
 
 @pytest.fixture
@@ -599,7 +581,7 @@ def worker_pane(live, monkeypatch):
     return live
 
 
-def test_a_coordinator_gives_its_worker_requests_and_is_woken_when_they_finish(worker_pane):
+async def test_a_coordinator_gives_its_worker_requests_and_is_woken_when_they_finish(worker_pane):
     """A session in a pane the coordinator opened takes its messages as requests (fresh ones on asking), and
     watch_session wakes the coordinator when the worker finishes one."""
     worker_got: list[str] = []
@@ -608,22 +590,19 @@ def test_a_coordinator_gives_its_worker_requests_and_is_woken_when_they_finish(w
     woken: list[str] = []
     inbox = TaskInbox(woken.append)
 
-    async def _run():
-        async with both(chat_w, chat_c):
-            with with_session_context(chat_c.session_id, 1, str(worker_pane)), with_inbox(inbox):
-                assert "Watching session wwww3333" in watch_session("wwww")
-                sent = send_to_session("wwww", "Task 3: add /permissions mode", fresh=True)
-                assert "as a request" in sent and "new conversation" in sent
-            assert await wait_for(lambda: worker_got and woken)
-            # The worker took it as its person's own request, not as data from another session
-            assert worker_got == ["Task 3: add /permissions mode"]
-            assert any("task #1 finished (done)" in w for w in woken), woken
-        inbox.cancel_all(close=True)
-
-    asyncio.run(_run())
+    async with both(chat_w, chat_c):
+        with with_session_context(chat_c.session_id, 1, str(worker_pane)), with_inbox(inbox):
+            assert "Watching session wwww3333" in watch_session("wwww")
+            sent = send_to_session("wwww", "Task 3: add /permissions mode", fresh=True)
+            assert "as a request" in sent and "new conversation" in sent
+        assert await wait_for(lambda: worker_got and woken)
+        # The worker took it as its person's own request, not as data from another session
+        assert worker_got == ["Task 3: add /permissions mode"]
+        assert any("task #1 finished (done)" in w for w in woken), woken
+    inbox.cancel_all(close=True)
 
 
-def test_a_watch_goes_on_after_a_request_that_asked_questions(worker_pane):
+async def test_a_watch_goes_on_after_a_request_that_asked_questions(worker_pane):
     """A finished request's event counts the questions it asked (a number, not a list): the watcher reads it
     without failing, and still wakes the coordinator for the worker's next request."""
     worker_got: list[str] = []
@@ -637,19 +616,16 @@ def test_a_watch_goes_on_after_a_request_that_asked_questions(worker_pane):
     def finished() -> int:
         return sum("finished (done)" in w for w in woken)
 
-    async def _run():
-        async with both(chat_w, chat_c):
-            with with_session_context(chat_c.session_id, 1, str(worker_pane)), with_inbox(inbox):
-                watch_session("wwww")
-                send_to_session("wwww", "first task")
-                assert await wait_for(lambda: finished() >= 1), woken
-                send_to_session("wwww", "second task")
-                assert await wait_for(lambda: finished() >= 2), woken
-            assert worker_got == ["first task", "second task"]
-            assert not any("closed" in w for w in woken), woken
-        inbox.cancel_all(close=True)
-
-    asyncio.run(_run())
+    async with both(chat_w, chat_c):
+        with with_session_context(chat_c.session_id, 1, str(worker_pane)), with_inbox(inbox):
+            watch_session("wwww")
+            send_to_session("wwww", "first task")
+            assert await wait_for(lambda: finished() >= 1), woken
+            send_to_session("wwww", "second task")
+            assert await wait_for(lambda: finished() >= 2), woken
+        assert worker_got == ["first task", "second task"]
+        assert not any("closed" in w for w in woken), woken
+    inbox.cancel_all(close=True)
 
 
 def test_sessions_command_marks_live_sessions(live):

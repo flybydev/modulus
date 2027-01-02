@@ -259,22 +259,20 @@ def test_files_go_along_as_text_and_secret_ones_only_with_a_yes(live, repo):
 # A saved brief that can't be read
 # ----------------------------
 
-def test_a_saved_brief_that_cant_be_read_is_said_and_holds_back_its_branch(live):
-    async def _run():
-        chat = worker_chat()
-        async with running(chat):
-            chat.tasks.tasks[1].brief = Work(Brief(max_cost=3))
-            chat._save_session_tasks()
-            [item] = session_tasks("code", str(live), chat.conversation)
-            assert item["brief"]["max_cost"] == 3
-            item["brief"]["spent"] = "lots"
-            record_session("code", str(live), chat.conversation, tasks=[item])
-            chat._restore_tasks()
-            assert "can't be read" in brief_of(chat).hold() and brief_of(chat).now.fields() == {}
-        quiet = worker_chat()
-        assert addressing.saved_brief(quiet, item) is not None
-        assert "The brief that task #1 had can't be read" in " ".join(quiet.console.file.getvalue().split())
-    asyncio.run(_run())
+async def test_a_saved_brief_that_cant_be_read_is_said_and_holds_back_its_branch(live):
+    chat = worker_chat()
+    async with running(chat):
+        chat.tasks.tasks[1].brief = Work(Brief(max_cost=3))
+        chat._save_session_tasks()
+        [item] = session_tasks("code", str(live), chat.conversation)
+        assert item["brief"]["max_cost"] == 3
+        item["brief"]["spent"] = "lots"
+        record_session("code", str(live), chat.conversation, tasks=[item])
+        chat._restore_tasks()
+        assert "can't be read" in brief_of(chat).hold() and brief_of(chat).now.fields() == {}
+    quiet = worker_chat()
+    assert addressing.saved_brief(quiet, item) is not None
+    assert "The brief that task #1 had can't be read" in " ".join(quiet.console.file.getvalue().split())
 
 
 def test_a_new_brief_after_one_that_cant_be_read_isnt_called_unreadable(live):
@@ -308,130 +306,120 @@ def spends(dollars, files=None):
     return reply
 
 
-def test_stopped_work_stays_on_its_branch_until_a_request_says_to_merge_it_and_thats_allowed(briefed_worker, monkeypatch):
+async def test_stopped_work_stays_on_its_branch_until_a_request_says_to_merge_it_and_thats_allowed(briefed_worker, monkeypatch):
     merge_approval(monkeypatch, "ask")     # what isn't held back is asked about: allowed below, but for one that's declined
 
-    async def _run():
-        async with running(briefed_worker.boss), running(briefed_worker.chat):
-            briefed_worker.replies(spends(2), "Half of it")
-            told = await briefed_worker.ask("@task swap them", max_cost=1)
-            assert "Its brief's limit was reached: $1.00" in told and "Not merged: the work stopped at its brief's limit" in told
-            [branch] = flow_branches(briefed_worker.repo)
-            assert branch in told and 'a request that says "merge it"' in told
-            assert git(briefed_worker.repo, "show", f"{branch}:pkg/calc.py") == SWAPPED.strip()
+    async with running(briefed_worker.boss), running(briefed_worker.chat):
+        briefed_worker.replies(spends(2), "Half of it")
+        told = await briefed_worker.ask("@task swap them", max_cost=1)
+        assert "Its brief's limit was reached: $1.00" in told and "Not merged: the work stopped at its brief's limit" in told
+        [branch] = flow_branches(briefed_worker.repo)
+        assert branch in told and 'a request that says "merge it"' in told
+        assert git(briefed_worker.repo, "show", f"{branch}:pkg/calc.py") == SWAPPED.strip()
 
-            # A small, unrelated follow-up under a new brief: its own work passes everything, and waits too
-            briefed_worker.replies(tool_call("write_file", path="pkg/more.py", content="x = 1\n"), "Added x")
-            told = await briefed_worker.ask("@task add x", answer="merge", max_cost=50)
-            assert "Not merged: the work stopped at its brief's limit" in told and "limit was reached" not in told
-            assert content_on_origin(briefed_worker.repo, "pkg/more.py") is None and not briefed_worker.merged()
-            # The lead was told
-            assert "They and what you add stay on the branch" in str(briefed_worker.agents["code"].llm.messages[0])
+        # A small, unrelated follow-up under a new brief: its own work passes everything, and waits too
+        briefed_worker.replies(tool_call("write_file", path="pkg/more.py", content="x = 1\n"), "Added x")
+        told = await briefed_worker.ask("@task add x", answer="merge", max_cost=50)
+        assert "Not merged: the work stopped at its brief's limit" in told and "limit was reached" not in told
+        assert content_on_origin(briefed_worker.repo, "pkg/more.py") is None and not briefed_worker.merged()
+        # The lead was told
+        assert "They and what you add stay on the branch" in str(briefed_worker.agents["code"].llm.messages[0])
 
-            briefed_worker.replies("Merging")
-            told = await briefed_worker.ask("@task merge it", answer="keep it on its branch")
-            assert "left on its branch for the person to merge" in told and not briefed_worker.merged()
+        briefed_worker.replies("Merging")
+        told = await briefed_worker.ask("@task merge it", answer="keep it on its branch")
+        assert "left on its branch for the person to merge" in told and not briefed_worker.merged()
 
-            # Declined, it's held back as before: also from a request that says when to merge it
-            briefed_worker.replies(tool_call("write_file", path="pkg/other.py", content="z = 1\n"), "Added z")
-            told = await briefed_worker.ask("@task merge it once the tests pass", answer="merge")
-            assert "Not merged: the work stopped at its brief's limit" in told
-            assert git(briefed_worker.repo, "rev-parse", "HEAD") == briefed_worker.before
+        # Declined, it's held back as before: also from a request that says when to merge it
+        briefed_worker.replies(tool_call("write_file", path="pkg/other.py", content="z = 1\n"), "Added z")
+        told = await briefed_worker.ask("@task merge it once the tests pass", answer="merge")
+        assert "Not merged: the work stopped at its brief's limit" in told
+        assert git(briefed_worker.repo, "rev-parse", "HEAD") == briefed_worker.before
 
-            briefed_worker.replies("Merging")
-            told = await briefed_worker.ask("@task merge it", answer="merge")
-            assert briefed_worker.merged(), told
-            assert content_on_origin(briefed_worker.repo, "pkg/more.py") == "x = 1\n" and briefed_worker.work.hold() == ""
+        briefed_worker.replies("Merging")
+        told = await briefed_worker.ask("@task merge it", answer="merge")
+        assert briefed_worker.merged(), told
+        assert content_on_origin(briefed_worker.repo, "pkg/more.py") == "x = 1\n" and briefed_worker.work.hold() == ""
 
-            # Nothing is held back of what comes after it
-            briefed_worker.replies(tool_call("write_file", path="pkg/last.py", content="y = 1\n"), "Added y")
-            told = await briefed_worker.ask("@task add y", answer="merge")
-            assert await wait_for(lambda: content_on_origin(briefed_worker.repo, "pkg/last.py") == "y = 1\n"), told
-            assert briefed_worker.work.hold() == ""
-    asyncio.run(_run())
+        # Nothing is held back of what comes after it
+        briefed_worker.replies(tool_call("write_file", path="pkg/last.py", content="y = 1\n"), "Added y")
+        told = await briefed_worker.ask("@task add y", answer="merge")
+        assert await wait_for(lambda: content_on_origin(briefed_worker.repo, "pkg/last.py") == "y = 1\n"), told
+        assert briefed_worker.work.hold() == ""
 
 
-def test_a_raise_and_the_stopped_agents_finish_merge_the_work(briefed_worker):
-    async def _run():
-        async with running(briefed_worker.boss), running(briefed_worker.chat):
-            briefed_worker.replies(spends(2), "Half of it")
-            await briefed_worker.ask("@task swap them", max_cost=1)
-            assert not briefed_worker.merged()
-            briefed_worker.replies(tool_call("write_file", path="pkg/more.py", content="x = 1\n"), "All of it")
-            told = await briefed_worker.ask("@task finish it", answer="Raise it by $1.00")
-            assert await wait_for(briefed_worker.merged), told
-            assert briefed_worker.work.now.max_cost == pytest.approx(3) and briefed_worker.work.cut == {} and briefed_worker.work.hold() == ""
-    asyncio.run(_run())
+async def test_a_raise_and_the_stopped_agents_finish_merge_the_work(briefed_worker):
+    async with running(briefed_worker.boss), running(briefed_worker.chat):
+        briefed_worker.replies(spends(2), "Half of it")
+        await briefed_worker.ask("@task swap them", max_cost=1)
+        assert not briefed_worker.merged()
+        briefed_worker.replies(tool_call("write_file", path="pkg/more.py", content="x = 1\n"), "All of it")
+        told = await briefed_worker.ask("@task finish it", answer="Raise it by $1.00")
+        assert await wait_for(briefed_worker.merged), told
+        assert briefed_worker.work.now.max_cost == pytest.approx(3) and briefed_worker.work.cut == {} and briefed_worker.work.hold() == ""
 
 
-def test_a_request_that_stops_halfway_doesnt_merge_itself_and_a_plain_merge_it_does_with_nothing_left(briefed_worker):
-    async def _run():
-        async with running(briefed_worker.boss), running(briefed_worker.chat):
-            briefed_worker.replies(spends(2), "Half of it")
-            await briefed_worker.ask("@task swap them", max_cost=1)
-            briefed_worker.replies(spends(2, {"pkg/more.py": "x = 1\n"}), "Half of more")
-            told = await briefed_worker.ask("@task merge it", max_cost=1)
-            assert "this request had to stop too" in told and not briefed_worker.merged()
+async def test_a_request_that_stops_halfway_doesnt_merge_itself_and_a_plain_merge_it_does_with_nothing_left(briefed_worker):
+    async with running(briefed_worker.boss), running(briefed_worker.chat):
+        briefed_worker.replies(spends(2), "Half of it")
+        await briefed_worker.ask("@task swap them", max_cost=1)
+        briefed_worker.replies(spends(2, {"pkg/more.py": "x = 1\n"}), "Half of more")
+        told = await briefed_worker.ask("@task merge it", max_cost=1)
+        assert "this request had to stop too" in told and not briefed_worker.merged()
 
-            told = await briefed_worker.ask("@task merge it")
-            assert await wait_for(briefed_worker.merged), told
-    asyncio.run(_run())
+        told = await briefed_worker.ask("@task merge it")
+        assert await wait_for(briefed_worker.merged), told
 
 
-def test_stopped_work_is_held_back_after_a_restart_and_only_the_requests_own_words_merge_it(briefed_worker):
+async def test_stopped_work_is_held_back_after_a_restart_and_only_the_requests_own_words_merge_it(briefed_worker):
     saved = []
 
     def half():
         saved.extend(session_tasks("code", str(briefed_worker.repo), briefed_worker.chat.conversation))
         return "Half of it"
 
-    async def _run():
-        async with running(briefed_worker.boss):
-            async with running(briefed_worker.chat):
-                briefed_worker.replies(spends(2), half)
-                await briefed_worker.ask("@task swap them", max_cost=1)
-                # Before the step it stopped in was over, so a crash can't lose it
-                assert saved[0]["brief"]["cut"] == {"max_cost": ["code"]}
-            async with running(briefed_worker.start()):
-                assert briefed_worker.work.cut == {"max_cost": ["code"]}
-                task = briefed_worker.chat.tasks.tasks[1]
-                briefed_worker.replies("Nothing to do")
-                task.left_behind = "merge it"
-                told = await briefed_worker.ask("@task go on", max_cost=50)
-                assert "merge it" in str(briefed_worker.agents["code"].llm.messages[0])     # it did come along
-                assert "Not merged: the work stopped at its brief's limit" in told and not briefed_worker.merged()
-                assert briefed_worker.work.hold()
-
-                # Nor do they take away from a request that says it
-                task.left_behind = "The tests have to pass first."
-                told = await briefed_worker.ask("@task merge it")
-                assert await wait_for(briefed_worker.merged), told
-    asyncio.run(_run())
-
-
-def test_resume_of_a_run_that_stopped_at_its_briefs_limit_keeps_the_brief_and_stays_unmerged(briefed_worker):
-    """/resume, from another conversation, of a run that was paused after its lead had to stop."""
-    async def _run():
-        async with running(briefed_worker.boss), running(briefed_worker.chat), briefed_worker.answering():
-            task = briefed_worker.chat.tasks.tasks[1]
-
-            def half():
-                task.event.cancel.set()     # as Esc does: the run is paused after this step
-                return "Half of it"
+    async with running(briefed_worker.boss):
+        async with running(briefed_worker.chat):
             briefed_worker.replies(spends(2), half)
-            assert "Error" not in await session_tool("send_to_session", WORKER, "@task swap them", max_cost=1)
-            assert await wait_for(lambda: task.status == "stopped" and task.event is None)
-            [record] = briefed_worker.deployment.run_store.resumable()
-            assert briefed_worker.work.stopped == "max_cost"
+            await briefed_worker.ask("@task swap them", max_cost=1)
+            # Before the step it stopped in was over, so a crash can't lose it
+            assert saved[0]["brief"]["cut"] == {"max_cost": ["code"]}
+        async with running(briefed_worker.start()):
+            assert briefed_worker.work.cut == {"max_cost": ["code"]}
+            task = briefed_worker.chat.tasks.tasks[1]
+            briefed_worker.replies("Nothing to do")
+            task.left_behind = "merge it"
+            told = await briefed_worker.ask("@task go on", max_cost=50)
+            assert "merge it" in str(briefed_worker.agents["code"].llm.messages[0])     # it did come along
+            assert "Not merged: the work stopped at its brief's limit" in told and not briefed_worker.merged()
+            assert briefed_worker.work.hold()
 
-            briefed_worker.chat.handle("/new")
-            assert briefed_worker.work is None
-            briefed_worker.replies("Half of it")
-            await asyncio.to_thread(briefed_worker.chat.resume, record.id)
-            assert briefed_worker.work.now.max_cost == 1 and briefed_worker.work.cut == {"max_cost": ["code"]}
-            assert not briefed_worker.merged() and len(flow_branches(briefed_worker.repo)) == 1
-            assert record.id not in [r.id for r in briefed_worker.deployment.run_store.resumable()]
-    asyncio.run(_run())
+            # Nor do they take away from a request that says it
+            task.left_behind = "The tests have to pass first."
+            told = await briefed_worker.ask("@task merge it")
+            assert await wait_for(briefed_worker.merged), told
+
+
+async def test_resume_of_a_run_that_stopped_at_its_briefs_limit_keeps_the_brief_and_stays_unmerged(briefed_worker):
+    """/resume, from another conversation, of a run that was paused after its lead had to stop."""
+    async with running(briefed_worker.boss), running(briefed_worker.chat), briefed_worker.answering():
+        task = briefed_worker.chat.tasks.tasks[1]
+
+        def half():
+            task.event.cancel.set()     # as Esc does: the run is paused after this step
+            return "Half of it"
+        briefed_worker.replies(spends(2), half)
+        assert "Error" not in await session_tool("send_to_session", WORKER, "@task swap them", max_cost=1)
+        assert await wait_for(lambda: task.status == "stopped" and task.event is None)
+        [record] = briefed_worker.deployment.run_store.resumable()
+        assert briefed_worker.work.stopped == "max_cost"
+
+        briefed_worker.chat.handle("/new")
+        assert briefed_worker.work is None
+        briefed_worker.replies("Half of it")
+        await asyncio.to_thread(briefed_worker.chat.resume, record.id)
+        assert briefed_worker.work.now.max_cost == 1 and briefed_worker.work.cut == {"max_cost": ["code"]}
+        assert not briefed_worker.merged() and len(flow_branches(briefed_worker.repo)) == 1
+        assert record.id not in [r.id for r in briefed_worker.deployment.run_store.resumable()]
 
 
 # ----------------------------
@@ -489,11 +477,9 @@ def test_only_the_words_of_the_request_from_who_may_say_so_count(asked, said, me
     assert work.hold()      # until it has merged
 
 
-def test_a_brief_whose_branch_has_no_work_of_before_holds_nothing_back(briefed_worker):
-    async def _run():
-        async with running(briefed_worker.boss), running(briefed_worker.chat):
-            briefed_worker.chat.tasks.tasks[1].brief = Work(Brief(), held=["max_cost"])
-            briefed_worker.replies(lambda: write_in_worktree({"pkg/calc.py": SWAPPED}))
-            told = await briefed_worker.ask("@task swap them")
-            assert await wait_for(briefed_worker.merged), told
-    asyncio.run(_run())
+async def test_a_brief_whose_branch_has_no_work_of_before_holds_nothing_back(briefed_worker):
+    async with running(briefed_worker.boss), running(briefed_worker.chat):
+        briefed_worker.chat.tasks.tasks[1].brief = Work(Brief(), held=["max_cost"])
+        briefed_worker.replies(lambda: write_in_worktree({"pkg/calc.py": SWAPPED}))
+        told = await briefed_worker.ask("@task swap them")
+        assert await wait_for(briefed_worker.merged), told

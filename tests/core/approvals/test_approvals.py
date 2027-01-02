@@ -359,7 +359,7 @@ def test_a_command_for_a_pane_needs_what_it_needs_elsewhere(repo):
 
 # --- Who answered ---
 
-def test_the_log_says_who_gave_each_answer(live, repo, monkeypatch):
+async def test_the_log_says_who_gave_each_answer(live, repo, monkeypatch):
     monkeypatch.delenv(SESSION_ENV, raising=False)      # set when an agent runs the tests
     # A kept question's answer wakes it with a message, which asks nothing
     worker = chat_as(WORKER, BOSS, lambda text: str(text == "touch a.txt" and shell._approve(text)))
@@ -390,21 +390,19 @@ def test_the_log_says_who_gave_each_answer(live, repo, monkeypatch):
         (1, lambda id: boss(id, answer="yes"), coordinator), (1, lambda id: answer_here(worker, "yes"), "person"),
         (2, lambda id: boss(id, answer="yes to all"), coordinator), (2, lambda id: answer_here(worker, "yes to all"), "person")]
 
-    async def main():
-        async with running(worker):
-            for way, answer, by in ways:
-                done = len(decisions())
-                if isinstance(way, str):
-                    ask(worker, "touch a.txt")
-                else:
-                    with with_inbox(task.inbox), unattended():
-                        assert all(shell._approve(f"touch {done}-{n}.txt") for n in range(way))
-                await until(lambda: task.questions and the_question(worker)["id"] in pending_ids())
-                await asyncio.to_thread(answer, the_question(worker)["id"])
-                expected = [by] if isinstance(way, str) else [None] * way + [by] * way     # asked, then answered
-                await until(lambda: len(decisions()) == done + len(expected) and not worker._textual_app._focused_task_busy())
-                assert [e.get("answered_by") for e in decisions()[done:]] == expected, way
-    asyncio.run(main())
+    async with running(worker):
+        for way, answer, by in ways:
+            done = len(decisions())
+            if isinstance(way, str):
+                ask(worker, "touch a.txt")
+            else:
+                with with_inbox(task.inbox), unattended():
+                    assert all(shell._approve(f"touch {done}-{n}.txt") for n in range(way))
+            await until(lambda: task.questions and the_question(worker)["id"] in pending_ids())
+            await asyncio.to_thread(answer, the_question(worker)["id"])
+            expected = [by] if isinstance(way, str) else [None] * way + [by] * way     # asked, then answered
+            await until(lambda: len(decisions()) == done + len(expected) and not worker._textual_app._focused_task_busy())
+            assert [e.get("answered_by") for e in decisions()[done:]] == expected, way
 
 
 def test_the_line_by_line_chat_says_who_typed_the_answer(repo, monkeypatch):

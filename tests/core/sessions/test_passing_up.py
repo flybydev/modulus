@@ -191,18 +191,16 @@ def test_the_levels_that_passed_a_question_up_hear_what_the_person_answered(live
     assert answers == ["MIT"] and (len(lowest), len(middle)) == (1, 1)
 
 
-def test_a_question_that_is_taken_back_tells_no_level_of_an_answer(live, told):
+async def test_a_question_that_is_taken_back_tells_no_level_of_an_answer(live, told):
     answers = []
     worker = chat_as(WORKER, MANAGER, asker(answers, QUESTION))
 
-    async def _run():
-        async with running(level(BOSS, None, [])), running(level(MANAGER, BOSS, [], pass_up=True)):
-            async with running(worker):
-                ask(worker)
-                assert await wait_for(lambda: ids(BOSS) and len(everywhere()) == 2)
-            assert everywhere() == []
-            assert [r for s in (MANAGER, BOSS) for r in reports.pending(s) if r.kind == protocol.ANSWER] == []
-    asyncio.run(_run())
+    async with running(level(BOSS, None, [])), running(level(MANAGER, BOSS, [], pass_up=True)):
+        async with running(worker):
+            ask(worker)
+            assert await wait_for(lambda: ids(BOSS) and len(everywhere()) == 2)
+        assert everywhere() == []
+        assert [r for s in (MANAGER, BOSS) for r in reports.pending(s) if r.kind == protocol.ANSWER] == []
 
 
 def test_what_only_the_person_allows_skips_the_levels_and_none_of_them_can_allow_it(live, told, monkeypatch):
@@ -235,23 +233,21 @@ def test_what_only_the_person_allows_skips_the_levels_and_none_of_them_can_allow
     assert top == [] and len(told) == 1
 
 
-def test_passing_up_a_question_never_lets_a_level_allow_more(live):
+async def test_passing_up_a_question_never_lets_a_level_allow_more(live):
     """A copy that got up there all the same (a manager on 0.59, a file someone wrote) is held to the same rule."""
     def respond(text):
         with only_the_person():
             return asker([], "Delete the disk?", choices=["yes", "no"])(text)
     worker = chat_as(WORKER, MANAGER, respond)
 
-    async def _run():
-        async with running(worker):
-            ask(worker)
-            assert await wait_for(lambda: ids(MANAGER))
-            question = ids(MANAGER)[0]
-            assert reports.pass_up(MANAGER, question, BOSS)
-            with with_session_context(BOSS, 1, str(live)):
-                assert "only the person can say yes" in answer_session("wwww", question, "yes")
-                assert "Answered" in answer_session("wwww", question, "no")
-    asyncio.run(_run())
+    async with running(worker):
+        ask(worker)
+        assert await wait_for(lambda: ids(MANAGER))
+        question = ids(MANAGER)[0]
+        assert reports.pass_up(MANAGER, question, BOSS)
+        with with_session_context(BOSS, 1, str(live)):
+            assert "only the person can say yes" in answer_session("wwww", question, "yes")
+            assert "Answered" in answer_session("wwww", question, "no")
 
 
 @pytest.mark.parametrize("how", ["closed", "crashed"])

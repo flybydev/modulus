@@ -33,7 +33,7 @@ from tests.support.waiting import wait_for
 get_classifier_llm = classifier.get_classifier_llm
 
 
-def test_auto_turn_run_command_waits_for_the_person_without_blocking(tmp_path, monkeypatch):
+async def test_auto_turn_run_command_waits_for_the_person_without_blocking(tmp_path, monkeypatch):
     """An automatic turn's run_command approval is left for the person without blocking, and shown in /watchers."""
     monkeypatch.setenv("MODULUS_DISABLE_SESSION_BUS", "1")
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
@@ -50,25 +50,22 @@ def test_auto_turn_run_command_waits_for_the_person_without_blocking(tmp_path, m
 
     chat = make_chat(reply)
 
-    async def _run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)):
-            chat.run_request(chat.tasks.current, "[automatic] wake-up: check branch")
-            assert await wait_for(done.is_set), "automatic turn blocked instead of refusing"
-            assert approval_results and approval_results[0] is not None
-            assert "not done" in approval_results[0] and "waiting" in approval_results[0]
-            assert not chat.tasks.current.auto_refusals
-            assert len(chat.tasks.current.inbox.kept_questions()) == 1
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)):
+        chat.run_request(chat.tasks.current, "[automatic] wake-up: check branch")
+        assert await wait_for(done.is_set), "automatic turn blocked instead of refusing"
+        assert approval_results and approval_results[0] is not None
+        assert "not done" in approval_results[0] and "waiting" in approval_results[0]
+        assert not chat.tasks.current.auto_refusals
+        assert len(chat.tasks.current.inbox.kept_questions()) == 1
 
-            transcript_text = "\n".join(str(x) for x in chat.tasks.current.transcript)
-            assert "waiting for your answer:" in transcript_text
+        transcript_text = "\n".join(str(x) for x in chat.tasks.current.transcript)
+        assert "waiting for your answer:" in transcript_text
 
-            # /watchers lists the question, with the request it came from
-            chat.handle("/watchers")
-            listed = "\n".join(str(x) for x in chat.tasks.current.transcript)[len(transcript_text):]
-            assert "git push origin main" in listed and "wake-up: check branch" in listed
-
-    asyncio.run(_run())
+        # /watchers lists the question, with the request it came from
+        chat.handle("/watchers")
+        listed = "\n".join(str(x) for x in chat.tasks.current.transcript)[len(transcript_text):]
+        assert "git push origin main" in listed and "wake-up: check branch" in listed
 
 
 def test_classifier_policy_approves_pytest_and_refuses_push_and_dangerous(tmp_path, monkeypatch):
@@ -120,7 +117,7 @@ def test_classifier_policy_approves_pytest_and_refuses_push_and_dangerous(tmp_pa
         assert any("automatic turn refused" in r and "rm -rf /" in r and "dangerous" in r for r in reported)
 
 
-def test_person_driven_turn_still_asks(tmp_path, monkeypatch):
+async def test_person_driven_turn_still_asks(tmp_path, monkeypatch):
     """Person-driven turns are unchanged: not unattended, can_ask() is True, and ask_user asks."""
     monkeypatch.setenv("MODULUS_DISABLE_SESSION_BUS", "1")
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
@@ -138,16 +135,13 @@ def test_person_driven_turn_still_asks(tmp_path, monkeypatch):
     chat = make_chat(reply)
     chat._make_task_asker = lambda task: (lambda q, choices=None: "yes")  # type: ignore[method-assign]
 
-    async def _run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)):
-            chat.run_request(chat.tasks.current, "please run the migration")
-            assert await wait_for(done.is_set)
-            assert observed["is_unattended"] is False
-            assert observed["can_ask"] is True
-            assert observed["answer"] == "yes"
-
-    asyncio.run(_run())
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)):
+        chat.run_request(chat.tasks.current, "please run the migration")
+        assert await wait_for(done.is_set)
+        assert observed["is_unattended"] is False
+        assert observed["can_ask"] is True
+        assert observed["answer"] == "yes"
 
 
 def test_classifier_policy_from_modulus_toml_vars_and_real_llm_builder(tmp_path, monkeypatch):
@@ -190,7 +184,7 @@ def test_classifier_policy_from_modulus_toml_vars_and_real_llm_builder(tmp_path,
     assert "boom" in verdict.reason
 
 
-def test_background_helper_from_person_turn_leaves_its_question(tmp_path, monkeypatch):
+async def test_background_helper_from_person_turn_leaves_its_question(tmp_path, monkeypatch):
     """A background helper spawned from a person-driven turn leaves its question in the task it works for."""
     import contextvars
 
@@ -215,15 +209,12 @@ def test_background_helper_from_person_turn_leaves_its_question(tmp_path, monkey
 
     chat = make_chat(reply)
 
-    async def _run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)):
-            chat.run_request(chat.tasks.current, "spawn a helper")
-            assert helper_done.wait(timeout=5)
-            assert "not done" in str(helper_result["denied"])
-            assert ["git push origin main" in q.question for q in chat.tasks.current.inbox.kept_questions()] == [True]
-
-    asyncio.run(_run())
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)):
+        chat.run_request(chat.tasks.current, "spawn a helper")
+        assert helper_done.wait(timeout=5)
+        assert "not done" in str(helper_result["denied"])
+        assert ["git push origin main" in q.question for q in chat.tasks.current.inbox.kept_questions()] == [True]
 
 
 def test_piped_input_enforces_unattended(tmp_path, monkeypatch):
@@ -292,33 +283,31 @@ def test_an_automatic_turn_leaves_its_question_does_other_work_and_hears_the_ans
         (None, "pending"), ("yes", "allowed") if allowed else ("no", "declined")]
 
 
-def test_questions_come_in_order_and_esc_leaves_one_for_later(code_chat):
+async def test_questions_come_in_order_and_esc_leaves_one_for_later(code_chat):
     made = code_chat(tool_call("run_command", command="touch a.txt"), tool_call("run_command", command="mkdir b.d"),
                      "Both wait.", "ok", "ok")
     chat = made.chat
 
-    async def run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)) as pilot:
-            task = chat.tasks.current
-            task.inbox.deliver("[automatic] wake-up: go on")
-            await _until(lambda: made.answers and not app._focused_task_busy())
-            await pilot.press("x")
-            [batch] = task.questions
-            assert "1. $ touch a.txt" in batch["question"] and "2. $ mkdir b.d" in batch["question"]
-            await pilot.press("3")       # choose one by one
-            shown = [q["question"] for q in task.questions]
-            assert len(shown) == 2 and "touch a.txt" in shown[0] and "mkdir b.d" in shown[1]
-            await pilot.press("escape")
-            await pilot.press("4")
-            await _until(lambda: len(made.answers) == 2 and not app._focused_task_busy())
-            assert "mkdir b.d" in made.requests[1]
-            # Put off: a key types again, and only the command brings it back
-            await pilot.press("x", "backspace")
-            assert not task.questions and len(task.inbox.kept_questions()) == 1
-            chat.handle("/watchers ask")
-            assert ["touch a.txt" in q["question"] for q in task.questions] == [True]
-    asyncio.run(run())
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)) as pilot:
+        task = chat.tasks.current
+        task.inbox.deliver("[automatic] wake-up: go on")
+        await _until(lambda: made.answers and not app._focused_task_busy())
+        await pilot.press("x")
+        [batch] = task.questions
+        assert "1. $ touch a.txt" in batch["question"] and "2. $ mkdir b.d" in batch["question"]
+        await pilot.press("3")       # choose one by one
+        shown = [q["question"] for q in task.questions]
+        assert len(shown) == 2 and "touch a.txt" in shown[0] and "mkdir b.d" in shown[1]
+        await pilot.press("escape")
+        await pilot.press("4")
+        await _until(lambda: len(made.answers) == 2 and not app._focused_task_busy())
+        assert "mkdir b.d" in made.requests[1]
+        # Put off: a key types again, and only the command brings it back
+        await pilot.press("x", "backspace")
+        assert not task.questions and len(task.inbox.kept_questions()) == 1
+        chat.handle("/watchers ask")
+        assert ["touch a.txt" in q["question"] for q in task.questions] == [True]
 
 
 @pytest.mark.parametrize("key, allowed", [("1", True), ("4", False)])
@@ -378,32 +367,30 @@ async def _idle(app):
     await _until(lambda: not app._focused_task_busy())
 
 
-def test_a_kept_question_shows_by_itself_and_only_its_first_key_is_ignored(code_chat):
+async def test_a_kept_question_shows_by_itself_and_only_its_first_key_is_ignored(code_chat):
     made = code_chat("ok")
     chat = made.chat
 
-    async def run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)) as pilot:
-            task = chat.tasks.current
-            told = []
-            chat._get_notifier().notify_auto = lambda *args, **kwargs: told.append(args)
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)) as pilot:
+        task = chat.tasks.current
+        told = []
+        chat._get_notifier().notify_auto = lambda *args, **kwargs: told.append(args)
 
-            def helper():
-                with with_inbox(task.inbox), unattended():
-                    shell._approve("touch a.txt")
-            await asyncio.to_thread(helper)         # the task itself is idle all the time
-            await _until(lambda: "touch a.txt" in _on_screen(app))
-            assert len(told) == 1 and "press a key" not in "\n".join(map(str, task.transcript))
-            await pilot.press("1")
-            assert len(task.questions) == 1 and decisions()[-1]["outcome"] == "pending"
-            await pilot.press("1")
-            await _until(lambda: made.requests)
-            assert "allowed this: touch a.txt" in made.requests[0]
-    asyncio.run(run())
+        def helper():
+            with with_inbox(task.inbox), unattended():
+                shell._approve("touch a.txt")
+        await asyncio.to_thread(helper)         # the task itself is idle all the time
+        await _until(lambda: "touch a.txt" in _on_screen(app))
+        assert len(told) == 1 and "press a key" not in "\n".join(map(str, task.transcript))
+        await pilot.press("1")
+        assert len(task.questions) == 1 and decisions()[-1]["outcome"] == "pending"
+        await pilot.press("1")
+        await _until(lambda: made.requests)
+        assert "allowed this: touch a.txt" in made.requests[0]
 
 
-def test_a_kept_question_waits_for_the_turn_to_end(code_chat):
+async def test_a_kept_question_waits_for_the_turn_to_end(code_chat):
     asked, go_on = threading.Event(), threading.Event()
 
     def turn(text):
@@ -413,40 +400,36 @@ def test_a_kept_question_waits_for_the_turn_to_end(code_chat):
         return "It waits."
     chat = make_chat(turn)
 
-    async def run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)):
-            task = chat.tasks.current
-            task.inbox.deliver("[automatic] wake-up: go on")
-            await _until(asked.is_set)
-            app._tick()
-            assert task.inbox.kept_questions() and not task.questions and not _on_screen(app)
-            go_on.set()
-            await _until(lambda: "touch a.txt" in _on_screen(app))
-    asyncio.run(run())
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)):
+        task = chat.tasks.current
+        task.inbox.deliver("[automatic] wake-up: go on")
+        await _until(asked.is_set)
+        app._tick()
+        assert task.inbox.kept_questions() and not task.questions and not _on_screen(app)
+        go_on.set()
+        await _until(lambda: "touch a.txt" in _on_screen(app))
 
 
-def test_a_kept_question_waits_for_an_empty_prompt(code_chat):
+async def test_a_kept_question_waits_for_an_empty_prompt(code_chat):
     made = code_chat(tool_call("run_command", command="touch a.txt"), "It waits.")
     chat = made.chat
 
-    async def run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)) as pilot:
-            task = chat.tasks.current
-            await pilot.press("h", "i")
-            task.inbox.deliver("[automatic] wake-up: go on")
-            await _until(lambda: made.answers)
-            await _idle(app)
-            app._tick()
-            await pilot.press("1")
-            assert chat._draft == "hi1" and not task.questions and not _on_screen(app)
-            await pilot.press("backspace", "backspace", "backspace")
-            await _until(lambda: "touch a.txt" in _on_screen(app))
-    asyncio.run(run())
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)) as pilot:
+        task = chat.tasks.current
+        await pilot.press("h", "i")
+        task.inbox.deliver("[automatic] wake-up: go on")
+        await _until(lambda: made.answers)
+        await _idle(app)
+        app._tick()
+        await pilot.press("1")
+        assert chat._draft == "hi1" and not task.questions and not _on_screen(app)
+        await pilot.press("backspace", "backspace", "backspace")
+        await _until(lambda: "touch a.txt" in _on_screen(app))
 
 
-def test_an_automatic_turn_runs_past_the_question_on_screen_which_comes_back(code_chat):
+async def test_an_automatic_turn_runs_past_the_question_on_screen_which_comes_back(code_chat):
     started, go_on, requests = threading.Event(), threading.Event(), []
 
     def turn(text):
@@ -459,31 +442,29 @@ def test_an_automatic_turn_runs_past_the_question_on_screen_which_comes_back(cod
         return f"answer {len(requests)}"
     chat = make_chat(turn)
 
-    async def run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)) as pilot:
-            task = chat.tasks.current
-            task.inbox.deliver("[automatic] wake-up: go on")
-            await _until(lambda: _on_screen(app))
-            await pilot.press("x", *"only b")
-            [asked] = task.questions
-            assert app._question_buf == "only b"
-            task.inbox.deliver("[automatic] wake-up: again")
-            await _until(started.is_set)
-            await _until(lambda: not _on_screen(app))
-            # Still open for a coordinator and `modulus answer`, but a key here goes to the prompt
-            assert [info["id"] for info in app.pending_question_infos()] == [asked["id"]]
-            assert app.pending_question_infos()[0]["kept"] is True
-            await pilot.press("1", "backspace")
-            go_on.set()
-            await _until(lambda: _on_screen(app))
-            assert list(task.questions) == [asked] and app._question_buf == "only b"
-            await pilot.press("enter")               # it came back by itself: ignored
-            assert list(task.questions) == [asked]
-            await pilot.press(*" too", "enter")
-            await _until(lambda: len(requests) == 3)
-            assert "only b too" in requests[2]
-    asyncio.run(run())
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)) as pilot:
+        task = chat.tasks.current
+        task.inbox.deliver("[automatic] wake-up: go on")
+        await _until(lambda: _on_screen(app))
+        await pilot.press("x", *"only b")
+        [asked] = task.questions
+        assert app._question_buf == "only b"
+        task.inbox.deliver("[automatic] wake-up: again")
+        await _until(started.is_set)
+        await _until(lambda: not _on_screen(app))
+        # Still open for a coordinator and `modulus answer`, but a key here goes to the prompt
+        assert [info["id"] for info in app.pending_question_infos()] == [asked["id"]]
+        assert app.pending_question_infos()[0]["kept"] is True
+        await pilot.press("1", "backspace")
+        go_on.set()
+        await _until(lambda: _on_screen(app))
+        assert list(task.questions) == [asked] and app._question_buf == "only b"
+        await pilot.press("enter")               # it came back by itself: ignored
+        assert list(task.questions) == [asked]
+        await pilot.press(*" too", "enter")
+        await _until(lambda: len(requests) == 3)
+        assert "only b too" in requests[2]
 
 
 def test_a_kept_question_doesnt_hold_back_the_approval_a_request_waits_for(repo, code_chat):
@@ -508,7 +489,7 @@ def test_a_kept_question_doesnt_hold_back_the_approval_a_request_waits_for(repo,
 
 
 @pytest.mark.parametrize("seconds, expected", [(3600.0, True), (0.0, False)])
-def test_asking_for_the_questions_counts_as_reading_them_only_for_a_moment(code_chat, monkeypatch, seconds, expected):
+async def test_asking_for_the_questions_counts_as_reading_them_only_for_a_moment(code_chat, monkeypatch, seconds, expected):
     """/watchers ask during a turn: a question that shows long after it comes by itself."""
     monkeypatch.setattr(bottom_dock, "EXPECTED_SECONDS", seconds)
     asked, go_on, requests = threading.Event(), threading.Event(), []
@@ -522,127 +503,115 @@ def test_asking_for_the_questions_counts_as_reading_them_only_for_a_moment(code_
         return "It waits."
     chat = make_chat(turn)
 
-    async def run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)) as pilot:
-            task = chat.tasks.current
-            task.inbox.deliver("[automatic] wake-up: go on")
-            await _until(asked.is_set)
-            chat.handle("/watchers ask")
-            assert len(task.questions) == 1 and not _on_screen(app)
-            go_on.set()
-            await _until(lambda: _on_screen(app))
-            await pilot.press("1")
-            assert bool(task.inbox.kept_questions()) is not expected
-    asyncio.run(run())
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)) as pilot:
+        task = chat.tasks.current
+        task.inbox.deliver("[automatic] wake-up: go on")
+        await _until(asked.is_set)
+        chat.handle("/watchers ask")
+        assert len(task.questions) == 1 and not _on_screen(app)
+        go_on.set()
+        await _until(lambda: _on_screen(app))
+        await pilot.press("1")
+        assert bool(task.inbox.kept_questions()) is not expected
 
 
-def test_an_ignored_key_starts_the_pause_again(code_chat, monkeypatch):
+async def test_an_ignored_key_starts_the_pause_again(code_chat, monkeypatch):
     made = code_chat(tool_call("run_command", command="touch a.txt"), "It waits.")
     now = [1000.0]
     monkeypatch.setattr(bottom_dock, "KEPT_QUESTION_PAUSE", 0.6)
 
-    async def run():
-        app = ModulusTerminalApp(made.chat)
-        async with app.run_test(size=(100, 30)):
-            task = made.chat.tasks.current
-            task.inbox.deliver("[automatic] wake-up: go on")
-            await _until(lambda: _on_screen(app))
-            [asked] = task.questions
-            monkeypatch.setattr(bottom_dock, "time", SimpleNamespace(monotonic=lambda: now[0]))
-            ignored = []
-            # An hour later someone types without looking, each key within the pause of the last one
-            for _ in range(4):
-                ignored.append(app._too_early(asked))
-                now[0] += 0.4
-            now[0] += 0.3
-            assert ignored == [True] * 4 and not app._too_early(asked)
-    asyncio.run(run())
+    app = ModulusTerminalApp(made.chat)
+    async with app.run_test(size=(100, 30)):
+        task = made.chat.tasks.current
+        task.inbox.deliver("[automatic] wake-up: go on")
+        await _until(lambda: _on_screen(app))
+        [asked] = task.questions
+        monkeypatch.setattr(bottom_dock, "time", SimpleNamespace(monotonic=lambda: now[0]))
+        ignored = []
+        # An hour later someone types without looking, each key within the pause of the last one
+        for _ in range(4):
+            ignored.append(app._too_early(asked))
+            now[0] += 0.4
+        now[0] += 0.3
+        assert ignored == [True] * 4 and not app._too_early(asked)
 
 
-def test_a_paste_that_comes_with_the_question_is_ignored(code_chat):
+async def test_a_paste_that_comes_with_the_question_is_ignored(code_chat):
     made = code_chat(tool_call("run_command", command="touch a.txt"), "It waits.")
 
-    async def run():
-        app = ModulusTerminalApp(made.chat)
-        async with app.run_test(size=(100, 30)):
-            made.chat.tasks.current.inbox.deliver("[automatic] wake-up: go on")
-            await _until(lambda: _on_screen(app))
-            app.on_paste(events.Paste("yes"))
-            assert app._question_buf == ""
-            app.on_paste(events.Paste("yes"))
-            assert app._question_buf == "yes"
-    asyncio.run(run())
+    app = ModulusTerminalApp(made.chat)
+    async with app.run_test(size=(100, 30)):
+        made.chat.tasks.current.inbox.deliver("[automatic] wake-up: go on")
+        await _until(lambda: _on_screen(app))
+        app.on_paste(events.Paste("yes"))
+        assert app._question_buf == ""
+        app.on_paste(events.Paste("yes"))
+        assert app._question_buf == "yes"
 
 
-def test_a_question_put_off_stays_off_when_the_task_goes_on(code_chat):
+async def test_a_question_put_off_stays_off_when_the_task_goes_on(code_chat):
     made = code_chat(tool_call("run_command", command="touch a.txt"), "It waits.", "Woken.")
     chat = made.chat
 
-    async def run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)) as pilot:
-            task = chat.tasks.current
-            task.inbox.deliver("[automatic] wake-up: go on")
-            await _until(lambda: _on_screen(app))
-            await pilot.press("x", "escape")
-            task.inbox.deliver("[automatic] wake-up: again")
-            await _until(lambda: made.answers[1:] == ["Woken."])
-            await _idle(app)
-            app._tick()
-            assert not task.questions and not _on_screen(app) and len(task.inbox.kept_questions()) == 1
-    asyncio.run(run())
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)) as pilot:
+        task = chat.tasks.current
+        task.inbox.deliver("[automatic] wake-up: go on")
+        await _until(lambda: _on_screen(app))
+        await pilot.press("x", "escape")
+        task.inbox.deliver("[automatic] wake-up: again")
+        await _until(lambda: made.answers[1:] == ["Woken."])
+        await _idle(app)
+        app._tick()
+        assert not task.questions and not _on_screen(app) and len(task.inbox.kept_questions()) == 1
 
 
-def test_a_question_being_answered_elsewhere_isnt_put_again(code_chat):
+async def test_a_question_being_answered_elsewhere_isnt_put_again(code_chat):
     """Between leaving the screen and reaching the inbox, an answer from another thread is in neither."""
     made = code_chat(tool_call("run_command", command="touch a.txt"), "It waits.", "ok")
     chat = made.chat
 
-    async def run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)):
-            task = chat.tasks.current
-            task.inbox.deliver("[automatic] wake-up: go on")
-            await _until(lambda: _on_screen(app))
-            [asked] = task.questions
-            answered, half, go_on = asked["then"], threading.Event(), threading.Event()
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)):
+        task = chat.tasks.current
+        task.inbox.deliver("[automatic] wake-up: go on")
+        await _until(lambda: _on_screen(app))
+        [asked] = task.questions
+        answered, half, go_on = asked["then"], threading.Event(), threading.Event()
 
-            def slowly(answer):
-                half.set()
-                go_on.wait(10)
-                answered(answer)
-            asked["then"] = slowly
-            other = threading.Thread(target=app.answer_question, args=(asked["id"], "no"))
-            other.start()
-            await _until(half.is_set)
-            app._tick()
-            assert not task.questions and task.inbox.kept_questions()
-            go_on.set()
-            await asyncio.to_thread(other.join, 10)
-            assert not task.questions and not task.inbox.kept_questions()
-            await _until(lambda: len(made.answers) == 2)
-    asyncio.run(run())
+        def slowly(answer):
+            half.set()
+            go_on.wait(10)
+            answered(answer)
+        asked["then"] = slowly
+        other = threading.Thread(target=app.answer_question, args=(asked["id"], "no"))
+        other.start()
+        await _until(half.is_set)
+        app._tick()
+        assert not task.questions and task.inbox.kept_questions()
+        go_on.set()
+        await asyncio.to_thread(other.join, 10)
+        assert not task.questions and not task.inbox.kept_questions()
+        await _until(lambda: len(made.answers) == 2)
 
 
-def test_a_shown_question_doesnt_hold_up_wake_ups_and_new_drops_it(code_chat):
+async def test_a_shown_question_doesnt_hold_up_wake_ups_and_new_drops_it(code_chat):
     made = code_chat(tool_call("run_command", command="touch a.txt"), "It waits.", "Woken.")
     chat = made.chat
 
-    async def run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)) as pilot:
-            task = chat.tasks.current
-            task.inbox.deliver("[automatic] wake-up: go on")
-            await _until(lambda: made.answers and not app._focused_task_busy())
-            await pilot.press("x")
-            assert task.questions
-            task.inbox.deliver("[automatic] wake-up: again")
-            await _until(lambda: made.answers[1:] == ["Woken."])
-            assert task.questions
-            chat.handle("/new", task=task)
-            assert not task.questions and not task.inbox.kept_questions()
-    asyncio.run(run())
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)) as pilot:
+        task = chat.tasks.current
+        task.inbox.deliver("[automatic] wake-up: go on")
+        await _until(lambda: made.answers and not app._focused_task_busy())
+        await pilot.press("x")
+        assert task.questions
+        task.inbox.deliver("[automatic] wake-up: again")
+        await _until(lambda: made.answers[1:] == ["Woken."])
+        assert task.questions
+        chat.handle("/new", task=task)
+        assert not task.questions and not task.inbox.kept_questions()
 
 
 def test_switching_to_a_task_shows_its_question_and_leaving_the_chat_answers_nothing(repo, code_chat):
@@ -665,24 +634,22 @@ def test_switching_to_a_task_shows_its_question_and_leaving_the_chat_answers_not
     assert [e["outcome"] for e in decisions()] == ["pending"] and not (repo / "a.txt").exists()
 
 
-def test_an_answer_past_the_automatic_cap_is_kept_and_shown(code_chat):
+async def test_an_answer_past_the_automatic_cap_is_kept_and_shown(code_chat):
     made = code_chat(tool_call("run_command", command="touch a.txt"), "It waits.")
     chat = made.chat
 
-    async def run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)) as pilot:
-            task = chat.tasks.current
-            task.inbox.deliver("[automatic] wake-up: go on")
-            await _until(lambda: made.answers and not app._focused_task_busy())
-            task.inbox.max_turns_per_hour = 1
-            await pilot.press("x")
-            await pilot.press("1")
-            shown = "\n".join(str(item) for item in task.transcript)
-            assert "automatic turns are paused" in shown and "allowed this: touch a.txt" in shown
-            with with_inbox(task.inbox):
-                assert shell._approve("touch a.txt") is None
-    asyncio.run(run())
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)) as pilot:
+        task = chat.tasks.current
+        task.inbox.deliver("[automatic] wake-up: go on")
+        await _until(lambda: made.answers and not app._focused_task_busy())
+        task.inbox.max_turns_per_hour = 1
+        await pilot.press("x")
+        await pilot.press("1")
+        shown = "\n".join(str(item) for item in task.transcript)
+        assert "automatic turns are paused" in shown and "allowed this: touch a.txt" in shown
+        with with_inbox(task.inbox):
+            assert shell._approve("touch a.txt") is None
 
 
 def test_a_yes_holds_once_and_the_longer_ones_as_always(inbox):

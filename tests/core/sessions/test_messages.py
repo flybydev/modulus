@@ -353,16 +353,14 @@ def test_what_a_restart_does_with_a_started_message_for_each_status_of_its_run(l
         assert turns == [] and resumed == ["run1"]
 
 
-def test_a_dropped_message_sent_again_says_why_it_was_dropped(live, monkeypatch):
+async def test_a_dropped_message_sent_again_says_why_it_was_dropped(live, monkeypatch):
     monkeypatch.delenv(bus.SESSION_ENV, raising=False)      # set when an agent runs the tests
     messages.keep(WORKER, Message("m1", "input", 1, "one"))
     messages.settle(WORKER, "m1", messages.DROPPED, "its task was dismissed")
 
-    async def _run():
-        async with running(chat_of([])):
-            again = await asyncio.to_thread(send, "one", "m1")
-            assert (again["state"], again.get("why")) == ("dropped", "its task was dismissed")
-    asyncio.run(_run())
+    async with running(chat_of([])):
+        again = await asyncio.to_thread(send, "one", "m1")
+        assert (again["state"], again.get("why")) == ("dropped", "its task was dismissed")
 
 
 def test_a_message_whose_unfinished_run_isnt_the_last_one_is_given_again(live, tmp_path):
@@ -421,32 +419,28 @@ def test_restoring_in_a_chat_that_runs_doesnt_give_a_message_again_that_is_being
     assert turns == ["slow one"]
 
 
-def test_a_command_that_was_cut_off_is_never_repeated(live):
+async def test_a_command_that_was_cut_off_is_never_repeated(live):
     messages.keep(WORKER, Message("c1", "input", 1, "/new"))
     messages.start(WORKER, "c1")
     chat = chat_of([])
 
-    async def _run():
-        async with running(chat):
-            assert message_state("c1") == "dropped" and chat.session_id == WORKER
-    asyncio.run(_run())
+    async with running(chat):
+        assert message_state("c1") == "dropped" and chat.session_id == WORKER
 
 
-def test_a_message_the_running_request_takes_in_is_kept_until_that_ends(live):
+async def test_a_message_the_running_request_takes_in_is_kept_until_that_ends(live):
     turns, gate = [], Gate()
     chat = chat_of(turns, gate)
 
-    async def _run():
-        async with running(chat):
-            chat._textual_app._dispatch_text("slow one")
-            assert await wait_for(gate.started.is_set)
-            await asyncio.to_thread(lambda: send_session_message(WORKER, "by the way", id="m1"))
-            assert take_notes(chat) == "[from session unknown] by the way"
-            [kept] = messages.unsettled(WORKER)
-            assert (kept.state, kept.joined) == ("started", True)
-            gate.go.set()
-            assert await wait_for(lambda: message_state("m1") == "done")
-    asyncio.run(_run())
+    async with running(chat):
+        chat._textual_app._dispatch_text("slow one")
+        assert await wait_for(gate.started.is_set)
+        await asyncio.to_thread(lambda: send_session_message(WORKER, "by the way", id="m1"))
+        assert take_notes(chat) == "[from session unknown] by the way"
+        [kept] = messages.unsettled(WORKER)
+        assert (kept.state, kept.joined) == ("started", True)
+        gate.go.set()
+        assert await wait_for(lambda: message_state("m1") == "done")
 
 
 def test_a_restored_message_has_only_the_rights_it_came_with(live):
@@ -486,25 +480,23 @@ def test_new_takes_the_queue_along_and_a_sender_still_finds_its_message(live):
     assert turns == ["slow one", "slow two", "three"]
 
 
-def test_a_sent_message_changed_in_the_queue_is_dropped_and_one_only_looked_at_stays(live):
+async def test_a_sent_message_changed_in_the_queue_is_dropped_and_one_only_looked_at_stays(live):
     gate = Gate()
     chat = chat_of([], gate)
 
-    async def _run():
-        async with running(chat):
-            await asyncio.to_thread(send, "slow one")
-            assert await wait_for(gate.started.is_set)
-            await asyncio.to_thread(send, "two", "m2")
-            with chat._input_lock:
-                chat._select_queued(-1)
-                chat._commit_selected_queued()
-                assert sent_id(chat._queued[0]) == "m2" and message_state("m2") == "queued"
-                chat._draft = "two, but later"
-                chat._commit_selected_queued()
-                chat._selected_queued, chat._draft = None, ""
-            assert messages.status(WORKER, "m2")["why"] == "it was changed in the queue"
-            gate.go.set()
-    asyncio.run(_run())
+    async with running(chat):
+        await asyncio.to_thread(send, "slow one")
+        assert await wait_for(gate.started.is_set)
+        await asyncio.to_thread(send, "two", "m2")
+        with chat._input_lock:
+            chat._select_queued(-1)
+            chat._commit_selected_queued()
+            assert sent_id(chat._queued[0]) == "m2" and message_state("m2") == "queued"
+            chat._draft = "two, but later"
+            chat._commit_selected_queued()
+            chat._selected_queued, chat._draft = None, ""
+        assert messages.status(WORKER, "m2")["why"] == "it was changed in the queue"
+        gate.go.set()
 
 
 # ---------- timeouts, and other versions ----------
@@ -571,14 +563,12 @@ def test_the_status_of_a_message_to_a_session_that_isnt_found_is_an_error_not_un
 @pytest.mark.parametrize("stands, said", [
     ({"state": "done"}, "handled already"),
     ({"state": "dropped", "why": "its task was dismissed"}, "it won't run: its task was dismissed")])
-def test_send_to_session_says_when_a_message_it_found_later_is_over(live, monkeypatch, stands, said):
+async def test_send_to_session_says_when_a_message_it_found_later_is_over(live, monkeypatch, stands, said):
     monkeypatch.setattr(AttachConnection, "send_and_wait", lambda *_a, **_k: {"queued": False, "id": "m1", **stands})
 
-    async def _run():
-        async with running(chat_of([], reports_to=BOSS)):
-            with with_session_context(BOSS, 1, "/w"):
-                assert f"({said})" in await asyncio.to_thread(tools.send_to_session, WORKER, "one")
-    asyncio.run(_run())
+    async with running(chat_of([], reports_to=BOSS)):
+        with with_session_context(BOSS, 1, "/w"):
+            assert f"({said})" in await asyncio.to_thread(tools.send_to_session, WORKER, "one")
 
 
 def test_send_to_session_gives_the_id_or_says_that_it_isnt_kept(live, monkeypatch):
@@ -678,18 +668,16 @@ def test_a_run_that_ends_the_session_each_time_isnt_resumed_for_ever(live, tmp_p
     assert any('The message "crash it" won\'t run' in one.text for one in reports.pending(BOSS))
 
 
-def test_programs_are_told_how_a_request_ended_without_the_secrets_in_its_answer(live):
+async def test_programs_are_told_how_a_request_ended_without_the_secrets_in_its_answer(live):
     secret = "sk-ant-api03-" + "a1B2" * 12
 
-    async def _run():
-        async with running(chat_of([])):
-            await asyncio.to_thread(send, f"the key is {secret}", "m1")
-            assert await wait_for(lambda: message_state("m1") == "done")
-            connection = await asyncio.to_thread(AttachConnection, WORKER)
-            connection.close()
-            [done] = connection.snapshot["finished"]
-            assert done["result"].startswith("did the key is") and secret not in json.dumps(done)
-    asyncio.run(_run())
+    async with running(chat_of([])):
+        await asyncio.to_thread(send, f"the key is {secret}", "m1")
+        assert await wait_for(lambda: message_state("m1") == "done")
+        connection = await asyncio.to_thread(AttachConnection, WORKER)
+        connection.close()
+        [done] = connection.snapshot["finished"]
+        assert done["result"].startswith("did the key is") and secret not in json.dumps(done)
 
 
 def test_deleting_a_session_deletes_its_messages(live):

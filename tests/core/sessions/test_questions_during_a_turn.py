@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import io
 import threading
 
@@ -42,7 +41,7 @@ def at_work(turns, model, work, then=None):
     return chat_as(BOSS, None, respond)
 
 
-def test_a_question_comes_with_the_next_tool_results_and_is_answered_in_that_turn(live):
+async def test_a_question_comes_with_the_next_tool_results_and_is_answered_in_that_turn(live):
     turns, answers, requests, began = [], [], [], threading.Event()
     question = "Which plan?\n" + "a line of the plan\n" * 300 + "the last line"
     worker = chat_as(WORKER, BOSS, asker(answers, question))
@@ -60,25 +59,22 @@ def test_a_question_comes_with_the_next_tool_results_and_is_answered_in_that_tur
                   lambda saw: tool_call("answer_session", session=WORKER, question_id=pending_ids()[0], answer="plan B"), "done")
     boss = at_work(turns, model, work)
 
-    async def _run():
-        async with running(boss), running(worker):
-            ask(boss, "work")
-            assert await wait_for(began.is_set)
-            ask(worker)
-            assert await wait_for(lambda: answers == ["plan B"])
-            assert await wait_for(lambda: len(turns) == 2)
-            await quiet(turns, 2)
-        assert model.saw[1] == "and be quick" and model.saw[2].startswith("worked\n\n[automatic] 1 question")
-        assert question in model.saw[2] and "go on with what you were doing" in model.saw[2]
-        assert "the other part is done" not in "".join(model.saw)
-        assert "the other part is done" in turns[1][0] and "Which plan?" not in turns[1][0]
-        # What the approvals and a hand-over take for the request is still the person's
-        assert requests == ["work", "and be quick"]
-
-    asyncio.run(_run())
+    async with running(boss), running(worker):
+        ask(boss, "work")
+        assert await wait_for(began.is_set)
+        ask(worker)
+        assert await wait_for(lambda: answers == ["plan B"])
+        assert await wait_for(lambda: len(turns) == 2)
+        await quiet(turns, 2)
+    assert model.saw[1] == "and be quick" and model.saw[2].startswith("worked\n\n[automatic] 1 question")
+    assert question in model.saw[2] and "go on with what you were doing" in model.saw[2]
+    assert "the other part is done" not in "".join(model.saw)
+    assert "the other part is done" in turns[1][0] and "Which plan?" not in turns[1][0]
+    # What the approvals and a hand-over take for the request is still the person's
+    assert requests == ["work", "and be quick"]
 
 
-def test_a_question_to_the_person_says_how_many_workers_wait_behind_it(live):
+async def test_a_question_to_the_person_says_how_many_workers_wait_behind_it(live):
     turns, given, answers = [], [], []
     boss = coordinator(turns, lambda text: given.append(ask_user("Push it?", ["yes", "no"])) if text == "work" else None)
     workers = [chat_as(WORKER, BOSS, asker(answers, "Go on?")), chat_as(OTHER, BOSS, asker(answers, "Which one?"))]
@@ -94,46 +90,43 @@ def test_a_question_to_the_person_says_how_many_workers_wait_behind_it(live):
         rows = [line.strip("│ ") for line in screen().splitlines() if line.startswith("│")]
         return rows[-1] if rows else ""
 
-    async def _run():
-        async with running(boss), running(workers[0]), running(workers[1]):
-            second = boss.tasks.new("second")
-            reports.remember_pane(BOSS, "pane-2", second.id)
-            asked = {"kind": "question", "coordinator": BOSS, "standing": True}
-            reports.post(Report("of-the-second", worker="third", text="Another task's", pane="pane-2", **asked))
-            ask(boss, "work")
-            assert await wait_for(lambda: "enter submits" in drawn())
-            ask(workers[0])
-            assert await wait_for(lambda: drawn() == "1 worker waits for this answer")
-            # A worker that asks two things is one that waits, and news isn't a question
-            reports.post(Report("also", worker=WORKER, text="And this?", **asked))
-            reports.post(Report("news", "outcome", BOSS, "fourth", "the other part is done"))
-            ask(workers[1])
-            assert await wait_for(lambda: drawn() == "2 workers wait for this answer")
-            # With the person already, so it doesn't wait for the coordinator
-            reports.leave(BOSS, the_question(workers[1])["id"])
-            assert await wait_for(lambda: drawn() == "1 worker waits for this answer")
-            # A kept question holds up nothing, nor does the one about quitting
-            app, held = boss._textual_app, the_question(boss)
-            held["kept"] = True
-            assert reporting.workers_behind(boss, held) == []
-            del held["kept"]
-            assert len(reporting.workers_behind(boss, held)) == 1
-            app._quit_confirm = {"question": "Quit?", "choices": ["yes", "no"], "done": threading.Event()}
-            assert await wait_for(lambda: "enter submits" in drawn())
-            app._quit_confirm = None
-            reports.close(BOSS, "also")
-            answer_here(workers[0], "yes")
-            assert await wait_for(lambda: "enter submits" in drawn())
-            assert given == [] and [text for text, _ in turns if text == "work"] == ["work"]
-            answer_here(boss, "yes")
-            answer_here(workers[1], "that")
-            assert await wait_for(lambda: given == ["yes"] and len(answers) == 2)
-
-    asyncio.run(_run())
+    async with running(boss), running(workers[0]), running(workers[1]):
+        second = boss.tasks.new("second")
+        reports.remember_pane(BOSS, "pane-2", second.id)
+        asked = {"kind": "question", "coordinator": BOSS, "standing": True}
+        reports.post(Report("of-the-second", worker="third", text="Another task's", pane="pane-2", **asked))
+        ask(boss, "work")
+        assert await wait_for(lambda: "enter submits" in drawn())
+        ask(workers[0])
+        assert await wait_for(lambda: drawn() == "1 worker waits for this answer")
+        # A worker that asks two things is one that waits, and news isn't a question
+        reports.post(Report("also", worker=WORKER, text="And this?", **asked))
+        reports.post(Report("news", "outcome", BOSS, "fourth", "the other part is done"))
+        ask(workers[1])
+        assert await wait_for(lambda: drawn() == "2 workers wait for this answer")
+        # With the person already, so it doesn't wait for the coordinator
+        reports.leave(BOSS, the_question(workers[1])["id"])
+        assert await wait_for(lambda: drawn() == "1 worker waits for this answer")
+        # A kept question holds up nothing, nor does the one about quitting
+        app, held = boss._textual_app, the_question(boss)
+        held["kept"] = True
+        assert reporting.workers_behind(boss, held) == []
+        del held["kept"]
+        assert len(reporting.workers_behind(boss, held)) == 1
+        app._quit_confirm = {"question": "Quit?", "choices": ["yes", "no"], "done": threading.Event()}
+        assert await wait_for(lambda: "enter submits" in drawn())
+        app._quit_confirm = None
+        reports.close(BOSS, "also")
+        answer_here(workers[0], "yes")
+        assert await wait_for(lambda: "enter submits" in drawn())
+        assert given == [] and [text for text, _ in turns if text == "work"] == ["work"]
+        answer_here(boss, "yes")
+        answer_here(workers[1], "that")
+        assert await wait_for(lambda: given == ["yes"] and len(answers) == 2)
 
 
 @pytest.mark.parametrize("ending", ["forgets it", "fails"])
-def test_a_question_shown_on_the_way_and_left_open_gets_one_turn_of_its_own(live, monkeypatch, ending):
+async def test_a_question_shown_on_the_way_and_left_open_gets_one_turn_of_its_own(live, monkeypatch, ending):
     monkeypatch.setattr(reporting, "RETRY_SECONDS", 0.2)
     turns, answers, began = [], [], threading.Event()
     # Too long to be sure that every model gets it whole on the way
@@ -151,24 +144,21 @@ def test_a_question_shown_on_the_way_and_left_open_gets_one_turn_of_its_own(live
     model = RepliesToNewest(tool_call("work"), "done")
     boss = at_work(turns, model, work, then)
 
-    async def _run():
-        async with running(boss), running(worker), running(other):
-            ask(boss, "work")
-            assert await wait_for(began.is_set)
-            ask(other)
-            ask(worker)
-            assert await wait_for(lambda: len(turns) == 2)
-            await quiet(turns, 2)
-            assert "Go on?" in model.saw[1] and "Which of these?" not in model.saw[1]
-            assert "Go on?" in turns[1][0] and long in turns[1][0]
-            answer_here(worker, "yes")
-            answer_here(other, "that")
-            assert await wait_for(lambda: len(answers) == 2)
-
-    asyncio.run(_run())
+    async with running(boss), running(worker), running(other):
+        ask(boss, "work")
+        assert await wait_for(began.is_set)
+        ask(other)
+        ask(worker)
+        assert await wait_for(lambda: len(turns) == 2)
+        await quiet(turns, 2)
+        assert "Go on?" in model.saw[1] and "Which of these?" not in model.saw[1]
+        assert "Go on?" in turns[1][0] and long in turns[1][0]
+        answer_here(worker, "yes")
+        answer_here(other, "that")
+        assert await wait_for(lambda: len(answers) == 2)
 
 
-def test_a_question_answered_before_the_next_step_isnt_shown(live):
+async def test_a_question_answered_before_the_next_step_isnt_shown(live):
     turns, answers, began = [], [], threading.Event()
     worker = chat_as(WORKER, BOSS, asker(answers, "Go on?"))
 
@@ -179,17 +169,14 @@ def test_a_question_answered_before_the_next_step_isnt_shown(live):
     model = RepliesToNewest(tool_call("work"), "done")
     boss = at_work(turns, model, work)
 
-    async def _run():
-        async with running(boss), running(worker):
-            ask(boss, "work")
-            assert await wait_for(began.is_set)
-            ask(worker)
-            assert await wait_for(pending_ids)
-            answer_here(worker, "yes")
-            await quiet(turns, 1)
-        assert model.saw == ["work", "worked"]
-
-    asyncio.run(_run())
+    async with running(boss), running(worker):
+        ask(boss, "work")
+        assert await wait_for(began.is_set)
+        ask(worker)
+        assert await wait_for(pending_ids)
+        answer_here(worker, "yes")
+        await quiet(turns, 1)
+    assert model.saw == ["work", "worked"]
 
 
 def test_only_the_turns_own_agent_that_can_answer_is_shown_a_question():

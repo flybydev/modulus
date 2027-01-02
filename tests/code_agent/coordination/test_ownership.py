@@ -9,7 +9,6 @@ free again, and what the coordinator is told. The workers are real chats on thei
 
 from __future__ import annotations
 
-import asyncio
 import json
 import subprocess
 import sys
@@ -117,71 +116,63 @@ class Editor:
 # ----------------------------
 
 @pytest.mark.parametrize("mode", ["ask", "allow"])
-def test_another_workers_file_is_asked_about_in_every_mode_and_a_no_leaves_it(shared, monkeypatch, mode):
+async def test_another_workers_file_is_asked_about_in_every_mode_and_a_no_leaves_it(shared, monkeypatch, mode):
     monkeypatch.setenv("CODE_APPROVALS", mode)
     # Broad rules were written for commands and folders
     monkeypatch.setattr(permissions, "rules_in_force", lambda own=False: (["*", f"write: {shared}"], []))
     two = Editor(shared)
 
-    async def _run():
-        async with running(two.boss), running(two.owner), running(two.chat):
-            await two.give("core/*.py")
-            [question] = await two.edit("core/x.py")
-            assert f"core/x.py belongs to worker {OTHER}" in question and "+new" in question
-            assert two.text("core/x.py") == "old\n" and two.said.startswith("refused") and "declined" in two.said
-            [_] = await two.edit("core/new/../new.py")
-            assert not (shared / "core" / "new.py").exists()
-            [_] = await two.edit("core/x.py", answer="yes")
-            assert two.text("core/x.py") == "new\n"
-            # A yes was for that one edit
-            two.reset("core/x.py")
-            assert len(await two.edit("core/x.py")) == 1
-            two.gate.go.set()
-    asyncio.run(_run())
+    async with running(two.boss), running(two.owner), running(two.chat):
+        await two.give("core/*.py")
+        [question] = await two.edit("core/x.py")
+        assert f"core/x.py belongs to worker {OTHER}" in question and "+new" in question
+        assert two.text("core/x.py") == "old\n" and two.said.startswith("refused") and "declined" in two.said
+        [_] = await two.edit("core/new/../new.py")
+        assert not (shared / "core" / "new.py").exists()
+        [_] = await two.edit("core/x.py", answer="yes")
+        assert two.text("core/x.py") == "new\n"
+        # A yes was for that one edit
+        two.reset("core/x.py")
+        assert len(await two.edit("core/x.py")) == 1
+        two.gate.go.set()
 
 
-def test_a_no_to_a_new_file_makes_no_folder_for_it(shared):
+async def test_a_no_to_a_new_file_makes_no_folder_for_it(shared):
     two = Editor(shared)
 
-    async def _run():
-        async with running(two.boss), running(two.owner), running(two.chat):
-            await two.give("extra")
-            assert len(await two.edit("extra/deep/new.py")) == 1
-            assert not (shared / "extra").exists()
-            two.gate.go.set()
-    asyncio.run(_run())
+    async with running(two.boss), running(two.owner), running(two.chat):
+        await two.give("extra")
+        assert len(await two.edit("extra/deep/new.py")) == 1
+        assert not (shared / "extra").exists()
+        two.gate.go.set()
 
 
-def test_own_shared_unowned_and_ignored_files_arent_asked_about(shared):
+async def test_own_shared_unowned_and_ignored_files_arent_asked_about(shared):
     two = Editor(shared)
 
-    async def _run():
-        async with running(two.boss), running(two.owner), running(two.chat):
-            await two.give("core", "build/**")
-            assert await two.edit("core/x.py", files=["core/x.py"]) == []
-            assert await two.edit("docs.md") == []
-            assert await two.edit("build/out.txt") == []
-            assert [two.text(name) for name in ("core/x.py", "docs.md", "build/out.txt")] == ["new\n"] * 3
-            # Its own files allow it nothing with the rest
-            assert len(await two.edit("core/y.py")) == 1
-            two.gate.go.set()
-    asyncio.run(_run())
+    async with running(two.boss), running(two.owner), running(two.chat):
+        await two.give("core", "build/**")
+        assert await two.edit("core/x.py", files=["core/x.py"]) == []
+        assert await two.edit("docs.md") == []
+        assert await two.edit("build/out.txt") == []
+        assert [two.text(name) for name in ("core/x.py", "docs.md", "build/out.txt")] == ["new\n"] * 3
+        # Its own files allow it nothing with the rest
+        assert len(await two.edit("core/y.py")) == 1
+        two.gate.go.set()
 
 
-def test_a_file_named_by_a_link_is_asked_about_under_both_names(shared):
+async def test_a_file_named_by_a_link_is_asked_about_under_both_names(shared):
     (shared / "notes.md").symlink_to("docs.md")
     two = Editor(shared)
 
-    async def _run():
-        async with running(two.boss), running(two.owner), running(two.chat):
-            await two.give("notes.md")
-            assert len(await two.edit("notes.md")) == 1 and len(await two.edit("docs.md")) == 1
-            assert two.text("docs.md") == "old\n"
-            two.gate.go.set()
-    asyncio.run(_run())
+    async with running(two.boss), running(two.owner), running(two.chat):
+        await two.give("notes.md")
+        assert len(await two.edit("notes.md")) == 1 and len(await two.edit("docs.md")) == 1
+        assert two.text("docs.md") == "old\n"
+        two.gate.go.set()
 
 
-def test_a_change_of_only_the_line_endings_asks_too(shared):
+async def test_a_change_of_only_the_line_endings_asks_too(shared):
     two = Editor(shared)
     (shared / "docs.md").write_bytes(b"old\r\n")
 
@@ -195,16 +186,14 @@ def test_a_change_of_only_the_line_endings_asks_too(shared):
     two.chat.deployment.push = lambda _node, _text, _session=None, _on_event=None, event=None: setattr(
         event, "response", rewrite()) or event
 
-    async def _run():
-        async with running(two.boss), running(two.owner), running(two.chat):
-            await two.give("docs.md")
-            assert len(await two.edit("docs.md")) == 1
-            assert (shared / "docs.md").read_bytes() == b"old\r\n"
-            two.gate.go.set()
-    asyncio.run(_run())
+    async with running(two.boss), running(two.owner), running(two.chat):
+        await two.give("docs.md")
+        assert len(await two.edit("docs.md")) == 1
+        assert (shared / "docs.md").read_bytes() == b"old\r\n"
+        two.gate.go.set()
 
 
-def test_files_allow_nothing_that_was_asked_before(shared, tmp_path, monkeypatch):
+async def test_files_allow_nothing_that_was_asked_before(shared, tmp_path, monkeypatch):
     monkeypatch.setenv("CODE_APPROVALS", "ask")
     outside = tmp_path / "elsewhere"
     outside.mkdir()
@@ -212,130 +201,116 @@ def test_files_allow_nothing_that_was_asked_before(shared, tmp_path, monkeypatch
     (shared / "link").symlink_to(outside)
     two = Editor(shared)
 
-    async def _run():
-        async with running(two.boss), running(two.chat):
-            assert len(await two.edit("link/a.txt", files=["link/**"])) == 1
-            assert (outside / "a.txt").read_text() == "old\n"
-    asyncio.run(_run())
+    async with running(two.boss), running(two.chat):
+        assert len(await two.edit("link/a.txt", files=["link/**"])) == 1
+        assert (outside / "a.txt").read_text() == "old\n"
 
 
 # ----------------------------
 # When a file is free again
 # ----------------------------
 
-def test_an_idle_owners_files_are_free(shared):
+async def test_an_idle_owners_files_are_free(shared):
     two = Editor(shared)
 
-    async def _run():
-        async with running(two.boss), running(two.owner), running(two.chat):
-            await two.give("core/x.py")
-            assert entry_of(OTHER)["tasks"][0]["files"] == ["core/x.py"]
-            two.gate.go.set()
-            assert await wait_for(lambda: "files" not in entry_of(OTHER)["tasks"][0])
-            assert await two.edit("core/x.py") == [] and two.text("core/x.py") == "new\n"
-    asyncio.run(_run())
+    async with running(two.boss), running(two.owner), running(two.chat):
+        await two.give("core/x.py")
+        assert entry_of(OTHER)["tasks"][0]["files"] == ["core/x.py"]
+        two.gate.go.set()
+        assert await wait_for(lambda: "files" not in entry_of(OTHER)["tasks"][0])
+        assert await two.edit("core/x.py") == [] and two.text("core/x.py") == "new\n"
 
 
-def test_a_merge_or_a_message_that_waits_keeps_the_files(shared, monkeypatch):
+async def test_a_merge_or_a_message_that_waits_keeps_the_files(shared, monkeypatch):
     two = Editor(shared)
     two.gate.go.set()
 
-    async def _run():
-        async with running(two.boss), running(two.owner), running(two.chat):
-            await two.give("core/x.py")
-            assert await wait_for(idle(two.owner))
-            monkeypatch.setattr(merge_queue, "going", lambda: [SimpleNamespace(branch="modulus/coding-1")])
-            assert await wait_for(lambda: "files" in entry_of(OTHER)["tasks"][0])
-            monkeypatch.setattr(merge_queue, "going", list)
-            assert await wait_for(lambda: "files" not in entry_of(OTHER)["tasks"][0])
-            task = two.owner.tasks.tasks[1]
-            with two.owner._input_lock:
-                task.queued.append("go on")
-                assert two.owner._session_bus_tasks()[0]["files"] == ["core/x.py"]
-                # Off the queue, and not begun yet
-                task.taken = task.queued.popleft()
-                assert two.owner._session_bus_tasks()[0]["files"] == ["core/x.py"]
-                task.taken = None
-    asyncio.run(_run())
+    async with running(two.boss), running(two.owner), running(two.chat):
+        await two.give("core/x.py")
+        assert await wait_for(idle(two.owner))
+        monkeypatch.setattr(merge_queue, "going", lambda: [SimpleNamespace(branch="modulus/coding-1")])
+        assert await wait_for(lambda: "files" in entry_of(OTHER)["tasks"][0])
+        monkeypatch.setattr(merge_queue, "going", list)
+        assert await wait_for(lambda: "files" not in entry_of(OTHER)["tasks"][0])
+        task = two.owner.tasks.tasks[1]
+        with two.owner._input_lock:
+            task.queued.append("go on")
+            assert two.owner._session_bus_tasks()[0]["files"] == ["core/x.py"]
+            # Off the queue, and not begun yet
+            task.taken = task.queued.popleft()
+            assert two.owner._session_bus_tasks()[0]["files"] == ["core/x.py"]
+            task.taken = None
 
 
 @pytest.mark.parametrize("crashed", [False, True])
-def test_an_owner_that_closed_or_crashed_owns_nothing(shared, crashed):
+async def test_an_owner_that_closed_or_crashed_owns_nothing(shared, crashed):
     two = Editor(shared)
 
-    async def _run():
-        async with running(two.boss), running(two.chat):
-            async with running(two.owner):
-                await two.give("core/x.py")
-                entry = entry_of(OTHER)
-                two.gate.go.set()
-            if crashed:
-                gone = subprocess.Popen([sys.executable, "-c", ""])
-                gone.wait()
-                (bus.live_dir() / f"{OTHER}.json").write_text(json.dumps({**entry, "pid": gone.pid}))
-            assert await two.edit("core/x.py") == [] and two.text("core/x.py") == "new\n"
-    asyncio.run(_run())
-
-
-def test_an_owner_is_the_same_one_after_new(shared):
-    two = Editor(shared)
-
-    async def _run():
-        async with running(two.boss), running(two.owner), running(two.chat):
-            two.gate.go.set()
+    async with running(two.boss), running(two.chat):
+        async with running(two.owner):
             await two.give("core/x.py")
-            assert await wait_for(idle(two.owner))
-            before = two.owner.conversation
-            two.gate.go.clear()
-            two.gate.started.clear()
-            await two.give("core/y.py", fresh=True)
-            assert two.owner.conversation != before
-            # The old brief's file is free, and the new one's belongs to the same address
-            assert await two.edit("core/x.py") == []
-            [question] = await two.edit("core/y.py", answer="2")
-            assert OTHER in question and two.text("core/y.py") == "new\n"
-            two.reset("core/y.py")
-            assert await two.edit("core/y.py") == [] and two.text("core/y.py") == "new\n"
+            entry = entry_of(OTHER)
             two.gate.go.set()
-    asyncio.run(_run())
+        if crashed:
+            gone = subprocess.Popen([sys.executable, "-c", ""])
+            gone.wait()
+            (bus.live_dir() / f"{OTHER}.json").write_text(json.dumps({**entry, "pid": gone.pid}))
+        assert await two.edit("core/x.py") == [] and two.text("core/x.py") == "new\n"
 
 
-def test_a_worker_of_another_coordinator_or_in_another_repository_isnt_the_owner(shared, tmp_path, monkeypatch):
+async def test_an_owner_is_the_same_one_after_new(shared):
+    two = Editor(shared)
+
+    async with running(two.boss), running(two.owner), running(two.chat):
+        two.gate.go.set()
+        await two.give("core/x.py")
+        assert await wait_for(idle(two.owner))
+        before = two.owner.conversation
+        two.gate.go.clear()
+        two.gate.started.clear()
+        await two.give("core/y.py", fresh=True)
+        assert two.owner.conversation != before
+        # The old brief's file is free, and the new one's belongs to the same address
+        assert await two.edit("core/x.py") == []
+        [question] = await two.edit("core/y.py", answer="2")
+        assert OTHER in question and two.text("core/y.py") == "new\n"
+        two.reset("core/y.py")
+        assert await two.edit("core/y.py") == [] and two.text("core/y.py") == "new\n"
+        two.gate.go.set()
+
+
+async def test_a_worker_of_another_coordinator_or_in_another_repository_isnt_the_owner(shared, tmp_path, monkeypatch):
     clone = tmp_path / "clone"
     git(shared, "clone", "-q", str(shared), str(clone))
     two = Editor(shared)
 
-    async def _run():
-        async with running(two.boss), running(two.owner), running(two.chat):
-            await two.give("core/x.py")
-            real = bus.list_live_sessions
-            for changed in ({"reports_to": "someone"}, {"folder": str(clone)}):
-                monkeypatch.setattr(bus, "list_live_sessions", lambda home=None, changed=changed: [
-                    {**e, **changed} if e["session_id"] == OTHER else e for e in real(home)])
-                two.reset("core/x.py")
-                assert await two.edit("core/x.py") == [] and two.text("core/x.py") == "new\n"
-            two.gate.go.set()
-    asyncio.run(_run())
+    async with running(two.boss), running(two.owner), running(two.chat):
+        await two.give("core/x.py")
+        real = bus.list_live_sessions
+        for changed in ({"reports_to": "someone"}, {"folder": str(clone)}):
+            monkeypatch.setattr(bus, "list_live_sessions", lambda home=None, changed=changed: [
+                {**e, **changed} if e["session_id"] == OTHER else e for e in real(home)])
+            two.reset("core/x.py")
+            assert await two.edit("core/x.py") == [] and two.text("core/x.py") == "new\n"
+        two.gate.go.set()
 
 
 # ----------------------------
 # What the coordinator is told
 # ----------------------------
 
-def test_the_reply_names_files_another_worker_has_too(shared):
+async def test_the_reply_names_files_another_worker_has_too(shared):
     two = Editor(shared)
 
-    async def _run():
-        async with running(two.boss), running(two.owner), running(two.chat):
-            assert "too, and neither" not in await two.give("core/*.py", "docs/new.md")
-            for files, named in ((["core"], "core/*.py, core/x.py, core/y.py"), (["docs/*"], "docs/new.md"), (["docs.md"], "")):
-                said = await session_tool("send_to_session", WORKER, "edit docs.md", files=files)
-                assert (f"worker {OTHER}'s too" in said) is bool(named) and named in said, said
-            two.gate.go.set()
-    asyncio.run(_run())
+    async with running(two.boss), running(two.owner), running(two.chat):
+        assert "too, and neither" not in await two.give("core/*.py", "docs/new.md")
+        for files, named in ((["core"], "core/*.py, core/x.py, core/y.py"), (["docs/*"], "docs/new.md"), (["docs.md"], "")):
+            said = await session_tool("send_to_session", WORKER, "edit docs.md", files=files)
+            assert (f"worker {OTHER}'s too" in said) is bool(named) and named in said, said
+        two.gate.go.set()
 
 
-def test_files_changed_outside_the_brief_are_told_with_their_owner(briefed_worker, monkeypatch):
+async def test_files_changed_outside_the_brief_are_told_with_their_owner(briefed_worker, monkeypatch):
     """Through the whole flow in a worktree. What writes past the file tools is what a shell command does."""
     posted: list[Any] = []
     real = reports.post
@@ -343,32 +318,30 @@ def test_files_changed_outside_the_brief_are_told_with_their_owner(briefed_worke
     gate = Gate()
     other = worker_chat(gate, session=OTHER)
 
-    async def _run():
-        async with running(briefed_worker.boss), running(briefed_worker.chat), running(other):
-            await session_tool("send_to_session", OTHER, "own it", files=["pkg/more.py"])
-            assert await wait_for(gate.started.is_set)
+    async with running(briefed_worker.boss), running(briefed_worker.chat), running(other):
+        await session_tool("send_to_session", OTHER, "own it", files=["pkg/more.py"])
+        assert await wait_for(gate.started.is_set)
 
-            def changes():
-                write_in_worktree({"pkg/calc.py": SWAPPED, "pkg/more.py": "x = 1\n", "pkg/also.py": "y = 1\n"})
-                return "Done"
-            briefed_worker.replies(changes)
-            told = await briefed_worker.ask("@task swap them", files=["pkg/calc.py"])
-            assert f"Changed outside its own files: pkg/more.py (worker {OTHER}'s), pkg/also.py." in told
-            first = next(one for one in posted if one.kind == protocol.OUTCOME and one.worker == WORKER)
-            assert first.data["brief"]["outside"] == [{"path": "pkg/more.py", "owner": OTHER}, {"path": "pkg/also.py"}]
+        def changes():
+            write_in_worktree({"pkg/calc.py": SWAPPED, "pkg/more.py": "x = 1\n", "pkg/also.py": "y = 1\n"})
+            return "Done"
+        briefed_worker.replies(changes)
+        told = await briefed_worker.ask("@task swap them", files=["pkg/calc.py"])
+        assert f"Changed outside its own files: pkg/more.py (worker {OTHER}'s), pkg/also.py." in told
+        first = next(one for one in posted if one.kind == protocol.OUTCOME and one.worker == WORKER)
+        assert first.data["brief"]["outside"] == [{"path": "pkg/more.py", "owner": OTHER}, {"path": "pkg/also.py"}]
 
-            # The next request, in a worktree too, asks before the file tools change it, and tells nothing of the last one
-            briefed_worker.replies(tool_call("write_file", path="pkg/more.py", content="x = 2\n"), "It said no")
-            async with briefed_worker.answering("no"):
-                await session_tool("send_to_session", WORKER, "@task change it")
-                # The merge of the first one is told on its own, at any moment
-                assert await wait_for(lambda: any('finished (done): "@task change it"' in one for one in briefed_worker.got))
-            [told] = [one for one in briefed_worker.got if 'finished (done): "@task change it"' in one]
-            assert "1 question asked" in told and "Changed outside" not in told
-            assert any(f"pkg/more.py belongs to worker {OTHER}" in one.text for one in posted)
-            assert "x = 2" not in (content_on_origin(briefed_worker.repo, "pkg/more.py") or "")
-            gate.go.set()
-    asyncio.run(_run())
+        # The next request, in a worktree too, asks before the file tools change it, and tells nothing of the last one
+        briefed_worker.replies(tool_call("write_file", path="pkg/more.py", content="x = 2\n"), "It said no")
+        async with briefed_worker.answering("no"):
+            await session_tool("send_to_session", WORKER, "@task change it")
+            # The merge of the first one is told on its own, at any moment
+            assert await wait_for(lambda: any('finished (done): "@task change it"' in one for one in briefed_worker.got))
+        [told] = [one for one in briefed_worker.got if 'finished (done): "@task change it"' in one]
+        assert "1 question asked" in told and "Changed outside" not in told
+        assert any(f"pkg/more.py belongs to worker {OTHER}" in one.text for one in posted)
+        assert "x = 2" not in (content_on_origin(briefed_worker.repo, "pkg/more.py") or "")
+        gate.go.set()
 
 
 def test_an_outcome_lists_so_many_files_and_says_how_many_there_were():

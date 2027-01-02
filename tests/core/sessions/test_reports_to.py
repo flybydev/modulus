@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import importlib
 import json
 import shutil
@@ -37,83 +36,68 @@ def test_a_circle_that_is_already_there_ends_the_chain(short_home):
     assert "b -> a -> b" in reports.circle("b", "a", short_home)
 
 
-def test_a_worker_shows_who_it_reports_to(live):
-    async def _run():
-        async with running(chat_as(BOSS)), running(chat_as(WORKER, BOSS)):
-            assert entry_of(WORKER)["reports_to"] == BOSS
-            assert "reports_to" not in entry_of(BOSS)
-            connection = AttachConnection(WORKER, interactive=False)
-            connection.close()
-            assert connection.snapshot["reports_to"] == BOSS
-            listed = {line[2:10]: line for line in list_sessions().splitlines()}
-            assert "reports to cccc1111" in listed["wwww3333"] and "reports to" not in listed["cccc1111"]
-            shown = CliRunner().invoke(app, ["events", "--list"]).output
-            assert {e["session_id"]: e.get("reports_to") for e in map(json.loads, shown.splitlines())} == {
-                BOSS: None, WORKER: BOSS}
-
-    asyncio.run(_run())
+async def test_a_worker_shows_who_it_reports_to(live):
+    async with running(chat_as(BOSS)), running(chat_as(WORKER, BOSS)):
+        assert entry_of(WORKER)["reports_to"] == BOSS
+        assert "reports_to" not in entry_of(BOSS)
+        connection = AttachConnection(WORKER, interactive=False)
+        connection.close()
+        assert connection.snapshot["reports_to"] == BOSS
+        listed = {line[2:10]: line for line in list_sessions().splitlines()}
+        assert "reports to cccc1111" in listed["wwww3333"] and "reports to" not in listed["cccc1111"]
+        shown = CliRunner().invoke(app, ["events", "--list"]).output
+        assert {e["session_id"]: e.get("reports_to") for e in map(json.loads, shown.splitlines())} == {
+            BOSS: None, WORKER: BOSS}
 
 
-def test_the_coordinator_and_its_workers_find_each_other(live):
+async def test_the_coordinator_and_its_workers_find_each_other(live):
     from modulus.core.sessions.bus import Coordinator, coordinator_of, workers_of
 
-    async def _run():
-        async with running(chat_as(WORKER, BOSS)):
-            async with running(chat_as(BOSS)):
-                assert coordinator_of(WORKER) == Coordinator(BOSS, live=True)
-                assert coordinator_of(BOSS) is None
-                assert [e["session_id"] for e in workers_of(BOSS)] == [WORKER]
-                assert workers_of(WORKER) == []
-                with with_session_context(WORKER, 1, str(live)):
-                    assert coordinator_of() == Coordinator(BOSS, live=True)
-                with with_session_context(BOSS, 1, str(live)):
-                    assert [e["session_id"] for e in workers_of()] == [WORKER]
-            # A closed coordinator is still the one it reports to
-            assert coordinator_of(WORKER) == Coordinator(BOSS, live=False)
-        assert coordinator_of() is None and workers_of() == []
-
-    asyncio.run(_run())
+    async with running(chat_as(WORKER, BOSS)):
+        async with running(chat_as(BOSS)):
+            assert coordinator_of(WORKER) == Coordinator(BOSS, live=True)
+            assert coordinator_of(BOSS) is None
+            assert [e["session_id"] for e in workers_of(BOSS)] == [WORKER]
+            assert workers_of(WORKER) == []
+            with with_session_context(WORKER, 1, str(live)):
+                assert coordinator_of() == Coordinator(BOSS, live=True)
+            with with_session_context(BOSS, 1, str(live)):
+                assert [e["session_id"] for e in workers_of()] == [WORKER]
+        # A closed coordinator is still the one it reports to
+        assert coordinator_of(WORKER) == Coordinator(BOSS, live=False)
+    assert coordinator_of() is None and workers_of() == []
 
 
-def test_the_link_survives_new(live):
-    async def _run():
-        worker = chat_as(WORKER, BOSS)
-        async with running(worker):
-            worker.handle("/new")
-            assert worker.session_id == WORKER != worker.conversation
-            assert entry_of(worker.session_id)["reports_to"] == BOSS
-        # The new conversation has it saved too
-        again = chat_as(worker.conversation)
-        async with running(again):
-            assert entry_of(again.session_id)["reports_to"] == BOSS
-
-    asyncio.run(_run())
+async def test_the_link_survives_new(live):
+    worker = chat_as(WORKER, BOSS)
+    async with running(worker):
+        worker.handle("/new")
+        assert worker.session_id == WORKER != worker.conversation
+        assert entry_of(worker.session_id)["reports_to"] == BOSS
+    # The new conversation has it saved too
+    again = chat_as(worker.conversation)
+    async with running(again):
+        assert entry_of(again.session_id)["reports_to"] == BOSS
 
 
-def test_the_link_survives_a_restart_of_the_worker(live):
-    async def _run():
-        async with running(chat_as(WORKER, BOSS)):
-            pass
-        async with running(chat_as(WORKER)):
-            assert entry_of(WORKER)["reports_to"] == BOSS
-
-    asyncio.run(_run())
+async def test_the_link_survives_a_restart_of_the_worker(live):
+    async with running(chat_as(WORKER, BOSS)):
+        pass
+    async with running(chat_as(WORKER)):
+        assert entry_of(WORKER)["reports_to"] == BOSS
 
 
-def test_a_session_switched_to_has_its_own_link(live):
+async def test_a_session_switched_to_has_its_own_link(live):
     from modulus.core.sessions.store import record_session
 
     record_session("code", str(live), "other5556666")
 
-    async def _run():
-        worker = chat_as(WORKER, BOSS)
-        async with running(worker):
-            worker.handle("/sessions other5556666")
-            assert "reports_to" not in entry_of(WORKER) and entry_of(WORKER)["conversation"] == "other5556666"
-            worker.handle(f"/sessions {WORKER}")
-            assert entry_of(WORKER)["reports_to"] == BOSS
-
-    asyncio.run(_run())
+    worker = chat_as(WORKER, BOSS)
+    async with running(worker):
+        worker.handle("/sessions other5556666")
+        assert "reports_to" not in entry_of(WORKER) and entry_of(WORKER)["conversation"] == "other5556666"
+        worker.handle(f"/sessions {WORKER}")
+        assert entry_of(WORKER)["reports_to"] == BOSS
 
 
 def test_restarting_a_worker_resumes_its_session_without_the_option(live):
@@ -139,25 +123,22 @@ def test_a_restarting_terminal_is_told_the_workers_current_session(live):
     assert told == [["run", "code", "--no-open"]]
 
 
-def test_a_worker_is_still_the_coordinators_after_it_restarts(live, monkeypatch):
+async def test_a_worker_is_still_the_coordinators_after_it_restarts(live, monkeypatch):
     # What a restarted coordinator knows of the panes it opened
     monkeypatch.setattr(rex, "rex_panes", set())
     got: list[str] = []
     worker = chat_as(WORKER, BOSS, lambda text: (got.append(text), "done")[1])
 
-    async def _run():
-        async with running(worker):
-            async with running(chat_as(BOSS)):
-                pass
-            async with running(chat_as(BOSS)):
-                with with_session_context(BOSS, 1, str(live)):
-                    assert "as a request" in send_to_session(WORKER, "task 1")
-                    assert await wait_for(lambda: got == ["task 1"])
-                    sent = send_to_session(WORKER, "task 2", fresh=True)
-                    assert "as a request" in sent and f"Sent to session {WORKER[:8]}" in sent and "its new session" not in sent
-                    assert await wait_for(lambda: got == ["task 1", "task 2"])
-
-    asyncio.run(_run())
+    async with running(worker):
+        async with running(chat_as(BOSS)):
+            pass
+        async with running(chat_as(BOSS)):
+            with with_session_context(BOSS, 1, str(live)):
+                assert "as a request" in send_to_session(WORKER, "task 1")
+                assert await wait_for(lambda: got == ["task 1"])
+                sent = send_to_session(WORKER, "task 2", fresh=True)
+                assert "as a request" in sent and f"Sent to session {WORKER[:8]}" in sent and "its new session" not in sent
+                assert await wait_for(lambda: got == ["task 1", "task 2"])
 
 
 LINK = f"--reports-to {BOSS}"
@@ -256,33 +237,30 @@ def test_the_option_names_a_live_session(live, monkeypatch):
     assert run().exit_code == 0 and started[1]["reports_to"] is None
 
 
-def test_a_resumed_session_whose_link_now_closes_a_circle_starts_without_it(live):
-    async def _run():
-        # The worker reported to the boss, which has a coordinator by now: the manager, which reports to the worker
-        async with running(chat_as(WORKER, BOSS)):
-            pass
-        # The boss is kept from the circle itself when it can know of the closed worker's link
-        async with running(chat_as(MANAGER, WORKER)), running(chat_as(BOSS, MANAGER)):
-            assert "reports_to" not in entry_of(BOSS)
-        # On 0.59, the worker didn't note it
-        shutil.rmtree(reports.folder() / WORKER / "links")
-        async with running(chat_as(MANAGER, WORKER)), running(chat_as(BOSS, MANAGER)):
-            again = chat_as(WORKER)
-            async with running(again):
-                assert "reports_to" not in entry_of(WORKER) and again.reports_to is None
-                connection = AttachConnection(WORKER, interactive=False)
-                connection.close()
-                said = " ".join(str(connection.snapshot["transcript"]).replace("\\n", " ").split())
-                assert said.count("no longer reports to another one") == 1
-                assert f"{WORKER} -> {BOSS} -> {MANAGER} -> {WORKER}" in said
-                assert reports.chain_above(BOSS) == [MANAGER, WORKER]
-        # For good: also once the others are gone
-        for session in (BOSS, MANAGER):
-            reports.note_link(session, "")
-        async with running(chat_as(WORKER)):
-            assert "reports_to" not in entry_of(WORKER)
-
-    asyncio.run(_run())
+async def test_a_resumed_session_whose_link_now_closes_a_circle_starts_without_it(live):
+    # The worker reported to the boss, which has a coordinator by now: the manager, which reports to the worker
+    async with running(chat_as(WORKER, BOSS)):
+        pass
+    # The boss is kept from the circle itself when it can know of the closed worker's link
+    async with running(chat_as(MANAGER, WORKER)), running(chat_as(BOSS, MANAGER)):
+        assert "reports_to" not in entry_of(BOSS)
+    # On 0.59, the worker didn't note it
+    shutil.rmtree(reports.folder() / WORKER / "links")
+    async with running(chat_as(MANAGER, WORKER)), running(chat_as(BOSS, MANAGER)):
+        again = chat_as(WORKER)
+        async with running(again):
+            assert "reports_to" not in entry_of(WORKER) and again.reports_to is None
+            connection = AttachConnection(WORKER, interactive=False)
+            connection.close()
+            said = " ".join(str(connection.snapshot["transcript"]).replace("\\n", " ").split())
+            assert said.count("no longer reports to another one") == 1
+            assert f"{WORKER} -> {BOSS} -> {MANAGER} -> {WORKER}" in said
+            assert reports.chain_above(BOSS) == [MANAGER, WORKER]
+    # For good: also once the others are gone
+    for session in (BOSS, MANAGER):
+        reports.note_link(session, "")
+    async with running(chat_as(WORKER)):
+        assert "reports_to" not in entry_of(WORKER)
 
 
 @pytest.mark.parametrize("resumed, refused", [(BOSS, True), (MANAGER[:6], True), (WORKER, False)])

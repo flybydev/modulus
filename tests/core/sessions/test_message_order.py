@@ -142,25 +142,23 @@ def test_a_note_to_a_busy_worker_is_read_at_its_next_step_only_with_now_and_the_
     assert turns == ["slow one", "after this", "and this"]
 
 
-def test_a_running_request_doesnt_take_in_a_message_that_is_for_later(live):
+async def test_a_running_request_doesnt_take_in_a_message_that_is_for_later(live):
     gate = Gate()
     chat = chat_of([], gate)
 
-    async def _run():
-        async with running(chat):
-            chat._textual_app._dispatch_text("slow one")
-            assert await wait_for(gate.started.is_set)
-            for priority in ("next", "idle", "now", ""):
-                sent = await asyncio.to_thread(lambda p=priority: send_session_message(WORKER, p or "none", priority=p))
-                assert sent.get("priority", "") == priority
-            # Nothing is taken off the queue while the person has one selected there
-            chat.tasks.tasks[1].selected_queued = 0
-            assert chat.sent.notes(chat.tasks.tasks[1], reporting.ON_THE_WAY_CHARS) is None
-            chat.tasks.tasks[1].selected_queued = None
-            assert [text.split()[-1] for text in take_notes(chat).split("\n\n")] == ["now", "none"]
-            assert [str(text).split()[-1] for text in chat.tasks.tasks[1].queued] == ["next", "idle"]
-            gate.go.set()
-    asyncio.run(_run())
+    async with running(chat):
+        chat._textual_app._dispatch_text("slow one")
+        assert await wait_for(gate.started.is_set)
+        for priority in ("next", "idle", "now", ""):
+            sent = await asyncio.to_thread(lambda p=priority: send_session_message(WORKER, p or "none", priority=p))
+            assert sent.get("priority", "") == priority
+        # Nothing is taken off the queue while the person has one selected there
+        chat.tasks.tasks[1].selected_queued = 0
+        assert chat.sent.notes(chat.tasks.tasks[1], reporting.ON_THE_WAY_CHARS) is None
+        chat.tasks.tasks[1].selected_queued = None
+        assert [text.split()[-1] for text in take_notes(chat).split("\n\n")] == ["now", "none"]
+        assert [str(text).split()[-1] for text in chat.tasks.tasks[1].queued] == ["next", "idle"]
+        gate.go.set()
 
 
 # ---------- notes come with the tool results ----------
@@ -385,37 +383,33 @@ def test_a_coordinator_takes_back_what_waits_and_hears_when_its_too_late(live):
     assert turns == ["slow one"] and not any("outdated" in one.text for one in reports.pending(BOSS))
 
 
-def test_a_withdrawn_parallel_request_leaves_nothing_that_makes_the_persons_words_an_agents(live):
+async def test_a_withdrawn_parallel_request_leaves_nothing_that_makes_the_persons_words_an_agents(live):
     gate = Gate()
     chat = chat_of([], gate)
     # After a restart a /parallel waits its turn too
     for at, text in enumerate(("slow one", "/parallel fix it", "and that")):
         messages.keep(WORKER, Message(f"m{at}", "input", 1, text, {"session": OTHER}, created=float(at + 1)))
 
-    async def _run():
-        async with running(chat):
-            assert await wait_for(gate.started.is_set)
-            assert {"fix it", "and that"} <= set(chat._from_agents)
-            for id in ("m1", "m2"):
-                stands = await tool(bus.withdraw_message, WORKER, id, OTHER)
-                assert stands["state"] == "withdrawn"
-            assert not {"fix it", "and that"} & set(chat._from_agents)
-            gate.go.set()
-    asyncio.run(_run())
+    async with running(chat):
+        assert await wait_for(gate.started.is_set)
+        assert {"fix it", "and that"} <= set(chat._from_agents)
+        for id in ("m1", "m2"):
+            stands = await tool(bus.withdraw_message, WORKER, id, OTHER)
+            assert stands["state"] == "withdrawn"
+        assert not {"fix it", "and that"} & set(chat._from_agents)
+        gate.go.set()
 
 
-def test_a_command_with_now_is_a_command_also_when_the_worker_is_busy(live):
+async def test_a_command_with_now_is_a_command_also_when_the_worker_is_busy(live):
     gate = Gate()
     chat = chat_of([], gate, reports_to=BOSS)
 
-    async def _run():
-        async with running(chat):
-            await sending(BOSS, "slow one")
-            assert await wait_for(gate.started.is_set)
-            said = await tool(tools.send_to_session, WORKER, "/budget off", priority="now")
-            assert "as a request" in said and "next step" not in said and not chat.tasks.tasks[1].queued
-            gate.go.set()
-    asyncio.run(_run())
+    async with running(chat):
+        await sending(BOSS, "slow one")
+        assert await wait_for(gate.started.is_set)
+        said = await tool(tools.send_to_session, WORKER, "/budget off", priority="now")
+        assert "as a request" in said and "next step" not in said and not chat.tasks.tasks[1].queued
+        gate.go.set()
 
 
 def test_a_message_is_withdrawn_from_a_closed_session_and_never_runs(live, person):
@@ -474,22 +468,20 @@ def test_a_message_that_went_along_to_a_new_conversation_can_still_be_withdrawn(
     assert turns == ["slow one", "slow two"]
 
 
-def test_withdrawing_a_message_the_person_has_selected_in_the_queue_lets_go_of_it(live, person):
+async def test_withdrawing_a_message_the_person_has_selected_in_the_queue_lets_go_of_it(live, person):
     gate = Gate()
     chat = chat_of([], gate)
 
-    async def _run():
-        async with running(chat):
-            await sending("", "slow one")
-            assert await wait_for(gate.started.is_set)
-            await sending("", "two", "m2")
-            await sending("", "three", "m3")
-            with chat._input_lock:
-                chat._select_queued(-1)
-                assert chat._draft == "three"
-            await asyncio.to_thread(bus.withdraw_message, WORKER, "m2")
-            assert chat._selected_queued == 0 and chat._draft == "three"
-            await asyncio.to_thread(bus.withdraw_message, WORKER, "m3")
-            assert chat._selected_queued is None and chat._draft == "" and not chat._queued
-            gate.go.set()
-    asyncio.run(_run())
+    async with running(chat):
+        await sending("", "slow one")
+        assert await wait_for(gate.started.is_set)
+        await sending("", "two", "m2")
+        await sending("", "three", "m3")
+        with chat._input_lock:
+            chat._select_queued(-1)
+            assert chat._draft == "three"
+        await asyncio.to_thread(bus.withdraw_message, WORKER, "m2")
+        assert chat._selected_queued == 0 and chat._draft == "three"
+        await asyncio.to_thread(bus.withdraw_message, WORKER, "m3")
+        assert chat._selected_queued is None and chat._draft == "" and not chat._queued
+        gate.go.set()
