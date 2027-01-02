@@ -117,6 +117,27 @@ def _block_path(section: str, name: str, kind: str) -> list[str]:
     return [section] if section in SINGLETONS[kind] else [section, name]
 
 
+def _body_end(kinds: list[str], header: int, boundary: int) -> int:
+    """
+    One past the last line of a block's body, which starts at `header` and ends before `boundary`. Trailing comment groups
+    that are separated from the body by a blank line introduce whatever comes next, so they don't belong to this block.
+    """
+    end = boundary
+    while end > header + 1:
+        if kinds[end - 1] == "blank":
+            end -= 1
+            continue
+        if kinds[end - 1] == "comment":
+            group = end
+            while group - 1 > header and kinds[group - 1] == "comment":
+                group -= 1
+            if kinds[group - 1] == "blank":
+                end = group
+                continue
+        break
+    return end
+
+
 def find_blocks(lines: list[str], kind: str) -> list[Block]:
     kinds, headers = _scan(lines)
     header_lines = sorted(headers)
@@ -134,27 +155,12 @@ def find_blocks(lines: list[str], kind: str) -> list[Block]:
                 boundary = nxt
                 break
 
-        # Trailing comment groups that are separated from the body by a blank line introduce
-        # whatever comes next, so they don't belong to this block
-        end = boundary
-        while end > h + 1:
-            if kinds[end - 1] == "blank":
-                end -= 1
-                continue
-            if kinds[end - 1] == "comment":
-                group = end
-                while group - 1 > h and kinds[group - 1] == "comment":
-                    group -= 1
-                if kinds[group - 1] == "blank":
-                    end = group
-                    continue
-            break
-
         lead = h
         while lead > 0 and kinds[lead - 1] == "comment":
             lead -= 1
 
-        blocks.append(Block(section=key[0], name=key[1], lead=lead, header=h, end=end))
+        blocks.append(Block(section=key[0], name=key[1], lead=lead, header=h,
+                            end=_body_end(kinds, h, boundary)))
 
     return blocks
 
@@ -268,8 +274,8 @@ def _delete(lines: list[str], block: Block, blocks: list[Block]) -> None:
     _collapse_blanks(lines, start)
 
 
-def _update(lines: list[str], block: Block, values: dict[str, Any], kind: str) -> None:
-    doc, table = _block_table("\n".join(lines[block.header:block.end]), block.section, block.name, kind)
+def _set_values(table: Any, values: dict[str, Any]) -> bool:
+    """Give a table these values and no others, and say whether that changed any."""
     current = table.unwrap()
     changed = False
 
@@ -282,17 +288,26 @@ def _update(lines: list[str], block: Block, values: dict[str, Any], kind: str) -
         if key not in current or current[key] != _plain(value):
             table[key] = to_item(value)
             changed = True
+    return changed
 
-    if changed:
+
+def _update(lines: list[str], block: Block, values: dict[str, Any], kind: str) -> None:
+    doc, table = _block_table("\n".join(lines[block.header:block.end]), block.section, block.name, kind)
+    if _set_values(table, values):
         lines[block.header:block.end] = tomlkit.dumps(doc).rstrip("\n").split("\n")
 
 
-def _insert(lines: list[str], section: str, name: str, values: dict[str, Any], kind: str) -> None:
+def _table_lines(path: list[str], values: dict[str, Any]) -> list[str]:
+    """A new table, its header first."""
     body = tomlkit.document()
     for key, value in values.items():
         body[key] = to_item(value)
-    body_text = tomlkit.dumps(body).rstrip("\n")
-    new_lines = [header_text(_block_path(section, name, kind))] + (body_text.split("\n") if body_text else [])
+    text = tomlkit.dumps(body).rstrip("\n")
+    return [header_text(path)] + (text.split("\n") if text else [])
+
+
+def _insert(lines: list[str], section: str, name: str, values: dict[str, Any], kind: str) -> None:
+    new_lines = _table_lines(_block_path(section, name, kind), values)
 
     sections = KIND_SECTIONS[kind]
     blocks = find_blocks(lines, kind)
@@ -361,43 +376,16 @@ def update_table(text: str, section: str, values: dict[str, Any]) -> str:
     if target_idx is not None:
         h = header_lines[target_idx]
         boundary = header_lines[target_idx + 1] if target_idx + 1 < len(header_lines) else len(lines)
-        end = boundary
-        while end > h + 1:
-            if kinds[end - 1] == "blank":
-                end -= 1
-                continue
-            if kinds[end - 1] == "comment":
-                group = end
-                while group - 1 > h and kinds[group - 1] == "comment":
-                    group -= 1
-                if kinds[group - 1] == "blank":
-                    end = group
-                    continue
-            break
+        end = _body_end(kinds, h, boundary)
         if not values:
             del lines[h:end]
             _collapse_blanks(lines, h)
         else:
             doc = tomlkit.parse("\n".join(lines[h:end]))
-            table: Any = doc[section]
-            current = table.unwrap()
-            changed = False
-            for key in list(current):
-                if key not in values:
-                    del table[key]
-                    changed = True
-            for key, value in values.items():
-                if key not in current or current[key] != _plain(value):
-                    table[key] = to_item(value)
-                    changed = True
-            if changed:
+            if _set_values(doc[section], values):
                 lines[h:end] = tomlkit.dumps(doc).rstrip("\n").split("\n")
     elif values:
-        body = tomlkit.document()
-        for key, value in values.items():
-            body[key] = to_item(value)
-        body_text = tomlkit.dumps(body).rstrip("\n")
-        new_lines = [header_text([section])] + (body_text.split("\n") if body_text else [])
+        new_lines = _table_lines([section], values)
         if lines and lines[-1].strip():
             new_lines.insert(0, "")
         lines.extend(new_lines)

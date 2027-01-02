@@ -36,8 +36,15 @@ class Provider(ABC):
     # Whether the models run on a server of the person's own, so nobody is paid by token
     self_hosted = False
 
-    def __init__(self):
+    def __init__(self, api_key: str | None = None, params: dict | None = None):
         self.connected = False
+        self.api_key = api_key
+        self._client = None
+        self.params = {} if params is None else params
+
+    def get_client(self):
+        """The provider's shared client, made on first use."""
+        return self.shared_client()
 
     @abstractmethod
     def connect(self):

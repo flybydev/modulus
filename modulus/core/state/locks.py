@@ -16,6 +16,7 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
+from modulus.core.context import bound
 from modulus.core.resources.human import Waiting
 from modulus.core.state import leases
 from modulus.core.state.leases import Lease
@@ -104,13 +105,8 @@ def lock_context(
     preacquired: dict[str, Lease] | None = None,
 ) -> Iterator[None]:
     """Install the release callback and any pre-acquired leases for the current run."""
-    t_rel = _on_release.set(on_release)
-    t_pre = _preacquired.set(preacquired)
-    try:
+    with bound(_on_release, on_release), bound(_preacquired, preacquired):
         yield
-    finally:
-        _on_release.reset(t_rel)
-        _preacquired.reset(t_pre)
 
 
 @contextmanager

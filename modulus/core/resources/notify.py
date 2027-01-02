@@ -24,11 +24,11 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from modulus.core.context import bound
 from modulus.core.crash import scrub_secrets
 from modulus.core.text import clip, one_line
 
@@ -215,10 +215,5 @@ def current_notifier() -> Notifier | None:
     return _notifier.get()
 
 
-@contextlib.contextmanager
-def with_notifier(notifier: Notifier | None) -> Iterator[None]:
-    token = _notifier.set(notifier)
-    try:
-        yield
-    finally:
-        _notifier.reset(token)
+def with_notifier(notifier: Notifier | None) -> contextlib.AbstractContextManager[None]:
+    return bound(_notifier, notifier)

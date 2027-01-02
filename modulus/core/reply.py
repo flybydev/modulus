@@ -9,10 +9,12 @@ A source node sets `reply_to` (a small JSON-serializable object, such as `{"chat
 starts a run. While the run executes, `current_reply_to()` returns that value to flow steps and
 agent tools; runs started by nodes without one (api, web, terminal) see None.
 """
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from contextvars import ContextVar
 from typing import Any
+
+from modulus.core.context import bound
 
 _current_reply_to: ContextVar[Any] = ContextVar("modulus_reply_to", default=None)
 # False while one request runs without its triggers (`modulus run <flow> -p`): reply nodes pass their
@@ -27,14 +29,9 @@ def current_reply_to() -> Any:
     return _current_reply_to.get()
 
 
-@contextmanager
-def with_reply_to(reply_to: Any) -> Iterator[None]:
+def with_reply_to(reply_to: Any) -> AbstractContextManager[None]:
     """Bind `reply_to` as the current run's reply_to for the duration of the block."""
-    token = _current_reply_to.set(reply_to)
-    try:
-        yield
-    finally:
-        _current_reply_to.reset(token)
+    return bound(_current_reply_to, reply_to)
 
 
 def replies_on() -> bool:
@@ -42,14 +39,9 @@ def replies_on() -> bool:
     return _replies_on.get()
 
 
-@contextmanager
-def without_replies() -> Iterator[None]:
+def without_replies() -> AbstractContextManager[None]:
     """Run the block with reply nodes passing their input on instead of sending it."""
-    token = _replies_on.set(False)
-    try:
-        yield
-    finally:
-        _replies_on.reset(token)
+    return bound(_replies_on, False)
 
 
 def current_answer(pack: str | None = None) -> Callable[[str], None]:
@@ -67,11 +59,6 @@ def current_answer(pack: str | None = None) -> Callable[[str], None]:
     return fn
 
 
-@contextmanager
-def with_answer(answer: Callable[[str], None], chat: str | None = None) -> Iterator[None]:
+def with_answer(answer: Callable[[str], None], chat: str | None = None) -> AbstractContextManager[None]:
     """Bind how a reply node of the `chat` pack (terminal, web, api) answers the person waiting on this run."""
-    token = _answer.set((answer, chat))
-    try:
-        yield
-    finally:
-        _answer.reset(token)
+    return bound(_answer, (answer, chat))

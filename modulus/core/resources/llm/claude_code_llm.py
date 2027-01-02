@@ -392,9 +392,6 @@ class ClaudeCodeLLM(LLM):
     def subscription(self) -> bool:  # type: ignore[override]
         return not self._key_pays and self.provider.known_subscription()
 
-    def get_model(self) -> str:
-        return self.model
-
     def accepts_images(self) -> bool:
         return True
 

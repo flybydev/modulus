@@ -16,6 +16,7 @@ from tomlkit.exceptions import ParseError
 from modulus.core.nodes import load_node_types
 from modulus.core.parser import NAME_PATTERN
 from modulus.core.project import KIND_DIRS, LAYOUT_FILE, PROJECT_FILE, list_names, load_project, relative_path
+from modulus.core.state.files import read_json_table
 from modulus.core.verify import verify_project
 from modulus.editor.document import read_blocks, write_blocks
 
@@ -101,12 +102,9 @@ class Project:
         return times
 
     def layouts(self) -> dict[str, Any]:
-        try:
-            data = json.loads(self.layout_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
+        data = read_json_table(self.layout_path) or {}
         # One entry per file; older editors saved a single flat layout
-        return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+        return {k: v for k, v in data.items() if isinstance(v, dict)}
 
     def _write_layouts(self, layouts: dict[str, Any]) -> None:
         self.layout_path.write_text(json.dumps(layouts, indent=2, sort_keys=True) + "\n", encoding="utf-8")

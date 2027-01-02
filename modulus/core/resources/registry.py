@@ -22,6 +22,7 @@ from importlib.util import find_spec
 from types import ModuleType
 from typing import Any
 
+from modulus.core.context import bound
 from modulus.core.resources import embedding as embeddings
 from modulus.core.resources import llm as llms
 from modulus.core.resources import provider as providers
@@ -42,11 +43,8 @@ _later: ContextVar[set[str] | None] = ContextVar("sdks_later", default=None)
 def sdks_later() -> Iterator[set[str]]:
     """Build providers and models without importing their SDKs: gives the modules left to import."""
     modules: set[str] = set()
-    token = _later.set(modules)
-    try:
+    with bound(_later, modules):
         yield modules
-    finally:
-        _later.reset(token)
 
 
 def _check_installed(module: str) -> None:

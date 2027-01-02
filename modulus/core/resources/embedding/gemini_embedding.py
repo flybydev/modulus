@@ -4,15 +4,9 @@
 
 
 from modulus.core.resources.embedding.embedding_model import EmbeddingModel
-from modulus.core.resources.provider import GeminiProvider
 
 
 class GeminiEmbeddingModel(EmbeddingModel):
-    def __init__(self, provider: GeminiProvider, model_name: str):
-        super().__init__(provider, model_name)
-        self.provider = provider
-        self.model_name = model_name
-
     def embed(self, text: str) -> list[float]:
         return self.embed_batch([text])[0]
 

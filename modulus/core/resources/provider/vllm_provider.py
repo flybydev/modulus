@@ -42,6 +42,3 @@ class VLLMProvider(Provider):
             timeout=timeout,
             max_retries=max_retries,
         )
-
-    def get_client(self):
-        return self.shared_client()

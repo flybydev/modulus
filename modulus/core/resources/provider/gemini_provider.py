@@ -22,13 +22,6 @@ DEFAULT_TIMEOUT = 900
 
 
 class GeminiProvider(Provider):
-    def __init__(self, api_key: str, params: dict = {}):
-        super().__init__()
-
-        self.api_key = api_key
-        self._client = None
-        self.params = params
-
     def http_options(self) -> types.HttpOptions:
         """
         A timeout and retries the SDK doesn't have by default: without them a stalled connection waits
@@ -43,9 +36,6 @@ class GeminiProvider(Provider):
     def connect(self):
         super().connect()
         self._client = genai.Client(api_key=self.api_key, http_options=self.http_options())
-
-    def get_client(self):
-        return self.shared_client()
 
 
 class VertexProvider(GeminiProvider):

@@ -9,11 +9,12 @@ one that's held, so that only one of them does something.
 
 import contextlib
 import fcntl
+import json
 import os
 import secrets
 import stat
 from pathlib import Path
-from typing import IO
+from typing import IO, Any
 
 
 def write_atomic(path: Path, data: bytes | str, *, private: bool = False, durable: bool = False) -> None:
@@ -41,6 +42,15 @@ def write_atomic(path: Path, data: bytes | str, *, private: bool = False, durabl
         with contextlib.suppress(OSError):
             temporary.unlink()
         raise
+
+
+def read_json_table(path: Path) -> dict[str, Any] | None:
+    """The JSON object in a file, or None when it's gone, can't be read, or holds something else."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def _permissions(path: Path) -> int | None:

@@ -9,7 +9,8 @@ from modulus.core.resources.provider import Provider
 
 class EmbeddingModel(ABC):
     def __init__(self, provider: Provider, model_name: str):
-        pass
+        self.provider = provider
+        self.model_name = model_name
 
     @abstractmethod
     def embed(self, text: str) -> list[float]:

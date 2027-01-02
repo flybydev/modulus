@@ -7,20 +7,11 @@ from typing import Any
 
 from modulus.core.resources.llm.llm import LLM
 from modulus.core.resources.llm.messages import LLMResponse, Message, ToolCall
-from modulus.core.resources.provider.openai_provider import OpenAIProvider, openai
+from modulus.core.resources.provider.openai_provider import openai
 from modulus.core.resources.tool import ToolSpec
 
 
 class OpenAILLM(LLM):
-    def __init__(self, provider: OpenAIProvider, model: str, params: dict = {}):
-        super().__init__(provider, model, params)
-        self.model = model
-        self.provider = provider
-        self.params = params
-
-    def get_model(self):
-        return self.model
-
     @staticmethod
     def _to_input(messages: list[Message]) -> list[dict[str, Any]]:
         """Translate neutral messages into Responses API input items."""

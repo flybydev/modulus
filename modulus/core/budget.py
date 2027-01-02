@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from modulus.core.context import bound
 from modulus.core.resources.human import Waiting
 from modulus.core.state.store import Conflict, StateStore
 
@@ -168,11 +169,8 @@ def budget_context(
     if root is None:
         yield
         return
-    token = _budget_ctx.set(_BudgetContext(root=Path(root), store=store, run_id=run_id, on_warn=on_warn))
-    try:
+    with bound(_budget_ctx, _BudgetContext(root=Path(root), store=store, run_id=run_id, on_warn=on_warn)):
         yield
-    finally:
-        _budget_ctx.reset(token)
 
 
 @contextmanager
@@ -182,17 +180,14 @@ def budget_scope(segment: str) -> Iterator[None]:
     if ctx is None:
         yield
         return
-    token = _budget_ctx.set(_BudgetContext(
+    with bound(_budget_ctx, _BudgetContext(
         root=ctx.root,
         store=ctx.store,
         run_id=ctx.run_id,
         on_warn=ctx.on_warn,
         scope=(*ctx.scope, segment),
-    ))
-    try:
+    )):
         yield
-    finally:
-        _budget_ctx.reset(token)
 
 
 def has_active_budget() -> bool:

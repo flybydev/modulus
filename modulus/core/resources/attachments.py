@@ -20,6 +20,7 @@ import threading
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
+from modulus.core.context import bound
 from modulus.core.resources.llm.messages import Image
 
 MEDIA_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -53,13 +54,8 @@ class Attachments:
 _current: contextvars.ContextVar[Attachments | None] = contextvars.ContextVar("attachments", default=None)
 
 
-@contextlib.contextmanager
-def with_images(images: list[Image]):
-    token = _current.set(Attachments(images) if images else None)
-    try:
-        yield
-    finally:
-        _current.reset(token)
+def with_images(images: list[Image]) -> contextlib.AbstractContextManager[None]:
+    return bound(_current, Attachments(images) if images else None)
 
 
 def take_images() -> list[Image]:

@@ -4,15 +4,9 @@
 
 
 from modulus.core.resources.embedding.embedding_model import EmbeddingModel
-from modulus.core.resources.provider import OpenAIProvider
 
 
 class OpenAIEmbeddingModel(EmbeddingModel):
-    def __init__(self, provider: OpenAIProvider, model_name: str):
-        super().__init__(provider, model_name)
-        self.provider = provider
-        self.model_name = model_name
-
     def embed(self, text: str) -> list[float]:
         response = self.provider.get_client().embeddings.create(
             model=self.model_name,

@@ -7,7 +7,6 @@ from typing import Any
 
 from modulus.core.resources.llm.llm import LLM
 from modulus.core.resources.llm.messages import LLMResponse, Message, ToolCall
-from modulus.core.resources.provider.vllm_provider import VLLMProvider
 from modulus.core.resources.tool import ToolSpec
 
 
@@ -66,15 +65,6 @@ def _extract_usage(usage: Any) -> tuple[int | None, int | None, int | None]:
 
 
 class VLLMLLM(LLM):
-    def __init__(self, provider: VLLMProvider, model: str, params: dict | None = None):
-        super().__init__(provider, model, params or {})
-        self.model = model
-        self.provider = provider
-        self.params = params or {}
-
-    def get_model(self):
-        return self.model
-
     @staticmethod
     def _to_messages(messages: list[Message], system: str | None = None) -> list[dict[str, Any]]:
         """Translate neutral messages into OpenAI Chat Completions messages."""

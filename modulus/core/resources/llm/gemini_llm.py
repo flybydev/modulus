@@ -11,7 +11,7 @@ import uuid
 
 from modulus.core.resources.llm.llm import LLM
 from modulus.core.resources.llm.messages import LLMResponse, Message, ToolCall
-from modulus.core.resources.provider.gemini_provider import GeminiProvider, types
+from modulus.core.resources.provider.gemini_provider import types
 from modulus.core.resources.tool import ToolSpec
 
 # Seconds to wait for the first part of a reply before sending the request again (`stall_timeout`; 0
@@ -44,15 +44,6 @@ _END = object()
 
 
 class GeminiLLM(LLM):
-    def __init__(self, provider: GeminiProvider, model: str, params: dict = {}):
-        super().__init__(provider, model, params)
-        self.model = model
-        self.provider = provider
-        self.params = params
-
-    def get_model(self):
-        return self.model
-
     @staticmethod
     def _to_contents(messages: list[Message]) -> list[types.Content]:
         """Translate neutral messages into Gemini contents."""

@@ -35,10 +35,11 @@ import re
 import threading
 import time
 from collections.abc import Callable, Container, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from modulus.core.context import bound
 from modulus.core.resources.inbox import KeptQuestion, current_inbox
 from modulus.core.text import clip, numbered
 
@@ -159,14 +160,9 @@ def batch_answers(answer: str, items: list[BatchItem]) -> list[BatchedAnswer] | 
     return [BatchedAnswer(answer, by) for _ in items]
 
 
-@contextmanager
-def asking_together() -> Iterator[None]:
+def asking_together() -> AbstractContextManager[None]:
     """The code inside runs tools side by side, so a question from one may be followed by others within moments."""
-    token = _together.set(True)
-    try:
-        yield
-    finally:
-        _together.reset(token)
+    return bound(_together, True)
 
 
 def asks_together() -> bool:
@@ -245,17 +241,12 @@ def can_ask_now() -> bool:
     return not _unattended.get() and _asker.get() is not None
 
 
-@contextmanager
-def asking_as(agent: str | None, role: str | None, **more: Any) -> Iterator[None]:
+def asking_as(agent: str | None, role: str | None, **more: Any) -> AbstractContextManager[None]:
     """
     Questions and events from the code inside come from `agent` in `role`: the flow step it runs, or the
     tool another agent called it by. A helper also has `helper_task` (what it was asked) and `caller`.
     """
-    token = _worker.set({"agent": agent, "role": role, **more})
-    try:
-        yield
-    finally:
-        _worker.reset(token)
+    return bound(_worker, {"agent": agent, "role": role, **more})
 
 
 def worker_info() -> dict[str, Any]:
@@ -263,14 +254,9 @@ def worker_info() -> dict[str, Any]:
     return dict(_worker.get() or {})
 
 
-@contextmanager
-def only_the_person() -> Iterator[None]:
+def only_the_person() -> AbstractContextManager[None]:
     """A question asked inside is marked `person_only`: an agent that answers for the person may not say yes to it."""
-    token = _person_only.set(True)
-    try:
-        yield
-    finally:
-        _person_only.reset(token)
+    return bound(_person_only, True)
 
 
 def question_info() -> dict[str, Any]:
@@ -304,16 +290,9 @@ def ask_user(question: str, choices: list[str] | None = None, danger: str | None
         raise Unattended(question)
     asker = _asker.get()
     if asker is not None:
-        token = _danger.set(danger)
-        details_token = _details.set(details)
-        batch_token = _batch.set(batch)
-        try:
+        with bound(_danger, danger), bound(_details, details), bound(_batch, batch):
             with clocks_paused():
                 return asker(question, list(choices) if choices else None)
-        finally:
-            _batch.reset(batch_token)
-            _details.reset(details_token)
-            _danger.reset(token)
     waiter = _waiter.get()
     if waiter is not None:
         norm_choices = list(choices) if choices else None
@@ -346,12 +325,8 @@ def ask_later(question: str, choices: list[str] | None, on_answer: Callable[[Kep
     inbox = current_inbox()
     if not _unattended.get() or inbox is None:
         return None
-    danger_token, details_token = _danger.set(danger), _details.set(details)
-    try:
+    with bound(_danger, danger), bound(_details, details):
         info = question_info()
-    finally:
-        _details.reset(details_token)
-        _danger.reset(danger_token)
     return inbox.keep_question(KeptQuestion(key or question, question, list(choices) if choices else None, on_answer,
                                             info, batch=batch))
 
@@ -399,11 +374,8 @@ def pause_on_ask(hook: _PauseHook | None) -> Iterator[None]:
     if hook is None:
         yield
         return
-    token = _pause_hooks.set((*_pause_hooks.get(), hook))
-    try:
+    with bound(_pause_hooks, (*_pause_hooks.get(), hook)):
         yield
-    finally:
-        _pause_hooks.reset(token)
 
 
 @contextmanager
@@ -422,48 +394,28 @@ def clocks_paused() -> Iterator[None]:
             hook.resume()
 
 
-@contextmanager
-def replaying(prefix: str, answers: dict[str, str] | None) -> Iterator[None]:
+def replaying(prefix: str, answers: dict[str, str] | None) -> AbstractContextManager[None]:
     """
     Run a flow node step so that a durable question it asks can be answered: when the run resumes,
     the step runs again and `ask_user` returns the answers recorded for the asks it already made.
     `prefix` must be unique to the run and the step's round.
     """
-    token = _replay.set((prefix, dict(answers or {}), [0]))
-    try:
-        yield
-    finally:
-        _replay.reset(token)
+    return bound(_replay, (prefix, dict(answers or {}), [0]))
 
 
-@contextmanager
-def asking(asker: Asker | None) -> Iterator[None]:
+def asking(asker: Asker | None) -> AbstractContextManager[None]:
     """Let the code run inside ask the person through `asker` (None: no one to ask)."""
-    token = _asker.set(asker)
-    try:
-        yield
-    finally:
-        _asker.reset(token)
+    return bound(_asker, asker)
 
 
-@contextmanager
-def waiting(waiter: Waiter | None) -> Iterator[None]:
+def waiting(waiter: Waiter | None) -> AbstractContextManager[None]:
     """Let `ask_user` become durable through `waiter` when no live asker is set."""
-    token = _waiter.set(waiter)
-    try:
-        yield
-    finally:
-        _waiter.reset(token)
+    return bound(_waiter, waiter)
 
 
-@contextmanager
-def unattended_reporter(reporter: Callable[[str], None] | None) -> Iterator[None]:
+def unattended_reporter(reporter: Callable[[str], None] | None) -> AbstractContextManager[None]:
     """Bind the reporter for unattended refusals without enabling unattended mode itself."""
-    tok_rep = _unattended_reporter.set(reporter)
-    try:
-        yield
-    finally:
-        _unattended_reporter.reset(tok_rep)
+    return bound(_unattended_reporter, reporter)
 
 
 @contextmanager
@@ -495,29 +447,19 @@ def steer_requested() -> bool:
     return steerer[1].is_set()
 
 
-@contextmanager
 def steering(drain: Callable[[], list[str]] | None,
-             interrupt: threading.Event | None = None) -> Iterator[None]:
+             interrupt: threading.Event | None = None) -> AbstractContextManager[None]:
     """Let the running agent drain queued user messages mid-run (None: disable steering, e.g. in sub-agents)."""
-    token = _steerer.set((drain, interrupt) if drain is not None else None)
-    try:
-        yield
-    finally:
-        _steerer.reset(token)
+    return bound(_steerer, (drain, interrupt) if drain is not None else None)
 
 
-@contextmanager
 def answering(tool: str, waiting: Callable[[], Shown | None],
-              notes: Callable[[int], Shown | None] = lambda questions: None) -> Iterator[None]:
+              notes: Callable[[int], Shown | None] = lambda questions: None) -> AbstractContextManager[None]:
     """
     Show the running agent the questions of other sessions that come while it works, when it has `tool`, and after them the
     `notes`, which are told how many characters the questions take.
     """
-    token = _questions.set((tool, waiting, notes))
-    try:
-        yield
-    finally:
-        _questions.reset(token)
+    return bound(_questions, (tool, waiting, notes))
 
 
 def questions_for(tools: Container[str]) -> tuple[str, Callable[[], str]] | None:

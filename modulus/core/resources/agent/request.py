@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from modulus.core.approvals.scope import persons_words
+from modulus.core.context import bound
 from modulus.core.resources.llm.messages import Message
 
 if TYPE_CHECKING:
@@ -57,12 +58,8 @@ def answering(request: Request, agent: Agent) -> Iterator[None]:
     Run code as a tool call of `agent` would while it works on `request`, without running the agent: an eval of a
     permission check, say. Model calls the code makes are charged to the agent's budget.
     """
-    asked, running = CURRENT_REQUEST.set(request), RUNNING_AGENT.set(agent)
-    try:
+    with bound(CURRENT_REQUEST, request), bound(RUNNING_AGENT, agent):
         yield
-    finally:
-        RUNNING_AGENT.reset(running)
-        CURRENT_REQUEST.reset(asked)
 
 
 def what_was_said(messages: list[Message]) -> tuple[tuple[str, str], ...]:

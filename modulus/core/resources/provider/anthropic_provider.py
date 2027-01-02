@@ -14,13 +14,6 @@ else:
 
 
 class AnthropicProvider(Provider):
-    def __init__(self, api_key: str, params: dict = {}):
-        super().__init__()
-
-        self.api_key = api_key
-        self._client = None
-        self.params = params
-
     def connect(self):
         super().connect()
         # Without an api_key the SDK finds one itself (ANTHROPIC_API_KEY, or an `ant auth login` profile).
@@ -39,9 +32,6 @@ class AnthropicProvider(Provider):
     def first_party(self) -> bool:
         """Talking to Anthropic's own API (not a proxy or gateway at another base_url)."""
         return not self.params.get("base_url")
-
-    def get_client(self):
-        return self.shared_client()
 
     def sign_in_hint(self) -> str:
         if self.api_key:

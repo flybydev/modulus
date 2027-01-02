@@ -46,6 +46,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from modulus.core.state.files import read_json_table
 from modulus.core.text import whole_number
 
 PROTOCOL_VERSION = 1
@@ -159,11 +160,8 @@ def _read_registry(directory: Path) -> dict[str, dict[str, Any]]:
     except OSError:
         return entries
     for path in files:
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(data, dict):
+        data = read_json_table(path)
+        if data is None:
             continue
         sock = data.get("messagingSocketPath")
         if isinstance(sock, str) and sock:

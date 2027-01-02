@@ -219,22 +219,20 @@ def verify_skills(project: Project) -> list[str]:
              if isinstance(d, str) and not d.startswith("~")]
     problems = []
     root = Path(project.root).resolve()
+
+    def shown(file: Path) -> str:
+        try:
+            return file.resolve().relative_to(root).as_posix()
+        except ValueError:
+            return str(file).replace(str(Path.home()), "~", 1)
+
     for folder in search_path(project.root, extra):
         found, scan_problems = scan(folder)
         for file, problem in scan_problems.items():
-            try:
-                shown = file.resolve().relative_to(root).as_posix()
-            except ValueError:
-                shown = str(file).replace(str(Path.home()), "~", 1)
-            problems.append(f"{shown}: {problem}")
+            problems.append(f"{shown(file)}: {problem}")
         for sk in found.values():
             audit = audit_skill(sk)
             for finding in audit.high:
-                target_file = sk.folder / finding.file
-                try:
-                    shown = target_file.resolve().relative_to(root).as_posix()
-                except ValueError:
-                    shown = str(target_file).replace(str(Path.home()), "~", 1)
-                loc = f"{shown}:{finding.line}" if finding.line else shown
+                loc = shown(sk.folder / finding.file) + (f":{finding.line}" if finding.line else "")
                 problems.append(f"{loc}: security [{finding.category}]: {finding.message}")
     return problems

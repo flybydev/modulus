@@ -21,11 +21,7 @@ class OllamaProvider(Provider):
     self_hosted = True
 
     def __init__(self, api_key: str | None = None, params: dict = {}):
-        super().__init__()
-
-        self.api_key = api_key
-        self._client = None
-        self.params = params
+        super().__init__(api_key, params)
         self.host = params.get("base_url", DEFAULT_OLLAMA_HOST)
 
     def connect(self):

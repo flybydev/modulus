@@ -152,15 +152,18 @@ def skill_add(
         return False
 
 
+def _places(project_opt: str | None) -> tuple[Path | None, list[str]]:
+    """The project whose skills count here, and without one the folder of skills in the current folder."""
+    root = Path(project_opt).resolve() if project_opt else find_root(None)
+    if (root / PROJECT_FILE).is_file():
+        return root, []
+    own = Path.cwd().resolve() / ".modulus" / "skills"
+    return None, [str(own)] if own.is_dir() else []
+
+
 def skill_list(project_opt: str | None = None) -> bool:
     """List installed skills and where they came from."""
-    cwd = Path.cwd().resolve()
-    root = Path(project_opt).resolve() if project_opt else find_root(None)
-    project = root if (root / PROJECT_FILE).is_file() else None
-    extra = []
-    if project is None and (cwd / ".modulus" / "skills").is_dir():
-        extra.append(str(cwd / ".modulus" / "skills"))
-
+    project, extra = _places(project_opt)
     items = list_installed_skills(project=project, extra=extra)
     if not items:
         typer.echo("No skills installed.")
@@ -225,14 +228,10 @@ def skill_verify(
     project_opt: str | None = None,
 ) -> bool:
     """Audit one or all installed skills for prompt injection and malicious patterns."""
-    cwd = Path.cwd().resolve()
-    root = Path(project_opt).resolve() if project_opt else find_root(None)
-    project = root if (root / PROJECT_FILE).is_file() else None
-    extra = []
-    if project is None and (cwd / ".modulus" / "skills").is_dir():
-        extra.append(str(cwd / ".modulus" / "skills"))
-    if (cwd / ".claude" / "skills").is_dir():
-        extra.append(str(cwd / ".claude" / "skills"))
+    project, extra = _places(project_opt)
+    claude = Path.cwd().resolve() / ".claude" / "skills"
+    if claude.is_dir():
+        extra.append(str(claude))
 
     if name:
         wanted = name.strip()

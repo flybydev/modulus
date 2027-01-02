@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from datetime import UTC
 from pathlib import Path
 
-from modulus.core.state.files import hold_file, write_atomic
+from modulus.core.state.files import hold_file, read_json_table, write_atomic
 from modulus.core.text import numbered
 
 # The last conversation of each deployment in each folder, for --continue
@@ -37,12 +37,7 @@ def _changing(deployment: str) -> Iterator[None]:
 
 
 def _load_sessions(deployment: str) -> dict:
-    path = SESSIONS / f"{deployment}.json"
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return read_json_table(SESSIONS / f"{deployment}.json") or {}
 
 
 def _normalize_entries(raw) -> list:

@@ -25,6 +25,7 @@ from modulus.core.skills.loader import (
     read_skill,
     scan,
 )
+from modulus.core.state.files import read_json_table
 
 SOURCE_FILE = ".source"
 SCRIPT_EXTENSIONS = {
@@ -137,17 +138,11 @@ def _inspect_marketplace(root: Path) -> tuple[list[Path], list[str]]:
     Returns (extra_skill_roots, skipped_notes). Only skills are imported; other
     plugin components (hooks, MCP servers, agents, commands) are noted as skipped.
     """
-    manifest = root / ".claude-plugin" / "marketplace.json"
-    if not manifest.is_file():
-        return [], []
-    try:
-        data = json.loads(manifest.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return [], []
+    data = read_json_table(root / ".claude-plugin" / "marketplace.json") or {}
 
     extra_roots: list[Path] = []
     skipped: list[str] = []
-    plugins = data.get("plugins") if isinstance(data, dict) else None
+    plugins = data.get("plugins")
     if not isinstance(plugins, list):
         return [], []
 
@@ -161,14 +156,7 @@ def _inspect_marketplace(root: Path) -> tuple[list[Path], list[str]]:
             extra_roots.append(plugin_dir)
             # Check plugin.json or entry for non-skill features
             plugin_meta = dict(entry)
-            pjson = plugin_dir / ".claude-plugin" / "plugin.json"
-            if pjson.is_file():
-                try:
-                    loaded = json.loads(pjson.read_text(encoding="utf-8"))
-                    if isinstance(loaded, dict):
-                        plugin_meta.update(loaded)
-                except (OSError, json.JSONDecodeError):
-                    pass
+            plugin_meta.update(read_json_table(plugin_dir / ".claude-plugin" / "plugin.json") or {})
             ignored = []
             for key, label in (("hooks", "hooks"), ("mcpServers", "MCP servers"),
                                ("agents", "agents"), ("commands", "slash commands")):
@@ -286,14 +274,7 @@ def fetch_skills(source: str, subpath: str | None = None) -> FetchResult:
 
 def read_source(folder: Path) -> dict[str, Any] | None:
     """Read the .source metadata file from an installed skill folder, if present."""
-    src_file = folder / SOURCE_FILE
-    if not src_file.is_file():
-        return None
-    try:
-        data = json.loads(src_file.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else None
-    except (OSError, json.JSONDecodeError):
-        return None
+    return read_json_table(folder / SOURCE_FILE)
 
 
 def install_skill(

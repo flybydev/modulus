@@ -27,6 +27,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from modulus.core.context import bound
+
 # It may follow a word that picks a route (@task), as people start their requests with that
 _START = re.compile(r"\s*(?P<route>@\w+\s+)?@scope\s+(?=(?:read|claude|write):\S)", re.IGNORECASE)
 _WORD = re.compile(r"""(read|claude|write):("[^"]*"|'[^']*'|\S+)\s*""", re.IGNORECASE)
@@ -109,12 +111,8 @@ def with_scope(scope: Scope | None, said: Sequence[str] = ()) -> Iterator[None]:
     Bind a job's scope, and what the person said of it (read when it's asked for, so a list can grow meanwhile). None
     too: what starts inside another job's turn doesn't have that one's.
     """
-    token, words = _scope.set(scope), _said.set(said)
-    try:
+    with bound(_scope, scope), bound(_said, said):
         yield
-    finally:
-        _said.reset(words)
-        _scope.reset(token)
 
 
 def split(text: str) -> tuple[list[tuple[str, str]], str]:

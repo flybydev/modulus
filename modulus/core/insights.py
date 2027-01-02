@@ -28,6 +28,7 @@ from typing import Any
 
 from modulus.core.approvals.allow_rules import Suggestion
 from modulus.core.resources.human import FROM_SESSION, PERSON, UNKNOWN
+from modulus.core.state.files import read_json_table
 from modulus.core.text import one_line
 
 # Where a command word can start: the beginning, after a separator, or inside a quoted remote command
@@ -792,11 +793,8 @@ def load_runs(project: Path, since_days: float | None = None, until_days: float 
     in_range = _in_range(since_days, until_days)
     found = []
     for file in root.glob("*/*.json") if root.is_dir() else []:
-        try:
-            data = json.loads(file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(data, dict):
+        data = read_json_table(file)
+        if data is None:
             continue
         if not in_range(float(data.get("updated") or data.get("started") or 0)):
             continue
@@ -868,11 +866,8 @@ def load_sessions(project: Path, since_days: float | None = None, session: str |
     found: list[Session] = []
     in_range = _in_range(since_days, until_days)
     for file in root.glob("*/*/*.json") if root.is_dir() else []:
-        try:
-            data = json.loads(file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(data, dict) or not isinstance(data.get("turns"), list):
+        data = read_json_table(file)
+        if data is None or not isinstance(data.get("turns"), list):
             continue
         sid = str(data.get("session_id") or file.stem.rsplit("-", 1)[0])
         if session and not sid.startswith(session):

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from modulus.core.resources.llm.prices import money
+from modulus.core.state.files import read_json_table
 
 RESULTS_DIR = Path(".modulus") / "evals"
 
@@ -90,11 +91,8 @@ def last_results(name: str, root: Path = Path("."), before: Path | None = None,
     files = sorted(p for p in folder.glob("*.json") if before is None or p.name < before.name) if folder.is_dir() else []
     saved: list[dict[str, Any]] = []
     for file in files:
-        try:
-            data = json.loads(file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if data.get("profile") != profile:
+        data = read_json_table(file)
+        if data is None or data.get("profile") != profile:
             continue
         data = finished_cases(data)
         if data.pop("interrupted", False):

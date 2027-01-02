@@ -47,9 +47,6 @@ class AnthropicLLM(LLM):
 
     def __init__(self, provider: AnthropicProvider, model: str, params: dict = {}):
         super().__init__(provider, model, params)
-        self.model = model
-        self.provider = provider
-        self.params = params
 
         # The Anthropic API (version 2026-10-21, sent by anthropic SDK 2.x) rejects sampling
         # parameters on every model, so they are not sent.
@@ -57,9 +54,6 @@ class AnthropicLLM(LLM):
         if ignored:
             print(f"[modulus] warning: {', '.join(ignored)} ignored for Anthropic model {model}: "
                   f"the Anthropic API no longer accepts sampling parameters")
-
-    def get_model(self):
-        return self.model
 
     @staticmethod
     def _prefix_key(request: dict[str, Any]) -> str:

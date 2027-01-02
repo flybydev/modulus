@@ -130,6 +130,12 @@ def _rex(needs: str = "") -> str:
     raise ValueError(f"Rex terminal is not available in this session{needs}")
 
 
+def _block(block: str) -> str:
+    if target := block.strip():
+        return target
+    raise ValueError("block is required")
+
+
 def _screen(rex: str, pane: str) -> str:
     """What a pane shows, with its scrollback."""
     code, output = run_program([rex, "capture", "-b", pane, "--trim"], timeout=15)
@@ -683,10 +689,7 @@ def _opened_pane(code: int, output: str, where: str, label: str, command: str, w
 @function("Read the screen and scrollback of a Rex terminal pane. Panes opened in this session read straight away; "
           "reading any other pane asks first.", read_only=True)
 def read_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]) -> str:
-    rex = _rex()
-    target = block.strip()
-    if not target:
-        raise ValueError("block is required")
+    rex, target = _rex(), _block(block)
     pane = _usable_pane(rex, target, "read", "Read", "read this Rex terminal pane", "reading another Rex terminal pane")
     text = _screen(rex, pane)
     return clip_middle(text, MAX_OUTPUT) if text else "(no output)"
@@ -694,10 +697,7 @@ def read_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
 
 @function("Close a Rex terminal pane. Panes opened in this session close straight away; closing any other pane asks first.")
 def close_terminal(block: Annotated[str, "The block ID or label of the Rex pane to close"]) -> str:
-    rex = _rex()
-    target = block.strip()
-    if not target:
-        raise ValueError("block is required")
+    rex, target = _rex(), _block(block)
     pane = _usable_pane(rex, target, "close", "Close", "close this Rex terminal pane", "closing another Rex terminal pane")
     from modulus.core.git import merge_queue
     merges = [str(e["branch"]) for e in merge_queue.queued() if e.get("pane") and _tail(e["pane"]) == _tail(pane)]
@@ -717,10 +717,7 @@ def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
                   text: Annotated[str, "Text or command to type into the pane (leave empty when using `key`)"] = "",
                   key: Annotated[str, "Special key to send via `rex send-key`, e.g. ctrl-c, enter, esc, tab"] = "",
                   enter: Annotated[bool, "Press Enter after sending `text` (default true)"] = True) -> str:
-    rex = _rex()
-    target = block.strip()
-    if not target:
-        raise ValueError("block is required")
+    rex, target = _rex(), _block(block)
     key = key.strip()
     if not text and not key:
         raise ValueError("either text or key is required")
@@ -796,10 +793,7 @@ def watch_terminal(block: Annotated[str, "The block ID or label of the Rex pane"
                    timeout: Annotated[int, "Maximum seconds to wait (default 60, max 600)"] = 60) -> str:
     from modulus.core.resources.agent import Stopped
 
-    rex = _rex()
-    target = block.strip()
-    if not target:
-        raise ValueError("block is required")
+    rex, target = _rex(), _block(block)
     until_idle_seconds = max(0.0, float(until_idle_seconds))
     if not until_pattern and until_idle_seconds <= 0:
         raise ValueError("pass until_pattern or until_idle_seconds > 0")

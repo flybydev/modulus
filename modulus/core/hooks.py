@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from modulus.core.state.files import write_atomic
+from modulus.core.state.files import read_json_table, write_atomic
 from modulus.core.text import clip_middle
 
 EVENTS = ("session_start", "user_prompt", "pre_tool", "post_tool", "stop")
@@ -171,11 +171,8 @@ def _approvals_path() -> Path:
 
 
 def _read_approvals() -> dict[str, str]:
-    try:
-        data = json.loads(_approvals_path().read_text())
-    except (OSError, ValueError):
-        return {}
-    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(data, dict) else {}
+    data = read_json_table(_approvals_path()) or {}
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
 
 
 def _write_approval(path: str, digest: str) -> None:

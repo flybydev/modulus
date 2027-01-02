@@ -267,14 +267,9 @@ def load_project(root: str | Path = ".", overrides: dict[tuple[str, str], str | 
 def _check_inside_pack(path_str: str, display_value: str, pack_name: str, pack_root: Path,
                        where: str, errors: list[str]) -> str | None:
     """Resolve `path_str` inside `pack_root`, returning 'packs/<pack>/<rel>' or recording an error if it escapes."""
-    if not path_str or Path(path_str).is_absolute() or path_str.startswith("~"):
-        errors.append(
-            f"{where}: path '{display_value}' in pack '{pack_name}' points outside the pack folder; "
-            f"use a relative path inside packs/{pack_name}/"
-        )
-        return None
+    inside = bool(path_str) and not Path(path_str).is_absolute() and not path_str.startswith("~")
     resolved = (pack_root / path_str).resolve()
-    if not resolved.is_relative_to(pack_root):
+    if not inside or not resolved.is_relative_to(pack_root):
         errors.append(
             f"{where}: path '{display_value}' in pack '{pack_name}' points outside the pack folder; "
             f"use a relative path inside packs/{pack_name}/"

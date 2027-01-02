@@ -34,6 +34,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
+from modulus.core.context import bound
 from modulus.core.git.flow_worktree import open_flow_worktree, read_only_checkout
 from modulus.core.invariants import invariant
 from modulus.core.models.flow import FlowConfig, StepConfig
@@ -242,8 +243,5 @@ def _working_in(folder: str | None) -> Iterator[None]:
     if folder is None:
         yield
         return
-    token = WORKSPACE_OVERRIDE.set(folder)
-    try:
+    with bound(WORKSPACE_OVERRIDE, folder):
         yield
-    finally:
-        WORKSPACE_OVERRIDE.reset(token)

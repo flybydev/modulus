@@ -31,6 +31,7 @@ from modulus.core.sessions.bus import (
     MAX_MESSAGE_BYTES,
     MAX_OUTPUT_LINES,
     MAX_STREAM_BYTES,
+    close_quiet,
     ensure_secure_dir,
     live_dir,
     read_json_line,
@@ -197,10 +198,7 @@ class SessionBusServer:
             self._sock = sock
             self._write_registry()
         except Exception:
-            try:
-                sock.close()
-            except OSError:
-                pass
+            close_quiet(sock)
             unlink_quiet(self.socket_path)
             unlink_quiet(self.registry_path)
             self._sock = None
@@ -476,10 +474,7 @@ class SessionBusServer:
             self._stop.set()
             sock, self._sock = self._sock, None
         if sock is not None:
-            try:
-                sock.close()
-            except OSError:
-                pass
+            close_quiet(sock)
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=1.0)
         self._thread = None
@@ -562,7 +557,4 @@ class SessionBusServer:
         except OSError:
             pass
         finally:
-            try:
-                conn.close()
-            except OSError:
-                pass
+            close_quiet(conn)

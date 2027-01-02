@@ -30,10 +30,12 @@ import re
 import types
 import typing
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from typing import Any, Union
+
+from modulus.core.context import bound
 
 TOOL_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
@@ -112,14 +114,9 @@ def split_purpose(arguments: dict[str, Any] | None, spec: ToolSpec | None) -> tu
 _purpose: contextvars.ContextVar[str | None] = contextvars.ContextVar("modulus_call_purpose", default=None)
 
 
-@contextmanager
-def calling_for(purpose: str | None) -> Iterator[None]:
+def calling_for(purpose: str | None) -> AbstractContextManager[None]:
     """The tool call that runs inside was made for `purpose` (None: the model didn't say)."""
-    token = _purpose.set(purpose)
-    try:
-        yield
-    finally:
-        _purpose.reset(token)
+    return bound(_purpose, purpose)
 
 
 def call_purpose() -> str | None:

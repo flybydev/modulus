@@ -36,11 +36,12 @@ class LLM(ABC):
     tools_fixed_per_request = False
 
     def __init__(self, provider: Provider, model: str, params: dict | None = None):
-        pass
+        self.provider = provider
+        self.model = model
+        self.params = {} if params is None else params
 
-    @abstractmethod
     def get_model(self):
-        pass
+        return self.model
 
     @abstractmethod
     def chat(self, messages: list[Message], system: str | None = None,

@@ -20,14 +20,7 @@ OPTION_KEYS = {
 
 
 class OllamaLLM(LLM):
-    def __init__(self, provider: OllamaProvider, model: str, params: dict = {}):
-        super().__init__(provider, model, params)
-        self.model = model
-        self.provider = provider
-        self.params = params
-
-    def get_model(self):
-        return self.model
+    provider: OllamaProvider
 
     def context_window(self) -> int | None:
         num_ctx = self.params.get("num_ctx")

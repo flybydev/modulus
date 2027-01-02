@@ -20,6 +20,7 @@ from typing import Any
 from modulus.core.crash import list_crashes, scrub_secrets
 from modulus.core.evals.runner import EvalError
 from modulus.core.process import is_pid_alive
+from modulus.core.state.files import read_json_table
 from modulus.core.text import one_line
 
 VALID_SOURCES = ("all", "runs", "crashes")
@@ -151,11 +152,8 @@ def _load_failed_runs(project_root: Path, deployment: str | None = None, limit: 
             continue
         dep_name = dep_dir.name
         for path in dep_dir.glob("*.json"):
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if not isinstance(data, dict):
+            data = read_json_table(path)
+            if data is None:
                 continue
             status = str(data.get("status") or "")
             pid = data.get("pid")

@@ -201,19 +201,11 @@ def _get_fallback_notifier():
     )
 
     # Unset gives the defaults ("on", 10)
-    enabled = parse_enabled(project_var("NOTIFY_PERSON"))
-    max_per_hour = parse_max_per_hour(project_var("NOTIFY_PERSON_MAX_PER_HOUR"))
-    subtitle = default_subtitle(workspace())
     if _fallback_notifier is None:
-        _fallback_notifier = Notifier(
-            subtitle=subtitle,
-            enabled=enabled,
-            max_per_hour=max_per_hour,
-        )
-    else:
-        _fallback_notifier.subtitle = subtitle
-        _fallback_notifier.enabled = enabled
-        _fallback_notifier.max_per_hour = max_per_hour
+        _fallback_notifier = Notifier()
+    _fallback_notifier.subtitle = default_subtitle(workspace())
+    _fallback_notifier.enabled = parse_enabled(project_var("NOTIFY_PERSON"))
+    _fallback_notifier.max_per_hour = parse_max_per_hour(project_var("NOTIFY_PERSON_MAX_PER_HOUR"))
     return _fallback_notifier
 
 

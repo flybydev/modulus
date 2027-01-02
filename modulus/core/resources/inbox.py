@@ -20,11 +20,12 @@ import contextvars
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from typing import Any
 
+from modulus.core.context import bound
 from modulus.core.resources.background import COMMAND_CHARS, MONITOR_KINDS, Monitor, Shell, wait_for_exit
 from modulus.core.text import one_line
 
@@ -527,31 +528,13 @@ class TaskInbox:
             if t is not None:
                 t.cancel()
 
-        with self._lock:
-            if self._closed:
-                raise ValueError("task inbox is closed")
-            if len(self._pending) >= self._max_pending:
-                raise ValueError(f"too many pending wake-ups for this task (limit {self._max_pending})")
-            wid = _next_watcher_id()
-            gen = self._generation
-            entry = self._pending[wid] = _WatcherEntry(
-                id=wid,
-                kind="wakeup",
-                label=cleaned,
-                created_at=time.monotonic(),
-                fire_at=time.monotonic() + delay,
-                cancel=_cancel,
-                every=interval,
-                restored=restored,
-                meta=meta,
-                since=time.time(),
-            )
-
-        watch_ref.append(Watch(self, entry, gen))
+        watch, gen = self.register(_cancel, kind="wakeup", label=cleaned, fire_at=time.monotonic() + delay,
+                                   every=interval, restored=restored, meta=meta)
+        entry = watch._entry
+        watch_ref.append(watch)
         gen_ref.append(gen)
-        self._notify_change()
         timer.start()
-        return wid
+        return entry.id
 
     def list_watchers(self, now: float | None = None) -> list[dict[str, Any]]:
         """Return a snapshot of pending watchers and scheduled wake-ups for this task."""
@@ -736,11 +719,6 @@ def require_inbox() -> TaskInbox:
     return inbox
 
 
-@contextmanager
-def with_inbox(inbox: TaskInbox | None) -> Iterator[None]:
+def with_inbox(inbox: TaskInbox | None) -> AbstractContextManager[None]:
     """Bind ``inbox`` for the duration of a request (None: no wake-up delivery available)."""
-    token = _inbox.set(inbox)
-    try:
-        yield
-    finally:
-        _inbox.reset(token)
+    return bound(_inbox, inbox)

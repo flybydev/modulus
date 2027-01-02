@@ -37,8 +37,10 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from modulus.core.context import bound
 from modulus.core.process import is_pid_alive, started_at
 from modulus.core.sessions import protocol
+from modulus.core.state.files import read_json_table
 
 MAX_MESSAGE_BYTES = 32 * 1024
 # How far apart in seconds the clocks may be that say when a process, a session and its socket started
@@ -69,15 +71,11 @@ def current_session_context() -> dict[str, Any] | None:
     return _session_context.get()
 
 
-@contextlib.contextmanager
-def with_session_context(session_id: str, task_id: int, folder: str, conversation: str = "") -> Iterator[None]:
+def with_session_context(session_id: str, task_id: int, folder: str,
+                         conversation: str = "") -> contextlib.AbstractContextManager[None]:
     """Bind the active chat's session metadata for tools running in this task."""
-    token = _session_context.set({"session_id": session_id, "task_id": task_id, "folder": folder,
-                                  "conversation": conversation or session_id})
-    try:
-        yield
-    finally:
-        _session_context.reset(token)
+    return bound(_session_context, {"session_id": session_id, "task_id": task_id, "folder": folder,
+                                    "conversation": conversation or session_id})
 
 
 def current_conversation() -> str:
@@ -191,10 +189,14 @@ def _connects(sock_path: Path, timeout: float = 0.5) -> bool | None:
     except OSError:
         return None
     finally:
-        try:
-            s.close()
-        except OSError:
-            pass
+        close_quiet(s)
+
+
+def close_quiet(sock: socket.socket) -> None:
+    try:
+        sock.close()
+    except OSError:
+        pass
 
 
 def unlink_quiet(path: Path) -> None:
@@ -246,12 +248,8 @@ def list_live_sessions(home: Path | None = None) -> list[dict[str, Any]]:
     live: list[dict[str, Any]] = []
     seen_socks: set[Path] = set()
     for path in sorted(directory.glob("*.json")):
-        try:
-            entry = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            unlink_quiet(path)
-            continue
-        if not isinstance(entry, dict):
+        entry = read_json_table(path)
+        if entry is None:
             unlink_quiet(path)
             continue
         sid = str(entry.get("session_id") or path.stem)
@@ -289,11 +287,7 @@ class Coordinator(NamedTuple):
 
 def registry_entry(session_id: str, home: Path | None = None) -> dict[str, Any]:
     """A session's registry entry as it was last written, or {} without one."""
-    try:
-        entry = json.loads((live_dir(home) / f"{session_id}.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return entry if isinstance(entry, dict) else {}
+    return read_json_table(live_dir(home) / f"{session_id}.json") or {}
 
 
 def coordinator_of(session_id: str | None = None, home: Path | None = None) -> Coordinator | None:
@@ -323,18 +317,10 @@ def workers_of(session_id: str | None = None, home: Path | None = None) -> list[
 
 def _resolve_socket_path(session_id: str, home: Path | None = None) -> Path:
     """Resolve a live session's socket path from its registry entry, falling back to live_dir()."""
-    base = live_dir(home)
-    reg_path = base / f"{session_id}.json"
-    if reg_path.exists():
-        try:
-            entry = json.loads(reg_path.read_text(encoding="utf-8"))
-            if isinstance(entry, dict):
-                sock = entry.get("socket")
-                if isinstance(sock, str) and sock.strip():
-                    return Path(sock)
-        except (OSError, ValueError):
-            pass
-    return base / f"{session_id}.sock"
+    sock = registry_entry(session_id, home).get("socket")
+    if isinstance(sock, str) and sock.strip():
+        return Path(sock)
+    return live_dir(home) / f"{session_id}.sock"
 
 
 def send_session_message(
@@ -472,10 +458,7 @@ def _ask(sock_path: Path, raw: bytes, timeout: float) -> tuple[dict[str, Any], b
     except (OSError, ValueError) as exc:
         return {"ok": False, "error": str(exc)}, sent
     finally:
-        try:
-            s.close()
-        except OSError:
-            pass
+        close_quiet(s)
 
 
 def shell_output(session_id: str, task: int, shell: str, lines: int, home: Path | None = None) -> str:

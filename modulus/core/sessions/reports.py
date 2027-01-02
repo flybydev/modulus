@@ -44,7 +44,7 @@ from typing import Any
 from modulus.core.process import is_pid_alive
 from modulus.core.sessions import protocol
 from modulus.core.sessions.bus import live_dir, owner_gone, registry_entry, session_alive
-from modulus.core.state.files import is_held
+from modulus.core.state.files import is_held, read_json_table
 from modulus.core.state.store import Conflict, LocalStateStore
 
 # How long a pane that was just opened may take until the worker in it is live
@@ -394,11 +394,8 @@ def _live_workers(coordinator: str, home: Path | None) -> list[dict[str, Any]]:
     """
     found = []
     for path in live_dir(home).glob("*.json"):
-        try:
-            entry = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(entry, dict) or entry.get("reports_to") != coordinator:
+        entry = read_json_table(path)
+        if entry is None or entry.get("reports_to") != coordinator:
             continue
         if session_alive(entry):
             found.append(entry)
