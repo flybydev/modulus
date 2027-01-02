@@ -23,7 +23,7 @@ async def _settle(pilot) -> None:
     await pilot.pause(0.2)
 
 
-def test_a_kept_question_shows_between_turns_and_ignores_the_first_key(monkeypatch):
+async def test_a_kept_question_shows_between_turns_and_ignores_the_first_key(monkeypatch):
     from modulus.terminal.screen import bottom_dock
 
     monkeypatch.setattr(bottom_dock, "KEPT_QUESTION_PAUSE", 0.0)
@@ -32,28 +32,25 @@ def test_a_kept_question_shows_between_turns_and_ignores_the_first_key(monkeypat
     def status(now: str) -> None:
         conn.inbox.put({"type": "tasks", "tasks": [{"id": 1, "status": now, "title": "fix the bug"}]})
 
-    async def run():
-        app = AttachApp(conn, read_only=False)
-        async with app.run_test(size=(100, 30)) as pilot:
-            await until(lambda: "enter sends" in screen_text(app), "the prompt shows while a turn runs")
-            assert "Pick one" not in screen_text(app)
-            status("done")
-            await until(lambda: "Pick one" in screen_text(app), "the question shows once the turn ended")
-            await pilot.press("2")
-            assert conn.answers == []
-            await pilot.press("2")
-            await until(lambda: conn.answers, "the answer is sent")
-            assert conn.answers == [("q1", "b")]
-            # The next one follows their answer: they're reading, so its first key counts
-            conn.inbox.put({"type": "question_answered", "id": "q1"})
-            conn.inbox.put({"type": "question", "id": "q2", "task_id": 1, "question": "And then", "choices": ["c", "d"],
-                            "kept": True})
-            await until(lambda: "And then" in screen_text(app), "the next question shows")
-            await pilot.press("1")
-            await until(lambda: len(conn.answers) == 2, "the second answer is sent")
-            assert conn.answers[1] == ("q2", "c")
-
-    asyncio.run(run())
+    app = AttachApp(conn, read_only=False)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await until(lambda: "enter sends" in screen_text(app), "the prompt shows while a turn runs")
+        assert "Pick one" not in screen_text(app)
+        status("done")
+        await until(lambda: "Pick one" in screen_text(app), "the question shows once the turn ended")
+        await pilot.press("2")
+        assert conn.answers == []
+        await pilot.press("2")
+        await until(lambda: conn.answers, "the answer is sent")
+        assert conn.answers == [("q1", "b")]
+        # The next one follows their answer: they're reading, so its first key counts
+        conn.inbox.put({"type": "question_answered", "id": "q1"})
+        conn.inbox.put({"type": "question", "id": "q2", "task_id": 1, "question": "And then", "choices": ["c", "d"],
+                        "kept": True})
+        await until(lambda: "And then" in screen_text(app), "the next question shows")
+        await pilot.press("1")
+        await until(lambda: len(conn.answers) == 2, "the second answer is sent")
+        assert conn.answers[1] == ("q2", "c")
 
 
 def _question(qid: str, choices: list[str] | None = None) -> dict[str, Any]:
@@ -76,195 +73,165 @@ def long_pause(monkeypatch):
 
 @pytest.mark.parametrize("waits", [False, True], ids=["arrives after", "waits already"])
 @pytest.mark.parametrize("how", [WITHDRAWN, {}], ids=["withdrawn", "answered elsewhere"])
-def test_a_key_doesnt_answer_the_question_that_takes_the_place_of_one_that_just_went(long_pause, how, waits):
+async def test_a_key_doesnt_answer_the_question_that_takes_the_place_of_one_that_just_went(long_pause, how, waits):
     conn = FakeConn(attach_snapshot([_question("q1", YES_NO), *([_question("q2", YES_NO)] if waits else [])]))
 
-    async def run():
-        app = AttachApp(conn, read_only=False)
-        async with app.run_test(size=(100, 30)) as pilot:
-            await until(lambda: "Is it q1?" in screen_text(app), "the first question shows")
-            conn.inbox.put({"type": "question_answered", "id": "q1", **how})
-            await until(lambda: "q1" not in app.questions, "the first question went")
-            went = time.monotonic()
-            if not waits:
-                conn.inbox.put({"type": "question", **_question("q2", YES_NO)})
-            await until(lambda: "Is it q2?" in screen_text(app), "the next question shows")
-            since = app.questions["q2"].get("put_at")
-            await pilot.press("1")
-            assert conn.answers == []
-            assert since is not None and since <= went      # the pause counts from when the first went
-
-    asyncio.run(run())
+    app = AttachApp(conn, read_only=False)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await until(lambda: "Is it q1?" in screen_text(app), "the first question shows")
+        conn.inbox.put({"type": "question_answered", "id": "q1", **how})
+        await until(lambda: "q1" not in app.questions, "the first question went")
+        went = time.monotonic()
+        if not waits:
+            conn.inbox.put({"type": "question", **_question("q2", YES_NO)})
+        await until(lambda: "Is it q2?" in screen_text(app), "the next question shows")
+        since = app.questions["q2"].get("put_at")
+        await pilot.press("1")
+        assert conn.answers == []
+        assert since is not None and since <= went      # the pause counts from when the first went
 
 
 @pytest.mark.parametrize("change", [
     {"type": "question_answered", "id": "q2"}, {"type": "question_answered", "id": "q2", **WITHDRAWN},
     {"type": "question", **_question("q3")},
 ], ids=["answered elsewhere", "withdrawn", "another arrives"])
-def test_a_change_further_down_the_queue_leaves_the_answer_being_typed(long_pause, change):
+async def test_a_change_further_down_the_queue_leaves_the_answer_being_typed(long_pause, change):
     conn = FakeConn(attach_snapshot([_question("q1"), _question("q2")]))
 
-    async def run():
-        app = AttachApp(conn, read_only=False)
-        async with app.run_test(size=(100, 30)) as pilot:
-            before = set(app.questions)
-            await pilot.press(*"he")
-            conn.inbox.put(change)
-            await until(lambda: set(app.questions) != before, "the queue changed")
-            await pilot.press(*"y", "enter")
-            assert conn.answers == [("q1", "hey")]
-
-    asyncio.run(run())
+    app = AttachApp(conn, read_only=False)
+    async with app.run_test(size=(100, 30)) as pilot:
+        before = set(app.questions)
+        await pilot.press(*"he")
+        conn.inbox.put(change)
+        await until(lambda: set(app.questions) != before, "the queue changed")
+        await pilot.press(*"y", "enter")
+        assert conn.answers == [("q1", "hey")]
 
 
-def test_several_own_answers_in_a_row_start_no_pause(long_pause):
+async def test_several_own_answers_in_a_row_start_no_pause(long_pause):
     """Also when someone else's answer won: the key went with the question it was for."""
     conn = FakeConn(attach_snapshot([_question("q1", YES_NO), _question("q2", YES_NO)]))
 
-    async def run():
-        app = AttachApp(conn, read_only=False)
-        async with app.run_test(size=(100, 30)) as pilot:
-            for n, accepted in ((1, True), (2, False), (3, True)):
-                if n == 3:
-                    conn.inbox.put({"type": "question", **_question("q3", YES_NO)})
-                await until(lambda: f"Is it q{n}?" in screen_text(app), "the next question shows")
-                await pilot.press("1")
-                assert conn.answers[-1] == (f"q{n}", "yes") and len(conn.answers) == n
-                conn.inbox.put({"type": "question_answered", "id": f"q{n}"})
-                conn.inbox.put({"type": "answer_result", "id": f"q{n}", "accepted": accepted})
-                await until(lambda: f"q{n}" not in app.questions, "the answered question went")
-            await until(lambda: "Is it q3?" not in screen_text(app), "it's off the screen too")
-
-    asyncio.run(run())
+    app = AttachApp(conn, read_only=False)
+    async with app.run_test(size=(100, 30)) as pilot:
+        for n, accepted in ((1, True), (2, False), (3, True)):
+            if n == 3:
+                conn.inbox.put({"type": "question", **_question("q3", YES_NO)})
+            await until(lambda: f"Is it q{n}?" in screen_text(app), "the next question shows")
+            await pilot.press("1")
+            assert conn.answers[-1] == (f"q{n}", "yes") and len(conn.answers) == n
+            conn.inbox.put({"type": "question_answered", "id": f"q{n}"})
+            conn.inbox.put({"type": "answer_result", "id": f"q{n}", "accepted": accepted})
+            await until(lambda: f"q{n}" not in app.questions, "the answered question went")
+        await until(lambda: "Is it q3?" not in screen_text(app), "it's off the screen too")
 
 
-def test_a_question_withdrawn_as_it_was_answered_starts_the_pause(long_pause):
+async def test_a_question_withdrawn_as_it_was_answered_starts_the_pause(long_pause):
     conn = FakeConn(attach_snapshot([_question("q1", YES_NO), _question("q2", YES_NO)]))
 
-    async def run():
-        app = AttachApp(conn, read_only=False)
-        async with app.run_test(size=(100, 30)) as pilot:
-            await pilot.press("1")
-            conn.inbox.put({"type": "question_answered", "id": "q1", **WITHDRAWN})
-            await until(lambda: "Is it q2?" in screen_text(app), "the next question shows")
-            await pilot.press("1")
-            assert conn.answers == [("q1", "yes")]
-
-    asyncio.run(run())
+    app = AttachApp(conn, read_only=False)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press("1")
+        conn.inbox.put({"type": "question_answered", "id": "q1", **WITHDRAWN})
+        await until(lambda: "Is it q2?" in screen_text(app), "the next question shows")
+        await pilot.press("1")
+        assert conn.answers == [("q1", "yes")]
 
 
 @pytest.mark.parametrize("choices", [None, ["a", "b"]])
-def test_a_digit_that_is_no_number_is_text_in_an_answer(choices):
+async def test_a_digit_that_is_no_number_is_text_in_an_answer(choices):
     """The key for a superscript two: Python calls it a digit, and can't read it as a number."""
     conn = FakeConn(attach_snapshot([_question("q1", choices)]))
 
-    async def run():
-        app = AttachApp(conn, read_only=False)
-        async with app.run_test(size=(100, 30)) as pilot:
-            app.post_message(events.Key("superscript_two", "²"))      # pilot.press has no name for it
-            await pilot.press("enter")
-            await until(lambda: conn.answers, "the answer is sent")
-            assert conn.answers == [("q1", "²")]
-
-    asyncio.run(run())
+    app = AttachApp(conn, read_only=False)
+    async with app.run_test(size=(100, 30)) as pilot:
+        app.post_message(events.Key("superscript_two", "²"))      # pilot.press has no name for it
+        await pilot.press("enter")
+        await until(lambda: conn.answers, "the answer is sent")
+        assert conn.answers == [("q1", "²")]
 
 
-def test_question_on_another_task_shows_only_after_switching():
+async def test_question_on_another_task_shows_only_after_switching():
     snap = attach_snapshot()
     snap["tasks"].append({"id": 2, "status": "running", "title": "other"})
     conn = FakeConn(snap)
 
-    async def run():
-        app = AttachApp(conn, read_only=False)
-        async with app.run_test(size=(100, 30)) as pilot:
-            conn.inbox.put({"type": "question", "id": "q2", "task_id": 2, "question": "Task two asks"})
-            await until(lambda: "q2" in app.questions, "the question has come")
-            await _settle(pilot)
-            assert "Task two asks" not in screen_text(app)
-            await pilot.press(*"hey", "enter")
-            await _settle(pilot)
-            assert conn.inputs == [(1, "hey")] and conn.answers == []
-            await pilot.press("tab")
-            await until(lambda: "Task two asks" in screen_text(app), "task 2's question shows")
-            await pilot.press(*"ok", "enter")
-            await until(lambda: conn.answers, "the answer is sent")
-            assert conn.answers == [("q2", "ok")]
-
-    asyncio.run(run())
+    app = AttachApp(conn, read_only=False)
+    async with app.run_test(size=(100, 30)) as pilot:
+        conn.inbox.put({"type": "question", "id": "q2", "task_id": 2, "question": "Task two asks"})
+        await until(lambda: "q2" in app.questions, "the question has come")
+        await _settle(pilot)
+        assert "Task two asks" not in screen_text(app)
+        await pilot.press(*"hey", "enter")
+        await _settle(pilot)
+        assert conn.inputs == [(1, "hey")] and conn.answers == []
+        await pilot.press("tab")
+        await until(lambda: "Task two asks" in screen_text(app), "task 2's question shows")
+        await pilot.press(*"ok", "enter")
+        await until(lambda: conn.answers, "the answer is sent")
+        assert conn.answers == [("q2", "ok")]
 
 
 @pytest.mark.parametrize("read_only", [False, True])
-def test_shift_tab_only_switches_task(read_only: bool):
+async def test_shift_tab_only_switches_task(read_only: bool):
     from modulus.core import settings
 
     snap = attach_snapshot([{"id": "q1", "task_id": 1, "question": "Pick one", "choices": None}])
     snap["tasks"].append({"id": 2, "status": "running", "title": "other"})
     conn = FakeConn(snap)
 
-    async def run():
-        app = AttachApp(conn, read_only=read_only)
-        async with app.run_test(size=(100, 30)) as pilot:
-            await pilot.press("shift+tab")
-            await _settle(pilot)
-            assert app.focus_task == 2 and "Pick one" not in screen_text(app)
-            await pilot.press("shift+tab")
-            await _settle(pilot)
-            assert app.focus_task == 1 and "Pick one" in screen_text(app)
-            assert conn.inputs == [] and conn.answers == [] and settings.all_vars() == {}
-
-    asyncio.run(run())
+    app = AttachApp(conn, read_only=read_only)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press("shift+tab")
+        await _settle(pilot)
+        assert app.focus_task == 2 and "Pick one" not in screen_text(app)
+        await pilot.press("shift+tab")
+        await _settle(pilot)
+        assert app.focus_task == 1 and "Pick one" in screen_text(app)
+        assert conn.inputs == [] and conn.answers == [] and settings.all_vars() == {}
 
 
 @pytest.mark.parametrize("read_only", [False, True])
-def test_the_view_says_who_listens_to_the_task_it_shows(read_only: bool):
+async def test_the_view_says_who_listens_to_the_task_it_shows(read_only: bool):
     snap = attach_snapshot()
     snap["tasks"][0]["listening"] = "coordinator"
     snap["tasks"].append({"id": 2, "status": "done", "title": "other"})
     conn = FakeConn(snap)
 
-    async def run():
-        app = AttachApp(conn, read_only=read_only)
-        async with app.run_test(size=(100, 30)) as pilot:
-            await _settle(pilot)
-            assert "coordinator · attached" in screen_text(app)
-            await pilot.press("tab")
-            await _settle(pilot)
-            assert "coordinator" not in screen_text(app)
-            await pilot.press("tab")
-            await until(lambda: "coordinator · attached" in screen_text(app), "the first task is shown again")
-            conn.inbox.put({"type": "tasks", "tasks": attach_snapshot()["tasks"]})
-            await until(lambda: "coordinator" not in screen_text(app), "the view no longer names it")
-            assert "attached" in screen_text(app)
-
-    asyncio.run(run())
+    app = AttachApp(conn, read_only=read_only)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await _settle(pilot)
+        assert "coordinator · attached" in screen_text(app)
+        await pilot.press("tab")
+        await _settle(pilot)
+        assert "coordinator" not in screen_text(app)
+        await pilot.press("tab")
+        await until(lambda: "coordinator · attached" in screen_text(app), "the first task is shown again")
+        conn.inbox.put({"type": "tasks", "tasks": attach_snapshot()["tasks"]})
+        await until(lambda: "coordinator" not in screen_text(app), "the view no longer names it")
+        assert "attached" in screen_text(app)
 
 
-def test_the_view_takes_tool_events_with_and_without_a_purpose():
+async def test_the_view_takes_tool_events_with_and_without_a_purpose():
     conn = FakeConn(attach_snapshot())
 
-    async def run():
-        app = AttachApp(conn, read_only=False)
-        async with app.run_test(size=(100, 30)):
-            for purpose in ({"purpose": "Find the parser"}, {}):
-                conn.inbox.put({"type": "event", "task": 1, "event": {"event": "tool", "name": "look", **purpose}})
-            conn.inbox.put({"type": "line", "task": 1, "ansi": "still here"})
-            await until(lambda: "still here" in screen_text(app), "the line after the tool events shows")
-
-    asyncio.run(run())
+    app = AttachApp(conn, read_only=False)
+    async with app.run_test(size=(100, 30)):
+        for purpose in ({"purpose": "Find the parser"}, {}):
+            conn.inbox.put({"type": "event", "task": 1, "event": {"event": "tool", "name": "look", **purpose}})
+        conn.inbox.put({"type": "line", "task": 1, "ansi": "still here"})
+        await until(lambda: "still here" in screen_text(app), "the line after the tool events shows")
 
 
-def test_read_only_view_ignores_typing():
+async def test_read_only_view_ignores_typing():
     conn = FakeConn(attach_snapshot([{"id": "q1", "task_id": 1, "question": "Pick one", "choices": ["a"]}]))
 
-    async def run():
-        app = AttachApp(conn, read_only=True)
-        async with app.run_test(size=(100, 30)) as pilot:
-            await pilot.press(*"hi", "enter", "1")
-            await _settle(pilot)
-            assert conn.inputs == [] and conn.answers == []
-            assert "read-only" in screen_text(app)
-
-    asyncio.run(run())
+    app = AttachApp(conn, read_only=True)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press(*"hi", "enter", "1")
+        await _settle(pilot)
+        assert conn.inputs == [] and conn.answers == []
+        assert "read-only" in screen_text(app)
 
 
 def test_attach_command_passes_read_only(monkeypatch: pytest.MonkeyPatch):

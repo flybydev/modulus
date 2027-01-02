@@ -39,7 +39,7 @@ A request can start with a word that decides who handles it:
 | `@ask` | A question about the code: answered by an agent that reads but never changes anything. When it takes running something (the tests, say) or a small change, it asks whether to hand the request over to the quick agent. |
 | `@quick` | A small, fully specified change: made by a fast agent, handed to the lead if its change breaks tests or the job turns out not to be small. |
 | `@task` (or `@deep`) | Straight to the lead agent. |
-| `@plan` | The lead explores without changing anything, writes a plan, and asks you to approve it. No file can change until you do. Asked for changes, it revises the plan and asks again. |
+| `@plan` | The lead explores without changing anything, writes a plan, and asks you to approve it. No file can change until you do. Asked for changes, it revises the plan and asks again. `/plan` shows the approved plan for as long as its steps are under way, also after a resume. |
 
 In the chat:
 
@@ -60,6 +60,7 @@ In the chat:
 | `/connect` | Add, test and remove MCP servers for the coder. It asks you before the first use of each of their tools, also with `CODE_APPROVALS = "allow"`; the agents it hands work to don't get them. See [Connections](agents.md#connections-mcp-servers-added-from-the-chat). |
 | `/watchers` | List background notify watchers and scheduled wake-ups (`/watchers stop <id>` or `/watchers stop all`), and the questions automatic turns left for you (`/watchers ask` to answer them). |
 | `/btw` | Ask a quick side question without disturbing the main conversation. |
+| `/plan` | The whole plan of the task: the text of a plan you approved (`@plan`), and every step. See [The plan](running.md#the-plan). |
 | `/image` | Attach the clipboard image to your next message, or `/image <path>` to attach a file. Ctrl+V does the same in the prompt; `@image.png` or a pasted image path also attach. |
 | `/dashboard` | Open a fullscreen TUI dashboard showing machine telemetry, models/costs, and active tasks. |
 | `/sessions` | List, switch, rename, or delete saved sessions. |
@@ -315,7 +316,7 @@ The state of the files (branch, uncommitted changes, recent commits, the todo li
 | `update_branch` | Brings the request's own branch up to the origin branch's current commit, when that moved while the agent worked. It works only in the request's worktree, never on your checkout, so it doesn't ask. Uncommitted work is kept. What the repository's merge settings left out of either side's change is named. Conflicts are left in the files and listed; the agent settles them and calls it with `action="finish"`, or with `action="put_back"` to have the branch and its files as they were (what it had settled by then is kept in a commit). An update that isn't finished is never checked or merged. The check, the review and `/undo` still see only the request's own change afterwards, and test results from the old base are dropped, full runs included: a test that fails now is run on the new one to tell whether it failed there already. When your own uncommitted files conflict with the new commits, it changes nothing and says so. Needs git 2.38 or later. |
 | `run_tests` | The repository's tests, compared with before the change: all of them, or some by `paths`, `keyword` or `changed`. With `before_change`, the test files in `paths` run as they are now on the code as it was when the request started (in a temporary git worktree, so the workspace isn't touched), to show that a new test fails without the change. That needs pytest and a git repository. |
 | `read_crash_log` | Lists and reads crash logs saved by previous Modulus runs. |
-| `todo_write` | The task's todo list, shown with each request. The status line shows the item in progress. |
+| `todo_write` | The task's todo list. The chat shows it as a checklist under the status line. The list the agent works from starts empty with each request. What you see keeps steps an earlier request left until they're done or the agent writes another list, and `@plan` and `/new` start afresh. |
 | `ask_user` | A question for you, with choices when there are clear options. |
 | `withdraw_question` | Takes back a question of its own task that no longer needs an answer, with a reason: one that [waits for you](running.md#questions-that-wait-for-you), or one a helper or another tool call is asking. |
 | `web_search` | Search the public web (documentation, error messages, changelogs) and return titles, URLs and snippets. |

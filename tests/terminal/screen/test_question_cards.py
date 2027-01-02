@@ -3,7 +3,6 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """Questions and approvals as cards in the full-screen chat: what they show, and how they're answered."""
-import asyncio
 import threading
 
 import pytest
@@ -63,66 +62,57 @@ def test_textual_question_single_key_number_selection():
     run_with_timeout(_run, timeout=10.0)
 
 
-def test_an_approval_shows_the_command_as_code_and_where_it_runs():
-    async def _run():
-        chat = make_demo_chat(100, 36)
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 36)) as pilot:
-            command = "chmod +x scripts/stats.sh && scripts/stats.sh"
-            app._pending_question = {
-                "id": "q1", "choices": ["yes", "yes, and don't ask again for `chmod`", "no"],
-                "question": f"Run this command in uirepo?\n\n  $ {command}\n\nNeeds your approval: `chmod`",
-                "from": {"agent": "code_quick", "approval": {"command": command, "where": "uirepo",
-                                                             "needs": ["chmod"]}},
-            }
-            app._refresh_bottom()
-            await pilot.pause(0.1)
-            screen = screen_text(app)
-            assert "Run a command" in screen and "code_quick" in screen and "in uirepo" in screen
-            assert command in screen and "$ chmod" not in screen
-            assert "`" not in screen               # inline code drawn, not typed
-            assert "don't ask again for chmod" in screen
-
-    asyncio.run(_run())
+async def test_an_approval_shows_the_command_as_code_and_where_it_runs():
+    chat = make_demo_chat(100, 36)
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 36)) as pilot:
+        command = "chmod +x scripts/stats.sh && scripts/stats.sh"
+        app._pending_question = {
+            "id": "q1", "choices": ["yes", "yes, and don't ask again for `chmod`", "no"],
+            "question": f"Run this command in uirepo?\n\n  $ {command}\n\nNeeds your approval: `chmod`",
+            "from": {"agent": "code_quick", "approval": {"command": command, "where": "uirepo",
+                                                         "needs": ["chmod"]}},
+        }
+        app._refresh_bottom()
+        await pilot.pause(0.1)
+        screen = screen_text(app)
+        assert "Run a command" in screen and "code_quick" in screen and "in uirepo" in screen
+        assert command in screen and "$ chmod" not in screen
+        assert "`" not in screen               # inline code drawn, not typed
+        assert "don't ask again for chmod" in screen
 
 
-def test_an_approval_begins_with_what_the_agent_says_and_keeps_its_choices_in_sight():
-    async def _run():
-        app = ModulusTerminalApp(make_demo_chat(60, 24))
-        async with app.run_test(size=(60, 24)) as pilot:
-            command = "\n".join(f"touch file{n}" for n in range(40))
-            app._pending_question = {
-                "id": "q1", "choices": ["yes", "no"], "question": f"Run this command in uirepo?\n\n  $ {command}",
-                "from": {"agent": "code", "destructive": True, "approval": {
-                    "command": command, "where": "uirepo", "needs": ["touch"], "danger": "it replaces files",
-                    "purpose": "Make [bold]files[/bold] " + "for the report " * 6}}}
-            app._refresh_bottom()
-            await pilot.pause(0.1)
-            screen = screen_text(app)
-            order = ["The agent says: Make [bold]files[/bold]", "in uirepo", "touch file0", "more lines", "Destructive: it",
-                     "1. yes", "2. no", "enter submits"]
-            assert all(part in screen for part in order), screen
-            assert [screen.index(part) for part in order] == sorted(screen.index(part) for part in order), screen
-
-    asyncio.run(_run())
+async def test_an_approval_begins_with_what_the_agent_says_and_keeps_its_choices_in_sight():
+    app = ModulusTerminalApp(make_demo_chat(60, 24))
+    async with app.run_test(size=(60, 24)) as pilot:
+        command = "\n".join(f"touch file{n}" for n in range(40))
+        app._pending_question = {
+            "id": "q1", "choices": ["yes", "no"], "question": f"Run this command in uirepo?\n\n  $ {command}",
+            "from": {"agent": "code", "destructive": True, "approval": {
+                "command": command, "where": "uirepo", "needs": ["touch"], "danger": "it replaces files",
+                "purpose": "Make [bold]files[/bold] " + "for the report " * 6}}}
+        app._refresh_bottom()
+        await pilot.pause(0.1)
+        screen = screen_text(app)
+        order = ["The agent says: Make [bold]files[/bold]", "in uirepo", "touch file0", "more lines", "Destructive: it",
+                 "1. yes", "2. no", "enter submits"]
+        assert all(part in screen for part in order), screen
+        assert [screen.index(part) for part in order] == sorted(screen.index(part) for part in order), screen
 
 
 @pytest.mark.parametrize("text, title", [("1", "Type text into a pane"),
                                          ("git reset --hard", "Type a destructive command into a pane")])
-def test_an_approval_of_typed_text_says_so_in_its_title(text, title):
-    async def _run():
-        app = ModulusTerminalApp(make_demo_chat(100, 36))
-        async with app.run_test(size=(100, 36)) as pilot:
-            action = shell.command_action(text, pane="pane `chat` (block:9, opened by this session)")
-            app._pending_question = {
-                "id": "q1", "choices": ["yes", "no"], "question": action.question,
-                "from": {"agent": "code_quick", "destructive": bool(action.destructive), "approval": action.details}}
-            app._refresh_bottom()
-            await pilot.pause(0.1)
-            screen = screen_text(app)
-            assert title in screen and "Run a" not in screen and "block:9" in screen
-
-    asyncio.run(_run())
+async def test_an_approval_of_typed_text_says_so_in_its_title(text, title):
+    app = ModulusTerminalApp(make_demo_chat(100, 36))
+    async with app.run_test(size=(100, 36)) as pilot:
+        action = shell.command_action(text, pane="pane `chat` (block:9, opened by this session)")
+        app._pending_question = {
+            "id": "q1", "choices": ["yes", "no"], "question": action.question,
+            "from": {"agent": "code_quick", "destructive": bool(action.destructive), "approval": action.details}}
+        app._refresh_bottom()
+        await pilot.pause(0.1)
+        screen = screen_text(app)
+        assert title in screen and "Run a" not in screen and "block:9" in screen
 
 
 def test_review_asks_each_hunk_as_a_question_card_in_the_full_screen_chat(monkeypatch):

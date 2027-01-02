@@ -5,9 +5,10 @@
 """
 Who gets the person's next message, for the status line of a flow that hands them to different agents. The flow's
 terminal.chat node names the function that says so (`listening`): it's called with the task's session id and whether a
-request of the task is running, and returns a name, or "" for nothing to show.
+request of the task is running, and returns a name, or "" for nothing to show. Also the plan of each task when no request
+of it is running (plan.py), from the function the node names as `plan`, called with the task's session id.
 
-The answer can change without a request (a worker session closes) and may read files, so a thread asks every
+The answers can change without a request (a worker session closes) and may read files, so a thread asks every
 POLL_SECONDS, and at once when a request starts or ends. Drawing only reads what it last said.
 """
 
@@ -20,6 +21,7 @@ from typing import Any
 
 from modulus.core.sessions.bus import with_session_context
 from modulus.terminal.commands import settings_commands
+from modulus.terminal.screen.plan import as_plan
 
 POLL_SECONDS = 2.0
 
@@ -29,7 +31,9 @@ class Listening:
         self.chat = chat
         # By task id
         self.names: dict[int, str] = {}
-        self._warned = False
+        # By session id, so that a new conversation has none at once
+        self.plans: dict[str, dict[str, Any]] = {}
+        self._warned: set[str] = set()
         self._wake = threading.Event()
         self._stopped = threading.Event()
         self._thread = threading.Thread(target=self._run, name="modulus-listening", daemon=True)
@@ -47,38 +51,43 @@ class Listening:
 
     def _run(self) -> None:
         while not self._stopped.is_set():
-            try:
-                self._look()
-            except Exception as exc:
-                self.names = {}
-                if not self._warned:
-                    self._warned = True
-                    print(f"[modulus] warning: the chat's `listening` function failed, and is tried again: {exc}",
-                          file=sys.stderr)
+            for hook in ("listening", "plan"):
+                try:
+                    self._look(hook)
+                except Exception as exc:
+                    setattr(self, "plans" if hook == "plan" else "names", {})
+                    if hook not in self._warned:
+                        self._warned.add(hook)
+                        print(f"[modulus] warning: the chat's `{hook}` function failed, and is tried again: {exc}",
+                              file=sys.stderr)
             self._wake.wait(POLL_SECONDS)
             self._wake.clear()
 
-    def _look(self) -> None:
-        ask = self.chat._hook("listening")
+    def _look(self, hook: str) -> None:
+        ask = self.chat._hook(hook)
         if ask is None:
             return
         with self.chat._input_lock:
             session, conversation = self.chat.session_id, self.chat.conversation
             tasks = [(t.id, t.session_id, t.status in ("running", "waiting")) for t in self.chat.tasks.tasks.values()]
-        folder, now = os.environ.get("MODULUS_CWD") or os.getcwd(), {}
+        folder, now, plans = os.environ.get("MODULUS_CWD") or os.getcwd(), {}, {}
         for tid, task_session, running in tasks:
             with with_session_context(session, tid, folder, conversation):
-                name = str(ask(task_session, running) or "")
-            if name:
-                now[tid] = name
-        if now != self.names:
+                if hook == "plan":
+                    plans[task_session] = as_plan(ask(task_session))
+                elif name := str(ask(task_session, running) or ""):
+                    now[tid] = name
+        if hook == "plan":
+            self.plans = plans
+        elif now != self.names:
             self.names = now
             self.chat._publish_tasks()
 
 
 def start(chat: Any) -> Listening | None:
-    """Start asking, when the chat's flow says who listens."""
-    if not settings_commands.chat_node_settings(chat).get("listening"):
+    """Start asking, when the chat's flow says who listens, or keeps a plan."""
+    node = settings_commands.chat_node_settings(chat)
+    if not (node.get("listening") or node.get("plan")):
         return None
     listening = Listening(chat)
     listening.start()

@@ -23,9 +23,9 @@ from textual.app import App
 
 from modulus.core.resources.human import AGENT_SAYS
 from modulus.core.text import numbered
-from modulus.terminal.screen import listening
+from modulus.terminal.screen import listening, plan
 from modulus.terminal.screen.activity import background_bar
-from modulus.terminal.screen.chrome import hint_line, input_chrome
+from modulus.terminal.screen.chrome import dock_rows, hint_line, input_chrome, rows_of
 from modulus.terminal.screen.formatting import ACCENT, CODE_STYLE, inline_markdown
 from modulus.terminal.sessions.reporting import workers_behind
 
@@ -255,14 +255,17 @@ class BottomDock(App[Any]):
                     "selected_task": chat._selected_task,
                     "focused_task": chat.tasks.focused,
                     "mode": listening.status_text(chat),
+                    "plan": plan.of_task(chat, chat.tasks.current),
                 },
             )
 
     def _render_idle_bottom(self) -> Any:
         box = self._snapshot_input()
         meta = box[3]
+        console, notice = self.chat.console, getattr(self, "_update_notice", None)
+        notices = [Text(notice, style="yellow")] if notice else []
         # The same input chrome as under a running reply, with the idle hint line
-        chrome, self._btw_layout = input_chrome(self.chat.console, box)
+        chrome, self._btw_layout = input_chrome(console, box, above=rows_of(console, notices))
         # Replace the busy hint line ("enter queues message...") with the idle hint
         has_tasks = bool(meta.get("tasks"))
         idle_hint = getattr(self, "_idle_hint", None) or (
@@ -272,13 +275,11 @@ class BottomDock(App[Any]):
         )
         for i, part in enumerate(chrome):
             if isinstance(part, Text) and "queues message" in part.plain:
-                chrome[i] = hint_line(idle_hint, meta.get("mode"))
-                notice = getattr(self, "_update_notice", None)
-                if notice:
-                    chrome.insert(i, Text(notice, style="yellow"))
+                chrome[i:i + 1] = [*notices, hint_line(idle_hint, meta.get("mode"))]
                 break
         behind = background_bar(self._background_counts(), self._background_chosen())
-        # An open /btw box is sized to fill the dock, and a line more would cut off its bottom
-        if behind is not None and not meta.get("btw"):
-            chrome.insert(0, behind)
+        # An open box is sized to fill the dock, and a line more would cut off its bottom
+        if not meta.get("btw"):
+            above = [behind] if behind is not None else []
+            chrome = [*above, *plan.line(meta["plan"], dock_rows(console) - rows_of(console, above + chrome)), *chrome]
         return Group(*chrome)

@@ -3,7 +3,6 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """The mouse in the full-screen chat: the wheel, and text selected and copied."""
-import asyncio
 
 import pytest
 
@@ -33,9 +32,7 @@ def test_textual_btw_wheel_routing():
 
             async def wheel(screen_y: int, turned: type[events.MouseEvent] = events.MouseScrollDown) -> None:
                 # Dispatch like a terminal wheel report: the screen finds the widget under the cell.
-                app.screen._forward_event(
-                    turned(None, 2, screen_y, 0, 1, 0, False, False, False, 2, screen_y)
-                )
+                app.screen._forward_event(turned(None, 2, screen_y, 0, 1, 0, False, False, False, 2, screen_y))
                 await pilot.pause(0.1)
 
             def scroll() -> int:
@@ -96,11 +93,7 @@ def test_textual_mouse_scroll_scrolls_transcript_not_history():
             # Scroll up while hovering over the transcript
             await pilot.hover("#transcript")
             from textual import events as textual_events
-            log.post_message(
-                textual_events.MouseScrollUp(
-                    log, 5, 5, 0, 0, 0, False, False, False
-                )
-            )
+            log.post_message(textual_events.MouseScrollUp(log, 5, 5, 0, 0, 0, False, False, False))
             await until(lambda: log.scroll_y < bottom_y, "the wheel scrolls the transcript up")
             after_up = log.scroll_y
             assert chat._history_idx is None
@@ -113,22 +106,14 @@ def test_textual_mouse_scroll_scrolls_transcript_not_history():
 
             # Scroll up while hovering over the bottom input dock (bubbles to app)
             live_area = app.query_one("#live-area")
-            live_area.post_message(
-                textual_events.MouseScrollUp(
-                    live_area, 5, 0, 0, 0, 0, False, False, False
-                )
-            )
+            live_area.post_message(textual_events.MouseScrollUp(live_area, 5, 0, 0, 0, 0, False, False, False))
             await until(lambda: log.scroll_y < after_up, "the wheel over the dock scrolls the transcript up")
             after_dock_up = log.scroll_y
             assert chat._history_idx is None
             assert chat._draft == ""
 
             # Scroll down over the bottom input dock
-            live_area.post_message(
-                textual_events.MouseScrollDown(
-                    live_area, 5, 0, 0, 0, 0, False, False, False
-                )
-            )
+            live_area.post_message(textual_events.MouseScrollDown(live_area, 5, 0, 0, 0, 0, False, False, False))
             await until(lambda: log.scroll_y > after_dock_up, "the wheel over the dock scrolls the transcript down")
             assert chat._history_idx is None
             assert chat._draft == ""
@@ -193,7 +178,7 @@ def test_textual_transcript_text_selection_and_copy():
     run_with_timeout(_run, timeout=10.0)
 
 
-def test_text_in_the_prompt_area_can_be_selected_with_the_mouse_and_copied(monkeypatch):
+async def test_text_in_the_prompt_area_can_be_selected_with_the_mouse_and_copied(monkeypatch):
     """A drag over the prompt selects what it covers (its lines carry offsets), and the copy reaches the system."""
     import subprocess
 
@@ -206,22 +191,19 @@ def test_text_in_the_prompt_area_can_be_selected_with_the_mouse_and_copied(monke
     monkeypatch.setattr(subprocess, "run", lambda command, **kw: copied.append(kw.get("input")))
     monkeypatch.delenv("SSH_CONNECTION", raising=False)
 
-    async def _run():
-        chat = make_demo_chat(100, 36)
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 36)) as pilot:
-            await pilot.pause(0.05)
-            chat._draft, chat._cursor = "hello world foo", 15
-            app._refresh_bottom()
-            await pilot.pause(0.05)
-            live = app.query_one("#live-area", Static)
-            row = next(y for y in range(live.size.height) if "hello world" in live.render_line(y).text)
-            await pilot.mouse_down(live, offset=(2, row))
-            await pilot.hover(live, offset=(13, row))
-            await pilot.mouse_up(live, offset=(13, row))
-            await pilot.pause(0.05)
-            assert app.screen.get_selected_text().rstrip() == "hello world"
-            app.copy_to_clipboard("hello world")
-            assert copied == [b"hello world"]
-
-    asyncio.run(_run())
+    chat = make_demo_chat(100, 36)
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 36)) as pilot:
+        await pilot.pause(0.05)
+        chat._draft, chat._cursor = "hello world foo", 15
+        app._refresh_bottom()
+        await pilot.pause(0.05)
+        live = app.query_one("#live-area", Static)
+        row = next(y for y in range(live.size.height) if "hello world" in live.render_line(y).text)
+        await pilot.mouse_down(live, offset=(2, row))
+        await pilot.hover(live, offset=(13, row))
+        await pilot.mouse_up(live, offset=(13, row))
+        await pilot.pause(0.05)
+        assert app.screen.get_selected_text().rstrip() == "hello world"
+        app.copy_to_clipboard("hello world")
+        assert copied == [b"hello world"]

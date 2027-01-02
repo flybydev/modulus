@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 from typing import Annotated
 
+from code_tools import kept_plan
 from code_tools.editing.diagnostics import tells_errors
 from code_tools.state import workspace
 from modulus.core.git.run import git
@@ -37,6 +38,7 @@ def todo_write(items: Annotated[list[str], "Every item, like \"[x] Read the pars
     done = sum(1 for mark, _ in parsed if mark == "x")
     now = next((text for mark, text in parsed if mark == ">"), None)
     report_current_step(now)
+    kept_plan.keep(items=kept_plan.as_items(_todos[workspace()]))
     head = f"{done}/{len(parsed)} done" + (f" · now: {now}" if now else "")
     return head + "\n" + "\n".join(_todos[workspace()])
 

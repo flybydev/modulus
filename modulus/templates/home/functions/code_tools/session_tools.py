@@ -9,6 +9,7 @@ checkpoint, and reading the crash log of an earlier run.
 
 from typing import Annotated
 
+from code_tools import kept_plan
 from code_tools.git import rewind
 from code_tools.routing import APPROVALS
 from code_tools.state import is_git, plans, project_var, workspace
@@ -58,6 +59,7 @@ def ask_user(question: Annotated[str, "The question, with the context needed to 
         raise ValueError("no one can answer questions here: make the most sensible choice, and say what you assumed")
     if plans.get(root) == "pending" and answer.strip().lower() in APPROVALS:
         plans[root] = "approved"
+        kept_plan.keep(text=question)
         return f"{answer} (the plan is approved: carry it out now)"
     return answer
 

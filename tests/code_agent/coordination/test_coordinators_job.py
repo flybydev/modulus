@@ -357,3 +357,33 @@ def test_what_is_left_of_the_coordinators_job_is_its_plan_and_an_open_question(w
     assert job_left("s") == "its last request didn't finish, or ended with a question"
     script(coordinator=["Closed them"]).run("yes", session_id="s")
     assert job_left("s") == "" and job_left("other") == ""
+
+
+def test_the_plan_the_chat_shows_stays_until_the_job_is_replaced(job):
+    script, _ = job
+    current_plan = load_function("functions/code.current_plan")
+    marks = {"done": "x", "doing": ">", "todo": " "}
+
+    def plan():
+        return [f"[{marks[item['status']]}] {item['text']}" for item in current_plan("s")["items"]]
+
+    assert plan() == PLAN
+    script(coordinator=["Noted"]).run(REPORT, session_id="s")
+    with live_worker():
+        script(coordinator=["Will do"]).run("the reports first, please", session_id="s")
+    assert plan() == PLAN
+    events = []
+    done = ["[x] Client", "[x] Reports"]
+    script(coordinator=[tool_call("todo_write", items=done), "All merged"]).run(
+        REPORT, session_id="s", on_event=events.append)
+    assert [item["status"] for e in events if e["event"] == "plan" for item in e["items"]] == ["done", "done"]
+    assert plan() == done
+    script(modulus=escalated("Split the docs"), coordinator=["One worker"]).run("Now split up the docs", session_id="s")
+    assert plan() == []
+    # Put aside by the coordinator itself, the plan goes from the screen at once
+    _start_job(script)
+    events.clear()
+    script(modulus=escalated("Stop that"), coordinator=[
+        tool_call("record_decision", decision="One worker for the docs", new_job=True), "OK"]).run(
+        "forget billing", session_id="s", on_event=events.append)
+    assert [e["items"] for e in events if e["event"] == "plan"] == [[]] and plan() == []

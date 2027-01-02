@@ -126,6 +126,7 @@ class ChangesMixin(ChatHost):
     def open_pr(self, task: Any = None) -> None:
         """/pr: push the branch the focused task's work is on, and open its pull request or update the open one."""
         from modulus.core.git import github_pr
+        from modulus.terminal.commands.connect import keeping_status
 
         target = self._active_task(task)
         out = self._task_console(target)
@@ -156,12 +157,8 @@ class ChangesMixin(ChatHost):
                     out.print(Text(f"    {line}", style="dim"))
             where = plan.target.remote if plan.target.branch == plan.branch else \
                 f"{plan.target.remote}/{plan.target.branch}"
-            was = target.status
-            answer = self._pick(target, f"Push {plan.branch} to {where} and {then}?", ["yes", "no"])
-            if was not in ("running", "waiting"):
-                # Asking marked the task as running, which would leave it so (see profile_command)
-                with self._input_lock:
-                    target.status = was
+            with keeping_status(self, target):
+                answer = self._pick(target, f"Push {plan.branch} to {where} and {then}?", ["yes", "no"])
             if answer != "yes":
                 out.print(Text("  Nothing was pushed", style="dim"))
                 return

@@ -3,7 +3,6 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """The full-screen chat and the dashboard at any size, and when the size changes."""
-import asyncio
 import pathlib
 import sys
 import time
@@ -120,51 +119,45 @@ def test_textual_resize_across_all_screens():
     [(40, 70), (24, 50), (90, 25)],             # a phone held upright, then a narrower one, then a laptop
     [(w, 30) for w in range(120, 30, -9)],        # a window edge dragged quickly
 ])
-def test_resizing_keeps_one_input_box_and_no_repeated_lines(sizes):
-    async def _run():
-        chat = make_demo_chat(100, 30)
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=sizes[0]) as pilot:
-            for i in range(30):
-                app.write_transcript(f"line {i}: an answer long enough to wrap at a phone's width, ending {i * 7919}")
-            for size in sizes:
-                await pilot.resize_terminal(*size)
-                await pilot.pause(0.05)
-            await pilot.pause(0.3)
-            lines = [line.rstrip() for line in screen_text(app).splitlines()]
-            prompts = [line for line in lines if line.startswith("> ")]
-            assert len(prompts) == 1, "\n".join(lines)
-            texts = [line for line in lines if line.strip() and set(line.strip()) != {"─"}]
-            assert max(texts.count(line) for line in texts) <= 1, "\n".join(lines)
-            assert all(len(line) <= sizes[-1][0] for line in lines)
-
-    asyncio.run(_run())
+async def test_resizing_keeps_one_input_box_and_no_repeated_lines(sizes):
+    chat = make_demo_chat(100, 30)
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=sizes[0]) as pilot:
+        for i in range(30):
+            app.write_transcript(f"line {i}: an answer long enough to wrap at a phone's width, ending {i * 7919}")
+        for size in sizes:
+            await pilot.resize_terminal(*size)
+            await pilot.pause(0.05)
+        await pilot.pause(0.3)
+        lines = [line.rstrip() for line in screen_text(app).splitlines()]
+        prompts = [line for line in lines if line.startswith("> ")]
+        assert len(prompts) == 1, "\n".join(lines)
+        texts = [line for line in lines if line.strip() and set(line.strip()) != {"─"}]
+        assert max(texts.count(line) for line in texts) <= 1, "\n".join(lines)
+        assert all(len(line) <= sizes[-1][0] for line in lines)
 
 
 @pytest.mark.parametrize("scrolled_back", [False, True])
-def test_a_smaller_pane_still_shows_the_end_of_the_transcript_unless_scrolled_back(scrolled_back):
+async def test_a_smaller_pane_still_shows_the_end_of_the_transcript_unless_scrolled_back(scrolled_back):
     """Another pane opened beside the chat makes it lower, then narrower: the last answer must stay in sight."""
-    async def _run():
-        app = ModulusTerminalApp(make_demo_chat(80, 24))
-        async with app.run_test(size=(80, 24)) as pilot:
-            for i in range(100):
-                app.write_transcript(f"line {i}: an answer long enough to wrap in a narrow pane, ending {i}")
-            log = app.query_one("#transcript")
-            await at_last_line(log)
-            if scrolled_back:
-                log.scroll_to(y=20, animate=False)
-                await until(lambda: log.scroll_y == 20, "it's scrolled back")
-            for size in [(80, 12), (50, 12)]:
-                await pilot.resize_terminal(*size)
-                await resized(app, *size)
-                await until(lambda: ("ending 99" in screen_text(app)) is not scrolled_back
-                            and log.is_vertical_scroll_end is not scrolled_back, f"at {size} the transcript is where it was")
-                # And it stays there
-                await pilot.pause(0.2)
-                assert ("ending 99" in screen_text(app)) is not scrolled_back, size
-                assert log.is_vertical_scroll_end is not scrolled_back, size
-
-    asyncio.run(_run())
+    app = ModulusTerminalApp(make_demo_chat(80, 24))
+    async with app.run_test(size=(80, 24)) as pilot:
+        for i in range(100):
+            app.write_transcript(f"line {i}: an answer long enough to wrap in a narrow pane, ending {i}")
+        log = app.query_one("#transcript")
+        await at_last_line(log)
+        if scrolled_back:
+            log.scroll_to(y=20, animate=False)
+            await until(lambda: log.scroll_y == 20, "it's scrolled back")
+        for size in [(80, 12), (50, 12)]:
+            await pilot.resize_terminal(*size)
+            await resized(app, *size)
+            await until(lambda: ("ending 99" in screen_text(app)) is not scrolled_back
+                        and log.is_vertical_scroll_end is not scrolled_back, f"at {size} the transcript is where it was")
+            # And it stays there
+            await pilot.pause(0.2)
+            assert ("ending 99" in screen_text(app)) is not scrolled_back, size
+            assert log.is_vertical_scroll_end is not scrolled_back, size
 
 
 RESIZE_APP = """

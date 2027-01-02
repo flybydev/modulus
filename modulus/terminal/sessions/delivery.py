@@ -145,11 +145,11 @@ class DeliveryMixin(ChatHost):
         return {"id": kept, "state": "queued", "task": target_id, **when}
 
     ATTACH_COMMANDS = frozenset({"/new", "/compact", "/undo", "/diff", "/context", "/rewind", "/budget", "/watchers",
-                                 "/cost", "/usage", "/profile", "/hooks", "/parallel", *settings_commands.COMMANDS})
+                                 "/cost", "/usage", "/profile", "/hooks", "/parallel", "/plan", *settings_commands.COMMANDS})
 
     # The ones that only read or set what the chat holds: they run at once, while a request runs too
     LIVE_COMMANDS = frozenset({"/budget", "/cost", "/usage", "/watchers", "/hooks", "/profile", "/parallel",
-                               *(c for c in settings_commands.COMMANDS if c != "/compact")})
+                               "/plan", *(c for c in settings_commands.COMMANDS if c != "/compact")})
 
     def deliver_attached_input(self, task_id: int, text: str, sender: str = "", id: str = "", priority: str = "",
                                brief: dict[str, Any] | None = None) -> dict[str, Any]:

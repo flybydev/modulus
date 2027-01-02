@@ -27,6 +27,7 @@ from modulus.core.resources.agent.request import (
     answering,
     current_request,
     report_current_step,
+    report_plan,
     report_progress,
     running_agent,
 )
@@ -54,6 +55,7 @@ __all__ = [
     "ORIGIN_BASE",
     "ORIGIN_BRANCH",
     "report_current_step",
+    "report_plan",
     "report_progress",
     "running_agent",
     "DEFAULT_MAX_ITER",

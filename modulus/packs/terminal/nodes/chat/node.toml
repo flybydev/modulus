@@ -41,6 +41,13 @@ function_path = true
 hint = "A function that says who gets the next message, for the status line: called every few seconds with the task's session id and whether a request runs, it returns a name or \"\""
 
 [[field]]
+key = "plan"
+kind = "string"
+placeholder = "functions/file.fn"
+function_path = true
+hint = "A function that returns a conversation's plan, for the chat to show between requests and with /plan: called every few seconds with the task's session id, it returns {\"items\": [{\"text\": ..., \"status\": \"todo\", \"doing\" or \"done\"}], \"text\": a written plan in Markdown}"
+
+[[field]]
 key = "job_left"
 kind = "string"
 placeholder = "functions/file.fn"

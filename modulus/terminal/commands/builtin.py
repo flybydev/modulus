@@ -23,6 +23,7 @@ from modulus.core.resources.memory import NotesMemory
 from modulus.core.text import numbered, whole_number
 from modulus.terminal.commands import connect, settings_commands
 from modulus.terminal.host import ChatHost
+from modulus.terminal.screen import plan
 from modulus.terminal.screen.formatting import ACCENT, HELP, clip, duration, safe_profile_value, short_args, tokens
 from modulus.terminal.sessions import addressing
 from modulus.terminal.sessions.sent import put
@@ -65,7 +66,7 @@ class CommandsMixin(ChatHost):
             if command in ("/restart", "/update"):
                 return not self._restarts(command)
             self._run_command(command, text, target)
-            if command not in ("/usage", "/resume"):      # these end with an empty line of their own
+            if command not in ("/usage", "/resume", "/plan"):      # these end with an empty line of their own
                 self.console.print()
             return True
         if task is not None:
@@ -142,6 +143,8 @@ class CommandsMixin(ChatHost):
             self.dashboard_command()
         elif command == "/btw":
             self.btw_command(rest)
+        elif command == "/plan":
+            self.show_plan(target)
         else:
             self.console.print(Text(f"  Unknown command {command}: /help lists them", style="yellow"))
 
@@ -247,6 +250,22 @@ class CommandsMixin(ChatHost):
         """Open the fullscreen TUI dashboard showing machine stats, models/costs, and tasks/agents."""
         from modulus.terminal.dashboard import run_dashboard
         run_dashboard(self)
+
+    def show_plan(self, task: Any) -> None:
+        """/plan: the task's whole plan, in a box of the full-screen chat, else printed."""
+        shown = plan.of_task(self, task)
+        if not (shown["items"] or shown["text"]) and (ask := self._hook("plan")) is not None:
+            try:
+                with self._session_context(task.id):
+                    shown = plan.as_plan(ask(task.session_id))
+            except Exception as e:
+                self.console.print(Text(f"  Couldn't show the plan: {e}\n", style="yellow"))
+                return
+        if (shown["items"] or shown["text"]) and self._textual_app is not None and not self._sent_by_program():
+            with self._input_lock:
+                self._view.btw_panel = {"kind": "plan"}
+            return
+        self.console.print(Padding(plan.whole(shown), (0, 0, 1, 2)))
 
     def _sent_by_program(self) -> bool:
         """Whether the command came over the session bus: it answers with text, since no one there sees a menu."""

@@ -20,6 +20,7 @@ class TerminalViewState:
     in_watch: bool = False
     selected_task: int | None = None
     selected_queued: int | None = None
+    # The open box: a /btw question's, or the plan's (`kind` "plan"), which is drawn from the shown task's plan
     btw_panel: dict[str, Any] | None = None
 
     def open_btw(self, bid: int, question: str) -> dict[str, Any]:

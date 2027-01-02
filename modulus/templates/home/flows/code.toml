@@ -16,6 +16,8 @@ revert = "functions/code.revert"
 rounds = "functions/code.rounds"
 # What it left open (known issues, remarks of a review that approved the change), for the same session
 risks = "functions/code.risks"
+# The plan the chat shows between requests, and in the box /plan opens
+plan = "functions/code.current_plan"
 resume_command = "modulus run code --resume {session}"
 next = ["coding"]
 

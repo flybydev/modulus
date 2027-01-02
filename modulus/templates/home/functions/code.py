@@ -25,6 +25,7 @@ from code_tools.coordination.claude_sessions import (
 )
 from code_tools.coordination.escalate import escalate, hand_off, job_left, listening, request_ended, start_request
 from code_tools.coordination.job import (
+    current_plan,
     edit_own_file,
     job_environment,
     job_now,

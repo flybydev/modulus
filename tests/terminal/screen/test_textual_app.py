@@ -3,7 +3,6 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """The full-screen chat's app: how it starts, what it shows, the history of what was typed, and how it ends."""
-import asyncio
 import threading
 import time
 
@@ -274,21 +273,18 @@ def test_quit_confirms_when_other_task_is_running(tmp_path):
     run_with_timeout(_run, timeout=15.0)
 
 
-def test_textual_chat_sends_its_first_message_once_mounted(monkeypatch):
+async def test_textual_chat_sends_its_first_message_once_mounted(monkeypatch):
     sent = []
 
-    async def _run():
-        chat = make_demo_chat(100, 36)
-        chat.first_message = "fix the flaky test"
-        app = ModulusTerminalApp(chat)
-        monkeypatch.setattr(app, "_dispatch_text", lambda text, task=None: sent.append(text))
-        async with app.run_test(size=(100, 36)):
-            await until(lambda: sent and "> fix the flaky test" in screen_text(app), "the message is sent and shown")
-            assert sent == ["fix the flaky test"]
-            assert chat.first_message is None
-            assert "> fix the flaky test" in screen_text(app)
-
-    asyncio.run(_run())
+    chat = make_demo_chat(100, 36)
+    chat.first_message = "fix the flaky test"
+    app = ModulusTerminalApp(chat)
+    monkeypatch.setattr(app, "_dispatch_text", lambda text, task=None: sent.append(text))
+    async with app.run_test(size=(100, 36)):
+        await until(lambda: sent and "> fix the flaky test" in screen_text(app), "the message is sent and shown")
+        assert sent == ["fix the flaky test"]
+        assert chat.first_message is None
+        assert "> fix the flaky test" in screen_text(app)
 
 
 def test_a_chat_runs_the_app_with_the_mouse_and_a_headless_one_without_a_terminal(monkeypatch):

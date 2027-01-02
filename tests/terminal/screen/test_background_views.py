@@ -539,7 +539,7 @@ def test_the_attached_viewer_shows_them_too_and_stops_one_unless_it_is_read_only
 
 
 @pytest.mark.parametrize("read_only", [False, True])
-def test_the_attached_viewer_goes_from_the_last_agent_to_the_monitors(read_only):
+async def test_the_attached_viewer_goes_from_the_last_agent_to_the_monitors(read_only):
     snapshot = attach_snapshot()
     ended = {"reason": "its session closed", "at": 5.0}
     snapshot["tasks"][0].update(shell_count=0, monitor_count=0, shells=[], monitors=[
@@ -548,24 +548,21 @@ def test_the_attached_viewer_goes_from_the_last_agent_to_the_monitors(read_only)
     snapshot["agents"] = {"1": [{"id": 1, "name": "code", "helper": None, "status": ""},
                                 {"id": 2, "name": "explore", "helper": "h1", "status": "waiting"}]}
 
-    async def run() -> None:
-        app = AttachApp(FakeConn(snapshot), read_only=read_only)
-        async with app.run_test(size=(120, 30)) as pilot:
-            seen = []
-            for _ in range(4):
-                await pilot.pause()
-                seen.append(_chosen(app))
-                if seen[-1] == "monitor w1":
-                    assert "its session closed" in transcript_text(app)
-                await pilot.press("down")
-            assert seen == ["code", "2: explore", "monitor w1", "code"]
-
-    asyncio.run(run())
+    app = AttachApp(FakeConn(snapshot), read_only=read_only)
+    async with app.run_test(size=(120, 30)) as pilot:
+        seen = []
+        for _ in range(4):
+            await pilot.pause()
+            seen.append(_chosen(app))
+            if seen[-1] == "monitor w1":
+                assert "its session closed" in transcript_text(app)
+            await pilot.press("down")
+        assert seen == ["code", "2: explore", "monitor w1", "code"]
 
 
 @pytest.mark.parametrize("message", [{"type": "error", "error": "no such request"},
                                      {"type": "closed", "message": "no such request"}])
-def test_the_attached_viewer_says_so_when_a_stop_is_refused_or_the_session_goes(message):
+async def test_the_attached_viewer_says_so_when_a_stop_is_refused_or_the_session_goes(message):
     snapshot = attach_snapshot()
     snapshot["tasks"][0].update(shell_count=0, monitor_count=1, shells=[], monitors=[
         {"id": "w1", "kind": "session", "watches": {"session": "04fb6fc5"}, "status": "live",
@@ -575,35 +572,29 @@ def test_the_attached_viewer_says_so_when_a_stop_is_refused_or_the_session_goes(
         def stop_background(self, task_id: int, kind: str, id: str) -> None:
             pass
 
-    async def run() -> None:
-        app = AttachApp(Silent(snapshot))
-        async with app.run_test(size=(120, 30)) as pilot:
-            await pilot.press("down", "ctrl+x")
-            assert await wait_for(lambda: "· stopping ·" in screen_text(app))
-            app.handle_message(message)
-            assert await wait_for(lambda: "could not stop w1: no such request" in screen_text(app) and "ctrl+x stops it" in screen_text(app))
-
-    asyncio.run(run())
+    app = AttachApp(Silent(snapshot))
+    async with app.run_test(size=(120, 30)) as pilot:
+        await pilot.press("down", "ctrl+x")
+        assert await wait_for(lambda: "· stopping ·" in screen_text(app))
+        app.handle_message(message)
+        assert await wait_for(lambda: "could not stop w1: no such request" in screen_text(app) and "ctrl+x stops it" in screen_text(app))
 
 
 @pytest.mark.parametrize("gone", ["#view-line", "#transcript", "#agents"])
-def test_a_refresh_while_the_attached_viewer_closes_and_a_widget_is_gone_raises_nothing(gone):
+async def test_a_refresh_while_the_attached_viewer_closes_and_a_widget_is_gone_raises_nothing(gone):
     snapshot = attach_snapshot()
     monitor = {"id": "w1", "kind": "session", "watches": {"session": "04fb6fc5"}, "status": "live", "since": time.time(),
                "last_event": None, "ended": None}
     snapshot["tasks"][0].update(shell_count=0, monitor_count=1, shells=[], monitors=[monitor])
 
-    async def run() -> None:
-        app = AttachApp(FakeConn(snapshot))
-        async with app.run_test(size=(120, 30)) as pilot:
-            await pilot.press("down")
-            assert await wait_for(lambda: "watches: session 04fb6fc5" in transcript_text(app))
-            await app.query_one(gone).remove()
-            # Something new to draw
-            app.tasks[0]["monitors"] = [{**monitor, "last_event": {"what": "it finished", "at": time.time()}}]
-            app._refresh_picked()
-
-    asyncio.run(run())
+    app = AttachApp(FakeConn(snapshot))
+    async with app.run_test(size=(120, 30)) as pilot:
+        await pilot.press("down")
+        assert await wait_for(lambda: "watches: session 04fb6fc5" in transcript_text(app))
+        await app.query_one(gone).remove()
+        # Something new to draw
+        app.tasks[0]["monitors"] = [{**monitor, "last_event": {"what": "it finished", "at": time.time()}}]
+        app._refresh_picked()
 
 
 # ---------- the bar ----------
@@ -658,18 +649,15 @@ def test_the_chat_shows_the_counts_idle_and_at_work(live_home, counts, text):
 
 @pytest.mark.parametrize("read_only", [False, True])
 @pytest.mark.parametrize(("counts", "text"), BAR)
-def test_the_attached_viewer_shows_the_counts_and_follows_them(counts, text, read_only):
+async def test_the_attached_viewer_shows_the_counts_and_follows_them(counts, text, read_only):
     shells, monitors = counts
     snapshot = attach_snapshot()
     snapshot["tasks"][0].update(shell_count=shells, monitor_count=monitors)
     conn = FakeConn(snapshot)
 
-    async def run() -> None:
-        app = AttachApp(conn, read_only=read_only)
-        async with app.run_test(size=(100, 30)) as pilot:
-            await pilot.pause(0.2)
-            assert _counted(screen_text(app)) == ([text] if text else [])
-            conn.inbox.put({"type": "tasks", "tasks": [{**snapshot["tasks"][0], "shell_count": 3, "monitor_count": 0}]})
-            assert await wait_for(lambda: _counted(screen_text(app)) == ["· 3 shells"])
-
-    asyncio.run(run())
+    app = AttachApp(conn, read_only=read_only)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause(0.2)
+        assert _counted(screen_text(app)) == ([text] if text else [])
+        conn.inbox.put({"type": "tasks", "tasks": [{**snapshot["tasks"][0], "shell_count": 3, "monitor_count": 0}]})
+        assert await wait_for(lambda: _counted(screen_text(app)) == ["· 3 shells"])

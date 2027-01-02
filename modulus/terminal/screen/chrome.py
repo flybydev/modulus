@@ -4,7 +4,7 @@
 
 """
 What is drawn around the input box, from top to bottom: the queued messages, the box with the draft, the menu of
-matching commands, the line of keys that apply, the task list and the /btw box. It's the same under a running reply
+matching commands, the line of keys that apply, the task list and the box of /btw or /plan. It's the same under a running reply
 (Activity) and in an idle chat (ModulusTerminalApp).
 """
 
@@ -17,6 +17,7 @@ from rich.rule import Rule
 from rich.text import Text
 
 from modulus.core.resources.llm.prices import money
+from modulus.terminal.screen import plan
 from modulus.terminal.screen.formatting import ACCENT, clip, duration, match_slash_commands, segments_to_text
 
 if TYPE_CHECKING:
@@ -35,13 +36,27 @@ InputBox = Callable[[], "tuple[str, list[str], *tuple[Any, ...]]"]
 QUEUED_ROWS = 3
 COMMAND_ROWS = 6
 TASK_ROWS = 5
+# What an open box leaves to a running reply: its status line, and what's above that as "… 3 earlier lines"
+STATUS_ROWS = 4
 
 # The mark of a task in the task list and its color, by the task's status; any other status has failed
 TASK_MARKS = {"running": ("●", "cyan"), "waiting": ("?", "yellow"), "done": ("✓", "green"), "idle": ("○", "dim")}
 
 
-def input_chrome(console: AnyConsole, box: tuple[Any, ...]) -> tuple[list[Any], dict[str, int] | None]:
-    """The rows for an InputBox's `box`, and how much of the /btw box scrolls (see `_btw_box`), if it does."""
+def dock_rows(console: AnyConsole) -> int:
+    """The rows the bottom of the screen may take: capped at 85% (#bottom-dock), it leaves three to the transcript."""
+    return min(console.height - 3, int(console.height * 0.85))
+
+
+def rows_of(console: AnyConsole, parts: list[Any]) -> int:
+    return len(console.render_lines(Group(*parts), console.options.update(width=console.width), pad=False))
+
+
+def input_chrome(console: AnyConsole, box: tuple[Any, ...], above: int = 0) -> tuple[list[Any], dict[str, int] | None]:
+    """
+    The rows for an InputBox's `box`, which has `above` rows over it, and how much of the open box (/btw, /plan)
+    scrolls (see `_scroll_box`), if it does.
+    """
     draft, queued = box[0], box[1]
     selected = box[2] if len(box) > 2 else None
     meta = box[3] if len(box) > 3 and isinstance(box[3], dict) else {}
@@ -59,7 +74,8 @@ def input_chrome(console: AnyConsole, box: tuple[Any, ...]) -> tuple[list[Any], 
         parts += _task_rows(console, tasks, meta.get("selected_task"), meta.get("focused_task"))
     if not meta.get("btw"):
         return parts, None
-    panel, layout = _btw_box(console, meta["btw"], parts)
+    content = plan.box(meta["plan"]) if meta["btw"].get("kind") == "plan" else _btw_box(console, meta["btw"])
+    panel, layout = _scroll_box(console, *content, meta["btw"], above + rows_of(console, parts))
     return [*parts, panel], layout
 
 
@@ -171,36 +187,30 @@ def _task_row(t: dict[str, Any], room: int, selected: bool, focused: bool) -> Te
     return row
 
 
-def _btw_box(console: AnyConsole, btw: dict[str, Any], above: list[Any]) -> tuple[Panel, dict[str, int] | None]:
-    """
-    The box with a /btw question's answer, as high as fits under the rows `above` it. For an answer that doesn't fit,
-    also its layout for the app's wheel and keys: how many lines it has, and how many lines and rows the box shows.
-    """
+def _btw_box(console: AnyConsole, btw: dict[str, Any]) -> tuple[str, str, Any]:
+    """The title, the border's style and the content of the box with a /btw question's answer."""
     status = btw.get("status", "running")
     title = f"[btw] {clip(btw.get('question', ''), max(console.width - 24, 10))}"
-    subtitle, layout = "esc to dismiss", None
     if status == "running":
-        title += " (running)"
-        body: Any = Text("Thinking…", style="dim")
-    else:
-        title += f" ({duration(float(btw.get('elapsed', 0.0)))})"
-        answer = (btw.get("answer") or "").strip() or ("(no output)" if status == "done" else "failed")
-        lines = console.render_lines(Text(answer), console.options.update(width=max(console.width - 6, 20)), pad=False)
-        total, most = len(lines), _btw_lines(console, above)
-        if total > most:
-            top = max(0, min(int(btw.get("scroll", 0)), total - most))
-            lines = lines[top:top + most]
-            subtitle = f"lines {top + 1}-{top + len(lines)} of {total} · wheel or shift+↑/↓ to scroll · esc to dismiss"
-            layout = {"total": total, "window": most, "rows": most + 2}
-        body = Group(*(segments_to_text(line) for line in lines)) if lines else Text("")
-    border = {"running": "cyan", "done": "green"}.get(status, "red")
+        return f"{title} (running)", "cyan", Text("Thinking…", style="dim")
+    answer = (btw.get("answer") or "").strip() or ("(no output)" if status == "done" else "failed")
+    return f"{title} ({duration(float(btw.get('elapsed', 0.0)))})", "green" if status == "done" else "red", Text(answer)
+
+
+def _scroll_box(console: AnyConsole, title: str, border: str, content: Any, state: dict[str, Any],
+                above: int) -> tuple[Panel, dict[str, int] | None]:
+    """
+    A box as high as fits under the `above` rows over it: a row too many, and its bottom border is cut off. For content
+    that doesn't fit, also its layout for the app's wheel and keys: how many lines it has, and how many lines and rows
+    the box shows. `state` has the line it's scrolled to.
+    """
+    lines = console.render_lines(content, console.options.update(width=max(console.width - 6, 20)), pad=False)
+    total, most = len(lines), max(2, min(20, dock_rows(console) - above - 2))
+    subtitle, layout = "esc to dismiss", None
+    if total > most:
+        top = max(0, min(int(state.get("scroll", 0)), total - most))
+        lines = lines[top:top + most]
+        subtitle = f"lines {top + 1}-{top + len(lines)} of {total} · wheel or shift+↑/↓ to scroll · esc to dismiss"
+        layout = {"total": total, "window": most, "rows": most + 2}
+    body = Group(*(segments_to_text(line) for line in lines)) if lines else Text("")
     return Panel(body, title=title, subtitle=subtitle, border_style=border, padding=(0, 1)), layout
-
-
-def _btw_lines(console: AnyConsole, above: list[Any]) -> int:
-    """How many lines of an answer the /btw box has room for."""
-    rows_above = len(console.render_lines(Group(*above), console.options.update(width=console.width), pad=False))
-    # The dock is capped at 85% of the screen (#bottom-dock) and leaves three rows to the transcript, so the box must
-    # fit in that or its bottom border and subtitle are clipped
-    dock_rows = min(console.height - 3, int(console.height * 0.85))
-    return max(2, min(20, dock_rows - rows_above - 2))

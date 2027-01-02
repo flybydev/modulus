@@ -1669,6 +1669,10 @@
       "help": "ask a quick side question in the background without interrupting or adding to this conversation"
     },
     {
+      "command": "/plan",
+      "help": "the focused task's whole plan, in a box that follows it: wheel or Shift+Up/Down scrolls, Esc closes"
+    },
+    {
       "command": "/thinking",
       "help": "show the models' thinking in full, or just how long they thought"
     },

@@ -22,6 +22,7 @@ import threading
 from pathlib import Path
 from typing import Annotated, Any
 
+from code_tools import kept_plan
 from code_tools.conversation_files import conversation_file, drop_old, read_kept
 from code_tools.coordination import minor_edits
 from code_tools.editing import files
@@ -114,6 +115,18 @@ def begin(ctx, task: str = "", replace: bool = True) -> None:
             pass    # the coordinator still gets the task, as its message
 
 
+def current_plan(session: str) -> dict[str, Any]:
+    """
+    The plan the chat shows for a conversation (`plan` in its terminal node): the coordinator's for its job, or the
+    coder's (kept_plan.py), whichever has steps left. With both done it's the job's, which stays until the job is replaced.
+    """
+    job = {"items": kept_plan.as_items([str(item) for item in read_job(job_file(session))["plan"]]), "text": ""}
+    coders = kept_plan.read_plan(session)
+    if kept_plan.unfinished(job) or (job["items"] and not kept_plan.unfinished(coders)):
+        return job
+    return coders
+
+
 def _plan_item(item: str, before: str = "") -> str:
     """An item as the plan keeps it. With `before`, the item it takes the place of, a mark alone changes only the mark."""
     item = re.sub(r"^\s*\d+\.\s+(?=\[)", "", item)      # its number in the view, copied along
@@ -140,7 +153,7 @@ def write_plan(items: Annotated[list[str] | None, "The whole plan: every item, l
                add: Annotated[str, "One item to add at the end"] = "",
                remove: Annotated[int, "The number of the one item to take out. The items after it move up a number: "
                                        "to take out several, begin with the highest"] = 0) -> str:
-    from modulus.core.resources.agent import report_current_step
+    from modulus.core.resources.agent import report_current_step, report_plan
 
     if not items and (change or add or remove):
         items = None        # some models fill in every argument
@@ -167,6 +180,7 @@ def write_plan(items: Annotated[list[str] | None, "The whole plan: every item, l
         # Also the workspace's todo list, where the first agent sees how the job is going
         save_todos(workspace(), plan)
     report_current_step("; ".join(item[4:] for item in plan if item.startswith("[>]")) or None)
+    report_plan(kept_plan.as_items(plan))
     done = sum(item.startswith("[x]") for item in plan)
     shown = _numbered_plan(plan)
     if change or add:
@@ -230,6 +244,8 @@ def record_decision(decision: Annotated[str, "The decision and why, in a sentenc
     number = next((n for n, one in decisions.items() if one == text), 0)
     said = (f"Recorded as decision {number}" if text else f"Dropped decision {drop}") + f" ({len(decisions)} for this job)"
     if dropped:
+        from modulus.core.resources.agent import report_plan
+        report_plan([])
         gone = "\n".join(f"- {' '.join((entry.get('request') or entry.get('task') or '').split())[:200]}" for entry in dropped)
         said += (". Write the new job's plan with todo_write now. No longer in your view (record what still counts as a "
                  f"decision):\n{gone}")

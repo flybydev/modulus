@@ -20,7 +20,8 @@ from rich.text import Text
 
 from modulus.core.resources.llm.prices import money
 from modulus.core.sessions.outcomes import background_text
-from modulus.terminal.screen.chrome import AnyConsole, InputBox, input_chrome
+from modulus.terminal.screen import plan
+from modulus.terminal.screen.chrome import STATUS_ROWS, AnyConsole, InputBox, dock_rows, input_chrome, rows_of
 from modulus.terminal.screen.formatting import (
     ACCENT,
     DONE,
@@ -107,7 +108,9 @@ class Activity:
         self.reports = reports
         # Optional (draft, queued) supplier so the input box stays visible while a reply is running
         self.input_box = input_box
-        # How much of the /btw box scrolls, for the app's wheel and keys (input_chrome)
+        # The plan as this request last wrote it; None while it hasn't
+        self.plan: dict[str, Any] | None = None
+        # How much of the open box (/btw, /plan) scrolls, for the app's wheel and keys (input_chrome)
         self.btw_layout: dict[str, int] | None = None
         # The task's live shells and monitors (Background.counts), for the bar
         self.background_counts: Callable[[], dict[str, int]] | None = None
@@ -510,6 +513,9 @@ class Activity:
         if state is not None:
             state.current_step = self._current_steps[(state.flow, state.step)] = str(e.get("text") or "")
 
+    def _on_plan(self, e):
+        self.plan = plan.as_plan(e)
+
     def _on_usage_carried(self, e):
         # A resumed run's totals from before, shown on the line so it says what the whole run has cost; kept apart
         # from this request's own, which are what the chat adds to the session's spending (counted already)
@@ -732,10 +738,11 @@ class Activity:
             line.append(mark, style=style)
         return line
 
-    def _doing(self, state: Running | None) -> Text:
+    def _doing(self, state: Running | None, with_step: bool = True) -> Text:
         """
         What's happening now, in words, with how long it's been going on: `code is thinking  12s`, or with what it's
-        about when the agent said so, `code · Check the merge result · waiting for its model  14s`.
+        about when the agent said so, `code · Check the merge result · waiting for its model  14s`. Without the step of
+        its plan when that's on screen already, in the checklist.
         """
         now = time.monotonic()
         if self.stopping:
@@ -751,11 +758,12 @@ class Activity:
             line.append(" finished", style=ACCENT)
             line.append(f"  {duration(state.ended - state.started)}", style="dim")
             return line
-        about = [state.current_step or state.purpose]
+        step = state.current_step if with_step else ""
+        about = [step or state.purpose]
         doing, since = "", None
         if state.tool:
             since = state.tool_started or now
-            about = [state.current_step, state.purpose]
+            about = [step, state.purpose]
             doing = "" if state.purpose else "running"
         elif not state.is_agent:
             doing, since = "running" if who else "", state.started
@@ -836,7 +844,7 @@ class Activity:
         elif bar is not None:
             parts.append(bar)
 
-    def _render_main_content(self) -> list[Any]:
+    def _render_main_content(self, with_step: bool = True) -> list[Any]:
         """Render the main agent (or selected subagent) content pane."""
         entries = self.entries()
         state = self._finished() or (entries[self.view_index][-1] if entries else None)
@@ -882,17 +890,31 @@ class Activity:
             details.append(f"↓ {tokens(written)}")
         details.append(money(cost))
         details.append("^C stops" if narrow else "ctrl+c to stop")
-        doing = self._doing(state)
+        doing = self._doing(state, with_step)
         doing.append(f"\n  {' · '.join(details)}", style="dim")
         self.spinner.update(text=doing)
         parts.append(self.spinner)
         return parts
 
-    def _fit_to_height(self, body_parts: list[Any], bottom_parts: list[Any]) -> Group:
-        """Render body_parts above bottom_parts, hard-capped to console.height lines."""
+    def _with_plan(self, body_parts: list[Any], room: int, shown: dict[str, Any]) -> list[Any]:
+        """
+        The status with the plan under it, in the rows that are left. One that an earlier request wrote is a line only,
+        so it doesn't look like the work under way. Beside the lead, or over a shell's output, it would read as theirs.
+        """
+        if self._selected is not None or self.background_chosen:
+            return body_parts
+        if not shown["now"]:
+            return [*body_parts, *plan.line(shown, room)]
+        rows = plan.checklist(shown, self.console.width, room)
+        return [*self._render_main_content(with_step=False), *rows] if rows else body_parts
+
+    def _fit_to_height(self, body_parts: list[Any], bottom_parts: list[Any], in_dock: bool = False) -> Group:
+        """Render body_parts above bottom_parts, hard-capped to console.height lines, or to the dock's."""
         opts = self.console.options.update(width=self.console.width)
         max_h = max(self.console.height, 1)
         bottom_lines = self.console.render_lines(Group(*bottom_parts), opts, pad=False) if bottom_parts else []
+        if in_dock and len(bottom_lines) < dock_rows(self.console):
+            max_h = dock_rows(self.console)
         if len(bottom_lines) >= max_h:
             # Hard-cap to console.height even if chrome alone reaches or exceeds terminal height
             return Group(*(segments_to_text(ln) for ln in bottom_lines[-max_h:]))
@@ -914,5 +936,10 @@ class Activity:
         body_parts = self._render_main_content()
         if box is None:
             return Group(*body_parts)
-        chrome_parts, self.btw_layout = input_chrome(self.console, box)
-        return self._fit_to_height(body_parts, chrome_parts)
+        meta = box[3] if len(box) > 3 and isinstance(box[3], dict) else {}
+        box_open = bool(meta.get("btw"))
+        chrome_parts, self.btw_layout = input_chrome(self.console, box, above=STATUS_ROWS)
+        if not box_open and meta.get("plan"):
+            room = dock_rows(self.console) - rows_of(self.console, body_parts + chrome_parts)
+            body_parts = self._with_plan(body_parts, room, meta["plan"])
+        return self._fit_to_height(body_parts, chrome_parts, in_dock=box_open)

@@ -10,7 +10,7 @@ import contextvars
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from modulus.core.approvals.scope import persons_words
 from modulus.core.context import bound
@@ -90,3 +90,13 @@ def report_current_step(text: str | None) -> None:
     agent = RUNNING_AGENT.get()
     if agent is not None and agent.on_event is not None:
         agent.on_event({"event": "current_step", "text": " ".join((text or "").split())})
+
+
+def report_plan(items: list[dict[str, Any]], text: str = "") -> None:
+    """
+    Show the agent's whole plan, from a running tool that keeps one: each item's `text` and `status` ("todo", "doing" or
+    "done"), in order, and the `text` of a written plan, in Markdown. Each report takes the place of the one before.
+    """
+    agent = RUNNING_AGENT.get()
+    if agent is not None and agent.on_event is not None:
+        agent.on_event({"event": "plan", "items": items, "text": text})

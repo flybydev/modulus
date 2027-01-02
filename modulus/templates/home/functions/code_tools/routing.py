@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from code_tools import kept_plan
 from code_tools.checks.running_tests import suite_result
 from code_tools.checks.static_checks import check_commands, run_static_checks
 from code_tools.git import last_change, rewind
@@ -222,6 +223,7 @@ def baseline(text: str, ctx) -> str:
     # A new task: the last one's todo list and plan don't apply to it
     save_todos(root, [])
     plans.pop(root, None)
+    kept_plan.new_request(ctx, fresh=route == "plan")
     if route == "plan":
         plans[root] = "pending"
     stopped = ctx.stopped if ctx is not None and hasattr(ctx, "stopped") else (lambda: False)
@@ -260,6 +262,8 @@ def baseline(text: str, ctx) -> str:
     if route == "plan":
         report["plan_first"] = ("The person asked for a plan first. Explore without changing anything, then write the "
                                 "plan (what changes where, and how you'll check it) and ask them to approve it with "
-                                "ask_user, choices \"approve\" and \"change it\". Files can't change until they approve. "
+                                "ask_user: the whole plan as the question, in Markdown, since that is what the chat keeps "
+                                "and shows them as the plan, and choices \"approve\" and \"change it\". Files can't change "
+                                "until they approve. "
                                 "If they want changes, revise the plan and ask again; once approved, carry it out.")
     return json.dumps(report)
