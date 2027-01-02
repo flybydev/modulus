@@ -41,7 +41,7 @@ from modulus.core.resources.tool import Function, calling_for, function
 from modulus.core.sessions.bus import SESSION_ENV, AttachConnection, with_session_context
 from modulus.terminal.screen import bottom_dock
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
-from tests.support.approvals import SESSION, answers, decision, decisions, until, write_log
+from tests.support.approvals import SESSION, answers, decision, decisions, until, write_log, write_rules
 from tests.support.fakes import ScriptedLLM, tool_call
 from tests.support.questions import answer_here, ask, pending_ids, the_question
 from tests.support.sessions import BOSS, WORKER, chat_as, make_chat, running
@@ -320,10 +320,8 @@ def test_a_grant_doesnt_reach_further_than_it_says(repo, allowed, asks):
 
 
 def test_a_saved_rule_doesnt_cover_a_destructive_form_it_doesnt_name(repo):
-    file = saved_rules.user_rules_file()
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text('allow = ["git checkout", "git stash drop", "git restore *", "ssh h: git checkout", "ssh all", '
-                    '"ssh i: git checkout --"]\n')
+    write_rules('allow = ["git checkout", "git stash drop", "git restore *", "ssh h: git checkout", "ssh all", '
+                '"ssh i: git checkout --"]\n')
     safe = shell.command_is_safe
     assert safe("git checkout main") and not safe("git checkout -- a.py")
     assert safe("git stash drop") and safe("git restore a.py")
@@ -352,9 +350,7 @@ def test_what_is_covered_only_as_it_is_is_never_saved_for_good(repo, allowed, as
 
 
 def test_a_command_for_a_pane_needs_what_it_needs_elsewhere(repo):
-    file = saved_rules.user_rules_file()
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text('allow = ["rex:open", "git checkout"]\n')
+    write_rules('allow = ["rex:open", "git checkout"]\n')
 
     def saved(command):
         return permissions._saved(rex._pane_action("Open?", "rex:open", "panes", "open", "it", command))
@@ -409,6 +405,20 @@ def test_the_log_says_who_gave_each_answer(live, repo, monkeypatch):
                 await until(lambda: len(decisions()) == done + len(expected) and not worker._textual_app._focused_task_busy())
                 assert [e.get("answered_by") for e in decisions()[done:]] == expected, way
     asyncio.run(main())
+
+
+def test_the_line_by_line_chat_says_who_typed_the_answer(repo, monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda prompt="": "yes")
+    chat = make_chat(lambda text: str(shell._approve(text)))
+    # Not in the full-screen chat: `modulus runs resume` in a terminal, or a chat with its input or output in a pipe
+    for count, (interactive, tty, session, by) in enumerate([
+            (True, True, "", "person"), (False, True, "", "person"), (False, False, "", "unknown"),
+            (True, True, BOSS, f"session:{BOSS}"), (False, True, BOSS, f"session:{BOSS}"), (False, False, BOSS, f"session:{BOSS}")], 1):
+        chat.interactive = interactive
+        monkeypatch.setenv(SESSION_ENV, session)
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda tty=tty: tty, readline=lambda: "yes\n"))
+        chat.send("touch a.txt")
+        assert decisions()[-1]["answered_by"] == by and len(decisions()) == count, (interactive, tty, session)
 
 
 # --- Rules the log suggests ---

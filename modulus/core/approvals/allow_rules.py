@@ -208,8 +208,8 @@ def suggestions(decisions: Iterable[dict[str, Any]],
     in MIN_SPREAD sessions or on as many days, and nobody declined. Yeses to hard limits and to destructive actions
     don't count, nor do those that can't be saved, nor one that isn't known to be the person's own (`answered_by`: a
     coordinator's, or a line from before the log said). A no counts whoever gave it: a rule would allow without a
-    question what someone with a reason refused, and without a suggestion they're only asked again. `covered(pattern, workspace)` says a saved rule allows it already.
-    A workspace is its whole path.
+    question what someone with a reason refused, and without a suggestion they're only asked again.
+    `covered(pattern, workspace)` says a saved rule allows it already. A workspace is its whole path.
     """
     found: dict[str, Suggestion] = {}
     where: dict[str, set[str]] = {}

@@ -135,7 +135,7 @@ class serving:
             on_message=lambda task, sender, text: self.got.append(text) or task or 1,
             snapshot=lambda: {"tasks": [], "questions": []},
             on_input=lambda task, text, **sender: self.got.append(text) or {"queued": False},
-            on_answer=lambda question, text: True,
+            on_answer=lambda question, text, **who: True,
             on_stop=lambda task, kind, id: "stopped",
             on_output=lambda task, shell, lines: "printed", **more)
 

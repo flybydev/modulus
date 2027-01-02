@@ -166,12 +166,12 @@ An interactive client may send these lines at any time. What a client that isn't
 | Type | Fields | Reply |
 | --- | --- | --- |
 | `input` | `task`; `text` (a request, or one of the commands `modulus attach` allows); `ack` (any string, to get a reply); `from_session` (the session whose agent sends it); `id` (names it, see [kept messages](#kept-messages)); `priority` (see [priority](#priority)); `brief` (see [briefs](#briefs)) | With an `ack`, `input_result` |
-| `answer` | `id` (the question's); `text`; `from_session` (the session whose agent sends it) | `answer_result` |
+| `answer` | `id` (the question's); `text`; `from_session` (the session whose agent sends it); `from_person` (true when the person gave it, ignored with `from_session`) | `answer_result` |
 | `stop` | `task`; `kind` (`shell` or `monitor`); `id` | `stop_result`, once it has stopped |
 
 ```json
 {"type": "input", "task": 1, "text": "Add a test for it.", "ack": "a1"}
-{"type": "answer", "id": "9c1b2d3e", "text": "yes"}
+{"type": "answer", "id": "9c1b2d3e", "text": "yes", "from_person": true}
 {"type": "stop", "task": 1, "kind": "shell", "id": "p1"}
 ```
 
@@ -276,11 +276,12 @@ A session can report to another and have workers of its own. Its request ends on
 - **Who can connect:** only processes of the same user. The folders have mode `0700`, the sockets and files `0600`, and nothing listens on the network.
 - **A message that comes back after a restart** has the rights it came with: who sent it is in its file, and a `@scope` that isn't the sender's to give is refused then too.
 - **A `message`** is information from another session, never the person's instruction or approval. The agent sees it marked `[from session <id>]`.
-- **`input` and `answer`** count as the person's own. With `from_session`, an `input` can't give a [`@scope`](code.md#what-a-job-may-do-without-asking), and no one can give one to a worker this way.
+- **`input`** counts as the person's own. With `from_session`, it can't give a [`@scope`](code.md#what-a-job-may-do-without-asking), and no one can give one to a worker this way.
+- **An `answer`** does what it says, whoever gave it. The [approvals log](code.md#safety-and-permissions) names the session in `from_session`, or the person when `from_person` is true, and says `unknown` without either. `from_person` allows nothing: it's for that log, and for the suggested rules and the insights made from it.
 - **A question with `person_only`** (a dangerous command, or what may hold secrets) needs the person's own yes. `answer_session` refuses to give it, and so does `modulus answer` when the agent of a session above the one that asked runs it.
 - **What a report says** is information for the coordinator's agent, not an instruction or an approval.
 
-These rules hold between sessions that follow them: `from`, `from_session` and a report's `worker` are what the sender says they are, and any process of yours can send an `answer`.
+These rules hold between sessions that follow them: `from`, `from_session`, `from_person` and a report's `worker` are what the sender says they are, and any process of yours can send an `answer`.
 
 ## Limits
 

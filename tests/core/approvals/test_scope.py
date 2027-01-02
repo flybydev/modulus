@@ -20,7 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from code_tools.approvals import classifier, saved_rules
+from code_tools.approvals import classifier
 from code_tools.approvals.secret_names import SENSITIVE, SENSITIVE_GLOBS
 from code_tools.editing import files
 from code_tools.state import git_ignores
@@ -33,7 +33,7 @@ from modulus.core.resources.human import asking, unattended
 from modulus.core.resources.tool import Function
 from modulus.core.sessions.bus import SESSION_ENV, AttachConnection, with_session_context
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
-from tests.support.approvals import Person, decisions, never_asked
+from tests.support.approvals import Person, decisions, never_asked, write_rules
 from tests.support.claude_code import FakeClaude
 from tests.support.fakes import ScriptedLLM, tool_call
 from tests.support.sessions import make_chat
@@ -158,9 +158,7 @@ def test_secrets_in_a_scoped_folder_are_still_only_the_persons(repo, notes):
 
 
 def test_a_deny_rule_beats_a_scope(repo, notes):
-    file = saved_rules.user_rules_file()
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(f'deny = ["read: {notes}"]\n')
+    write_rules(f'deny = ["read: {notes}"]\n')
     with given(f"@scope read:{notes} Do it", repo), asking(never_asked), pytest.raises(ValueError, match="forbids"):
         code("read_file")(str(notes / "brief.md"))
 
@@ -179,9 +177,7 @@ def test_a_scoped_claude_session_is_messaged_without_asking(repo, claude, named,
 
 
 def test_a_deny_rule_beats_a_scoped_claude_session(repo, claude):
-    file = saved_rules.user_rules_file()
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text('deny = ["message: claude *"]\n')
+    write_rules('deny = ["message: claude *"]\n')
     with given('@scope claude:"release lead" Do it', repo), asking(never_asked):
         assert "forbids" in code("send_to_claude")("Release lead", "hi")
     assert not claude.got.is_set() and decisions() == []
@@ -684,9 +680,7 @@ def test_ignored_files_are_read_searched_and_listed_without_asking(repo, design,
 
 
 def test_a_deny_rule_covers_ignored_files_in_the_checkout(repo, design, tmp_path):
-    file = saved_rules.user_rules_file()
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(f'deny = ["read: {design}"]\n')
+    write_rules(f'deny = ["read: {design}"]\n')
     with worktree_of(repo, tmp_path / "wt"), asking(never_asked):
         for use in (lambda: code("read_file")(str(design / "plan.txt")), lambda: code("search")("Parser", path=str(design)),
                     lambda: code("list_files")("**/*", str(design))):

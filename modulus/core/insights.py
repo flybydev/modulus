@@ -243,11 +243,11 @@ class Report:
             if not person:
                 continue
             by = str(line.get("answered_by") or UNKNOWN)
-            if by.startswith(FROM_SESSION):
-                self.answers_by_session[by.removeprefix(FROM_SESSION)] += 1
-                continue
             if by != PERSON:
-                self.approvals["answerer_unknown"] += 1
+                if by.startswith(FROM_SESSION):
+                    self.answers_by_session[by.removeprefix(FROM_SESSION)] += 1
+                else:
+                    self.approvals["answerer_unknown"] += 1
                 continue
             self.approvals["asked_person"] += 1
             if line.get("hard_limit"):

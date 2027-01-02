@@ -8,9 +8,17 @@ from typing import Any
 
 from rich.text import Text
 
-from modulus.core.resources.human import pick, question_kind
+from modulus.core.resources.human import FROM_SESSION, PERSON, UNKNOWN, Answer, pick, question_kind
+from modulus.core.sessions.bus import agent_session
 from modulus.terminal.host import ChatHost
 from modulus.terminal.screen.activity import Activity
+
+
+def _typed_by() -> str:
+    """Who types the answers here, for the log only: an agent can run this chat in a terminal too."""
+    if session := agent_session():
+        return f"{FROM_SESSION}{session}"
+    return PERSON if sys.stdin is not None and sys.stdin.isatty() else UNKNOWN
 
 
 class AskMixin(ChatHost):
@@ -55,7 +63,7 @@ class AskMixin(ChatHost):
             activity.stopping = True
             answer = "(the person stopped the request instead of answering)"
         self.console.print(Text.assemble(("  ⎿  ", "dim"), (answer, "bold")))
-        asked["answer"] = answer
+        asked["answer"] = Answer(answer, _typed_by())
         asked["done"].set()
         self.reports.status("working", "Working", force=True)
         if live is not None:

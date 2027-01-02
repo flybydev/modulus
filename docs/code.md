@@ -450,7 +450,8 @@ Beyond that:
   Every decision the model or you had a part in is added to `~/.modulus/.modulus/approvals.jsonl`, one JSON object per line, with passwords and keys it recognizes taken out.
   In a line with an answer, `person` is what was answered and `answered_by` is who gave it: `"person"` is you, and `"session:<id>"` is another session, such as the coordinator a worker reports to.
   It is `"unknown"` when Modulus can't tell, for example when a script runs `modulus answer` without a terminal; lines from before the log said have no `answered_by`.
-  Text that another program types into a session's pane can't be told from yours.
+  An answer from a command or a line-by-line chat that an agent runs is its session's, also in a terminal.
+  What an agent types into a pane, or runs in a pane it opened, can't be told from yours: the log says `"person"` there.
   Each action that a saved rule let through is added to `allowed.jsonl` beside it, with `"by": "rule"` and the `rules` it took, and so is what the mode `allow` let through, with `"by": "mode"`.
   That file has a limit: past 5 MB it becomes `allowed.1.jsonl`, in place of the one before, and a new one is begun. `approvals.jsonl` has none.
   What runs without needing approval, and what you allowed for the session before, is in neither.
