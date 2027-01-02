@@ -10,11 +10,22 @@ with the inbox, and gets the command's id and log when it has started.
 """
 
 import re
+import select
 import threading
 import time
 from typing import Any
 
 from modulus.core.text import clip_middle
+
+
+def _can_get_more(output: Any) -> bool:
+    """Whether a process still has this pipe open for writing."""
+    try:
+        poll = select.poll()
+        poll.register(output, select.POLLIN)
+        return not any(event & (select.POLLHUP | select.POLLERR | select.POLLNVAL) for _, event in poll.poll(0))
+    except ValueError:
+        return False  # Its reader closed it
 
 
 class ExitWatch:
@@ -44,7 +55,7 @@ class ExitWatch:
             while process.poll() is None:
                 if self._stopped.wait(0.1):
                     return
-            entry["reader"].join(timeout=1.0)
+            self._wait_for_output(entry)
             if self._stopped.is_set():
                 return
             code = process.returncode
@@ -57,6 +68,17 @@ class ExitWatch:
             self._watch.end(f"its command exited with code {code}")
         except Exception as exc:
             self._watch.fail(exc)
+
+    def _wait_for_output(self, entry: dict) -> None:
+        """
+        Wait until all the command printed has been read, however long a busy machine takes. Only when something it
+        left running has the output open, which may be for good, is a second enough.
+        """
+        reader, enough = entry["reader"], time.monotonic() + 1.0
+        while reader.is_alive() and not self._stopped.is_set():
+            reader.join(timeout=0.05)
+            if time.monotonic() > enough and _can_get_more(entry["process"].stdout):
+                return
 
 
 class PatternWatch:

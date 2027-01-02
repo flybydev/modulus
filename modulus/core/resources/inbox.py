@@ -182,6 +182,8 @@ class TaskInbox:
         self._lock = threading.Lock()
         self._pending: dict[str, _WatcherEntry] = {}
         self._ended: list[_WatcherEntry] = []
+        # One-time wake-ups that are being delivered: no longer pending, and not ended yet
+        self._firing: dict[str, _WatcherEntry] = {}
         self._shells: list[Shell] = []
         self._closed = False
         self._closed_snapshot: dict[str, Any] | None = None
@@ -384,14 +386,17 @@ class TaskInbox:
 
     def _forget(self, entry: _WatcherEntry) -> None:
         with self._lock:
-            removed = self._pending.pop(entry.id, None) is not None
+            removed = self._remove_locked(entry)
         if removed:
             self._notify_change()
+
+    def _remove_locked(self, entry: _WatcherEntry) -> bool:
+        return (self._pending.pop(entry.id, None) or self._firing.pop(entry.id, None)) is not None
 
     def _end(self, entry: _WatcherEntry, reason: str) -> bool:
         """Move a live monitor to the ended ones, and have the chat say so. False when it wasn't live any more."""
         with self._lock:
-            if self._pending.pop(entry.id, None) is None:
+            if not self._remove_locked(entry):
                 return False
             self._keep_ended_locked(entry, reason)
         if self._on_end is not None:
@@ -426,7 +431,8 @@ class TaskInbox:
     def monitors(self) -> list[Monitor]:
         """The task's monitors in the order they started: the live ones, and those that ended in this conversation."""
         with self._lock:
-            entries = [*self._ended, *(e for e in self._pending.values() if e.kind in MONITOR_KINDS)]
+            live = [*self._firing.values(), *self._pending.values()]
+            entries = [*self._ended, *(e for e in live if e.kind in MONITOR_KINDS)]
         return [self._monitor(e) for e in sorted(entries, key=lambda e: e.created_at)]
 
     def add_shell(self, shell: Shell) -> None:
@@ -487,7 +493,8 @@ class TaskInbox:
             if cancelled.is_set():
                 return
             watch = watch_ref[0]
-            delivered = self.deliver(f"[automatic] wake-up: {cleaned}", generation=gen_ref[0])
+            delivered = self.deliver(f"[automatic] wake-up: {cleaned}", generation=gen_ref[0],
+                                     last_of=entry if interval <= 0 else None)
             if not delivered or cancelled.is_set():
                 watch()
                 return
@@ -661,13 +668,21 @@ class TaskInbox:
         self._notify_change()
         return True
 
-    def deliver(self, text: str, generation: int | None = None) -> bool:
-        """Deliver an automatic message to the task. Returns False if closed or superseded by cancel_all."""
+    def deliver(self, text: str, generation: int | None = None, last_of: _WatcherEntry | None = None) -> bool:
+        """
+        Deliver an automatic message to the task. Returns False if closed or superseded by cancel_all. `last_of` is the
+        watcher this is the last message of: it stops being pending first, as the task may look at what's left, or save
+        the session, while it gets the message. One saved as pending would fire again after a restart.
+        """
         with self._lock:
             if self._closed:
                 return False
             if generation is not None and generation != self._generation:
                 return False
+            if last_of is not None:
+                if self._pending.pop(last_of.id, None) is None:
+                    return False
+                self._firing[last_of.id] = last_of
             deliver_fn = self._deliver
         deliver_fn(text)
         return True
@@ -691,12 +706,14 @@ class TaskInbox:
                     self._closed_snapshot = self._export_state_locked(time.time(), time.monotonic())
                 self._closed = True
             entries = list(self._pending.values())
+            firing = list(self._firing.values())
             self._pending.clear()
+            self._firing.clear()
             shells = [s for s in self._shells if s.live]
             cleared = bool(self._ended) or len(shells) < len(self._shells)
             self._ended.clear()
             self._shells = shells
-        for e in entries:
+        for e in [*entries, *firing]:
             try:
                 e.cancel()
             except Exception:

@@ -44,12 +44,39 @@ from modulus.terminal.tasks.task import TaskManager
 from tests.support.deployments import parse_deployment
 from tests.support.fakes import PricedLLM, ScriptedLLM, tool_call
 from tests.support.tool_parts import shell
+from tests.support.waiting import happened
 
 
-def test_require_inbox_raises_without_binding():
+@pytest.fixture(autouse=True)
+def no_wakeup_left_running(monkeypatch, runs_in_a_temporary_folder):
+    """A wake-up saves the session after it's delivered: in the next test, that would be over the session saved there."""
+    before = set(threading.enumerate())
+    yield
+    while left := [t for t in threading.enumerate() if isinstance(t, threading.Timer) and t not in before]:
+        left[0].cancel()
+        left[0].join(timeout=10)
+        assert not left[0].is_alive(), "the test left a wake-up running"
+
+
+@pytest.fixture
+def run_script(tmp_path, monkeypatch):
+    """Starts a line of Python as a background command that wakes an inbox, and stops it after the test."""
+    monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(shell, "approved_keys", {f"{Path(sys.executable).name} -c"})
+
+    def run(inbox, script, **notify):
+        with with_inbox(inbox):
+            return shell.run_command(f'{sys.executable} -c "{script}"', background=True, **notify)
+    yield run
+    shell.stop_all()
+
+
+def test_wakeups_need_an_inbox():
     assert current_inbox() is None
     with pytest.raises(NoInbox, match="no task inbox"):
         require_inbox()
+    with pytest.raises(NoInbox):
+        schedule_wakeup(1.0, "check status")
 
 
 def test_task_inbox_register_deliver_cancel_and_cap():
@@ -96,17 +123,13 @@ def test_route_rules_sends_automatic_to_lead():
     assert res["route"] == "task"
 
 
-def test_schedule_wakeup_requires_inbox():
-    with pytest.raises(NoInbox):
-        schedule_wakeup(1.0, "check status")
-
-
 def test_schedule_wakeup_delivers_and_cancels():
-    got: list[str] = []
+    got: list[tuple] = []
     done = threading.Event()
 
     def _deliver(msg: str) -> None:
-        got.append(msg)
+        # The task may look at once, and a wake-up that's saved as pending would fire again after a restart
+        got.append((msg, inbox.pending_count, inbox.export_state()["watchers"]))
         done.set()
 
     inbox = TaskInbox(_deliver)
@@ -114,18 +137,32 @@ def test_schedule_wakeup_delivers_and_cancels():
         out = schedule_wakeup(0.05, "check server")
     assert "Scheduled wake-up" in out
     assert done.wait(timeout=2.0)
-    assert got == ["[automatic] wake-up: check server"]
+    assert got == [("[automatic] wake-up: check server", 0, [])]
     assert inbox.pending_count == 0
 
-    # Cancelled before firing -> never delivered
+    # Cancelled before it fires, or just as it does: never delivered
     got2: list[str] = []
     inbox2 = TaskInbox(got2.append)
+    before = set(threading.enumerate())
     with with_inbox(inbox2):
-        schedule_wakeup(0.2, "should be cancelled")
+        schedule_wakeup(60.0, "should be cancelled")
+    [timer] = [t for t in threading.enumerate() if isinstance(t, threading.Timer) and t not in before]
     assert inbox2.pending_count == 1
     inbox2.cancel_all()
-    time.sleep(0.3)
+    timer.join(timeout=5.0)
+    assert not timer.is_alive()
+    timer.function()
     assert got2 == []
+
+
+def test_a_wakeup_cancelled_while_it_is_delivered_leaves_nothing_behind():
+    left, ended = [], []
+    inbox = TaskInbox(lambda _m: left.append(inbox.cancel_all()), on_end=ended.append)
+    before = set(threading.enumerate())
+    inbox.schedule_wakeup(0.05, "check server")
+    for timer in set(threading.enumerate()) - before:
+        timer.join(timeout=5.0)
+    assert (left, inbox.monitors(), ended) == ([0], [], [])
 
 
 def test_schedule_wakeup_respects_20_cap():
@@ -151,22 +188,27 @@ def test_run_command_notify_validation_and_delivery(tmp_path, monkeypatch):
         shell.run_command("echo hi", background=True, notify=True)
 
     got: list[str] = []
-    done = threading.Event()
-
-    def _deliver(msg: str) -> None:
-        got.append(msg)
-        done.set()
-
-    inbox = TaskInbox(_deliver)
+    # What reads the output is held at its first line, until well after the command exited
+    go_on = threading.Event()
+    monkeypatch.setattr(shell.PatternWatch, "on_line", lambda *_args: go_on.wait(10))
+    inbox = TaskInbox(got.append)
     try:
         with with_inbox(inbox):
-            out = shell.run_command("echo hello-notify", background=True, notify=True)
+            out = shell.run_command("echo started; echo hello-notify", background=True, notify=True, notify_on="no such line")
         assert "Will notify this task automatically" in out
-        assert done.wait(timeout=3.0)
+        assert not happened(lambda: got, timeout=1.5), got
+        go_on.set()
+        assert happened(lambda: got, timeout=3.0)
         assert len(got) == 1
         assert got[0].startswith("[automatic] background ")
         assert "exited 0; last 30 lines:" in got[0]
         assert "hello-notify" in got[0]
+
+        # Something it left running has the output open: the message doesn't wait for that
+        script = "import subprocess; subprocess.Popen(['sleep', '20']); print('left-one')"
+        with with_inbox(inbox):
+            shell.run_command(f'{sys.executable} -c "{script}"', background=True, notify=True)
+        assert happened(lambda: len(got) == 2, timeout=10.0) and "left-one" in got[1]
     finally:
         shell.stop_all()
         inbox.cancel_all(close=True)
@@ -528,17 +570,9 @@ def test_notify_on_validation_errors(tmp_path, monkeypatch):
         shell.run_command("python3 -c 'print(1)'", background=True, notify_on="READY")
 
 
-def test_notify_on_wakes_while_running_ignores_non_matching_and_stop_ends_it(tmp_path, monkeypatch):
-    monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
-    monkeypatch.setattr(shell, "approved_keys", {f"{Path(sys.executable).name} -c"})
+def test_notify_on_wakes_while_running_ignores_non_matching_and_stop_ends_it(run_script):
     delivered: list[str] = []
-    woke = threading.Event()
-
-    def _deliver(msg: str) -> None:
-        delivered.append(msg)
-        woke.set()
-
-    inbox = TaskInbox(_deliver)
+    inbox = TaskInbox(delivered.append)
     script = (
         "import sys, time; "
         "print('booting', flush=True); "
@@ -546,49 +580,31 @@ def test_notify_on_wakes_while_running_ignores_non_matching_and_stop_ends_it(tmp
         "print('SERVER READY on 8080', flush=True); "
         "time.sleep(30)"
     )
-    cmd = f'{sys.executable} -c "{script}"'
-
-    with with_inbox(inbox):
-        out = shell.run_command(cmd, background=True, notify_on="READY", notify_cooldown=0.2)
+    out = run_script(inbox, script, notify_on="READY", notify_cooldown=0.2)
     pid = out.splitlines()[0].split()[1]
-    try:
-        assert woke.wait(timeout=3.0)
-        assert len(delivered) == 1
-        assert delivered[0].startswith("[automatic]")
-        assert "SERVER READY on 8080" in delivered[0]
-        assert "booting" in delivered[0]  # context line included
-        # Process is still running
-        assert shell.background_processes[pid]["process"].poll() is None
+    assert happened(lambda: delivered, timeout=3.0)
+    assert len(delivered) == 1
+    assert delivered[0].startswith("[automatic]")
+    assert "SERVER READY on 8080" in delivered[0]
+    assert "booting" in delivered[0]  # context line included
+    # Process is still running
+    assert shell.background_processes[pid]["process"].poll() is None
 
-        # /watchers lists the pattern and match count
-        watchers = inbox.list_watchers()
-        assert len(watchers) == 1
-        assert watchers[0]["kind"] == "notify_on"
-        assert "/READY/" in watchers[0]["label"]
-        assert "1 match" in watchers[0]["label"]
+    # /watchers lists the pattern and match count
+    watchers = inbox.list_watchers()
+    assert len(watchers) == 1
+    assert watchers[0]["kind"] == "notify_on"
+    assert "/READY/" in watchers[0]["label"]
+    assert "1 match" in watchers[0]["label"]
 
-        # stop_process stops the process and unregisters the watcher
-        shell.stop_process(pid)
-        deadline = time.monotonic() + 2.0
-        while inbox.list_watchers() and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert inbox.list_watchers() == []
-    finally:
-        shell.stop_all()
+    # stop_process stops the process and unregisters the watcher
+    shell.stop_process(pid)
+    assert happened(lambda: inbox.list_watchers() == [], timeout=2.0)
 
 
-def test_notify_on_cooldown_batches_matches_with_context(tmp_path, monkeypatch):
-    monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
-    monkeypatch.setattr(shell, "approved_keys", {f"{Path(sys.executable).name} -c"})
+def test_notify_on_cooldown_batches_matches_with_context(run_script):
     delivered: list[str] = []
-    second_delivery = threading.Event()
-
-    def _deliver(msg: str) -> None:
-        delivered.append(msg)
-        if len(delivered) >= 2:
-            second_delivery.set()
-
-    inbox = TaskInbox(_deliver)
+    inbox = TaskInbox(delivered.append)
     script = (
         "import time; "
         "print('ctx-before-1', flush=True); "
@@ -600,70 +616,38 @@ def test_notify_on_cooldown_batches_matches_with_context(tmp_path, monkeypatch):
         "print('ctx-after', flush=True); "
         "time.sleep(1.0)"
     )
-    cmd = f'{sys.executable} -c "{script}"'
-
-    with with_inbox(inbox):
-        shell.run_command(cmd, background=True, notify_on=r"ERR \w+", notify_cooldown=0.3)
-    try:
-        assert second_delivery.wait(timeout=4.0)
-        assert len(delivered) == 2
-        assert "ERR first" in delivered[0]
-        assert "(1 match)" in delivered[0]
-        assert "(2 matches)" in delivered[1]
-        assert "ERR second" in delivered[1]
-        assert "ERR third" in delivered[1]
-        assert "ctx-after" in delivered[1]
-    finally:
-        shell.stop_all()
+    run_script(inbox, script, notify_on=r"ERR \w+", notify_cooldown=0.3)
+    assert happened(lambda: len(delivered) >= 2, timeout=4.0)
+    assert len(delivered) == 2
+    assert "ERR first" in delivered[0]
+    assert "(1 match)" in delivered[0]
+    assert "(2 matches)" in delivered[1]
+    assert "ERR second" in delivered[1]
+    assert "ERR third" in delivered[1]
+    assert "ctx-after" in delivered[1]
 
 
-def test_notify_and_notify_on_both_work(tmp_path, monkeypatch):
-    monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
-    monkeypatch.setattr(shell, "approved_keys", {f"{Path(sys.executable).name} -c"})
+def test_notify_and_notify_on_both_work(run_script):
     delivered: list[str] = []
-    both_done = threading.Event()
-
-    def _deliver(msg: str) -> None:
-        delivered.append(msg)
-        if len(delivered) >= 2:
-            both_done.set()
-
-    inbox = TaskInbox(_deliver)
+    inbox = TaskInbox(delivered.append)
     script = "print('ignorable', flush=True); print('PASS suite', flush=True)"
-    cmd = f'{sys.executable} -c "{script}"'
-
-    with with_inbox(inbox):
-        shell.run_command(cmd, background=True, notify=True, notify_on="PASS", notify_cooldown=0.1)
-    try:
-        assert both_done.wait(timeout=3.0)
-        assert any("matched /PASS/" in m and "PASS suite" in m for m in delivered)
-        assert any("exited 0" in m for m in delivered)
-        deadline = time.monotonic() + 2.0
-        while inbox.list_watchers() and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert inbox.list_watchers() == []
-    finally:
-        shell.stop_all()
+    run_script(inbox, script, notify=True, notify_on="PASS", notify_cooldown=0.1)
+    assert happened(lambda: len(delivered) >= 2, timeout=3.0)
+    assert any("matched /PASS/" in m and "PASS suite" in m for m in delivered)
+    assert any("exited 0" in m for m in delivered)
+    assert happened(lambda: inbox.list_watchers() == [], timeout=2.0)
 
 
-def test_notify_on_cancelled_with_task_inbox(tmp_path, monkeypatch):
-    monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
-    monkeypatch.setattr(shell, "approved_keys", {f"{Path(sys.executable).name} -c"})
+def test_notify_on_cancelled_with_task_inbox(run_script):
     delivered: list[str] = []
     inbox = TaskInbox(delivered.append)
     script = "import time; time.sleep(1.0); print('ALERT late', flush=True)"
-    cmd = f'{sys.executable} -c "{script}"'
-
-    with with_inbox(inbox):
-        shell.run_command(cmd, background=True, notify_on="ALERT", notify_cooldown=0.1)
-    try:
-        assert len(inbox.list_watchers()) == 1
-        assert inbox.cancel_all() == 1
-        assert inbox.list_watchers() == []
-        time.sleep(0.4)
-        assert delivered == []
-    finally:
-        shell.stop_all()
+    run_script(inbox, script, notify_on="ALERT", notify_cooldown=0.1)
+    assert len(inbox.list_watchers()) == 1
+    assert inbox.cancel_all() == 1
+    assert inbox.list_watchers() == []
+    time.sleep(0.4)
+    assert delivered == []
 
 
 def test_background_process_ids_are_monotonic(tmp_path, monkeypatch):
@@ -754,9 +738,7 @@ def test_pending_timer_survives_restart_and_shows_restored_in_watchers(tmp_path,
     assert "check staging build" in out
 
     # Wait for the re-armed timer to fire
-    deadline = time.monotonic() + 2.0
-    while not delivered_after and time.monotonic() < deadline:
-        time.sleep(0.02)
+    assert happened(lambda: delivered_after, timeout=2.0)
     assert len(delivered_after) == 1
     assert delivered_after[0][0] == 1
     assert "check staging build" in delivered_after[0][1]
@@ -791,12 +773,16 @@ def test_overdue_timer_fires_once_on_startup_with_overdue_note(tmp_path, monkeyp
 
 def test_lost_notify_watcher_delivers_single_notice_on_restart(tmp_path, monkeypatch):
     """A background notify watcher that was running when modulus quit delivers one notice on continue."""
+    log = tmp_path / "p4.log"
+    log.write_text("epoch 1 done\nepoch 2 done\n")
     _, delivered = _resumed(tmp_path, monkeypatch, watchers=[
         {"kind": "notify", "pid": "p3", "command": "pytest -q"},
-        {"kind": "notify_on", "pid": "p3", "command": "pytest -q", "pattern": "FAILED", "cooldown": 30.0}])
+        {"kind": "notify_on", "pid": "p3", "command": "pytest -q", "pattern": "FAILED", "cooldown": 30.0},
+        {"kind": "notify", "pid": "p4", "command": "python train.py", "log": str(log)}])
 
-    # Deduplicated per pid: one notice for p3
-    assert len(delivered) == 1
+    # Deduplicated per pid: one notice for p3, and one for p4, which points to its log
+    assert len(delivered) == 2
+    assert f"what it printed until then is in {log}" in delivered[1][1]
     tid, msg = delivered[0]
     assert tid == 1
     assert msg == "[automatic] background p3 (pytest -q) was running when modulus quit and is gone; restart it if it's still needed"
@@ -820,10 +806,7 @@ def test_recurring_timer_fires_repeatedly_and_stops_on_watchers_stop(tmp_path, m
     assert "check health" in out
 
     # Wait for at least 2 firings
-    deadline = time.monotonic() + 2.0
-    while len(delivered) < 2 and time.monotonic() < deadline:
-        time.sleep(0.02)
-    assert len(delivered) >= 2
+    assert happened(lambda: len(delivered) >= 2, timeout=2.0)
     assert all("check health" in m for _, m in delivered)
 
     # Stop via /watchers stop <id>
@@ -866,10 +849,3 @@ def test_new_command_clears_persisted_watchers(tmp_path, monkeypatch):
     new_saved = session_tasks("code", str(tmp_path), chat.conversation)
     assert chat.conversation != "sess-new" and not any(t.get("watchers") for t in new_saved)
 
-
-def test_a_lost_background_command_points_to_its_log(tmp_path, monkeypatch):
-    log = tmp_path / "p4.log"
-    log.write_text("epoch 1 done\nepoch 2 done\n")
-    _, delivered = _resumed(tmp_path, monkeypatch, watchers=[
-        {"kind": "notify", "pid": "p4", "command": "python train.py", "log": str(log)}])
-    assert f"what it printed until then is in {log}" in delivered[0][1]

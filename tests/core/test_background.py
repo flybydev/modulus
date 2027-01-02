@@ -241,12 +241,13 @@ def test_an_output_watch_that_fails_wakes_the_task_and_the_output_is_still_read(
     assert inbox.monitors()[0].ended["reason"] == "RuntimeError: no such batch"
 
 
-def test_a_wakeup_that_cannot_reach_the_task_is_listed_with_the_error():
+@pytest.mark.parametrize("every", [60, 0])
+def test_a_wakeup_that_cannot_reach_the_task_is_listed_with_the_error(every):
     def broken(_text: str) -> None:
         raise RuntimeError("the queue is gone")
 
     inbox = TaskInbox(broken)
-    inbox.schedule_wakeup(0.05, "check the build", every=60)
+    inbox.schedule_wakeup(0.05, "check the build", every=every)
     assert happened(lambda: inbox.monitors()[0].ended)
     assert inbox.monitors()[0].ended["reason"] == "RuntimeError: the queue is gone"
     # The crash log comes after that, and would go to the next test's folder
