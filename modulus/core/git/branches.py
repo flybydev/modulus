@@ -161,13 +161,25 @@ def _strict_merges(folder: str | Path) -> list[str]:
             *(arg for name in _drivers(folder) for arg in ("-c", f"merge.{name}.driver=false"))]
 
 
+def _lines(text: bytes) -> Counter[bytes]:
+    return Counter(filter(bytes.strip, text.split(b"\n")))
+
+
+def _short(was: Counter[bytes], work: Counter[bytes], theirs: Counter[bytes], there: Counter[bytes]) -> Counter[bytes]:
+    """The lines of the change from `was` to `work` that `there` hasn't followed, when the other side has `theirs`."""
+    # As often as in the change alone, or as it makes it on top of the other side's: either has all of the change
+    enough = {line: (work[line], theirs[line] + work[line] - was[line]) for line in was | work}
+    return +Counter({line: min(often) - there[line] if work[line] > was[line] else there[line] - max(often)
+                     for line, often in enough.items() if work[line] != was[line]})
+
+
 def left_out(folder: str | Path, head: str, landed: str, start: str, tip: str, into: str = "") -> dict[str, list[str]]:
     """
     What a merge of the change from `start` to `tip` onto `head` left out of `landed` without a conflict, because the
     repository is set up so: a merge driver (`merge=ours`), or the mergeOptions of the branch `into`. For each such file,
     what to say of it, and its names. Merged in once more without those settings, a change that's all there makes no
     difference; where that conflicts, as after `merge=union`, or git is too old for it, its lines are counted (so
-    rewriting them leaves them out).
+    rewriting them leaves them out). Lines `head` itself once had and then changed aren't left out.
     """
     def names(newer: str) -> dict[str, str]:
         """The files changed since `start`, each with its name in `newer`."""
@@ -204,13 +216,15 @@ def left_out(folder: str | Path, head: str, landed: str, start: str, tip: str, i
                                               or texts[1].stdout in (texts[0].stdout, texts[3].stdout)):
             continue
         binary = any(b"\0" in text.stdout for text in texts)
-        was, work, theirs, now = (Counter(filter(bytes.strip, text.stdout.split(b"\n"))) for text in texts)
-        count = missing.get(name, 0)
-        for line in was | work if name not in missing and not binary else ():
-            # As often as in the change alone, or as it makes it on top of the other side's: either has all of the change
-            enough = work[line], theirs[line] + work[line] - was[line]
-            count += max(0, min(enough) - now[line] if work[line] > was[line] else
-                         now[line] - max(enough) if work[line] < was[line] else 0)
+        was, work, theirs, now = (_lines(text.stdout) for text in texts)
+        lost = Counter() if binary else _short(was, work, theirs, now)
+        if lost and lost.keys() <= _short(was, work, theirs, theirs).keys():
+            before = git(folder, "--literal-pathspecs", "rev-list", "--first-parent", f"{start}..{head}", "--", other)
+            seen = [git_bytes(folder, "show", f"{commit}:{other}") for commit in before.stdout.split()[:50]]
+            had = [_short(was, work, theirs, _lines(text.stdout)) for text in seen if text.returncode == 0]
+            if all(any(line not in short for short in had) for line in lost):
+                continue
+        count = missing.get(name, lost.total())
         if name in missing or count or (binary or was == work) and texts[2].stdout == texts[3].stdout:
             what = f"{count} line{'' if count == 1 else 's'}" if count else (
                 "its contents, which aren't text" if binary else "the order or spacing of its lines")

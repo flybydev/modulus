@@ -134,6 +134,28 @@ def test_what_main_itself_loses_to_a_driver_is_told_without_keeping_the_branch(r
         assert {"MAIN", "WORKER"} < {*(repo / "notes.txt").read_text().splitlines()}
 
 
+@pytest.mark.parametrize("who", ["main", "the worker", "nobody"])
+def test_a_line_is_not_called_left_out_when_one_side_had_it_and_changed_it(repo, tmp_path, who):
+    _settings(repo)
+    git(repo, "worktree", "add", "-q", "-b", BRANCH, str(tmp_path / "tree"))
+    commit_texts(tmp_path / "tree", "the work", notes=_with("WORKER", 7), feature="f\n")
+    if who == "nobody":         # main has only its own line there, in a file it renamed
+        git(repo, "mv", "notes.txt", "renamed.txt")
+        (repo / ".gitattributes").write_text("*.txt merge=ours\n")
+        (repo / "renamed.txt").write_text(_with("BETTER", 7))
+        commit_all(repo, "renamed")
+        commit_texts(repo, "and again", renamed=_with("MAIN", 7))
+    else:
+        commit_texts(repo, "a part of it", notes=_with("WORKER", 7))
+        commit_texts(repo if who == "main" else tmp_path / "tree", "better", notes=_with("BETTER", 7))
+    git(repo, "config", "merge.ours.driver", "cp %B %A" if who == "the worker" else "true")
+    said = merge_flow_branch(str(repo), git(repo, "branch", "--show-current"), BRANCH, worktree=str(tmp_path / "tree"))[1]
+    if who == "nobody":
+        assert "left part of the change out: renamed.txt (merge=ours, 1 line)" in said, said
+    else:
+        assert "left part" not in said and not flow_branches(repo) and "BETTER" in (repo / "notes.txt").read_text(), said
+
+
 @pytest.mark.parametrize("by, at", [("-X ours", 2), ("-s ours", 7), ("gone in the work", 7), ("gone in the checkout", 7)])
 def test_it_is_named_whatever_setting_did_it_and_when_the_change_takes_that_away(repo, tmp_path, by, at):
     options = by.startswith("-")
