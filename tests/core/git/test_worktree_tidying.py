@@ -100,115 +100,51 @@ def _mark(path):
 
 # ---------- branches ----------
 
-def test_a_branch_that_landed_squashed_goes(origin, flow):
-    path = flow("0000000a")
-    one, two = commit_texts(path, "one", new="1\n"), commit_texts(path, "two", shared=_with(l3="work"))
-    _squash(origin, one, two)
+NEW, WORK, MINE, IDEAS = {"new": "1\n"}, {"shared": _with(l3="work")}, "the person's", {"ideas": "the person's\n"}
+MERGED_IN = [{"main": "1\n", "shared": _with(l18="main")}, "merge", [0], {"main": "2\n"}]
+
+
+@pytest.mark.parametrize("mine, work, main, goes", [
+    # The person's uncommitted files, if any, the branch's commits, what happens on main (a list: those commits land as
+    # one), and whether the branch goes
+    pytest.param({}, [NEW, WORK], [[0, 1]], True, id="squashed"),
+    pytest.param(IDEAS, [NEW], [[0]], True, id="replayed without its snapshot"),
+    pytest.param({}, [WORK], MERGED_IN, True, id="main merged into it"),
+    pytest.param(IDEAS, [WORK], MERGED_IN, True, id="main merged into it, with a snapshot"),
+    pytest.param({}, [WORK], [[0], {"shared": _with(l3="work", l18="main")}], True, id="same file changed since"),
+    # The work is in main's history, at the commits that landed it
+    pytest.param({}, [WORK], [[0], {"shared": _with(l3="rewritten")}], True, id="same lines rewritten since"),
+    pytest.param({}, [WORK, NEW], [[0], [1], {"shared": _with(l3="rewritten")}], True, id="rewritten since, two commits"),
+    pytest.param({"shared": _with(l18=MINE)}, [{"shared": _with(l3="work", l18=MINE)}],
+                 [WORK, {"shared": _with(l3="rewritten", l18="reworked")}], True, id="landed without the person's change"),
+    pytest.param({}, [NEW], [[0], "reset", {"new": "2\n"}], False, id="on main only before a reset"),
+    pytest.param({}, [NEW], [{"other": "1\n"}], False, id="another commit has its subject"),
+    pytest.param({}, [NEW, {"other": "2\n"}], [[0]], False, id="landed by half"),
+    pytest.param({}, [NEW, {"new": None}], [], False, id="took its own work back"),
+    # Main is as the work wants it, or as the snapshot has it: neither says the person's file was changed back
+    pytest.param({"shared": _with(l3=MINE)}, [{"shared": _with()}], [], False, id="undoes the person's change"),
+    pytest.param({"shared": _with(l3=MINE)}, [{"shared": _with()}], ["commit"], False, id="undoes what they committed since"),
+])
+def test_a_branch_goes_once_all_its_work_landed_and_not_before(origin, flow, mine, work, main, goes):
+    for name, text in mine.items():
+        (origin / f"{name}.txt").write_text(text)
+    path = flow("0000000a", snapshot=bool(mine))
+    start = git(path, "rev-parse", "HEAD")
+    commits = [commit_texts(path, "work", **files) for files in work]
+    for step in main:
+        if isinstance(step, list):
+            _squash(origin, *(commits[n] for n in step))
+        elif isinstance(step, dict):
+            commit_texts(origin, "work", **step)
+        else:
+            git(*{"merge": (path, "merge", "-q", "--no-edit", _main(origin)), "commit": (origin, "commit", "-qam", "mine"),
+                  "reset": (origin, "reset", "-q", "--hard", "HEAD^")}[step])
     _drop_folder(origin, path)
-    assert _tidy(origin) == ["modulus/coding-0000000a"] and _branches(origin) == set()
-
-
-def test_a_branch_that_landed_replayed_without_its_snapshot_goes(origin, flow):
-    (origin / "ideas.txt").write_text("the person's\n")
-    path = flow("0000000a", snapshot=True)
-    _squash(origin, commit_texts(path, "work", new="1\n"))
-    _drop_folder(origin, path)
-    assert _tidy(origin) == ["modulus/coding-0000000a"]
-    assert (origin / "ideas.txt").read_text() == "the person's\n"
-
-
-@pytest.mark.parametrize("snapshot", [False, True])
-def test_a_branch_that_landed_after_main_was_merged_into_it_goes(origin, flow, snapshot):
-    if snapshot:
-        (origin / "ideas.txt").write_text("the person's\n")
-    path = flow("0000000a", snapshot=snapshot)
-    work = commit_texts(path, "work", shared=_with(l3="work"))
-    commit_texts(origin, "main moved", main="1\n", shared=_with(l18="main"))
-    git(path, "merge", "-q", "--no-edit", _main(origin))
-    _squash(origin, work)
-    commit_texts(origin, "main moved again", main="2\n")
-    _drop_folder(origin, path)
-    assert _tidy(origin) == ["modulus/coding-0000000a"]
-
-
-def test_a_branch_that_landed_goes_when_main_changed_the_same_files_since(origin, flow):
-    path = flow("0000000a")
-    _squash(origin, commit_texts(path, "work", shared=_with(l3="work")))
-    commit_texts(origin, "another part of the file", shared=_with(l3="work", l18="main"))
-    _drop_folder(origin, path)
-    assert _tidy(origin) == ["modulus/coding-0000000a"]
-
-
-@pytest.mark.parametrize("commits", [1, 2])
-def test_a_branch_that_landed_goes_when_main_rewrote_the_same_lines_since(origin, flow, commits):
-    """The work is in main's history, at the commits that landed it."""
-    path = flow("0000000a")
-    work = [commit_texts(path, "work", shared=_with(l3="work"))]
-    if commits == 2:
-        work.append(commit_texts(path, "more", new="1\n"))
-    for commit in work:
-        _squash(origin, commit)
-    commit_texts(origin, "rewrite", shared=_with(l3="rewritten"))
-    _drop_folder(origin, path)
-    assert _tidy(origin) == ["modulus/coding-0000000a"]
-
-
-def test_work_that_was_on_main_only_before_a_reset_is_kept(origin, flow):
-    path = flow("0000000a")
-    _squash(origin, commit_texts(path, "work", new="1\n"))
-    git(origin, "reset", "-q", "--hard", "HEAD^")
-    commit_texts(origin, "another way", new="2\n")
-    _drop_folder(origin, path)
-    assert _tidy(origin) == []
-
-
-def test_a_branch_that_did_not_land_is_kept_also_under_a_landed_ones_subject(origin, flow):
-    path = flow("0000000a")
-    commit_texts(path, "Add the thing", new="1\n")
-    commit_texts(origin, "Add the thing", other="1\n")
-    _drop_folder(origin, path)
-    assert _tidy(origin) == [] and _tidy(origin) == []
-
-
-def test_a_branch_that_landed_by_half_is_kept(origin, flow):
-    path = flow("0000000a")
-    one = commit_texts(path, "one", new="1\n")
-    commit_texts(path, "two", other="2\n")
-    _squash(origin, one)
-    _drop_folder(origin, path)
-    assert _tidy(origin) == []
-
-
-def test_work_the_branch_itself_took_back_is_kept(origin, flow):
-    path = flow("0000000a")
-    commit_texts(path, "an attempt", new="1\n")
-    commit_texts(path, "take it back", new=None)
-    _drop_folder(origin, path)
-    assert _tidy(origin) == []
-
-
-@pytest.mark.parametrize("committed", [True, False])
-def test_work_that_undoes_the_persons_own_change_has_not_landed(origin, flow, committed):
-    """Main is as the work wants it, or as the snapshot has it: neither says the person's file was changed back."""
-    (origin / "shared.txt").write_text(_with(l3="the person's"))
-    path = flow("0000000a", snapshot=True)
-    snapshot = git(path, "rev-parse", "HEAD")
-    tip = commit_texts(path, "undo it", shared="".join(LINES))
-    if committed:
-        git(origin, "commit", "-qam", "my change")
-    _drop_folder(origin, path)
-    assert not already_on(origin, _main(origin), tip, snapshot)
-    assert _tidy(origin) == []
-
-
-def test_work_in_a_file_the_person_had_changed_goes_once_it_landed_without_their_change(origin, flow):
-    (origin / "shared.txt").write_text(_with(l18="the person's"))
-    path = flow("0000000a", snapshot=True)
-    commit_texts(path, "work", shared=_with(l3="work", l18="the person's"))
-    commit_texts(origin, "landed", shared=_with(l3="work"))
-    commit_texts(origin, "rewrite", shared=_with(l3="rewritten", l18="their change, reworked"))
-    _drop_folder(origin, path)
-    assert _tidy(origin) == ["modulus/coding-0000000a"]
+    if mine and not goes:
+        assert not already_on(origin, _main(origin), commits[-1], start)
+    assert _tidy(origin) == (["modulus/coding-0000000a"] if goes else [])
+    assert goes or _tidy(origin) == []          # nor the second time, when it goes by what it remembers
+    assert mine != IDEAS or (origin / "ideas.txt").read_text() == IDEAS["ideas"]
 
 
 @pytest.mark.parametrize("driver", ["ours", "union"])
@@ -227,35 +163,20 @@ def test_a_merge_driver_does_not_make_work_look_landed(origin, flow, driver):
 def test_a_snapshot_with_no_work_on_it_goes_once_idle_and_not_before(origin, flow, monkeypatch):
     (origin / "ideas.txt").write_text("the person's\n")
     monkeypatch.setenv("GIT_COMMITTER_DATE", f"{int(time.time()) - IDLE_WORKTREE_SECONDS - 60} +0000")
-    idle = flow("0000000a", snapshot=True)
+    idle, amended, main = flow("0000000a", snapshot=True), flow("0000000c", snapshot=True), _main(origin)
+    (amended / "new.txt").write_text("work\n")           # an agent's work, under the snapshot's own message
+    git(amended, "add", "-A")
+    git(amended, "commit", "-q", "--amend", "--no-edit")
+    assert git(amended, "log", "-1", "--format=%s") == worktree.SNAPSHOT_MESSAGE
     monkeypatch.delenv("GIT_COMMITTER_DATE")
-    fresh = flow("0000000b", snapshot=True)
-    _drop_folder(origin, fresh)
+    for path in (flow("0000000b", snapshot=True), amended):
+        _drop_folder(origin, path)
     assert _tidy(origin) == []                  # a worktree still uses the idle one
     _drop_folder(origin, idle)
-    assert _tidy(origin) == ["modulus/coding-0000000a"] and _branches(origin) == {"modulus/coding-0000000b"}
-
-
-def test_an_idle_snapshot_is_kept_while_no_branch_is_checked_out(origin, flow, monkeypatch):
-    (origin / "ideas.txt").write_text("the person's\n")
-    monkeypatch.setenv("GIT_COMMITTER_DATE", f"{int(time.time()) - IDLE_WORKTREE_SECONDS - 60} +0000")
-    _drop_folder(origin, flow("0000000a", snapshot=True))
-    main = _main(origin)
     git(origin, "checkout", "-q", "--detach")
     assert tidy_flow_branches(str(origin), "HEAD") == []
     assert tidy_flow_branches(str(origin), main) == ["modulus/coding-0000000a"]
-
-
-def test_a_snapshot_an_agent_amended_is_work(origin, flow, monkeypatch):
-    (origin / "ideas.txt").write_text("the person's\n")
-    monkeypatch.setenv("GIT_COMMITTER_DATE", f"{int(time.time()) - IDLE_WORKTREE_SECONDS - 60} +0000")
-    path = flow("0000000a", snapshot=True)
-    (path / "new.txt").write_text("work\n")
-    git(path, "add", "-A")
-    git(path, "commit", "-q", "--amend", "--no-edit")
-    _drop_folder(origin, path)
-    assert git(origin, "log", "-1", "--format=%s", "modulus/coding-0000000a") == worktree.SNAPSHOT_MESSAGE
-    assert _tidy(origin) == []
+    assert _branches(origin) == {"modulus/coding-0000000b", "modulus/coding-0000000c"}
 
 
 @pytest.mark.parametrize("where", ["project", "home"])
@@ -295,22 +216,21 @@ def test_a_finished_run_keeps_a_snapshot_only_when_the_next_request_would_carry_
     assert _tidy(origin, runs.store) == (["modulus/coding-0000000a"] if based else [])
 
 
-def test_a_persons_branch_under_modulus_is_kept_with_nothing_beyond_main(origin):
-    main = _main(origin)
-    git(origin, "branch", "modulus/just-made")
-    for name, how in (("modulus/my-idea", "--ff-only"), ("modulus/my-merge", "--no-ff")):
+def test_of_the_branches_with_nothing_beyond_main_only_modulus_own_go(origin):
+    main, kept = _main(origin), {"feature/just-made", "modulus/just-made"}
+    # A flow's, and the one a merge puts a detached HEAD on
+    own = {"modulus/code-0000000a", f"modulus/detached-{git(origin, 'rev-parse', '--short', 'HEAD')}"}
+    for name in kept | own:
+        git(origin, "branch", name)
+    for name, how in (("modulus/my-idea", "--ff-only"), ("modulus/my-merge", "--no-ff"), ("modulus/my-squash", ""),
+                      ("feature/mine", "")):
         git(origin, "checkout", "-q", "-b", name)
-        commit_texts(origin, "work", **{name.split("/")[1]: "1\n"})
+        work = commit_texts(origin, "work", **{name.split("/")[1]: "1\n"})
         git(origin, "checkout", "-q", main)
-        git(origin, "merge", "-q", "--no-edit", how, name)
-    assert _tidy(origin) == []
-    assert _branches(origin) == {"modulus/just-made", "modulus/my-idea", "modulus/my-merge"}
-
-
-def test_the_branch_a_merge_puts_a_detached_head_on_is_modulus_own(origin):
-    name = f"modulus/detached-{git(origin, 'rev-parse', '--short', 'HEAD')}"
-    git(origin, "branch", name)
-    assert _tidy(origin) == [name]
+        git(origin, "merge", "-q", "--no-edit", how, name) if how else _squash(origin, work)
+        kept.add(name)
+    assert set(_tidy(origin)) == own
+    assert set(git(origin, "branch", "--format=%(refname:short)").split()) == {main, *kept}
 
 
 def test_a_commit_made_on_a_branch_while_it_is_looked_at_is_kept(origin, monkeypatch):
@@ -348,16 +268,6 @@ def test_no_branch_is_deleted_without_the_lock_that_keeps_new_worktrees_out(orig
     assert _tidy(origin) == []
     lock.rmdir()
     assert _tidy(origin) == [name]
-
-
-def test_branches_that_are_not_modulus_own_are_kept_though_they_landed(origin, flow):
-    for name in ("feature/mine", "modulus/my-idea"):
-        git(origin, "checkout", "-q", "-b", name)
-        work = commit_texts(origin, "work", **{name.split("/")[1]: "1\n"})
-        git(origin, "checkout", "-q", "-")
-        _squash(origin, work)
-    assert _tidy(origin) == []
-    assert git(origin, "branch", "--list", "feature/mine", "modulus/my-idea")
 
 
 def test_a_branch_named_modulus_is_not_a_flow_branch(origin):
@@ -421,8 +331,24 @@ def test_worktrees_that_are_not_modulus_own_are_kept(origin, tmp_path):
     for name, options in kept.items():
         git(origin, "worktree", "add", "-q", *(options or ["--detach"]), str(tmp_path / name))
         _age(tmp_path / name)
+    git(origin, "worktree", "add", "-q", "--detach", str(tmp_path / "dead"))
+    shutil.rmtree(tmp_path / "dead")            # the temporary folder was cleaned away: git forgets it
     _tidy(origin)
     assert all((tmp_path / name).is_dir() for name in kept)
+    assert str(tmp_path / "dead") not in git(origin, "worktree", "list")
+
+
+def test_a_worktree_idle_for_a_day_goes_but_its_branch_stays(origin, flow):
+    """The paused run's work stays on its branch, for a resume to make the worktree again."""
+    stale, recent, dirty = paths = [flow(f"0000000{letter}") for letter in "abc"]
+    for path in paths:
+        commit_texts(path, "Work of a paused run", work="1\n")
+    (dirty / "work.txt").write_text("2\n")
+    _age(stale)
+    _age(dirty)
+    _tidy(origin)
+    assert [path.exists() for path in paths] == [False, True, True] and recent.is_dir()
+    assert str(stale) not in git(origin, "worktree", "list") and "modulus/coding-0000000a" in _branches(origin)
 
 
 def test_a_flow_branch_in_a_folder_modulus_did_not_make_keeps_it_though_its_work_landed(origin, flow, tmp_path, monkeypatch):
@@ -733,60 +659,3 @@ def test_out_of_time_the_rest_waits_for_the_next_flow_and_none_is_passed_over_fo
         asked_before = len(asked)
         assert _tidy(origin) == [] and len(asked) == asked_before + 1
     assert set(asked) == tips
-
-
-# ---------- with the code flow ----------
-
-def test_merged_flow_branches_and_dead_worktrees_are_tidied_but_unmerged_work_is_kept(repo, tmp_path):
-    from modulus.core.git.tidying import tidy_flow_branches
-
-    git(repo, "branch", "modulus/code-0000000a")
-    git(repo, "checkout", "-q", "-b", "modulus/code-unmerged")
-    (repo / "extra.py").write_text("x = 1\n")
-    git(repo, "add", "-A")
-    git(repo, "commit", "-qm", "Unmerged work")
-    git(repo, "checkout", "-q", "-")
-    busy = tmp_path / "busy"
-    git(repo, "worktree", "add", "-q", "-b", "modulus/code-running", str(busy))
-    dead = tmp_path / "dead"
-    git(repo, "worktree", "add", "-q", "--detach", str(dead))
-    shutil.rmtree(dead)                                   # the temp folder was cleaned away
-    git(repo, "branch", "feature/mine")                  # not a flow branch: never touched
-    origin = git(repo, "branch", "--show-current")
-
-    removed = tidy_flow_branches(str(repo), origin)
-    branches = git(repo, "branch", "--format=%(refname:short)").splitlines()
-    assert removed == ["modulus/code-0000000a"]
-    assert "modulus/code-unmerged" in branches and "modulus/code-running" in branches and "feature/mine" in branches
-    assert str(dead) not in git(repo, "worktree", "list")
-
-
-def test_a_flow_worktree_idle_for_a_day_is_removed_but_its_branch_kept(repo, tmp_path):
-    from modulus.core.git.tidying import IDLE_WORKTREE_SECONDS, tidy_flow_branches
-
-    def flow_worktree(name, idle):
-        path = tmp_path / f"modulus-flow-coding-{name}"
-        git(repo, "worktree", "add", "-q", "-b", f"modulus/coding-{name}", str(path))
-        (path / "work.py").write_text("x = 1\n")
-        git(path, "add", "-A")
-        git(path, "commit", "-qm", "Work of a paused run")
-        if idle:
-            old = time.time() - IDLE_WORKTREE_SECONDS - 60
-            git_dir = Path(git(path, "rev-parse", "--absolute-git-dir"))
-            for place in [*path.rglob("*"), path, *(git_dir / n for n in ("HEAD", "index", "logs/HEAD"))]:
-                if place.exists():
-                    os.utime(place, (old, old))
-        return path
-
-    stale = flow_worktree("stale", idle=True)
-    recent = flow_worktree("recent", idle=False)
-    dirty = flow_worktree("dirty", idle=True)
-    (dirty / "work.py").write_text("x = 2\n")
-    old = time.time() - IDLE_WORKTREE_SECONDS - 60
-    os.utime(dirty / "work.py", (old, old))
-    tidy_flow_branches(str(repo), git(repo, "branch", "--show-current"))
-    listed = git(repo, "worktree", "list")
-    assert str(stale) not in listed and not stale.exists()
-    assert str(recent) in listed and str(dirty) in listed
-    # The paused run's work stays on its branch, for a resume to make the worktree again
-    assert "modulus/coding-stale" in git(repo, "branch", "--format=%(refname:short)").split()

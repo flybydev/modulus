@@ -20,6 +20,7 @@ from modulus.core.resources.agent import Agent
 from modulus.core.resources.flow import Flow
 from modulus.core.resources.human import asking
 from modulus.core.serving.deployment import Deployment
+from modulus.core.sessions.bus import with_session_context
 from modulus.terminal.chat import TerminalChat
 from tests.support.deployments import parse_deployment
 from tests.support.fakes import ScriptedLLM
@@ -143,7 +144,6 @@ class _Task:
     @contextlib.contextmanager
     def active(self):
         from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
-        from modulus.core.sessions.bus import with_session_context
 
         tokens = [(ORIGIN_WORKSPACE, ORIGIN_WORKSPACE.set(str(self.repo))), (ORIGIN_BRANCH, ORIGIN_BRANCH.set(self.branch)),
                   (WORKSPACE_OVERRIDE, WORKSPACE_OVERRIDE.set(str(self.wt)))]
@@ -181,11 +181,6 @@ def _worktree_request(repo, tmp_path, name, session, task, edits):
     return one.started
 
 
-def _two_file_repo(repo):
-    (repo / "pkg/other.py").write_text("v = 1\n")
-    commit_all(repo, "other")
-
-
 def test_chat_undo_and_rewind_use_the_deployments_real_hook(repo, tmp_path, monkeypatch):
     from modulus.cli.commands.init import HOME_TEMPLATE
     path = repo / "pkg/calc.py"
@@ -210,9 +205,8 @@ def test_chat_undo_and_rewind_use_the_deployments_real_hook(repo, tmp_path, monk
 
 
 def test_two_tasks_in_flight_rewinding_one_leaves_the_other(repo, tmp_path):
-
-    from modulus.core.sessions.bus import with_session_context
-    _two_file_repo(repo)
+    (repo / "pkg/other.py").write_text("v = 1\n")
+    commit_all(repo, "other")
     one = _Task(repo, tmp_path, "t1", "s1", 1)
     two = _Task(repo, tmp_path, "t2", "s1", 2)
     one.begin()
@@ -232,10 +226,8 @@ def test_two_tasks_in_flight_rewinding_one_leaves_the_other(repo, tmp_path):
 
 
 def test_undo_in_one_workspace_leaves_another_tasks_changes(repo):
-    from modulus.core.sessions.bus import with_session_context
     with with_session_context("s1", 1, str(repo)):
-        started = time.time()
-        _request(repo)
+        started = _request(repo)
     with with_session_context("s1", 2, str(repo)):
         _request(repo)
         code("write_file")("pkg/two.py", "t = 2\n")
@@ -247,8 +239,6 @@ def test_undo_in_one_workspace_leaves_another_tasks_changes(repo):
 
 
 def test_old_snapshots_across_sessions_stay_capped(repo, monkeypatch):
-
-    from modulus.core.sessions.bus import with_session_context
     monkeypatch.setattr(rewind, "MAX_TOTAL_BYTES", 1)
     legacy = repo / ".modulus/rewind/00000000000000001.000000"
     legacy.mkdir(parents=True)
@@ -356,9 +346,7 @@ def test_sessions_do_not_rewind_each_other(repo):
 
 def test_a_dirty_file_with_a_space_keeps_its_uncommitted_edit(repo):
     (repo / "a b.txt").write_text("committed\n")
-    import subprocess
-    subprocess.run(["git", "add", "a b.txt"], cwd=repo, check=True)
-    subprocess.run(["git", "-c", "user.name=P", "-c", "user.email=p@x.org", "commit", "-qm", "spaced"], cwd=repo, check=True)
+    commit_all(repo, "spaced")
     (repo / "a b.txt").write_text("my uncommitted edit\n")
     started = _request(repo)
     code("run_command")("echo changed > 'a b.txt'")
@@ -427,12 +415,8 @@ def test_the_last_requests_changes_can_be_shown_as_a_diff(repo):
 
 
 def test_undo_puts_back_the_files_the_last_task_changed(repo):
-    import time
-    from types import SimpleNamespace
-
     (repo / "notes.txt").write_text("mine, not committed\n")
-    started = time.time()
-    code("baseline")("fix it", SimpleNamespace(outputs={"route": '{"route": "task"}'}))
+    started = _request(repo)
     # Only files changed through the tools are recorded, so the changes go through them
     code("read_file")("pkg/calc.py")
     code("edit_file")("pkg/calc.py", "a - b", "a + b")

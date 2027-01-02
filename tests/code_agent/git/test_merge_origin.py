@@ -6,13 +6,16 @@ import json
 import subprocess
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from code_tools.approvals import classifier
 
 from modulus.core.approvals.allow_rules import matches
 from modulus.core.evals.runner import function_runner, load_eval, run_eval
-from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
+from modulus.core.git.merging import merge_flow_branch
+from modulus.core.git.worktree import SNAPSHOT_MESSAGE
+from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE, Stopped
 from modulus.core.resources.llm.messages import LLMResponse
 from tests.support.coding_flow import merge_worktree
 from tests.support.git_repos import add_worktree, commit_all, commit_texts, git
@@ -50,9 +53,7 @@ def reader(monkeypatch):
 def test_detached_head_commit_is_merged_not_stranded(repo, tmp_path):
     wt = add_worktree(repo, tmp_path)
     git(wt, "checkout", "-q", "--detach")
-    (wt / "new.txt").write_text("x\n")
-    commit_all(wt, "detached work")
-    sha = git(wt, "rev-parse", "HEAD")
+    sha = commit_texts(wt, "detached work", new="x\n")
     result = merge_worktree(repo, wt)
     assert "failed" not in result.lower(), result
     assert (repo / "new.txt").exists()
@@ -77,10 +78,8 @@ def test_moved_main_with_broken_merge_is_undone(repo, tmp_path):
 
 def _diverge(repo, tmp_path):
     wt = add_worktree(repo, tmp_path)
-    (wt / "b.txt").write_text("b\n")
-    commit_all(wt, "branch")
-    (repo / "c.txt").write_text("c\n")
-    commit_all(repo, "main moved")
+    commit_texts(wt, "branch", b="b\n")
+    commit_texts(repo, "main moved", c="c\n")
     return wt
 
 
@@ -104,12 +103,8 @@ def test_moved_main_with_failing_checks_or_tests_is_not_merged(repo, tmp_path, m
 def test_a_static_check_that_runs_out_of_time_refuses_the_merge_and_applies_nothing(repo, tmp_path, monkeypatch, snapshot,
                                                                                     slow_on):
     """It isn't a failure, which would mean that the change needs the person's uncommitted files."""
-    from modulus.core.git.worktree import SNAPSHOT_MESSAGE
-
     if snapshot:
-        (repo / "ideas.txt").write_text("my notes\n")
-        wt = add_worktree(repo, tmp_path)
-        commit_texts(wt, SNAPSHOT_MESSAGE, ideas="my notes\n")
+        wt, _ = _started(repo, tmp_path, monkeypatch, snapshot)
         commit_texts(wt, "the work", b="b\n")
     else:
         wt = _diverge(repo, tmp_path)
@@ -135,13 +130,8 @@ def test_a_static_check_that_runs_out_of_time_refuses_the_merge_and_applies_noth
 
 
 def test_a_test_run_that_could_not_finish_does_not_apply_the_change_uncommitted(repo, tmp_path, monkeypatch):
-    from modulus.core.git.worktree import SNAPSHOT_MESSAGE
-
-    (repo / "ideas.txt").write_text("my notes\n")
-    wt = add_worktree(repo, tmp_path)
-    commit_texts(wt, SNAPSHOT_MESSAGE, ideas="my notes\n")
+    wt, _ = _started(repo, tmp_path, monkeypatch, snapshot=True)
     commit_texts(wt, "the work", b="b\n")
-    monkeypatch.setenv("CODE_CHECK_COMMANDS", "[]")
     why = "the tests couldn't finish: no test finished for 12 minutes"
     monkeypatch.setattr(git_and_checks, "run_tests_in", lambda folder, command, label=None: {
         "command": command, "ok": False, "code": 124, "unfinished": True, "failing": [], "test_count": None,
@@ -169,10 +159,8 @@ def test_a_static_check_that_finishes_the_second_time_lets_the_merge_go_on(repo,
 
 
 def test_fast_forward_skips_the_check(repo, tmp_path):
-    from modulus.core.git.merging import merge_flow_branch
     wt = add_worktree(repo, tmp_path)
-    (wt / "b.txt").write_text("b\n")
-    commit_all(wt, "branch")
+    commit_texts(wt, "branch", b="b\n")
 
     def boom(folder, changed):
         raise AssertionError("verify must not run when main did not move")
@@ -186,9 +174,6 @@ def test_fast_forward_skips_the_check(repo, tmp_path):
 @pytest.mark.parametrize("snapshot", [False, True])
 def test_what_the_check_left_is_verified_against_the_origin_branch_without_its_hooks(repo, tmp_path, snapshot):
     """However many commits the change has, its first one must not pass for the origin branch's own state."""
-    from modulus.core.git.merging import merge_flow_branch
-    from modulus.core.git.worktree import SNAPSHOT_MESSAGE
-
     wt, base = add_worktree(repo, tmp_path), None
     if snapshot:
         (repo / "ideas.txt").write_text("my notes\n")
@@ -213,9 +198,6 @@ def test_what_the_check_left_is_verified_against_the_origin_branch_without_its_h
 
 
 def test_a_merge_stopped_while_git_writes_the_files_leaves_none_of_them(repo, tmp_path):
-    from modulus.core.git.merging import merge_flow_branch
-    from modulus.core.resources.agent import Stopped
-
     (repo / ".gitattributes").write_text("*.slow filter=slow\n")
     git(repo, "add", ".gitattributes")
     git(repo, "commit", "-qm", "attributes")
@@ -248,22 +230,26 @@ def _branch_that_merged_main(repo, tmp_path, monkeypatch, snapshot):
     A flow branch with one commit of work and a merge of main, which had moved. With `snapshot`, the branch started
     from the person's checkout with an untracked file in it, as open_flow_worktree makes it.
     """
-    from modulus.core.git.worktree import SNAPSHOT_MESSAGE
-
-    monkeypatch.setenv("CODE_CHECK_COMMANDS", "[]")
-    monkeypatch.setenv("CODE_TEST_COMMAND", "true")
-    commit_texts(repo, "shared file", shared="one\ntwo\nthree\n")
-    wt = add_worktree(repo, tmp_path)
-    if snapshot:
-        (repo / "ideas.txt").write_text("my notes\n")
-        commit_texts(wt, SNAPSHOT_MESSAGE, ideas="my notes\n")
+    wt, _ = _started(repo, tmp_path, monkeypatch, snapshot)
     commit_texts(wt, "Add the work\n\nWhy it was needed.", work="work\n", shared="one\ntwo\nthree by the branch\n")
     commit_texts(repo, "main moved", main="main\n")
     _merge_main_in(repo, wt)
     return wt
 
 
-def _assert_landed_as_one_commit(repo, before, result):
+MOVED_AGAIN = {"later": "later\n", "main": "main, edited since\n"}
+
+
+@pytest.mark.parametrize("snapshot, since", [
+    (False, {}), (True, {}), (False, MOVED_AGAIN), (True, MOVED_AGAIN), (True, {"ideas": "my notes\n"})],
+    ids=["plain", "snapshot", "moved again", "snapshot, moved again", "snapshot's files on main by now"])
+def test_a_branch_that_merged_main_lands_as_one_commit(repo, tmp_path, monkeypatch, snapshot, since):
+    """Leaving the snapshot out must not take its files off main when the person committed them since."""
+    wt = _branch_that_merged_main(repo, tmp_path, monkeypatch, snapshot)
+    if since:
+        commit_texts(repo, "main moved again", **since)
+    before, merged_tree = git(repo, "rev-parse", "HEAD"), git(wt, "rev-parse", "HEAD^{tree}")
+    result = merge_worktree(repo, wt)
     assert "failed" not in result.lower() and "uncommitted" not in result, result
     assert git(repo, "rev-parse", "HEAD^@") == before          # one new commit, with main's old tip its only parent
     assert git(repo, "diff", "--name-only", before, "HEAD").split() == ["shared.txt", "work.txt"]
@@ -271,27 +257,10 @@ def _assert_landed_as_one_commit(repo, before, result):
     assert git(repo, "log", "-1", "--format=%B") == "Add the work\n\nWhy it was needed."
     assert git(repo, "log", "-1", "--format=%an <%ae>") == "t <t@t>"
     assert not git(repo, "branch", "--list", "flow")
-
-
-@pytest.mark.parametrize("snapshot", [False, True])
-def test_a_branch_that_merged_main_lands_as_one_commit(repo, tmp_path, monkeypatch, snapshot):
-    wt = _branch_that_merged_main(repo, tmp_path, monkeypatch, snapshot)
-    before = git(repo, "rev-parse", "HEAD")
-    merged_tree = git(wt, "rev-parse", "HEAD^{tree}")
-    _assert_landed_as_one_commit(repo, before, merge_worktree(repo, wt))
-    if snapshot:
-        assert git(repo, "status", "--porcelain") == "?? ideas.txt"        # still the person's, uncommitted
-    else:
-        assert git(repo, "rev-parse", "HEAD^{tree}") == merged_tree
-
-
-@pytest.mark.parametrize("snapshot", [False, True])
-def test_a_branch_that_merged_main_lands_on_a_main_that_moved_again(repo, tmp_path, monkeypatch, snapshot):
-    wt = _branch_that_merged_main(repo, tmp_path, monkeypatch, snapshot)
-    commit_texts(repo, "main moved again", later="later\n", main="main, edited since\n")
-    before = git(repo, "rev-parse", "HEAD")
-    _assert_landed_as_one_commit(repo, before, merge_worktree(repo, wt))
-    assert (repo / "main.txt").read_text() == "main, edited since\n"
+    assert all((repo / f"{name}.txt").read_text() == text for name, text in since.items())
+    # What the snapshot had is still the person's, uncommitted
+    assert git(repo, "status", "--porcelain") == ("?? ideas.txt" if snapshot and "ideas" not in since else "")
+    assert snapshot or since or git(repo, "rev-parse", "HEAD^{tree}") == merged_tree
 
 
 @pytest.mark.parametrize("snapshot", [False, True])
@@ -306,15 +275,6 @@ def test_a_branch_that_merged_main_and_conflicts_with_it_is_reported(repo, tmp_p
     assert git(repo, "status", "--porcelain") == status
     assert (repo / "shared.txt").read_text() == "one\ntwo\nthree by main\n"
     assert git(repo, "branch", "--list", "flow")
-
-
-def test_files_the_person_committed_since_stay_when_a_branch_that_merged_main_lands(repo, tmp_path, monkeypatch):
-    """The snapshot's files are on main by now: leaving the snapshot out must not take them off it."""
-    wt = _branch_that_merged_main(repo, tmp_path, monkeypatch, snapshot=True)
-    commit_texts(repo, "my ideas", ideas="my notes\n")
-    before = git(repo, "rev-parse", "HEAD")
-    _assert_landed_as_one_commit(repo, before, merge_worktree(repo, wt))
-    assert (repo / "ideas.txt").read_text() == "my notes\n"
 
 
 def test_work_on_uncommitted_files_goes_to_the_checkout_when_the_branch_merged_main(repo, tmp_path, monkeypatch):
@@ -394,9 +354,6 @@ def test_saved_program_name_matches_the_path_it_is_invoked_by():
 
 def test_a_snapshot_commit_is_never_merged_even_when_no_base_is_given(repo, tmp_path):
     """A home project's code from before snapshots passes no base: the person's untracked files stay uncommitted."""
-    from modulus.core.git.merging import merge_flow_branch
-    from modulus.core.git.worktree import SNAPSHOT_MESSAGE
-
     (repo / "IDEAS.md").write_text("my notes\n")            # untracked in the person's checkout
     wt = add_worktree(repo, tmp_path)
     (wt / "IDEAS.md").write_text("my notes\n")
@@ -411,9 +368,6 @@ def test_a_snapshot_commit_is_never_merged_even_when_no_base_is_given(repo, tmp_
 
 
 def test_a_commit_main_has_already_leaves_no_empty_one_when_the_branch_is_replayed(repo, tmp_path):
-    from modulus.core.git.merging import merge_flow_branch
-    from modulus.core.git.worktree import SNAPSHOT_MESSAGE
-
     git(repo, "config", "user.name", "t")
     git(repo, "config", "user.email", "t@t")
     wt, main = add_worktree(repo, tmp_path), git(repo, "branch", "--show-current")
@@ -446,22 +400,10 @@ def test_a_merge_refused_by_the_persons_checkout_answers_instead_of_sending_the_
     """The lead can't fix the person's own files in the way: the answer goes out, saying where the work is kept."""
     (repo / "notes.md").write_text("the person's own notes\n")      # untracked in their checkout
     wt = add_worktree(repo, tmp_path)
-    tokens = [(ORIGIN_WORKSPACE, ORIGIN_WORKSPACE.set(str(repo))),
-              (ORIGIN_BRANCH, ORIGIN_BRANCH.set(git(repo, "branch", "--show-current"))),
-              (WORKSPACE_OVERRIDE, WORKSPACE_OVERRIDE.set(str(wt)))]
-    try:
-        from types import SimpleNamespace
-
-        lead = SimpleNamespace(outputs={"route": '{"route": "task"}', "lead": "Here is the analysis."}, step="check")
-        code("baseline")("write notes", lead)
-        (wt / "notes.md").write_text("the agent's notes\n")         # the change adds the same file
-        assert json.loads(code("check")("", lead))["passed"]
-        report = json.loads(code("merge")("", SimpleNamespace(outputs=lead.outputs, step="merge")))
-    finally:
-        for var, token in reversed(tokens):
-            var.reset(token)
+    # The change adds the same file
+    report = _steps(repo, wt)("write notes", lambda: (wt / "notes.md").write_text("the agent's notes\n"))
     assert report["verdict"] == "nothing", report
-    assert report["answer"].startswith("Here is the analysis.") and "Not merged yet" in report["answer"]
+    assert report["answer"].startswith("Done.") and "Not merged yet" in report["answer"]
     assert (repo / "notes.md").read_text() == "the person's own notes\n"
 
 
@@ -470,8 +412,6 @@ def _steps(repo, wt, base=None):
     Run the flow's baseline, check and merge steps on `wt` for a request; returns run(request, change). `base` is the
     snapshot of the person's uncommitted files the worktree started from, if it did.
     """
-    from types import SimpleNamespace
-
     def run(request, change=None):
         tokens = [(ORIGIN_BASE, ORIGIN_BASE.set(base)),
                   (ORIGIN_WORKSPACE, ORIGIN_WORKSPACE.set(str(repo))),
@@ -509,8 +449,6 @@ def test_a_request_that_says_not_to_commit_leaves_its_change_uncommitted(repo, t
 
 def _started(repo, tmp_path, monkeypatch, snapshot):
     """A flow worktree and its base, made with an untracked file in the person's checkout when `snapshot`."""
-    from modulus.core.git.worktree import SNAPSHOT_MESSAGE
-
     monkeypatch.setenv("CODE_CHECK_COMMANDS", "[]")
     monkeypatch.setenv("CODE_TEST_COMMAND", "true")
     commit_texts(repo, "shared file", shared="one\ntwo\nthree\n")
@@ -626,8 +564,6 @@ def test_a_conflict_with_main_goes_to_the_lead_whatever_untracked_file_the_perso
 @pytest.mark.parametrize("edited_since", [False, True])
 def test_a_change_to_the_persons_uncommitted_edits_is_theirs_to_commit(repo, tmp_path, monkeypatch, moved, edited_since):
     """Also when main moved in other files. Edits they made to the same lines since are in the way, and stay."""
-    from modulus.core.git.worktree import SNAPSHOT_MESSAGE
-
     wt, _ = _started(repo, tmp_path, monkeypatch, snapshot=False)
     (repo / "shared.txt").write_text("one\ntwo\nthree by me\n")
     commit_texts(wt, SNAPSHOT_MESSAGE, shared="one\ntwo\nthree by me\n")
@@ -653,8 +589,6 @@ def test_a_change_to_the_persons_uncommitted_edits_is_theirs_to_commit(repo, tmp
 def test_a_change_that_conflicts_with_main_and_needs_uncommitted_files_goes_to_the_lead_first(repo, tmp_path, monkeypatch,
                                                                                               same_file):
     """The person's files are left alone until main's conflict is settled; then the change is applied to them."""
-    from modulus.core.git.worktree import SNAPSHOT_MESSAGE
-
     wt, base = _started(repo, tmp_path, monkeypatch, snapshot=not same_file)
     mine = "one" if not same_file else "one by me"
     if same_file:
@@ -739,13 +673,18 @@ def test_where_a_change_stays_goes_by_the_model_and_a_plain_order(reader):
     assert len(reader.asked) == len(cases) - 1
 
 
-def test_a_change_that_may_be_meant_to_stay_uncommitted_waits_on_its_branch_for_merge_it(repo, tmp_path, monkeypatch, reader):
+@pytest.mark.parametrize("request_text, says, why", [
+    ("Explain in why.py why we don't commit logs", "merge", "a model read it as not meaning this change"),
+    ("Add why.py, I want to look before it goes into main", "hold", "asking not to merge this change yet. To have it merged,")],
+    ids=["may be meant to stay uncommitted", "held, without the word commit"])
+def test_a_change_to_be_held_waits_on_its_branch_for_merge_it(repo, tmp_path, monkeypatch, reader, request_text, says, why):
     monkeypatch.setenv("CODE_TEST_COMMAND", "true")
+    reader.says = says, []
     wt = add_worktree(repo, tmp_path)
     head, run = git(repo, "rev-parse", "HEAD"), _steps(repo, wt)
-    report = run("Explain in why.py why we don't commit logs", lambda: (wt / "why.py").write_text("# size\n"))
+    report = run(request_text, lambda: (wt / "why.py").write_text("# size\n"))
     assert report["verdict"] == "nothing" and report["merge"]["branch"] == "flow", report
-    assert "a model read it as not meaning this change" in report["answer"] and 'send "merge it"' in report["answer"]
+    assert why in report["answer"] and 'send "merge it"' in report["answer"]
     assert git(repo, "rev-parse", "HEAD") == head and git(repo, "status", "--porcelain") == ""
     assert len(reader.asked) == 1                           # the check and the merge go by one answer
     assert run("merge it")["verdict"] == "merged"
@@ -840,29 +779,11 @@ def test_a_file_named_not_to_be_committed_holds_the_change_back_only_when_it_is_
     assert bool(git(repo, "ls-files", file)) is merged
 
 
-def _earlier_work(repo, tmp_path):
-    """A worktree with an earlier request's work, left unmerged on its branch."""
-    wt = add_worktree(repo, tmp_path)
-    (wt / "earlier.txt").write_text("from an earlier request\n")
-    commit_all(wt, "earlier work")
-    return wt
-
-
-def test_a_change_asked_to_be_held_without_the_word_commit_stays_on_its_branch(repo, tmp_path, monkeypatch, reader):
+@pytest.mark.parametrize("lands, questions", [("Looks good to me, you can land that", 1), ("merge it", 0)])
+def test_only_a_request_to_merge_lets_earlier_work_in(repo, tmp_path, monkeypatch, reader, lands, questions):
     monkeypatch.setenv("CODE_TEST_COMMAND", "true")
-    reader.says = "hold", []
     wt = add_worktree(repo, tmp_path)
-    head, run = git(repo, "rev-parse", "HEAD"), _steps(repo, wt)
-    report = run("Add notes.py, I want to look before it goes into main", lambda: (wt / "notes.py").write_text("# 1\n"))
-    assert report["verdict"] == "nothing" and report["merge"]["branch"] == "flow", report
-    assert "asking not to merge this change yet. To have it merged, send \"merge it\"" in report["answer"]
-    assert git(repo, "rev-parse", "HEAD") == head and git(repo, "status", "--porcelain") == ""
-    assert run("merge it")["verdict"] == "merged" and (repo / "notes.py").exists()
-
-
-def test_only_a_request_to_merge_lets_earlier_work_in(repo, tmp_path, monkeypatch, reader):
-    monkeypatch.setenv("CODE_TEST_COMMAND", "true")
-    wt = _earlier_work(repo, tmp_path)
+    commit_texts(wt, "earlier work", earlier="from an earlier request\n")
     head, run = git(repo, "rev-parse", "HEAD"), _steps(repo, wt)
     cases = [
         # request, what the model says, what the answer adds to where the work is
@@ -872,7 +793,7 @@ def test_only_a_request_to_merge_lets_earlier_work_in(repo, tmp_path, monkeypatc
         # The model is wrong, or gives no answer: the plain order counts, and so does the doubt
         ("Don't commit or merge that", ("merge", []), "seems to say not to commit"),
         ("Can you merge the thing?", "I can't say", "no model could tell"),
-        ("What does calc.py do?", "I can't say", ""),
+        ("What does calc.py do?", "I can't say", ""), ("What does calc.py do?", ("hold", []), ""),
     ]
     for request, reader.says, why in cases:
         report = run(request)
@@ -886,24 +807,12 @@ def test_only_a_request_to_merge_lets_earlier_work_in(repo, tmp_path, monkeypatc
         assert run(request)["verdict"] == "nothing" and len(reader.asked) == asked, request
     assert git(repo, "rev-parse", "HEAD") == head
 
-    report = run("Looks good to me, you can land that")
+    report = run(lands)
     assert report["verdict"] == "merged" and (repo / "earlier.txt").exists(), report
-    assert len(reader.asked) == asked + 1
+    assert len(reader.asked) == asked + questions
 
 
 def test_a_test_that_scripts_no_model_asks_none(repo, tmp_path):
     wt = add_worktree(repo, tmp_path)
     report = _steps(repo, wt)("Write IDEAS.md, don't merge", lambda: (wt / "IDEAS.md").write_text("ideas\n"))
     assert "no model could tell whether the change may be merged (none is set up)" in report["answer"], report
-
-
-def test_earlier_unmerged_work_waits_until_asked_for(repo, tmp_path, reader):
-    reader.says = "hold", []
-    wt = _earlier_work(repo, tmp_path)
-    head = git(repo, "rev-parse", "HEAD")
-    run = _steps(repo, wt)
-    report = run("What does calc.py do?")                            # changes nothing itself
-    assert report["verdict"] == "nothing" and "Earlier unmerged work is still on flow" in report["answer"], report
-    assert git(repo, "rev-parse", "HEAD") == head
-    assert run("merge it")["verdict"] == "merged"
-    assert (repo / "earlier.txt").exists()
