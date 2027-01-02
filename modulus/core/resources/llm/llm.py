@@ -7,6 +7,7 @@ import dataclasses
 import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from typing import Any
 
 from modulus.core.resources.llm.messages import LLMResponse, Message
 from modulus.core.resources.provider import Provider
@@ -21,6 +22,12 @@ CALLER_THREAD: contextvars.ContextVar[threading.Thread | None] = contextvars.Con
 def caller_thread() -> threading.Thread:
     """The thread the current model call is made for: the agent's, else the current one."""
     return CALLER_THREAD.get() or threading.current_thread()
+
+
+def chat_tools(tools: list[ToolSpec]) -> list[dict[str, Any]]:
+    """Tools in the format of OpenAI's chat completions, which Ollama and vLLM take too."""
+    return [{"type": "function",
+             "function": {"name": t.name, "description": t.description, "parameters": t.parameters}} for t in tools]
 
 
 class LLM(ABC):

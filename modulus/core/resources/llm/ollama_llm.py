@@ -7,7 +7,7 @@ import threading
 import uuid
 from typing import Any
 
-from modulus.core.resources.llm.llm import LLM
+from modulus.core.resources.llm.llm import LLM, chat_tools
 from modulus.core.resources.llm.messages import LLMResponse, Message, ToolCall
 from modulus.core.resources.provider.ollama_provider import OllamaProvider
 from modulus.core.resources.tool import ToolSpec
@@ -63,20 +63,12 @@ class OllamaLLM(LLM):
                     out.append(entry)
         return out
 
-    @staticmethod
-    def _to_tools(tools: list[ToolSpec]) -> list[dict[str, Any]]:
-        return [
-            {"type": "function",
-             "function": {"name": t.name, "description": t.description, "parameters": t.parameters}}
-            for t in tools
-        ]
-
     def chat(self, messages: list[Message], system: str | None = None,
              tools: list[ToolSpec] | None = None, on_delta=None, timeout=None, cancel=None) -> LLMResponse:
         request = dict(
             model=self.model,
             messages=self._to_messages(self.without_unsupported_images(messages), system),
-            tools=self._to_tools(tools) if tools else None,
+            tools=chat_tools(tools) if tools else None,
             options=self.build_options(),
             keep_alive=self.params.get("keep_alive"),
             # For reasoning models (qwen3, deepseek-r1, ...): false skips the hidden reasoning step

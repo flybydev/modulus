@@ -16,6 +16,7 @@ The project commands work on is the one in the current directory, if it has a mo
 otherwise the home project: $MODULUS_HOME, or ~/.modulus (see find_root).
 """
 import os
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -389,30 +390,20 @@ def _load_packs(root: Path, project: Project, parser: TomlParser, strict: bool) 
             except PackError:
                 pass   # verify_packs reports malformed pack.toml
 
-        for bare in list_names(pack_dir, "agent"):
-            full_name = f"{pack_name}.{bare}"
-            where = relative_path("agent", full_name)
-            text = (pack_dir / KIND_DIRS["agent"] / f"{bare}.toml").read_text(encoding="utf-8")
-            try:
-                blocks = parser.parse_agent_text(full_name, text, where)
-            except ValueError as e:
-                if strict:
-                    raise ValueError(f"{where}: {e}") from e
-                project.errors[where] = str(e)
-                continue
-            _scope_pack_agent(blocks, pack_name, pack_root, where, project.pack_errors)
-            project.agents[full_name] = blocks
-
-        for bare in list_names(pack_dir, "flow"):
-            full_name = f"{pack_name}.{bare}"
-            where = relative_path("flow", full_name)
-            text = (pack_dir / KIND_DIRS["flow"] / f"{bare}.toml").read_text(encoding="utf-8")
-            try:
-                flow = parser.parse_flow_text(full_name, text, where)
-            except ValueError as e:
-                if strict:
-                    raise ValueError(f"{where}: {e}") from e
-                project.errors[where] = str(e)
-                continue
-            _scope_pack_flow(flow, pack_name, pack_root, where, project.pack_errors)
-            project.flows[full_name] = flow
+        kinds: list[tuple[str, Callable[..., Any], Callable[..., None], dict[str, Any]]] = [
+            ("agent", parser.parse_agent_text, _scope_pack_agent, project.agents),
+            ("flow", parser.parse_flow_text, _scope_pack_flow, project.flows)]
+        for kind, parse, scope, into in kinds:
+            for bare in list_names(pack_dir, kind):
+                full_name = f"{pack_name}.{bare}"
+                where = relative_path(kind, full_name)
+                text = (pack_dir / KIND_DIRS[kind] / f"{bare}.toml").read_text(encoding="utf-8")
+                try:
+                    parsed = parse(full_name, text, where)
+                except ValueError as e:
+                    if strict:
+                        raise ValueError(f"{where}: {e}") from e
+                    project.errors[where] = str(e)
+                    continue
+                scope(parsed, pack_name, pack_root, where, project.pack_errors)
+                into[full_name] = parsed

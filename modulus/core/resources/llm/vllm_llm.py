@@ -5,7 +5,7 @@
 import json
 from typing import Any
 
-from modulus.core.resources.llm.llm import LLM
+from modulus.core.resources.llm.llm import LLM, chat_tools
 from modulus.core.resources.llm.messages import LLMResponse, Message, ToolCall
 from modulus.core.resources.tool import ToolSpec
 
@@ -114,20 +114,6 @@ class VLLMLLM(LLM):
                     items.append({"role": "user", "content": parts})
         return items
 
-    @staticmethod
-    def _to_tools(tools: list[ToolSpec]) -> list[dict[str, Any]]:
-        return [
-            {
-                "type": "function",
-                "function": {
-                    "name": t.name,
-                    "description": t.description,
-                    "parameters": t.parameters,
-                },
-            }
-            for t in tools
-        ]
-
     def _build_kwargs(
         self,
         messages: list[Message],
@@ -140,7 +126,7 @@ class VLLMLLM(LLM):
             "messages": self._to_messages(self.without_unsupported_images(messages), system),
         }
         if tools:
-            kwargs["tools"] = self._to_tools(tools)
+            kwargs["tools"] = chat_tools(tools)
         if timeout is not None:
             kwargs["timeout"] = timeout
         for key in ("temperature", "max_tokens", "top_p", "seed", "stop"):

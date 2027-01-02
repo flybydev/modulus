@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from modulus.core.project import PROJECT_FILE, home
+from modulus.core.state.files import read_json_table
 from modulus.core.version import modulus_version
 
 CRASHES_SUBDIR = Path(".modulus") / "crashes"
@@ -163,11 +164,8 @@ def list_crashes(
         return []
     results: list[dict[str, Any]] = []
     for path in sorted(directory.glob("*.json"), reverse=True):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if cwd and data.get("cwd") != cwd:
+        data = read_json_table(path)
+        if data is None or (cwd and data.get("cwd") != cwd):
             continue
         data["path"] = str(path)
         results.append(data)
@@ -200,12 +198,8 @@ def read_crash(
         return None
     for path in sorted(directory.glob("*.json"), reverse=True):
         if path.stem == crash_id or path.stem.startswith(crash_id):
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                data["path"] = str(path)
-                return data
-            except (OSError, json.JSONDecodeError):
-                return None
+            data = read_json_table(path)
+            return None if data is None else {**data, "path": str(path)}
     return None
 
 

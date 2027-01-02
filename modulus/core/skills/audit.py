@@ -236,6 +236,11 @@ def _symlink_escapes(path: Path, root: Path) -> Path | None:
     return None
 
 
+def _escape(file: str, what: str, target: object) -> SecurityFinding:
+    return SecurityFinding(severity="high", category="symlink", file=file,
+                           message=f"{what} points outside the skill folder ({target})")
+
+
 def audit_skill(skill: "Skill") -> SkillAudit:
     """Scan a skill's SKILL.md and bundled files for prompt injection and malicious patterns."""
     findings: list[SecurityFinding] = []
@@ -245,12 +250,7 @@ def audit_skill(skill: "Skill") -> SkillAudit:
     skill_md = skill.folder / _SKILL_FILE
     escaped = _symlink_escapes(skill_md, root)
     if escaped is not None:
-        findings.append(SecurityFinding(
-            severity="high",
-            category="symlink",
-            file=_SKILL_FILE,
-            message=f"symlink points outside the skill folder ({escaped})",
-        ))
+        findings.append(_escape(_SKILL_FILE, "symlink", escaped))
     else:
         try:
             raw_md = skill_md.read_text(encoding="utf-8")
@@ -268,12 +268,7 @@ def audit_skill(skill: "Skill") -> SkillAudit:
             escaped_dir = _symlink_escapes(dpath, root)
             if escaped_dir is not None:
                 rel = dpath.relative_to(skill.folder).as_posix()
-                findings.append(SecurityFinding(
-                    severity="high",
-                    category="symlink",
-                    file=rel,
-                    message=f"symlinked directory points outside the skill folder ({escaped_dir})",
-                ))
+                findings.append(_escape(rel, "symlinked directory", escaped_dir))
                 continue
             keep_dirs.append(d)
         dirnames[:] = keep_dirs
@@ -287,12 +282,7 @@ def audit_skill(skill: "Skill") -> SkillAudit:
                 continue
             escaped_file = _symlink_escapes(full, root)
             if escaped_file is not None:
-                findings.append(SecurityFinding(
-                    severity="high",
-                    category="symlink",
-                    file=rel,
-                    message=f"symlink points outside the skill folder ({escaped_file})",
-                ))
+                findings.append(_escape(rel, "symlink", escaped_file))
                 continue
             try:
                 if full.stat().st_size > _MAX_AUDIT_BYTES:

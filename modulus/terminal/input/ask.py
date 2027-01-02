@@ -105,21 +105,12 @@ class AskMixin(ChatHost):
                 if not select.select([fd], [], [], 0.05)[0]:
                     return "escape"
                 b1 = os.read(fd, 1)
-                if b1 == b"[":
-                    b2 = os.read(fd, 1) if select.select([fd], [], [], 0.05)[0] else b""
-                    if b2 == b"A":
-                        return "up"
-                    if b2 == b"B":
-                        return "down"
-                    if b2 == b"Z":
-                        return "s-tab"
-                elif b1 == b"O":
-                    b2 = os.read(fd, 1) if select.select([fd], [], [], 0.05)[0] else b""
-                    if b2 == b"A":
-                        return "up"
-                    if b2 == b"B":
-                        return "down"
-                return ""
+                if b1 not in (b"[", b"O"):
+                    return ""
+                b2 = os.read(fd, 1) if select.select([fd], [], [], 0.05)[0] else b""
+                if b1 == b"[" and b2 == b"Z":
+                    return "s-tab"
+                return {b"A": "up", b"B": "down"}.get(b2, "")
             return ch.decode("utf-8", errors="ignore")
 
         def _write(s: str) -> None:
