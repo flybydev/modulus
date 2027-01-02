@@ -102,9 +102,9 @@ def land_change(change: CommittedChange, ctx, on_landed: Callable[[str], None] |
         return sent_back_to_fix(answer, "merge", msg, branch, msg)
     # A queued merge has no brief here: the next request finds the branch without work (baseline)
     no_work_left()
-    not_copied = hand_over_files(change.held, change.caches, orig_ws)
-    if not_copied and change.left_out:      # a queued merge's report names the folder they're in itself
-        answer = paragraphs(answer, not_copied)
+    handed_over = hand_over_files(change.held, change.caches, orig_ws, answer)
+    if change.left_out:      # a queued merge's report names the folder they're in itself
+        answer = handed_over
     # After its first paragraph: what the repository's merge settings left out
     merged = msg if msg.startswith(("Applied", "Everything on")) else paragraphs(
         f"Merged {branch} into {orig_br}.", msg.partition("\n\n")[2])
@@ -130,7 +130,7 @@ def leave_uncommitted(answer: str, branch: str, orig_ws: str, orig_br: str, base
         return (f"{answer}\n\nYou asked not to commit, and putting the change in your working tree failed: {error}. "
                 f"It's kept on branch {branch}."), not_merged(
                     f"the request said not to commit, and applying it to the checkout failed: {error}", branch)
-    answer = paragraphs(answer, hand_over_files(held, caches, orig_ws))
+    answer = hand_over_files(held, caches, orig_ws, answer)
     run_program(["git", "checkout", "-q", "--detach"], 30)
     if not dropped:
         run_program(["git", "-C", orig_ws, "branch", "-D", branch], 30)
@@ -145,27 +145,31 @@ def leave_uncommitted(answer: str, branch: str, orig_ws: str, orig_br: str, base
         worktree=orig_ws)
 
 
-def hand_over_files(files: dict[str, str], caches: list[str], origin: str) -> str:
+def hand_over_files(files: dict[str, str], caches: list[str], origin: str, answer: str = "") -> str:
     """
     Move files left out of the commit into the person's working tree (never over a file or link of theirs), and delete
-    the caches: the worktree is then clean, so it isn't kept for unfinished work. Returns what to say of the files that
-    couldn't be moved: the flow commits them to the request's branch when its worktree closes.
+    the caches: the worktree is then clean, so it isn't kept for unfinished work. Returns `answer`, which says they were
+    copied, corrected for those that couldn't be: the flow commits them to the request's branch when its worktree closes.
     """
-    root, kept = workspace(), []
+    root, kept, copied = workspace(), [], []
     for rel in files:
         target = Path(origin) / rel
         if not (root / rel).is_file():
             continue
-        in_the_way = os.path.lexists(target) or any(os.path.lexists(p) and not p.is_dir() for p in target.parents)
-        if in_the_way:
-            kept.append(rel)
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(root / rel), target)
+        taken = os.path.lexists(target) or any(os.path.lexists(p) and not p.is_dir() for p in target.parents)
+        (kept if taken else copied).append(rel)
+        if not taken:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(root / rel), target)
     for rel in caches:
         (root / rel).unlink(missing_ok=True)
-    return (f"Not copied, since something of yours is in that place: {', '.join(kept)}. Yours is as it was, and the new "
-            f"one is kept on the request's branch, in a commit of its own." if kept else "")
+    if not kept:
+        return answer
+    return paragraphs(
+        answer.replace("commit, copied to your working tree uncommitted for you to decide", "commit, for you to decide"),
+        f"Not copied, since something of yours is in that place: {', '.join(kept)}. Yours is as it was, and the new one is "
+        f"kept on the request's branch, in a commit of its own."
+        + (f" Copied to your working tree, uncommitted: {', '.join(copied)}." if copied else ""))
 
 
 def branch_for_detached() -> tuple[str, str | None]:

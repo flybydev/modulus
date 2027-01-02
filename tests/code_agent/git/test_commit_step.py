@@ -273,10 +273,11 @@ def test_a_file_left_out_of_the_commit_never_replaces_the_persons(gated, repo, t
     def work():
         # The person's comes while the request runs: one that was there before is in the worktree from the start
         place.symlink_to("not/there/yet") if taken == "link" else place.write_text("the person's\n")
-        return write_in_worktree({"pkg/more.py": RISKY_FILES["pkg/more.py"], name: "TOKEN=new\n"})
+        return write_in_worktree({"pkg/more.py": RISKY_FILES["pkg/more.py"], name: "TOKEN=new\n", ".env2": "T=1\n"})
     result = script(code=[work], code_review=[APPROVED], code_commit=["Add g"]).run("@task add g", session_id="s")
     assert place.is_symlink() if taken == "link" else place.read_text() == "the person's\n"
-    assert f"Not copied, since something of yours is in that place: {name}" in result.output
+    assert f"Not copied, since something of yours is in that place: {name}." in result.output
+    assert "Copied to your working tree, uncommitted: .env2." in result.output and "copied to your" not in result.output
     [branch] = flow_branches(repo)
     assert git(repo, "show", f"{branch}:{name}") == "TOKEN=new" and content_on_origin(repo, "pkg/more.py")
 

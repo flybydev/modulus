@@ -162,7 +162,7 @@ def _merge(text: str, ctx, rejected: dict, files: list[str]) -> str:
                 return sent_back_to_fix(answer, "git commit", f"Could not commit changes: {said}", branch, said)
             answer = paragraphs(answer, said)
         elif not has_commits:
-            answer = paragraphs(answer, hand_over_files(held, caches, orig_ws))
+            answer = hand_over_files(held, caches, orig_ws, answer)
             files += held
             return merge_ended("nothing", answer, not_merged(
                 "it only made new files that were left out of the commit, uncommitted in the checkout",
@@ -184,7 +184,7 @@ def _merge(text: str, ctx, rejected: dict, files: list[str]) -> str:
     if where == "branch":
         stays = f"{why}. To have it merged, send \"merge it\""
     if stays:
-        answer = paragraphs(answer, hand_over_files(held, caches, orig_ws))
+        answer = hand_over_files(held, caches, orig_ws, answer)
         return merge_ended("nothing", paragraphs(with_checks(answer),
                                              f"Left on branch {branch}, not merged into {orig_br}: {stays}."),
                       not_merged(stays, branch))
@@ -196,7 +196,7 @@ def _merge(text: str, ctx, rejected: dict, files: list[str]) -> str:
         verdict, said = decided
         if verdict == "fix":
             return sent_back_to_fix(answer, "merge approval", f"The person didn't merge it yet, and said: {said}", branch, said)
-        answer = paragraphs(answer, hand_over_files(held, caches, orig_ws))
+        answer = hand_over_files(held, caches, orig_ws, answer)
         return merge_ended("nothing", paragraphs(with_checks(answer), said), not_merged(
             'left on its branch for the person to merge (MERGE_APPROVAL = "ask")', branch))
     since, tree = run_program(["git", "rev-parse", f"{since}^{{commit}}", "HEAD^{tree}"], 10)[1].split()[-2:]
