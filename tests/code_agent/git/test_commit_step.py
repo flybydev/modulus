@@ -16,7 +16,7 @@ from modulus.core.build import load_function
 from modulus.core.resources.human import asking
 from tests.support.coding_flow import APPROVED, BIG, RISKY_FILES, write_in_worktree
 from tests.support.fakes import tool_call
-from tests.support.git_repos import commit_on_origin, content_on_origin, git
+from tests.support.git_repos import commit_on_origin, content_on_origin, flow_branches, git
 from tests.support.tool_parts import git_and_checks
 
 LONG_REQUEST = ("@task Next task, as 0.47.3: under the claude_code provider, the agent loop's compaction runs on every "
@@ -263,6 +263,22 @@ def test_risky_new_files_are_left_out_of_the_commit_but_not_lost(gated, repo):
     sent = str(agents["code_commit"].llm.messages[0])
     assert "pkg/more.py (new file" in sent and "with space" in sent
     assert "hunter2" not in sent and "OPENSSH" not in sent and "keys.txt" not in sent
+
+
+@pytest.mark.parametrize("taken", ["file", "link", "folder"])
+def test_a_file_left_out_of_the_commit_never_replaces_the_persons(gated, repo, taken):
+    script, _ = gated
+    name, place = ("conf/.env", repo / "conf") if taken == "folder" else (".env", repo / ".env")
+
+    def work():
+        # The person's comes while the request runs: one that was there before is in the worktree from the start
+        place.symlink_to("not/there/yet") if taken == "link" else place.write_text("the person's\n")
+        return write_in_worktree({"pkg/more.py": RISKY_FILES["pkg/more.py"], name: "TOKEN=new\n"})
+    result = script(code=[work], code_review=[APPROVED], code_commit=["Add g"]).run("@task add g", session_id="s")
+    assert place.is_symlink() if taken == "link" else place.read_text() == "the person's\n"
+    assert f"Not copied, since something of yours is in that place: {name}" in result.output
+    [branch] = flow_branches(repo)
+    assert git(repo, "show", f"{branch}:{name}") == "TOKEN=new" and content_on_origin(repo, "pkg/more.py")
 
 
 def test_a_made_up_key_is_told_from_a_random_one():

@@ -8,6 +8,7 @@ the person's checkout uncommitted. What the merge step (merge_step.py) and a que
 """
 
 import json
+import os
 import shlex
 import shutil
 from collections.abc import Callable
@@ -101,7 +102,9 @@ def land_change(change: CommittedChange, ctx, on_landed: Callable[[str], None] |
         return sent_back_to_fix(answer, "merge", msg, branch, msg)
     # A queued merge has no brief here: the next request finds the branch without work (baseline)
     no_work_left()
-    hand_over_files(change.held, change.caches, orig_ws)
+    not_copied = hand_over_files(change.held, change.caches, orig_ws)
+    if not_copied and change.left_out:      # a queued merge's report names the folder they're in itself
+        answer = paragraphs(answer, not_copied)
     merged = msg if msg.startswith(("Applied", "Everything on")) else f"Merged {branch} into {orig_br}."
     if msg.startswith("Applied"):
         facts = not_merged("applied uncommitted to the checkout, because it needs the uncommitted files there",
@@ -125,7 +128,7 @@ def leave_uncommitted(answer: str, branch: str, orig_ws: str, orig_br: str, base
         return (f"{answer}\n\nYou asked not to commit, and putting the change in your working tree failed: {error}. "
                 f"It's kept on branch {branch}."), not_merged(
                     f"the request said not to commit, and applying it to the checkout failed: {error}", branch)
-    hand_over_files(held, caches, orig_ws)
+    answer = paragraphs(answer, hand_over_files(held, caches, orig_ws))
     run_program(["git", "checkout", "-q", "--detach"], 30)
     run_program(["git", "-C", orig_ws, "branch", "-D", branch], 30)
     names = ", ".join(files[:8]) + (f" and {len(files) - 8} more" if len(files) > 8 else "")
@@ -139,20 +142,27 @@ def leave_uncommitted(answer: str, branch: str, orig_ws: str, orig_br: str, base
         worktree=orig_ws)
 
 
-def hand_over_files(files: dict[str, str], caches: list[str], origin: str) -> None:
+def hand_over_files(files: dict[str, str], caches: list[str], origin: str) -> str:
     """
-    Move files left out of the commit into the person's working tree (never over a file of theirs), and delete
-    the caches: the worktree is then clean, so it isn't kept for unfinished work.
+    Move files left out of the commit into the person's working tree (never over a file or link of theirs), and delete
+    the caches: the worktree is then clean, so it isn't kept for unfinished work. Returns what to say of the files that
+    couldn't be moved: the flow commits them to the request's branch when its worktree closes.
     """
-    root = workspace()
+    root, kept = workspace(), []
     for rel in files:
         target = Path(origin) / rel
-        if target.exists() or not (root / rel).is_file():
+        if not (root / rel).is_file():
+            continue
+        in_the_way = os.path.lexists(target) or any(os.path.lexists(p) and not p.is_dir() for p in target.parents)
+        if in_the_way:
+            kept.append(rel)
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(root / rel), target)
     for rel in caches:
         (root / rel).unlink(missing_ok=True)
+    return (f"Not copied, since something of yours is in that place: {', '.join(kept)}. Yours is as it was, and the new "
+            f"one is kept on the request's branch, in a commit of its own." if kept else "")
 
 
 def branch_for_detached() -> tuple[str, str | None]:
