@@ -448,6 +448,9 @@ Beyond that:
   When the agent wants to start a session with `--approvals`, a rule or an earlier yes for `modulus run` doesn't cover it: you can allow exactly that command, for the session at most.
   An action the model sent another way is in the log with `"model": "avoid"` and the outcome `avoided`, and what came of the second try is a line of its own, with `"again": true`.
   Every decision the model or you had a part in is added to `~/.modulus/.modulus/approvals.jsonl`, one JSON object per line, with passwords and keys it recognizes taken out.
+  In a line with an answer, `person` is what was answered and `answered_by` is who gave it: `"person"` is you, and `"session:<id>"` is another session, such as the coordinator a worker reports to.
+  It is `"unknown"` when Modulus can't tell, for example when a script runs `modulus answer` without a terminal; lines from before the log said have no `answered_by`.
+  Text that another program types into a session's pane can't be told from yours.
   Each action that a saved rule let through is added to `allowed.jsonl` beside it, with `"by": "rule"` and the `rules` it took, and so is what the mode `allow` let through, with `"by": "mode"`.
   That file has a limit: past 5 MB it becomes `allowed.1.jsonl`, in place of the one before, and a new one is begun. `approvals.jsonl` has none.
   What runs without needing approval, and what you allowed for the session before, is in neither.
@@ -485,6 +488,8 @@ Beyond that:
   When you've allowed the same thing at least 3 times, in 2 sessions or on 2 days, and never declined it, the question adds a line: `You've allowed this 4 times: 'yes, always' saves a rule for ...`.
   `/permissions suggest` lists these with their counts, `/permissions allow <n>` saves one from the list you last saw in this chat and workspace (for the workspace, when that's the only one you allowed it in, else for every project), and `modulus insights` lists them for all workspaces.
   Dangerous and destructive actions don't count, nor does what a rule covers already.
+  Only a yes that the log says is yours counts: not one from another session, and not one from before the log said who answered, so the counts start again with the update that added it.
+  A no counts against a suggestion whoever gave it, as a rule would let through without a question what was refused.
   Nothing is saved unless you choose it.
   An action the model only sent another way doesn't count either way; your answer to its second try does.
   What a rule or the mode `allow` let through doesn't count, and a rule as broad as `python3` is never suggested.
@@ -512,7 +517,8 @@ Beyond that:
   Run it before you change the cheap tier or `prompts/unattended_classifier.prompt`.
   See [Evals of approvals](running.md#evals-of-approvals).
 
-  `modulus insights` counts the decisions in `approvals.jsonl`: how many the model allowed without asking, how many reached you, how many questions that makes per session, and how often you and the model agreed where you both answered.
+  `modulus insights` counts the decisions in `approvals.jsonl`: how many the model allowed without asking, how many you answered, how many questions each session asked, and how often you and the model agreed where you both answered.
+  What another session answered for you is counted apart, with the sessions that did, and so are answers the log doesn't know the giver of, older ones included.
   A question you answer with `no`, or in your own words, was worth asking, so it counts as agreement; any `yes` doesn't.
   When the model gave no usable answer, the question is counted apart.
   A question that waited for you is in the log twice, with the same `question` id: with the outcome `pending` when it was asked, and with your answer.

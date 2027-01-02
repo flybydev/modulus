@@ -191,7 +191,8 @@ def answer_question(session: str | None, question_id: str | None = None, text: s
                                   "secrets): answer no, or leave it to them (answer_session with pass_up=true)"})
             return 1
         try:
-            accepted = conn.answer_and_wait(question_id, picked)
+            # Without a terminal it may be a script or another program's agent: the log then says it doesn't know
+            accepted = conn.answer_and_wait(question_id, picked, from_person=sys.stdin is not None and sys.stdin.isatty())
         except OSError as exc:
             _print_json({"id": question_id, "accepted": False, "error": str(exc)})
             return 1

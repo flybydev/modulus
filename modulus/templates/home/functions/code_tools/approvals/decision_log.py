@@ -92,7 +92,7 @@ def _logged_key(key: str, action: str) -> str:
 
 def log_decision(action: "Action", verdict: "Verdict | None", person: str | None, outcome: str, hard: bool = False,
          question: str = "", batched: bool = False, scope: str = "", by: Literal["", "rule", "mode"] = "",
-         rules: Collection[str] = ()) -> None:
+         rules: Collection[str] = (), answered_by: str = "") -> None:
     """
     Add a decision to the log: one the classifier or the person had a part in, one their @scope made beforehand (what
     in it allowed the action is `scope`), or what went ahead `by` a saved rule (all the `rules` it took) or the mode
@@ -100,6 +100,8 @@ def log_decision(action: "Action", verdict: "Verdict | None", person: str | None
     of what's read of theirs. A log that can't be written is skipped.
     What the classifier said to avoid is logged when the agent is told so ("avoided", with no `person`: nobody decided).
     A question that waits for the person is logged when it's asked ("pending") and when it's answered, with its id.
+    `person` is the answer to the question, and `answered_by` who gave it: human.PERSON, a session's id after
+    human.FROM_SESSION, or human.UNKNOWN. Older lines don't say.
     """
     from modulus.core.resources.human import is_unattended
     from modulus.core.sessions.bus import current_conversation
@@ -120,6 +122,7 @@ def log_decision(action: "Action", verdict: "Verdict | None", person: str | None
         "destructive": bool(action.danger or action.destructive),
         "classifier": {"answer": verdict.answer, "reason": scrubbed(verdict.reason)} if verdict is not None else None,
         "person": person,
+        **({"answered_by": answered_by} if answered_by else {}),
         "outcome": outcome,
         # The second try of what the classifier said to avoid: `person` and `outcome` say what came of it
         **({"again": True} if verdict is not None and verdict.again else {}),

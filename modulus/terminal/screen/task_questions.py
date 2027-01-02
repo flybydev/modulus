@@ -18,7 +18,15 @@ from textual import events
 from textual.message import Message
 from textual.widgets import RichLog
 
-from modulus.core.resources.human import ONE_BY_ONE, question_kind, question_summary
+from modulus.core.resources.human import (
+    FROM_SESSION,
+    ONE_BY_ONE,
+    PERSON,
+    UNKNOWN,
+    Answer,
+    question_kind,
+    question_summary,
+)
 from modulus.terminal.dashboard.textual_screen import DashboardScreen
 from modulus.terminal.screen.bottom_dock import BottomDock
 from modulus.terminal.tasks.task import REQUEST_STOPPED, cancel_asked
@@ -202,25 +210,28 @@ class TaskQuestions(BottomDock):
         elif self._question_buf != typed:
             self._refresh_bottom()
 
-    def answer_question(self, question_id: str, text: str, sender: str = "") -> bool:
+    def answer_question(self, question_id: str, text: str, sender: str = "", from_person: bool = False) -> bool:
         """
-        Answer a specific question by id (from an attached viewer, or the agent of the session `sender`). False if it was
-        already answered.
+        Answer a specific question by id: from the agent of the session `sender`, or from a client that says whether it's
+        the person's (`from_person`). False if it was already answered.
         """
         with self._question_lock:
             found = next((a for t in self.chat.tasks.tasks.values() for a in t.questions
                           if a.get("id") == question_id), None)
         if found is None:
             return False
-        return self._resolve_pending_question(text, asked=found, sender=sender, elsewhere=True)
+        by = f"{FROM_SESSION}{sender}" if sender else PERSON if from_person else UNKNOWN
+        return self._resolve_pending_question(Answer(text, by), asked=found, sender=sender, elsewhere=True)
 
     def _resolve_pending_question(self, answer: str, asked: dict[str, Any] | None = None, sender: str = "",
                                   elsewhere: bool = False) -> bool:
         """Answer a question (default: the focused task's current one); whoever gets there first wins.
 
-        `elsewhere` says that the answer isn't from this chat's keyboard. Returns False when the question was already
-        answered, so two answerers can't collide.
+        `elsewhere` says that the answer isn't from this chat's keyboard, whose answers are the person's. Returns False
+        when the question was already answered, so two answerers can't collide.
         """
+        if not elsewhere:
+            answer = Answer(answer, PERSON)
         asked = asked if asked is not None else self._pending_question
         chat = getattr(self, "chat", None)
         task = chat.tasks.tasks.get(asked.get("task_id")) if chat is not None and asked is not None else None

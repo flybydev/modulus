@@ -17,12 +17,13 @@ from code_tools.approvals import classifier, decision_log, paths, permissions, s
 from textual import events
 
 from modulus.core.resources.agent import Agent, Request, answering
-from modulus.core.resources.human import ask_user, asking, can_ask, is_unattended, unattended
+from modulus.core.resources.human import PERSON, Answer, ask_user, asking, can_ask, is_unattended, unattended
 from modulus.core.resources.inbox import with_inbox
 from modulus.core.resources.llm.messages import LLMResponse
 from modulus.terminal.screen import bottom_dock
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
 from tests.support.approvals import decisions, scripted_classifier, tool_results
+from tests.support.approvals import until as _until
 from tests.support.fakes import ScriptedLLM, tool_call
 from tests.support.sessions import make_chat
 from tests.support.tool_parts import shell
@@ -248,15 +249,7 @@ def test_piped_input_enforces_unattended(tmp_path, monkeypatch):
 # --- Questions kept until the person is back ---
 
 def _answer(inbox, answer):
-    return inbox.box.answer_question(inbox.box.kept_questions()[0].id, answer)
-
-
-async def _until(condition):
-    for _ in range(200):
-        if condition():
-            return
-        await asyncio.sleep(0.05)
-    raise AssertionError("it didn't happen in time")
+    return inbox.box.answer_question(inbox.box.kept_questions()[0].id, Answer(answer, PERSON))
 
 
 @pytest.mark.parametrize("key", ["1", "4"])

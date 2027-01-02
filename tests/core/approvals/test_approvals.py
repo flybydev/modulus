@@ -5,17 +5,21 @@
 """Asking less: approvals put as one question, what an answer for the session covers, and rules the log suggests."""
 import asyncio
 import json
+import sys
 import threading
 import time
 import tomllib
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from code_tools import state
 from code_tools.approvals import classifier, permissions, saved_rules
 from code_tools.coordination import rex
+from code_tools.coordination.sessions import answer_session
 from typer.testing import CliRunner
 
+from modulus.cli.commands.attach import answer_question
 from modulus.cli.main import app as cli
 from modulus.core.approvals.allow_rules import suggestions
 from modulus.core.resources.agent import Agent
@@ -24,17 +28,23 @@ from modulus.core.resources.human import (
     ALL_SESSION,
     ALL_YES,
     ONE_BY_ONE,
+    PERSON,
+    Answer,
     asking,
     batch_item,
     question_summary,
+    unattended,
 )
+from modulus.core.resources.inbox import with_inbox
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 from modulus.core.resources.tool import Function, calling_for, function
+from modulus.core.sessions.bus import SESSION_ENV, AttachConnection, with_session_context
 from modulus.terminal.screen import bottom_dock
 from modulus.terminal.screen.textual_app import ModulusTerminalApp
-from tests.support.approvals import SESSION, answers, decision, decisions, write_log
+from tests.support.approvals import SESSION, answers, decision, decisions, until, write_log
 from tests.support.fakes import ScriptedLLM, tool_call
-from tests.support.sessions import make_chat
+from tests.support.questions import answer_here, ask, pending_ids, the_question
+from tests.support.sessions import BOSS, WORKER, chat_as, make_chat, running
 from tests.support.tool_parts import shell
 
 BATCH = [ALL_YES, ALL_SESSION, ONE_BY_ONE, ALL_NO]
@@ -44,13 +54,6 @@ pytestmark = pytest.mark.usefixtures("ask_mode")
 
 
 # --- Several questions at once ---
-
-async def until(condition, seconds=10.0):
-    deadline = time.monotonic() + seconds
-    while not condition():
-        assert time.monotonic() < deadline, "timed out"
-        await asyncio.sleep(0.02)
-
 
 @pytest.fixture
 def session(repo, monkeypatch):
@@ -100,20 +103,21 @@ def made(repo):
     return sorted(p.name for p in (repo / "a.txt", repo / "b.d") if p.exists())
 
 
-@pytest.mark.parametrize("key, person, ran", [("1", "yes", True), ("4", "no", False)])
-def test_approvals_asked_at_the_same_time_are_one_question(repo, session, key, person, ran):
+@pytest.mark.parametrize("keys, person, ran", [
+    ("1", "yes", True), ("4", "no", False), ([*"later", "enter"], "other", False)])     # what is typed answers each
+def test_approvals_asked_at_the_same_time_are_one_question(repo, session, keys, person, ran):
     async def drive(pilot, task):
         await until(lambda: task.questions)
         [asked] = task.questions
         assert asked["choices"] == BATCH and asked["question"].startswith("3 actions need your approval:")
         assert all(f"$ {command}" in asked["question"] for command in THREE)
         assert [line.split(".")[0].strip() for line in asked["question"].splitlines()[2:]] == ["1", "2", "3"]
-        await pilot.press(key)
+        await pilot.press(*keys)
     session(drive, THREE)
     assert made(repo) == (["a.txt", "b.d"] if ran else [])
     assert sorted(e["action"] for e in decisions()) == sorted(THREE)
-    assert [(e["person"], e["outcome"], e["batched"]) for e in decisions()] == [
-        (person, "allowed" if ran else "declined", True)] * 3
+    assert [(e["person"], e["answered_by"], e["outcome"], e["batched"]) for e in decisions()] == [
+        (person, "person", "allowed" if ran else "declined", True)] * 3
 
 
 def test_choosing_one_by_one_asks_each_in_order(repo, session):
@@ -138,14 +142,6 @@ def test_yes_to_all_for_the_session_is_remembered(session):
         # The second turn's calls are the same: they'd leave the chat waiting if they asked
     session(drive, THREE, THREE)
     assert [e["person"] for e in decisions()] == [SESSION] * 3 and state.approved_keys >= {"touch", "mkdir", "make c"}
-
-
-def test_what_is_typed_to_several_is_the_answer_to_each(repo, session):
-    async def drive(pilot, task):
-        await until(lambda: task.questions)
-        await pilot.press(*"later", "enter")
-    session(drive, THREE)
-    assert not made(repo) and [(e["person"], e["outcome"]) for e in decisions()] == [("other", "declined")] * 3
 
 
 def test_a_hard_limit_is_asked_alone_and_yes_to_all_doesnt_allow_it(repo, session):
@@ -365,21 +361,54 @@ def test_a_command_for_a_pane_needs_what_it_needs_elsewhere(repo):
     assert saved("git checkout main") and not saved("git checkout -- a.py")
 
 
-def test_always_says_that_the_rule_covers_more_arguments(repo):
-    person, asked = answers("no")
-    with asking(person):
-        shell._approve("touch")
-    assert asked[0][1] == ["yes", f"{SESSION}: `touch`", "yes, always in this workspace: `touch` with any arguments",
-                           "no", "yes, always in every project: `touch` with any arguments"]
+# --- Who answered ---
 
+def test_the_log_says_who_gave_each_answer(live, repo, monkeypatch):
+    monkeypatch.delenv(SESSION_ENV, raising=False)      # set when an agent runs the tests
+    # A kept question's answer wakes it with a message, which asks nothing
+    worker = chat_as(WORKER, BOSS, lambda text: str(text == "touch a.txt" and shell._approve(text)))
+    task = worker.tasks.current
 
-def test_a_setting_that_changes_what_runs_is_never_saved_for_good(repo):
-    command = f"PATH=/opt/tools:$PATH {CHECK}"
-    person, asked = answers("yes, always")       # typed: it isn't offered
-    with asking(person):
-        assert shell._approve(command) is None and shell._approve(f"{command} --fast") is None
-    assert len(asked) == 1 and not any(c.startswith("yes, always") for c in asked[0][1])
-    assert not saved_rules.user_rules_file().exists()
+    def boss(id, **how):
+        with with_session_context(BOSS, 1, str(repo)):
+            assert not answer_session(WORKER, id, **how).startswith(("Error", "Not accepted"))
+
+    def typed(id, tty, session=""):
+        with monkeypatch.context() as patched:
+            patched.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: tty))
+            if session:
+                patched.setenv(SESSION_ENV, session)
+            assert answer_question(WORKER, id, "yes") == 0
+
+    def viewer(id):
+        connection = AttachConnection(WORKER)
+        connection.answer(id, "yes")
+        connection.close()
+    coordinator = f"session:{BOSS}"
+    ways = [        # a number is how many questions were kept for later
+        ("pane", lambda id: answer_here(worker, "yes"), "person"), ("attach", viewer, "person"),
+        ("answer_session", lambda id: boss(id, answer="yes"), coordinator),
+        ("terminal", lambda id: typed(id, True), "person"), ("script", lambda id: typed(id, False), "unknown"),
+        ("from above", lambda id: typed(id, True, BOSS), coordinator),
+        ("passed up", lambda id: (boss(id, pass_up=True), answer_here(worker, "yes")), "person"),
+        (1, lambda id: boss(id, answer="yes"), coordinator), (1, lambda id: answer_here(worker, "yes"), "person"),
+        (2, lambda id: boss(id, answer="yes to all"), coordinator), (2, lambda id: answer_here(worker, "yes to all"), "person")]
+
+    async def main():
+        async with running(worker):
+            for way, answer, by in ways:
+                done = len(decisions())
+                if isinstance(way, str):
+                    ask(worker, "touch a.txt")
+                else:
+                    with with_inbox(task.inbox), unattended():
+                        assert all(shell._approve(f"touch {done}-{n}.txt") for n in range(way))
+                await until(lambda: task.questions and the_question(worker)["id"] in pending_ids())
+                await asyncio.to_thread(answer, the_question(worker)["id"])
+                expected = [by] if isinstance(way, str) else [None] * way + [by] * way     # asked, then answered
+                await until(lambda: len(decisions()) == done + len(expected) and not worker._textual_app._focused_task_busy())
+                assert [e.get("answered_by") for e in decisions()[done:]] == expected, way
+    asyncio.run(main())
 
 
 # --- Rules the log suggests ---
@@ -404,6 +433,9 @@ def test_what_the_person_always_allows_is_suggested():
     THRICE[:2], [decision()] * 3,                                                 # too few, or all at once
     [*THRICE, decision(person="no")], [*THRICE, decision(person="other")],        # declined once
     [{**d, "hard_limit": True} for d in THRICE], [{**d, "destructive": True} for d in THRICE],
+    [{**d, "answered_by": "session:boss"} for d in THRICE], [{**d, "answered_by": "unknown"} for d in THRICE],
+    [{k: v for k, v in d.items() if k != "answered_by"} for d in THRICE],        # from before the log said who
+    [*THRICE, decision(person="no", answered_by="session:boss")],                # a coordinator's no still counts
     [{**d, "lasting": False} for d in THRICE], [{**d, "keys": ["python3"]} for d in THRICE],
     [{**d, "keys": ["deploy <redacted>"]} for d in THRICE], [{**d, "person": None} for d in THRICE],
 ])
@@ -442,7 +474,7 @@ def test_the_question_says_when_a_rule_would_save_it(repo):
         from modulus.core.resources.human import question_info
         details.append((question, question_info()["approval"].get("hint")))
         assert batch_item() is not None
-        return "no"
+        return Answer("no", PERSON)
     hint = "You've allowed this 3 times: 'yes, always' saves a rule for `make x`"
     with asking(person):
         shell._approve("make x -j2")

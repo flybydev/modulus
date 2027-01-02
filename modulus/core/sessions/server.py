@@ -302,7 +302,8 @@ class SessionBusServer:
             qid = req.get("id")
             if not isinstance(qid, str) or self._on_answer is None:
                 return refused("invalid answer request")
-            return {"type": "answer_result", "id": qid, "accepted": bool(self._on_answer(qid, text, **sender))}
+            person = {"from_person": True} if req.get("from_person") is True and not sender else {}
+            return {"type": "answer_result", "id": qid, "accepted": bool(self._on_answer(qid, text, **sender, **person))}
         except Exception as exc:
             return refused(str(exc))
 

@@ -19,7 +19,7 @@ from code_tools.editing import files
 from modulus.core.resources.human import ALL_SESSION, BatchedAnswer, asking, batch_answers, pick, unattended
 from modulus.core.resources.human import batch_item as current_batch_item
 from modulus.core.resources.inbox import TaskInbox, with_inbox
-from tests.support.approvals import SESSION, answers, decision, decisions, never_asked, write_log
+from tests.support.approvals import SESSION, answers, decision, decisions, never_asked, write_log, write_rules
 from tests.support.sessions import make_chat
 from tests.support.tool_parts import shell
 
@@ -55,6 +55,8 @@ def another_project(tmp_path, monkeypatch, name="other"):
 @pytest.mark.parametrize("said, everywhere", [(HERE, False), (EVERYWHERE, True), ("yes, always", False)])
 def test_always_says_which_projects_it_is_for_and_saves_that(repo, tmp_path, monkeypatch, said, everywhere):
     home_project(monkeypatch)
+    elsewhere = {"/somewhere": {"allow": ["make"]}}
+    write_rules('# mine\n[workspace."/somewhere"]\nallow = ["make"]\n')
     asked = []
 
     def person(question, choices):
@@ -65,15 +67,22 @@ def test_always_says_which_projects_it_is_for_and_saves_that(repo, tmp_path, mon
     covers = "`mkdir` with any arguments"
     # The widest is last, so the number for "no" stays what it was
     assert asked == [["yes", f"{SESSION}: {covers}", f"{HERE}: {covers}", "no", f"{EVERYWHERE}: {covers}"]]
-    assert saved_rules() == ({"allow": ["mkdir"]} if everywhere
-                             else {"workspace": {str(repo.resolve()): {"allow": ["mkdir"]}}})
+    assert saved_rules() == ({"allow": ["mkdir"], "workspace": elsewhere} if everywhere
+                             else {"workspace": {**elsewhere, str(repo.resolve()): {"allow": ["mkdir"]}}})
+    assert "# mine" in user_rules_file().read_text()
     state.approved_keys.clear()
     with asking(never_asked):
         assert shell._approve("mkdir b.d") is None
-    another_project(tmp_path, monkeypatch)
-    person, again = answers("no")
-    with asking(person):
-        assert (shell._approve("mkdir c.d") is None) is everywhere and len(again) == (0 if everywhere else 1)
+    other = another_project(tmp_path, monkeypatch)
+    for folder in (user_rules_file().parent, other):        # the code agent installed in a project runs from there
+        monkeypatch.chdir(folder)
+        person, again = answers("no")
+        with asking(person):
+            assert (shell._approve("mkdir c.d") is None) is everywhere and len(again) == (0 if everywhere else 1)
+            # The rule covers more arguments than the command had, and the choices say so
+            assert everywhere or shell._approve("mkdir") and again[1][1] == [
+                "yes", f"{SESSION}: `mkdir`", f"{HERE}: {covers}", "no", f"{EVERYWHERE}: {covers}"]
+        assert not shell.command_is_safe("make")     # a rule for one workspace stays there
 
 
 def test_a_folder_allowed_for_this_workspace_is_honoured_when_modulus_runs_in_another_project(
@@ -101,9 +110,7 @@ UNSPLIT = "touch $(cat names)"
 def test_a_deny_rule_refuses_what_was_allowed_for_the_session(repo):
     with asking(answers(SESSION)[0]):
         assert shell._approve(UNSPLIT) is None and shell.command_is_safe(UNSPLIT)
-    file = user_rules_file()
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text('deny = ["touch"]\n')
+    write_rules('deny = ["touch"]\n')
     with asking(never_asked):
         with pytest.raises(ValueError, match="forbids this command"):
             shell.run_command(UNSPLIT)
@@ -177,17 +184,17 @@ def test_an_ordinary_command_in_the_same_batch_is_still_remembered(repo):
     assert state.approved_keys == {"touch"}
 
 
-def test_a_hard_limit_is_never_put_with_others(repo):
+@pytest.mark.parametrize("said", [SESSION, "yes, always"])      # typed: neither is offered
+def test_a_hard_limit_is_never_put_with_others_or_remembered(repo, said):
     items = []
 
     def person(question, choices):
         items.append(current_batch_item())
-        return BatchedAnswer("yes, for this session")
+        return BatchedAnswer(said)
     with asking(person):
-        shell._approve("git reset --hard")
-        shell._approve("git reset --hard")
+        assert shell._approve("git reset --hard") is None and shell._approve("git reset --hard") is None
         permissions.permit(paths.secrets_action(".env"))
-    assert items == [None] * 3 and not state.approved_keys
+    assert items == [None] * 3 and not state.approved_keys and not saved_rules()
 
 
 def test_with_no_person_it_is_declined_with_the_reason(repo):
@@ -220,13 +227,12 @@ def test_a_setting_that_changes_what_runs_is_allowed_only_as_it_is(repo):
 ])
 def test_always_isnt_offered_with_a_setting_that_changes_what_runs(repo, setting):
     state.approved_keys.add("make")
-    file = user_rules_file()
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text('allow = ["make"]\n')
+    write_rules('allow = ["make"]\n')
     person, asked = answers("yes, always")       # typed: it isn't offered
     with asking(person):
-        assert shell._approve(f"{setting} make") is None
-    assert len(asked) == 1 and not any(c.startswith("yes, always") for c in asked[0][1])
+        assert shell._approve(f"{setting} make") is None and shell._approve(f"{setting} make --fast") is None
+    assert len(asked) == (2 if setting.startswith("env -i") else 1)      # that one is remembered only as it is
+    assert not any(c.startswith("yes, always") for _, choices in asked for c in choices)
     assert saved_rules() == {"allow": ["make"]}
 
 
@@ -237,9 +243,7 @@ def test_always_isnt_offered_with_a_setting_that_changes_what_runs(repo, setting
     ("export PATH=/opt/x", "export PATH=/opt/x && make", "export PATH=/tmp/evil && make"),
 ])
 def test_a_saved_rule_doesnt_cover_a_setting_it_doesnt_name(repo, rule, covered, asks):
-    file = user_rules_file()
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(f'allow = ["make", "{rule}"]\n')
+    write_rules(f'allow = ["make", "{rule}"]\n')
     refuse, asked = answers("no")
     with asking(refuse):
         assert shell._approve(covered) is None and not asked
@@ -259,9 +263,7 @@ def test_a_harmless_setting_is_covered_by_an_answer_or_a_rule_for_the_program(re
     with asking(never_asked):
         assert shell._approve(command) is None
         state.approved_keys.clear()
-        file = user_rules_file()
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(f'allow = ["{program}"]\n')
+        write_rules(f'allow = ["{program}"]\n')
         assert shell._approve(command) is None
 
 
@@ -506,9 +508,9 @@ def test_a_key_with_a_password_in_it_is_never_suggested(repo, monkeypatch):
 
 
 @pytest.mark.parametrize("broken", [
-    b"\xff\xfe\x00 not json\n", b'{"at": 1e300, "outcome": "allowed", "person": "yes", "keys": ["make x"]}\n',
-    b'{"at": NaN, "outcome": "allowed", "person": "yes", "keys": ["make x"]}\n', b"[" * 100_000 + b"\n",
-    b'{"at": 1, "outcome": 3, "person": 4, "keys": [[], {}], "session": {}}\n',
+    b"\xff\xfe\x00 not json\n", b'{"at": 1e300, "outcome": "allowed", "person": "yes", "answered_by": "person", "lasting": true, "keys": ["make x"]}\n',
+    b'{"at": NaN, "outcome": "allowed", "person": "yes", "answered_by": "person", "lasting": true, "keys": ["make x"]}\n',
+    b"[" * 100_000 + b"\n", b'{"at": 1, "outcome": 3, "person": 4, "answered_by": [], "keys": [[], {}], "session": {}}\n',
 ])
 def test_a_broken_log_doesnt_break_a_question_or_the_suggestions(repo, broken):
     write_log(thrice(repo.resolve()))

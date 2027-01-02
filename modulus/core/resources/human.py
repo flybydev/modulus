@@ -109,8 +109,29 @@ class BatchItem:
     no: str = "no"
 
 
-class BatchedAnswer(str):
-    """An answer the person gave to several questions at once."""
+# Who gave an answer: the person, another session (its id comes after the prefix), or someone Modulus can't tell
+PERSON = "person"
+FROM_SESSION = "session:"
+UNKNOWN = "unknown"
+
+
+class Answer(str):
+    """An answer that says who gave it. Only an asker that knows it was the person says PERSON."""
+    by: str
+
+    def __new__(cls, text: str, by: str = UNKNOWN):
+        answer = super().__new__(cls, text)
+        answer.by = by
+        return answer
+
+
+def answerer(answer: str) -> str:
+    """Who gave an answer: UNKNOWN for plain text, from an asker that doesn't say."""
+    return answer.by if isinstance(answer, Answer) else UNKNOWN
+
+
+class BatchedAnswer(Answer):
+    """An answer given to several questions at once."""
 
 
 def batch_question(items: list[BatchItem]) -> tuple[str, list[str]]:
@@ -126,16 +147,16 @@ def batch_answers(answer: str, items: list[BatchItem]) -> list[BatchedAnswer] | 
     Each question's own answer for the one the person gave to all of them. None when they want to choose one by one.
     Anything they typed instead of choosing is the answer to each.
     """
-    said = answer.strip().lower()
+    said, by = answer.strip().lower(), answerer(answer)
     if said == ONE_BY_ONE:
         return None
     if said == ALL_YES:
-        return [BatchedAnswer(item.yes) for item in items]
+        return [BatchedAnswer(item.yes, by) for item in items]
     if said == ALL_SESSION:
-        return [BatchedAnswer(item.session or item.yes) for item in items]
+        return [BatchedAnswer(item.session or item.yes, by) for item in items]
     if said == ALL_NO:
-        return [BatchedAnswer(item.no) for item in items]
-    return [BatchedAnswer(answer) for _ in items]
+        return [BatchedAnswer(item.no, by) for item in items]
+    return [BatchedAnswer(answer, by) for _ in items]
 
 
 @contextmanager

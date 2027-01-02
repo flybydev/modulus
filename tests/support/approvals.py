@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """The code agent's approvals: a scripted classifier, the person who answers, saved rules and the decision log."""
+import asyncio
 import io
 import json
 import time
@@ -16,6 +17,7 @@ from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.insights import decision_logs, load_decisions
 from modulus.core.project import home
 from modulus.core.resources.agent import Agent
+from modulus.core.resources.human import PERSON, Answer
 from modulus.core.resources.llm.messages import LLMResponse
 from modulus.core.resources.tool import Function
 from tests.support.fakes import ScriptedLLM
@@ -36,7 +38,7 @@ class Person:
 
     def __call__(self, question, choices):
         self.asked.append((question, choices))
-        return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        return Answer(self.answers.pop(0) if len(self.answers) > 1 else self.answers[0], PERSON)
 
 
 class Classifier:
@@ -87,6 +89,13 @@ def all_decisions():
     return sorted((line for file in decision_logs(home()) for line in load_decisions(file)), key=lambda line: line["at"])
 
 
+async def until(condition, seconds=10.0):
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        await asyncio.sleep(0.02)
+
+
 SESSION = "yes, for this session"
 
 
@@ -96,7 +105,7 @@ def answers(answer):
 
     def person(question, choices):
         asked.append((question, choices))
-        return answer
+        return Answer(answer, PERSON)
     return person, asked
 
 
@@ -133,7 +142,7 @@ def approvals_chat(tmp_path, monkeypatch):
 def decision(key="make x", session="s1", person="yes", **more):
     return {"at": time.time(), "session": session, "workspace": "/srv/project", "kind": "command", "action": key,
             "keys": [key], "hard_limit": False, "destructive": False, "lasting": True, "person": person,
-            "outcome": "allowed" if person.startswith("yes") else "declined", **more}
+            "answered_by": PERSON, "outcome": "allowed" if person.startswith("yes") else "declined", **more}
 
 
 def write_log(lines):

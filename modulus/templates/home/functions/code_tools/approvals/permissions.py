@@ -80,6 +80,7 @@ from modulus.core.resources.human import (
     NoOneToAsk,
     QuestionWithdrawn,
     Waiting,
+    answerer,
     ask_later,
     is_unattended,
     only_the_person,
@@ -383,7 +384,7 @@ def _answered(action: Action, answer: str, verdict: Verdict | None = None, hard:
     """Log and remember the person's answer. None when it's a yes, else what to tell the agent."""
     chosen = _choice(action, answer, hard)
     log_decision(action, verdict, chosen or "other", "declined" if chosen in (None, NO) else "allowed", hard, question,
-         batched=isinstance(answer, BatchedAnswer))
+         batched=isinstance(answer, BatchedAnswer), answered_by=answerer(answer))
     if chosen is None or chosen == NO:
         return _declined(action, answer if chosen is None else "")
     if hard or not _remembers(action, answer):

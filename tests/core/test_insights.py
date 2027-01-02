@@ -423,7 +423,8 @@ def _decision(classifier=None, person=None, outcome="allowed", session="s1", at=
     return json.dumps({"at": time.time() if at is None else at, "session": session, "workspace": "project",
                        "kind": "command", "action": "make\u2028x", "keys": ["make"], "mode": "auto", "hard_limit": False,
                        "classifier": {"answer": classifier, "reason": "r"} if classifier else None,
-                       "person": person, "outcome": outcome, **more}, ensure_ascii=False)
+                       "person": person, **({"answered_by": "person"} if person else {}), "outcome": outcome, **more},
+                      ensure_ascii=False)
 
 
 def _log_decisions(*lines: str) -> None:
@@ -455,17 +456,21 @@ def test_approvals_are_counted_with_how_often_the_classifier_and_the_person_agre
         _decision(None, "yes", hard_limit=True, session="s2"), _decision(None, "no", "declined", session=None),
         _decision("ask", None, "declined", session="s3"),                                        # no one to ask
         _decision("ask", None, "waiting"),                                                       # logged again later
+        _decision("ask", "no", "declined", answered_by="session:cccc11112222"),                  # not the person's
+        _decision("ask", "yes", hard_limit=True, answered_by="unknown"), _decision("ask", "other", "declined", answered_by=None),
         "{broken", "[]", '{"at": "yesterday", "outcome": "allowed"}', "")
     approvals = json.loads(_insights("--json"))["approvals"]
-    assert approvals == {"decisions": 12, "classifier_allowed": 3, "classifier_allowed_unattended": 0,
+    assert approvals == {"decisions": 15, "classifier_allowed": 3, "classifier_allowed_unattended": 0,
                          "classifier_no_answer": 1, "asked_person": 8,
+                         "answerer_unknown": 2, "answered_by_sessions": {"cccc11112222": 1},
                          "hard_limits": 1, "person_other": 1, "both_answered": 5, "agreed": 2, "waiting": 1,
                          "pending": 0, "pending_unanswered": 0, "scope_allowed": 0,
                          "rule_allowed": 0, "mode_allowed": 0, "avoided": 0, "sent_another_way": 0,
-                         "avoided_again": 0, "agreement": 0.4, "sessions": 3, "questions_per_session": 2.33, "suggested_rules": []}
+                         "avoided_again": 0, "agreement": 0.4, "sessions": 3, "questions_per_session": 3.33, "suggested_rules": []}
     text = _insights()
-    assert "12 decisions: the classifier allowed 3 without asking, 8 reached the person (1 of them hard limits)" in text
-    assert "they agreed on 2 of 5 (40%" in text and "2.33 questions per session, over 3 sessions" in text
+    assert "15 decisions: the classifier allowed 3 without asking, 8 were answered by the person (1 of them hard limits)" in text
+    assert "1 were answered by another session, for the person: cccc1111 (1)" in text and "2 were answered by someone" in text
+    assert "they agreed on 2 of 5 (40%" in text and "3.33 questions per session, over 3 sessions" in text
     assert "1 session, 1 requests" in text
 
 
@@ -504,9 +509,9 @@ def test_no_decisions_say_nothing_about_approvals(project):
 
 
 def test_insights_reads_the_log_the_code_agent_writes(project):
-    from modulus.core.resources.human import asking
+    from modulus.core.resources.human import PERSON, Answer, asking
 
-    with asking(lambda question, choices: "no"):
+    with asking(lambda question, choices: Answer("no", PERSON)):
         assert permissions.permit(actions.Action("command", "Run it?", command="git reset --hard", danger="x"))
     approvals = json.loads(_insights("--json"))["approvals"]
     assert approvals["asked_person"] == approvals["hard_limits"] == 1

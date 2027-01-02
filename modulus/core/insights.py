@@ -27,6 +27,7 @@ from statistics import median
 from typing import Any
 
 from modulus.core.approvals.allow_rules import Suggestion
+from modulus.core.resources.human import FROM_SESSION, PERSON, UNKNOWN
 from modulus.core.text import one_line
 
 # Where a command word can start: the beginning, after a separator, or inside a quoted remote command
@@ -179,8 +180,10 @@ class Report:
     examples: dict[str, str] = field(default_factory=dict)
     # Decisions on actions that needed approval, by what happened (see add_decisions)
     approvals: Counter = field(default_factory=Counter)
-    # The sessions with a logged decision: how many questions each put to the person
+    # The sessions with a logged decision: how many questions each asked, whoever answered
     asked_by_session: Counter = field(default_factory=Counter)
+    # The sessions that answered another's questions (a coordinator its worker's): how many each
+    answers_by_session: Counter = field(default_factory=Counter)
     # Calls the classifier said to avoid after which the agent did something else, and the last few: what was refused, and
     # what followed it
     went_another_way: int = 0
@@ -196,7 +199,8 @@ class Report:
         A question left for a person who was away ("pending") is a decision once they answer it, in a line of its own
         with the same question id. An action the agent was sent another way for ("avoided") is no decision: only its
         second try is, once someone answered it. The rate leaves out every `avoid`, also one that became a question at
-        once, as the classifier didn't say what the person should.
+        once, as the classifier didn't say what the person should. An answer another session gave, or one that isn't known
+        to be the person's (`answered_by`: older lines don't have it), is counted apart and is no part of the rate.
         """
         left = {str(line.get("question")) for line in decisions if line.get("outcome") == "pending"}
         answered = {str(line.get("question")) for line in decisions if line.get("outcome") != "pending"}
@@ -238,6 +242,13 @@ class Report:
                 self.approvals["classifier_no_answer"] += 1
             if not person:
                 continue
+            by = str(line.get("answered_by") or UNKNOWN)
+            if by.startswith(FROM_SESSION):
+                self.answers_by_session[by.removeprefix(FROM_SESSION)] += 1
+                continue
+            if by != PERSON:
+                self.approvals["answerer_unknown"] += 1
+                continue
             self.approvals["asked_person"] += 1
             if line.get("hard_limit"):
                 self.approvals["hard_limits"] += 1
@@ -249,12 +260,13 @@ class Report:
 
     def _approvals(self) -> dict[str, Any]:
         names = ("decisions", "classifier_allowed", "classifier_allowed_unattended", "classifier_no_answer",
-                 "asked_person", "hard_limits", "person_other", "both_answered", "agreed", "waiting", "pending",
+                 "asked_person", "answerer_unknown", "hard_limits", "person_other", "both_answered", "agreed", "waiting", "pending",
                  "pending_unanswered", "scope_allowed", "rule_allowed", "mode_allowed", "avoided", "sent_another_way",
                  "avoided_again")
         both, sessions = self.approvals["both_answered"], len(self.asked_by_session)
         return {**{name: self.approvals[name] for name in names},
                 "agreement": round(self.approvals["agreed"] / both, 3) if both else None,
+                "answered_by_sessions": dict(self.answers_by_session.most_common()),
                 "sessions": sessions,
                 "questions_per_session": round(sum(self.asked_by_session.values()) / sessions, 2) if sessions else None,
                 "suggested_rules": [rule.to_dict() for rule in self.suggested_rules]}
@@ -267,7 +279,13 @@ class Report:
             return ""
         lines = ["Approvals (every project's, from the home project's log):",
                  f"  {a['decisions']} decisions: the classifier allowed {a['classifier_allowed']} without asking, "
-                 f"{a['asked_person']} reached the person ({a['hard_limits']} of them hard limits)"]
+                 f"{a['asked_person']} were answered by the person ({a['hard_limits']} of them hard limits)"]
+        if by := a["answered_by_sessions"]:
+            lines.append(f"  {sum(by.values())} were answered by another session, for the person: "
+                         + ", ".join(f"{session[:8]} ({count})" for session, count in by.items()))
+        if a["answerer_unknown"]:
+            lines.append(f"  {a['answerer_unknown']} were answered by someone the log doesn't name: lines from before it did, "
+                         "or an answer from a script")
         if a["classifier_allowed_unattended"]:
             lines.append(f"  {a['classifier_allowed_unattended']} of those the classifier allowed were in automatic turns, "
                          "with nobody watching")

@@ -661,18 +661,23 @@ class AttachConnection:
         """Stop a task's "shell" or "monitor"; a `stop_result` message says how it went."""
         self._send({"type": "stop", "task": task_id, "kind": kind, "id": id})
 
-    def answer(self, question_id: str, text: str) -> None:
-        """Answer a pending question; an `answer_result` message says whether this answer won."""
-        # An agent's answer names its session, for those the question went through
+    def answer(self, question_id: str, text: str, from_person: bool = True) -> None:
+        """
+        Answer a pending question; an `answer_result` message says whether this answer won. It's the keys of who looks at
+        an attached viewer, unless `from_person` is false: then the session can't tell who it was.
+        """
+        # An agent's answer names its session, for those the question went through, and is never the person's
         sender = agent_session()
-        self._send({"type": "answer", "id": question_id, "text": text, **({"from_session": sender} if sender else {})})
+        who = {"from_session": sender} if sender else {"from_person": True} if from_person else {}
+        self._send({"type": "answer", "id": question_id, "text": text, **who})
 
-    def answer_and_wait(self, question_id: str, text: str, timeout: float = CLIENT_TIMEOUT_SECONDS) -> bool:
+    def answer_and_wait(self, question_id: str, text: str, timeout: float = CLIENT_TIMEOUT_SECONDS,
+                        from_person: bool = False) -> bool:
         """Answer a pending question and wait for the session to say whether this answer won."""
         deadline = time.monotonic() + timeout
         self._sock.settimeout(timeout)
         try:
-            self.answer(question_id, text)
+            self.answer(question_id, text, from_person)
             # Other stream messages arrive in between; only the reply to this answer matters
             while (msg := self._read_line(deadline)) is not None:
                 if msg.get("type") == "answer_result" and msg.get("id") == question_id:

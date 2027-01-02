@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from modulus.core.resources.human import PERSON
+
 # A rule is suggested after this many approvals, in this many sessions or on this many days
 MIN_APPROVALS = 3
 MIN_SPREAD = 2
@@ -203,8 +205,10 @@ def suggestions(decisions: Iterable[dict[str, Any]],
                 covered: Callable[[str, str | None], bool] = lambda pattern, workspace: False) -> list[Suggestion]:
     """
     The rules a log of decisions suggests, the most used first: what the person allowed at least MIN_APPROVALS times,
-    in MIN_SPREAD sessions or on as many days, and never declined. Yeses to hard limits and to destructive actions
-    don't count, nor do those that can't be saved. `covered(pattern, workspace)` says a saved rule allows it already.
+    in MIN_SPREAD sessions or on as many days, and nobody declined. Yeses to hard limits and to destructive actions
+    don't count, nor do those that can't be saved, nor one that isn't known to be the person's own (`answered_by`: a
+    coordinator's, or a line from before the log said). A no counts whoever gave it: a rule would allow without a
+    question what someone with a reason refused, and without a suggestion they're only asked again. `covered(pattern, workspace)` says a saved rule allows it already.
     A workspace is its whole path.
     """
     found: dict[str, Suggestion] = {}
@@ -221,7 +225,7 @@ def suggestions(decisions: Iterable[dict[str, Any]],
         if not str(person).startswith("yes") or line.get("outcome") != "allowed":
             declined |= keys
             continue
-        if line.get("hard_limit") or line.get("destructive") or not line.get("lasting"):
+        if line.get("hard_limit") or line.get("destructive") or not line.get("lasting") or line.get("answered_by") != PERSON:
             continue
         workspace, day = str(line.get("workspace") or ""), _day(line.get("at"))
         if not os.path.isabs(workspace) or day is None:

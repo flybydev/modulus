@@ -65,14 +65,6 @@ def test_a_dangerous_command_is_declined_with_no_person(repo, monkeypatch, class
     assert model.asked == []
 
 
-def test_a_yes_to_a_dangerous_command_is_never_remembered(repo):
-    person = Person("yes, always")    # typed: it isn't offered
-    with asking(person):
-        assert shell._approve("git reset --hard") is None
-        assert shell._approve("git reset --hard") is None
-    assert len(person.asked) == 2 and not state.approved_keys and not saved_rules.user_rules_file().exists()
-
-
 def test_secrets_ask_the_person_and_never_the_classifier(repo, monkeypatch, classifier):
     (repo / ".env").write_text("TOKEN=abc\n")
     model, person = classifier(says("allow")), Person("yes")
@@ -97,40 +89,6 @@ def test_a_deny_rule_beats_an_allow_rule_and_the_classifier_isnt_called(repo, cl
         write_rules('deny = ["git reset*"]\n')
         assert "forbids this command" in (shell._approve("git reset --hard") or "")
     assert model.asked == []
-
-
-def test_yes_for_this_session_stops_the_next_ask_in_this_session_only(repo, monkeypatch):
-    mode(monkeypatch, "ask")
-    person = Person("yes, for this session")
-    with asking(person):
-        code("run_command")("touch a.txt")
-        code("run_command")("touch b.txt")
-        assert len(person.asked) == 1 and person.asked[0][1] == [
-            "yes", "yes, for this session: `touch` with any arguments",
-            "yes, always in this workspace: `touch` with any arguments", "no",
-            "yes, always in every project: `touch` with any arguments"]
-        assert not saved_rules.user_rules_file().exists()
-        state.approved_keys.clear()        # a new session
-        code("run_command")("touch c.txt")
-    assert len(person.asked) == 2
-
-
-def test_yes_always_is_saved_for_the_person_and_a_fresh_session_in_another_project_honours_it(
-        repo, tmp_path, monkeypatch):
-    mode(monkeypatch, "ask")
-    write_rules('# mine\n[workspace."/somewhere"]\nallow = ["make"]\n')
-    with asking(Person("yes, always in every project")):
-        code("run_command")("touch a.txt")
-    saved = saved_rules.user_rules_file().read_text()
-    assert "# mine" in saved and '"make"' in saved
-    state.approved_keys.clear()
-    other = tmp_path / "other"
-    other.mkdir()
-    monkeypatch.setenv("CODE_WORKSPACE", str(other))
-    monkeypatch.chdir(other)            # the code agent installed in another project runs from there
-    with asking(lambda q, c: pytest.fail("asked again")):
-        assert "exit code 0" in code("run_command")("touch b.txt")
-        assert not code("command_is_safe")("make")      # a rule for one workspace stays there
 
 
 def test_a_python_snippet_follows_what_the_person_allowed(repo, monkeypatch):
@@ -202,14 +160,6 @@ def test_the_home_templates_commented_out_defaults_are_the_ones_the_code_uses(tm
     assert used == said
 
 
-def test_auto_without_a_classifier_model_asks(repo, monkeypatch):
-    monkeypatch.setattr(classifier_module, "get_classifier_llm", lambda: None)
-    person = Person("yes")
-    with asking(person):
-        assert "exit code 0" in code("run_command")(ORDINARY)
-    assert len(person.asked) == 1
-
-
 def test_auto_runs_what_the_classifier_allows_without_asking(repo, classifier):
     classifier(says("allow"))
     with asking(lambda q, c: pytest.fail("asked")):
@@ -219,13 +169,15 @@ def test_auto_runs_what_the_classifier_allows_without_asking(repo, classifier):
 
 @pytest.mark.parametrize("reply", [
     says("ask"), says("refuse"), RuntimeError("boom"), TimeoutError("slow"), "sure, go ahead", "[]", "", "null",
-    says("allowed"), '{"reason": "allow"}',
+    says("allowed"), '{"reason": "allow"}', None,       # None: there's no model to ask
 ])
-def test_anything_but_an_allow_asks_the_person_and_their_yes_runs_it(repo, classifier, reply):
+def test_anything_but_an_allow_asks_the_person_and_their_yes_runs_it(repo, monkeypatch, classifier, reply):
     model, person = classifier(reply), Person("yes")
+    if reply is None:
+        monkeypatch.setattr(classifier_module, "get_classifier_llm", lambda: None)
     with asking(person):
         assert "exit code 0" in code("run_command")(ORDINARY)
-    assert len(model.asked) == 1 and len(person.asked) == 1 and (repo / "made.txt").exists()
+    assert len(model.asked) == (reply is not None) and len(person.asked) == 1 and (repo / "made.txt").exists()
 
 
 def test_a_command_too_long_to_show_the_classifier_whole_asks(repo, classifier):
