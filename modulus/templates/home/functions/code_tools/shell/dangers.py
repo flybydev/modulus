@@ -87,8 +87,7 @@ def _segment_dangerous_reason(tokens: list[str], _depth: int = 0) -> str | None:
     if program in SHELLS:
         for i, a in enumerate(args):
             if has_short_flag(a, "c") and i + 1 < len(args):
-                reason = dangerous_reason(args[i + 1], _depth=_depth + 1)
-                if reason:
+                if reason := dangerous_reason(args[i + 1], _depth=_depth + 1):
                     return reason
                 break
 
@@ -108,8 +107,7 @@ def _segment_dangerous_reason(tokens: list[str], _depth: int = 0) -> str | None:
             elif not a.startswith("-"):
                 targets.append(a)
         for target in targets:
-            reason = _dangerous_delete_target(target)
-            if reason:
+            if reason := _dangerous_delete_target(target):
                 return reason
 
     if program == "find" and ("-delete" in args or any(
@@ -122,8 +120,7 @@ def _segment_dangerous_reason(tokens: list[str], _depth: int = 0) -> str | None:
                 break
             paths.append(a)
         for p in (paths or ["."]):
-            reason = _dangerous_delete_target(p)
-            if reason:
+            if reason := _dangerous_delete_target(p):
                 return f"recursively deletes files ({reason})"
 
     if program == "git":
@@ -190,14 +187,11 @@ def dangerous_reason(command: str, _depth: int = 0) -> str | None:
     if _PIPE_TO_SHELL.search(command):
         return "pipes a remote download directly into a shell"
     for match in SUBSHELL_CMD.finditer(command):
-        inner = match.group(1) or match.group(2)
-        if inner:
-            reason = dangerous_reason(inner, _depth=_depth + 1)
-            if reason:
+        if inner := match.group(1) or match.group(2):
+            if reason := dangerous_reason(inner, _depth=_depth + 1):
                 return reason
     for segment in split_for_danger(command):
-        reason = _segment_dangerous_reason(segment, _depth=_depth)
-        if reason:
+        if reason := _segment_dangerous_reason(segment, _depth=_depth):
             return reason
     return None
 
@@ -207,8 +201,7 @@ def destructive_reason(command: str) -> str | None:
     What `command` deletes, stops or throws away, or None: its approval is marked destructive, so it stands out
     from the others. Wider than `dangerous_reason`: these may be allowed for good like any other command.
     """
-    danger = dangerous_reason(command)
-    if danger:
+    if danger := dangerous_reason(command):
         return danger
     for (program, *args), host in inner_commands(command):
         what = None

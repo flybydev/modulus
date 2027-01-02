@@ -151,6 +151,8 @@ def test_verify_checks_the_setup(tmp_path, monkeypatch):
     assert len(problems) == 4
     file.write_text("[auto\n")
     assert "can't be read" in found()[0]
+    file.write_text('ask = "git push"\n[workspace."/x"]\ndeny = [1]\n')
+    assert ["ask must be a list" in found()[0], '[workspace."/x"] deny must be a list' in found()[1]] == [True, True]
 
 
 def test_verify_warns_about_a_setup_in_the_workspaces_own_rules(tmp_path, monkeypatch, capsys):

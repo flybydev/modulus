@@ -110,31 +110,28 @@ def test_an_address_is_free_again_after_a_crash(live):
     again.release()
 
 
-def test_a_second_chat_of_a_conversation_gets_its_own_address_and_leaves_the_first_ones(live):
+async def test_a_second_chat_of_a_conversation_gets_its_own_address_and_leaves_the_first_ones(live):
     saved(live, "earlier", address="s-aaaaaa")
     saved(live, address="s-aaaaaa")
     first, second = chat_as(CONVERSATION), chat_as(CONVERSATION)
 
-    async def _run():
-        async with running(first):
-            async with running(second):
-                assert first.session_id == "s-aaaaaa" != second.session_id
-                assert first.conversation == second.conversation == CONVERSATION
-                assert (entry_of("s-aaaaaa")["was"], entry_of(second.session_id).get("was")) == (["earlier"], None)
-                assert {e["session_id"] for e in list_live_sessions()} == {"s-aaaaaa", second.session_id}
-                second._save_session_tasks()
-                assert saved_address() == "s-aaaaaa"
-                # Its next conversation is its own
-                second.handle("/new")
-                assert saved_address(second.conversation) == second.session_id
-            assert saved_address() == "s-aaaaaa"
-
     def saved_address(conversation=CONVERSATION):
         return session_store.address_of(session_store.saved_session("code", str(live), conversation))
-    asyncio.run(_run())
+    async with running(first):
+        async with running(second):
+            assert first.session_id == "s-aaaaaa" != second.session_id
+            assert first.conversation == second.conversation == CONVERSATION
+            assert (entry_of("s-aaaaaa")["was"], entry_of(second.session_id).get("was")) == (["earlier"], None)
+            assert {e["session_id"] for e in list_live_sessions()} == {"s-aaaaaa", second.session_id}
+            second._save_session_tasks()
+            assert saved_address() == "s-aaaaaa"
+            # Its next conversation is its own
+            second.handle("/new")
+            assert saved_address(second.conversation) == second.session_id
+        assert saved_address() == "s-aaaaaa"
 
 
-def test_a_chat_starts_also_when_its_address_cant_be_locked(live, monkeypatch):
+async def test_a_chat_starts_also_when_its_address_cant_be_locked(live, monkeypatch):
     saved(live, address="s-aaaaaa")
 
     def full(*_args, **_kwargs):
@@ -144,34 +141,28 @@ def test_a_chat_starts_also_when_its_address_cant_be_locked(live, monkeypatch):
     said = []
     monkeypatch.setattr(addressing, "_say", lambda _chat, text, style="": said.append(text))
 
-    async def _run():
-        async with running(chat):
-            assert chat.session_id == "s-aaaaaa" and entry_of("s-aaaaaa")["conversation"] == CONVERSATION
-    asyncio.run(_run())
+    async with running(chat):
+        assert chat.session_id == "s-aaaaaa" and entry_of("s-aaaaaa")["conversation"] == CONVERSATION
     assert len(said) == 1 and "No space left" in said[0]
 
 
 # ---------- conversations ----------
 
-def test_an_address_goes_on_to_the_new_conversation_and_resuming_it_opens_the_latest(live):
+async def test_an_address_goes_on_to_the_new_conversation_and_resuming_it_opens_the_latest(live):
     saved(live, address="s-aaaaaa")
     chat = chat_as(CONVERSATION)
 
-    async def _run():
-        async with running(chat):
-            chat.handle("/new")
-            assert chat.session_id == "s-aaaaaa"
-            assert entry_of("s-aaaaaa")["was"] == [CONVERSATION]
-    asyncio.run(_run())
+    async with running(chat):
+        chat.handle("/new")
+        assert chat.session_id == "s-aaaaaa"
+        assert entry_of("s-aaaaaa")["was"] == [CONVERSATION]
     assert chosen(live, "s-aaaaaa") == chat.conversation != CONVERSATION
     assert chosen(live, CONVERSATION) == CONVERSATION
     # The one before is opened under another address, and keeps that
     older = chat_as(CONVERSATION)
 
-    async def _again():
-        async with running(older):
-            assert older.session_id not in ("s-aaaaaa", CONVERSATION) and older.conversation == CONVERSATION
-    asyncio.run(_again())
+    async with running(older):
+        assert older.session_id not in ("s-aaaaaa", CONVERSATION) and older.conversation == CONVERSATION
     assert chosen(live, older.session_id) == CONVERSATION
     assert chosen(live, "s-aaaaaa") == chat.conversation
 
@@ -244,7 +235,7 @@ async def test_a_save_that_comes_late_doesnt_take_the_address_back(live, monkeyp
         assert session_store.list_sessions("code", str(live))[0]["id"] == chat.conversation
 
 
-def test_a_conversation_that_another_chat_opens_as_this_one_starts_stays_that_ones(live, monkeypatch):
+async def test_a_conversation_that_another_chat_opens_as_this_one_starts_stays_that_ones(live, monkeypatch):
     """Its /sessions comes between reading the saved address and claiming it."""
     saved(live, address="s-aaaaaa")
     chat, claim, late = chat_as(CONVERSATION), addresses.claim, []
@@ -257,11 +248,9 @@ def test_a_conversation_that_another_chat_opens_as_this_one_starts_stays_that_on
         return claim(address, *args)
     monkeypatch.setattr(addresses, "claim", after_the_other)
 
-    async def _run():
-        async with running(chat):
-            assert late[0] == "s-aaaaaa" and chat.session_id not in ("s-aaaaaa", "s-bbbbbb")
-            assert chosen(live, "s-bbbbbb") == CONVERSATION
-    asyncio.run(_run())
+    async with running(chat):
+        assert late[0] == "s-aaaaaa" and chat.session_id not in ("s-aaaaaa", "s-bbbbbb")
+        assert chosen(live, "s-bbbbbb") == CONVERSATION
     late[1].release()
 
 
@@ -325,7 +314,7 @@ def test_deleting_a_conversation_keeps_the_messages_of_a_chat_that_starts_with_i
     assert session_store.delete_session("code", str(live), CONVERSATION) and message_state("m1", "s-aaaaaa") == "unknown"
 
 
-def test_a_conversation_of_an_older_version_keeps_its_id_as_its_address(live):
+async def test_a_conversation_of_an_older_version_keeps_its_id_as_its_address(live):
     """The first start after the update: what's saved, its messages and who wrote to it go by the old id."""
     (session_store.SESSIONS / "code.json").write_text(json.dumps({str(live): [
         {"id": WORKER, "updated": "2026-12-20 10:00", "reports_to": BOSS,
@@ -335,12 +324,10 @@ def test_a_conversation_of_an_older_version_keeps_its_id_as_its_address(live):
     chat = chat_of(turns)
     chat.reports_to = None
 
-    async def _run():
-        async with running(chat):
-            assert await wait_for(lambda: message_state("m1") == "done")
-            entry = entry_of(WORKER)
-            assert (entry["session_id"], entry["conversation"], entry["reports_to"]) == (WORKER, WORKER, BOSS)
-    asyncio.run(_run())
+    async with running(chat):
+        assert await wait_for(lambda: message_state("m1") == "done")
+        entry = entry_of(WORKER)
+        assert (entry["session_id"], entry["conversation"], entry["reports_to"]) == (WORKER, WORKER, BOSS)
     assert turns == ["sent before"]
 
 
@@ -414,7 +401,7 @@ async def test_a_save_in_the_middle_of_sessions_doesnt_put_this_chats_tasks_in_t
 
 
 @pytest.mark.parametrize("closes", [False, True])
-def test_messages_a_full_disk_left_at_the_old_address_run_once_when_it_has_room(live, monkeypatch, closes):
+async def test_messages_a_full_disk_left_at_the_old_address_run_once_when_it_has_room(live, monkeypatch, closes):
     saved(live, "bbbbbbbbbbbb", address="s-bbbbbb")
     for name, text in (("m1", "one"), ("m2", "two")):
         messages.keep("s-bbbbbb", messages.Message(name, "input", 1, text, {"session": BOSS}))
@@ -428,31 +415,29 @@ def test_messages_a_full_disk_left_at_the_old_address_run_once_when_it_has_room(
         return keep(session, message, home)
     monkeypatch.setattr(messages, "keep", keep_if_there_is_room)
 
-    async def _run():
-        async with running(chat):
-            chat.handle("/sessions bbbbbbbbbbbb")
-            assert await wait_for(lambda: turns == ["one"] and message_state("m1") == "done")
-            await asyncio.sleep(0.3)
-            assert turns == ["one"] and message_state("m2", "s-bbbbbb") == "queued"
-            assert first_task_transcript(chat).count("No space left") == 1
-            # Nobody else takes the address with the message meanwhile
-            assert addresses.claim("s-bbbbbb") is None
-            # Chosen once more, as if it hadn't been saved with this chat's address: that's still this chat's own
-            saved(live, "bbbbbbbbbbbb", address="s-bbbbbb")
-            chat.handle("/sessions bbbbbbbbbbbb")
-            assert chat.owns_address and first_task_transcript(chat).count("No space left") == 1
-            if not closes:
-                full.clear()
-                assert await wait_for(lambda: message_state("m2") == "done")
-        if closes:
+    async with running(chat):
+        chat.handle("/sessions bbbbbbbbbbbb")
+        assert await wait_for(lambda: turns == ["one"] and message_state("m1") == "done")
+        await asyncio.sleep(0.3)
+        assert turns == ["one"] and message_state("m2", "s-bbbbbb") == "queued"
+        assert first_task_transcript(chat).count("No space left") == 1
+        # Nobody else takes the address with the message meanwhile
+        assert addresses.claim("s-bbbbbb") is None
+        # Chosen once more, as if it hadn't been saved with this chat's address: that's still this chat's own
+        saved(live, "bbbbbbbbbbbb", address="s-bbbbbb")
+        chat.handle("/sessions bbbbbbbbbbbb")
+        assert chat.owns_address and first_task_transcript(chat).count("No space left") == 1
+        if not closes:
             full.clear()
-            async with running(again):
-                assert await wait_for(lambda: message_state("m2") == "done")
-        assert await wait_for(lambda: "left_at" not in session_store.saved_session("code", str(live), "bbbbbbbbbbbb"))
-        later = addresses.claim("s-bbbbbb")
-        assert later is not None
-        later.release()
-    asyncio.run(_run())
+            assert await wait_for(lambda: message_state("m2") == "done")
+    if closes:
+        full.clear()
+        async with running(again):
+            assert await wait_for(lambda: message_state("m2") == "done")
+    assert await wait_for(lambda: "left_at" not in session_store.saved_session("code", str(live), "bbbbbbbbbbbb"))
+    later = addresses.claim("s-bbbbbb")
+    assert later is not None
+    later.release()
     assert turns == ["one", "two"]
 
 
@@ -521,27 +506,24 @@ async def test_a_workers_question_is_given_again_after_the_coordinators_new_and_
         assert sum(question in turn[0] for turn in turns) == 2 and answers == ["yes"]
 
 
-def test_a_coordinators_new_conversation_is_told_of_its_workers_once(live):
+async def test_a_coordinators_new_conversation_is_told_of_its_workers_once(live):
     turns = []
     boss = coordinator(turns)
-
-    async def _run():
-        async with running(boss):
-            named = chat_as(WORKER, BOSS)
-            named.name = "worker-b"
-            async with running(named):
-                boss.handle("/new", task=boss.tasks.tasks[1])
-                [line] = [one for one in boss.tasks.tasks[1].transcript if "Workers that report here" in str(one)]
-                assert f"worker-b {WORKER}" in str(line) and f"--resume {BOSS}" in str(line)
-                for text in ("go on", "and now?"):
-                    boss._textual_app._dispatch_text(text)
-                    assert await wait_for(lambda text=text: any(text in turn[0] for turn in turns))
-    asyncio.run(_run())
+    async with running(boss):
+        named = chat_as(WORKER, BOSS)
+        named.name = "worker-b"
+        async with running(named):
+            boss.handle("/new", task=boss.tasks.tasks[1])
+            [line] = [one for one in boss.tasks.tasks[1].transcript if "Workers that report here" in str(one)]
+            assert f"worker-b {WORKER}" in str(line) and f"--resume {BOSS}" in str(line)
+            for text in ("go on", "and now?"):
+                boss._textual_app._dispatch_text(text)
+                assert await wait_for(lambda text=text: any(text in turn[0] for turn in turns))
     first, second = (next(t[0] for t in turns if text in t[0]) for text in ("go on", "and now?"))
     assert "worker-b" in first and "worker-b" not in second
 
 
-def test_a_job_with_parts_left_is_told_as_left_and_never_as_done(live, monkeypatch):
+async def test_a_job_with_parts_left_is_told_as_left_and_never_as_done(live, monkeypatch):
     monkeypatch.setattr(jobs, "LOOK_SECONDS", 0.05)
     left = {CONVERSATION: "2 items of its plan not done"}
     saved(live, address=WORKER)
@@ -557,35 +539,31 @@ def test_a_job_with_parts_left_is_told_as_left_and_never_as_done(live, monkeypat
     hook = chat._hook
     monkeypatch.setattr(chat, "_hook", lambda name: job_left if name == "job_left" else hook(name))
 
-    async def _run():
-        async with running(chat):
-            reports.note_job(WORKER, 1, {"since": 1.0, "told": "", "up": BOSS})
-            chat.handle("/new", task=chat.tasks.tasks[1])
-            await asyncio.sleep(0.5)
-            told = [r.text for r in reports.pending(BOSS)]
-            assert len([t for t in told if "2 items of its plan" in t and f"--resume {CONVERSATION}" in t]) >= 1, told
-            assert not any("Job done" in t for t in told), told
-    asyncio.run(_run())
+    async with running(chat):
+        reports.note_job(WORKER, 1, {"since": 1.0, "told": "", "up": BOSS})
+        chat.handle("/new", task=chat.tasks.tasks[1])
+        await asyncio.sleep(0.5)
+        told = [r.text for r in reports.pending(BOSS)]
+        assert len([t for t in told if "2 items of its plan" in t and f"--resume {CONVERSATION}" in t]) >= 1, told
+        assert not any("Job done" in t for t in told), told
     assert (CONVERSATION, CONVERSATION) in asked
 
 
-def test_a_fresh_task_reaches_a_busy_worker_after_the_new_that_came_with_it(live, monkeypatch):
+async def test_a_fresh_task_reaches_a_busy_worker_after_the_new_that_came_with_it(live, monkeypatch):
     monkeypatch.setattr(rex, "rex_panes", set())
     turns, gate, held_in = [], Gate(), []
     chat = chat_of(turns, gate, reports_to=BOSS)
     push = chat.deployment.push
     chat.deployment.push = lambda node, text, session, *more: (held_in.append((text, session)), push(node, text, session, *more))[1]
 
-    async def _run():
-        async with running(chat_as(BOSS)), running(chat):
-            with with_session_context(BOSS, 1, str(live)):
-                await asyncio.to_thread(send_to_session, WORKER, "slow one")
-                assert await wait_for(gate.started.is_set)
-                said = await asyncio.to_thread(send_to_session, WORKER, "the next job", None, True, "next")
-                assert f"Sent to session {WORKER[:8]}" in said and "in a new conversation" in said, said
-            gate.go.set()
-            assert await wait_for(lambda: turns == ["slow one", "the next job"])
-    asyncio.run(_run())
+    async with running(chat_as(BOSS)), running(chat):
+        with with_session_context(BOSS, 1, str(live)):
+            await asyncio.to_thread(send_to_session, WORKER, "slow one")
+            assert await wait_for(gate.started.is_set)
+            said = await asyncio.to_thread(send_to_session, WORKER, "the next job", None, True, "next")
+            assert f"Sent to session {WORKER[:8]}" in said and "in a new conversation" in said, said
+        gate.go.set()
+        assert await wait_for(lambda: turns == ["slow one", "the next job"])
     assert [text for text, _ in held_in] == ["slow one", "the next job"]
     assert held_in[0][1] != held_in[1][1] == chat.conversation and chat.session_id == WORKER
 
@@ -609,26 +587,22 @@ def test_a_name_that_could_be_an_id_or_a_path_is_refused(live, name):
     assert addresses.name_problem(name)
 
 
-def test_a_name_goes_through_new_and_restart_and_belongs_to_one_live_chat(live):
+async def test_a_name_goes_through_new_and_restart_and_belongs_to_one_live_chat(live):
     chat = chat_as(CONVERSATION)
     chat.name = "worker-b"
     saved(live)
 
-    async def _run():
-        async with running(chat):
-            assert session_at("worker-b")["session_id"] == CONVERSATION
-            chat.handle("/new")
-            assert session_at("worker-b")["conversation"] == chat.conversation
-            assert "has the name worker-b already" in addresses.name_problem("worker-b")
-            result = CliRunner().invoke(cli, ["run", "code", "--name", "worker-b"])
-            assert result.exit_code == 1 and "has the name worker-b already" in result.output
-    asyncio.run(_run())
+    async with running(chat):
+        assert session_at("worker-b")["session_id"] == CONVERSATION
+        chat.handle("/new")
+        assert session_at("worker-b")["conversation"] == chat.conversation
+        assert "has the name worker-b already" in addresses.name_problem("worker-b")
+        result = CliRunner().invoke(cli, ["run", "code", "--name", "worker-b"])
+        assert result.exit_code == 1 and "has the name worker-b already" in result.output
     again = chat_as(chat.conversation)
 
-    async def _again():
-        async with running(again):
-            assert again.name == "worker-b" and entry_of(CONVERSATION)["name"] == "worker-b"
-    asyncio.run(_again())
+    async with running(again):
+        assert again.name == "worker-b" and entry_of(CONVERSATION)["name"] == "worker-b"
 
 
 async def test_a_question_can_be_answered_by_the_workers_name(live):

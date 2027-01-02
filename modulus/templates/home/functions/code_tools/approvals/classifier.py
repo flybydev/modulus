@@ -154,10 +154,8 @@ def classify(action: Action, find: Callable[[Action], dict[str, Any]] | None = N
         return Verdict("none", one_line(f"classifier error: {exc}", 120))
     if not isinstance(data, dict):
         return Verdict("none", "invalid classifier response")
-    answers: dict[str, Literal["allow", "ask", "avoid"]] = {
-        "allow": "allow", "ask": "ask", "avoid": "avoid"}
-    decision = answers.get(
-        str(data.get("decision") or "").strip().lower())
+    answers: dict[str, Literal["allow", "ask", "avoid"]] = {"allow": "allow", "ask": "ask", "avoid": "avoid"}
+    decision = answers.get(str(data.get("decision") or "").strip().lower())
     reason = one_line(str(data.get("reason") or ""), 120) or "no reason given"
     if decision is None:
         return Verdict("none", f"invalid classifier response: {reason}")

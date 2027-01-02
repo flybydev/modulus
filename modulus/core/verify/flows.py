@@ -61,8 +61,7 @@ def verify_condition(condition, where: str, step, project: Project) -> Iterator[
     if condition.json is not None and op == "in" and not isinstance(condition.value, list):
         yield f"{where} uses op = \"in\", so 'value' should be a list"
     if condition.function is not None:
-        problem = function_problem(condition.function)
-        if problem:
+        if problem := function_problem(condition.function):
             yield f"{where}: 'function' {problem}"
     if condition.tool is not None and not step.is_agent:
         yield f"{where} tests for a call to tool '{condition.tool}', but only an agent node calls tools"
@@ -81,8 +80,7 @@ def flow_path(start: str, target: str, project: Project, seen=None) -> list[str]
     flow = project.flows.get(start)
     for step in flow.steps.values() if flow else []:
         if step.is_flow and step.flow not in seen:
-            rest = flow_path(step.flow, target, project, seen)
-            if rest:
+            if rest := flow_path(step.flow, target, project, seen):
                 return [start] + rest
     return []
 
@@ -147,18 +145,15 @@ def verify_flow_step(flow, step, project: Project, node_types=None) -> Iterator[
         yield (f"runs flow '{step.flow}', which doesn't exist yet (flows/{step.flow}.toml): create it"
                f"{one_of(n for n in project.flows if n != flow.name)}")
         return
-    circle = flow_path(step.flow, flow.name, project)
-    if circle:
+    if circle := flow_path(step.flow, flow.name, project):
         yield f"runs flow '{step.flow}', which leads back here ({' → '.join([flow.name] + circle)}), so it would never end"
     if node_types is not None:
-        triggers = triggers_of(project.flows[step.flow], node_types)
-        if triggers:
+        if triggers := triggers_of(project.flows[step.flow], node_types):
             yield (f"runs flow '{step.flow}', which has triggers ({', '.join(triggers)}), so it can't run as a "
                    f"node: move the work into a flow without triggers")
     template = step.params.get("input")
     if template is not None:
-        problem = check_template(str(template))
-        if problem:
+        if problem := check_template(str(template)):
             yield f"has a problem in its 'input' template: {problem}"
     workspace = step.params.get("workspace")
     if workspace is not None:
@@ -411,8 +406,7 @@ def _verify_node_type(nt, project: Project) -> Iterator[str]:
         elif nt.kind == "reply" and not nt.has_callable("send"):
             yield f"{where}: reply node type '{nt.name}' has no send() function"
         elif nt.kind == "reply" and not nt.builtin:
-            hooks = [h for h in ("ask", "progress", "failed", "notify") if nt.has_callable(h)]
-            if hooks:
+            if hooks := [h for h in ("ask", "progress", "failed", "notify") if nt.has_callable(h)]:
                 yield (f"{where}: reply node type '{nt.name}' defines {', '.join(f'{h}()' for h in hooks)}, "
                        f"which only a trigger's module gets called with: move them to the "
                        f"trigger that starts the runs")

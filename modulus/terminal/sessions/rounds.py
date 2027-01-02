@@ -122,9 +122,7 @@ def ask_flow(hook: Callable[[], Any], trace: list[dict[str, Any]], seconds: floa
     thread.join(limit)
     if thread.is_alive():
         return [], f"it took more than {limit:g}s"
-    if failed:
-        return [], scrub_secrets(f"{type(failed[0]).__name__}: {failed[0]}")
-    return found, ""
+    return ([], scrub_secrets(f"{type(failed[0]).__name__}: {failed[0]}")) if failed else (found, "")
 
 
 def earlier(rounds: list[Round], result: str) -> list[Round]:

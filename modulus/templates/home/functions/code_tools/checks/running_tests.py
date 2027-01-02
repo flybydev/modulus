@@ -24,6 +24,7 @@ from code_tools.checks.suite_watch import NO_PROGRESS
 from code_tools.editing.diagnostics import tells_errors
 from code_tools.git.change_since import changed_files_since_baseline, is_test_file
 from code_tools.processes import run_process
+from code_tools.shell.approval import ask_if_named
 from code_tools.state import (
     background_processes,
     baselines,
@@ -625,6 +626,7 @@ def _targeted_tests(paths: list[str], keyword: str, changed: bool) -> str:
     args = " ".join(shlex.quote(f) for f in files) + (f" -k {shlex.quote(keyword)}" if keyword else "")
     marker_arg = " -m 'not slow'" if skip_slow else ""
     cmd = f"{command}{marker_arg} {args}".strip()
+    ask_if_named(cmd)
     counts = impact.test_counts(workspace())
     parallel = many_tests(_tests_named(files or ["."], counts), counts) and bool(parallel_option(command))
     # A test that fails only beside others would send the agent after a bug its change doesn't have
@@ -690,6 +692,7 @@ def _tests_before_change(paths: list[str], keyword: str) -> str:
         copied += [f for f in found if f not in copied]
         args.append("::".join([rel, *test]))
     cmd = f"{command} {' '.join(shlex.quote(a) for a in args)}" + (f" -k {shlex.quote(keyword)}" if keyword else "")
+    ask_if_named(cmd)
     result = _on_snapshot(cmd, copied, limit=TEST_TIMEOUT)
     if result is None:
         return "can't run tests on the code from before the change: git couldn't make a temporary worktree of it"
@@ -740,6 +743,7 @@ def run_tests(paths: Annotated[list[str] | None, "Test files or folders to run (
         return _tests_before_change(paths, keyword)
     if paths or keyword or changed:
         return _targeted_tests(paths or [], keyword, changed)
+    ask_if_named(test_command() or "")
     result = suite_result()
     if result["command"] is None:
         return result["summary"]

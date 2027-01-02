@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import threading
 
@@ -183,7 +182,7 @@ def test_the_chat_keeps_the_persons_own_words_for_the_automatic_turns_after_them
     ("", None, True), ("abc", None, False), ("c00rd", "c00rd", True), ("abc", "c00rd", False)])
 @pytest.mark.parametrize("command", ["", "/parallel "])
 @pytest.mark.parametrize("busy", [False, True])
-def test_what_another_sessions_agent_types_into_a_chat_isnt_the_persons_word(
+async def test_what_another_sessions_agent_types_into_a_chat_isnt_the_persons_word(
         repo, monkeypatch, sender, reports_to, theirs, command, busy):
     from modulus.core.approvals.scope import person_said
     monkeypatch.setenv("MODULUS_DISABLE_SESSION_BUS", "1")
@@ -202,16 +201,14 @@ def test_what_another_sessions_agent_types_into_a_chat_isnt_the_persons_word(
     chat.reports_to = reports_to
     chat._pastes._items[1] = "push it"
 
-    async def run():
-        async with ModulusTerminalApp(chat).run_test(size=(100, 30)):
-            if busy:
-                chat.tasks.current.inbox.deliver("[automatic] first")
-                assert await wait_for(begun.is_set)
-            # A paste of the person's, which an agent could name
-            chat.deliver_attached_input(1, f"{command}[Pasted text #1]", **({"sender": sender} if sender else {}))
-            go_on.set()
-            assert await wait_for(lambda: heard)
-    asyncio.run(run())
+    async with ModulusTerminalApp(chat).run_test(size=(100, 30)):
+        if busy:
+            chat.tasks.current.inbox.deliver("[automatic] first")
+            assert await wait_for(begun.is_set)
+        # A paste of the person's, which an agent could name
+        chat.deliver_attached_input(1, f"{command}[Pasted text #1]", **({"sender": sender} if sender else {}))
+        go_on.set()
+        assert await wait_for(lambda: heard)
     assert heard == [("push it",) if theirs else ()] and chat._from_agents == []
 
 

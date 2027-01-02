@@ -281,8 +281,7 @@ def job_environment() -> str:
         parts.append("## Your job\n\nKept here until the job is replaced, however long the conversation gets.\n\n"
                      + _asked(asked[0], REQUEST_CHARS, TASK_CHARS))
         if asked[1:]:
-            between, left_out = _newest([_asked(entry, ADDED_CHARS // 4, ADDED_CHARS // 4) for entry in asked[1:-1]],
-                                        ADDED_CHARS)
+            between, left_out = _newest([_asked(entry, ADDED_CHARS // 4, ADDED_CHARS // 4) for entry in asked[1:-1]], ADDED_CHARS)
             parts.append("### Handed to you since, while the job was under way"
                          + (f" (without the {left_out} oldest)" if left_out else ""))
             parts += [*between, _asked(asked[-1], REQUEST_CHARS, TASK_CHARS)]
@@ -308,8 +307,7 @@ def job_now() -> str:
         elif done:
             plan = [f"({done} finished item{'s' * (done != 1)} left out)", *left]
         parts.append("## Your plan for the job\n\n" + clip_middle("\n".join(plan), PLAN_CHARS))
-    decisions, left_out = _newest([f"{number}. {text}" for number, text in _numbered(job["decisions"]).items()],
-                                  DECISIONS_CHARS)
+    decisions, left_out = _newest([f"{number}. {text}" for number, text in _numbered(job["decisions"]).items()], DECISIONS_CHARS)
     if decisions:
         parts.append("## Decisions made for the job"
                      + (f" (without the {left_out} oldest)" if left_out else "") + "\n\n" + "\n".join(decisions))

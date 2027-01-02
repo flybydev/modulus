@@ -70,9 +70,7 @@ def rules_behind(command: str, typed: bool = False) -> list[str] | None:
 
 def set_aside() -> dict[str, str]:
     """The person's allow rules that auto mode sets aside, with why. None in another mode: there they count."""
-    if approval_mode() != "auto":
-        return {}
-    return {rule: why for rule in all_rules()[0] if (why := broad(rule))}
+    return {} if approval_mode() != "auto" else {rule: why for rule in all_rules()[0] if (why := broad(rule))}
 
 
 def say_set_aside(action: Action) -> None:

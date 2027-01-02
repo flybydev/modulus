@@ -91,12 +91,12 @@ def _logged_key(key: str, action: str) -> str:
 
 
 def log_decision(action: "Action", verdict: "Verdict | None", person: str | None, outcome: str, hard: bool = False,
-         question: str = "", batched: bool = False, scope: str = "", by: Literal["", "rule", "mode"] = "",
+         question: str = "", batched: bool = False, scope: str = "", by: Literal["", "rule", "mode", "session"] = "",
          rules: Collection[str] = (), answered_by: str = "") -> None:
     """
     Add a decision to the log: one the classifier or the person had a part in, one their @scope made beforehand (what
-    in it allowed the action is `scope`), or what went ahead `by` a saved rule (all the `rules` it took) or the mode
-    `allow`, which nobody decided on then: that goes to a file of its own, so it can't push the person's decisions out
+    in it allowed the action is `scope`), or what went ahead `by` a saved rule (all the `rules` it took), the mode
+    `allow` or (Claude Code's transcripts) a yes for the session: that goes to a file of its own, so it can't push the person's decisions out
     of what's read of theirs. A log that can't be written is skipped.
     What the classifier said to avoid is logged when the agent is told so ("avoided", with no `person`: nobody decided).
     A question that waits for the person is logged when it's asked ("pending") and when it's answered, with its id.

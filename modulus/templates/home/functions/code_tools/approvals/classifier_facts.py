@@ -152,8 +152,7 @@ def _holds_secrets(text: str) -> bool:
 # Where temporary files go besides $TMPDIR, as in the sandbox
 _TEMPORARY = ("/tmp", "/private/tmp")
 # Programs that write to, or delete, every file they're given
-_WRITES_ALL = {"rm", "rmdir", "unlink", "shred", "trash", "touch", "mkdir", "tee", "truncate", "chmod", "chown", "chgrp",
-               "mv"}
+_WRITES_ALL = {"rm", "rmdir", "unlink", "shred", "trash", "touch", "mkdir", "tee", "truncate", "chmod", "chown", "chgrp", "mv"}
 # Programs that write to their last argument
 _WRITES_LAST = {"cp", "ln"}
 # Shell words that write nothing
@@ -542,8 +541,7 @@ def _works_here(program: str, args: list[str]) -> bool:
     if program == "git" and args[:1] == ["clone"] and any(map(_CLONES_ELSEWHERE.fullmatch, args)):
         return False
     subcommands = _WORKS_HERE[program]
-    return subcommands is None or (
-        args[:1] != [] and args[0] in subcommands and not any(map(_ELSEWHERE.fullmatch, args)))
+    return subcommands is None or (args[:1] != [] and args[0] in subcommands and not any(map(_ELSEWHERE.fullmatch, args)))
 
 
 # ---------------------------------------------------------------------------

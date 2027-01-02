@@ -102,8 +102,7 @@ class ClaudePeerMessage:
 
 def socket_dirs() -> list[Path]:
     """Folders Claude Code puts session sockets in (``MODULUS_CLAUDE_SOCKETS`` overrides, for tests)."""
-    override = os.environ.get("MODULUS_CLAUDE_SOCKETS")
-    if override:
+    if override := os.environ.get("MODULUS_CLAUDE_SOCKETS"):
         return [Path(p) for p in override.split(os.pathsep) if p]
     uid = os.getuid() if hasattr(os, "getuid") else 0
     return [Path("/tmp/cc-socks"), Path(f"/tmp/cc-socks-{uid}")]
@@ -111,8 +110,7 @@ def socket_dirs() -> list[Path]:
 
 def registry_dir() -> Path:
     """Where Claude Code lists its sessions (``MODULUS_CLAUDE_SESSIONS`` overrides, for tests)."""
-    override = os.environ.get("MODULUS_CLAUDE_SESSIONS")
-    if override:
+    if override := os.environ.get("MODULUS_CLAUDE_SESSIONS"):
         return Path(override)
     base = os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
     return Path(base) / "sessions"
@@ -147,9 +145,7 @@ def _own_socket(path: Path) -> bool:
         st = os.lstat(path)
     except OSError:
         return False
-    if not stat.S_ISSOCK(st.st_mode):
-        return False
-    return not hasattr(os, "getuid") or st.st_uid == os.getuid()
+    return stat.S_ISSOCK(st.st_mode) and (not hasattr(os, "getuid") or st.st_uid == os.getuid())
 
 
 def _read_registry(directory: Path) -> dict[str, dict[str, Any]]:
@@ -185,8 +181,7 @@ def list_claude_sessions(*, check_start: bool = True) -> list[ClaudeSession]:
         except OSError:
             continue
         for name in names:
-            m = re.fullmatch(r"(\d+)\.sock", name)
-            if m:
+            if m := re.fullmatch(r"(\d+)\.sock", name):
                 candidates.append((directory / name, int(m.group(1))))
     for sock, data in registry.items():
         pid = data.get("pid")
@@ -312,8 +307,7 @@ def parse_frame(line: bytes | str) -> ClaudePeerMessage | None:
     sender = frame.get("from") if isinstance(frame.get("from"), str) else ""
     sender_name = ""
     text = content
-    m = _WRAPPER_RE.match(content.strip())
-    if m:
+    if m := _WRAPPER_RE.match(content.strip()):
         attrs = dict(_ATTR_RE.findall(m.group(1)))
         sender = sender or attrs.get("from", "")
         sender_name = attrs.get("from-name", "")
@@ -555,9 +549,7 @@ def inbox_listener(inbox: Any) -> dict[str, Any] | None:
     """The running listener of a task's inbox: {"listener", "name", "senders", "unregister"}, or None."""
     with _inbox_lock:
         entry = _inbox_listeners.get(id(inbox))
-    if entry is not None and not entry["listener"].running:
-        return None
-    return entry
+    return None if entry is not None and not entry["listener"].running else entry
 
 
 def listen_on_inbox(inbox: Any, name: str) -> dict[str, Any]:

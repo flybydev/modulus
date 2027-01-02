@@ -7,7 +7,7 @@ llm = "quick"
 # Brief workspace context: reads AGENTS.md only when a change needs it
 context = "functions/code.environment_brief"
 turn_context = "functions/code.now"
-tools = ["read_file", "outline", "definition", "references", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_python", "run_tests", "ask_user", "withdraw_question", "escalate", "web_search", "web_fetch", "models", "notes", "read_process", "stop_process", "list_processes", "checkpoint", "undo_to_checkpoint"]
+tools = ["read_file", "outline", "definition", "references", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_python", "run_tests", "ask_user", "withdraw_question", "propose_ask_rule", "escalate", "web_search", "web_fetch", "models", "notes", "read_process", "stop_process", "list_processes", "checkpoint", "undo_to_checkpoint"]
 # The MCP servers you added with /connect; this asks you before the first use of each tool
 connections = "functions/code.permit_connection"
 skills = "all"
@@ -113,6 +113,10 @@ function = "functions/code.ask_user"
 [tool.withdraw_question]
 type = "function"
 function = "functions/code.withdraw_question"
+
+[tool.propose_ask_rule]
+type = "function"
+function = "functions/code.propose_ask_rule"
 
 [tool.web_search]
 type = "function"

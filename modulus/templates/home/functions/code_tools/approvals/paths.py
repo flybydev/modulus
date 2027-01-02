@@ -74,6 +74,15 @@ def secrets_action(what: str) -> Action:
                   summary=f"read {what}", secrets=what)
 
 
+def as_named(path: str) -> str:
+    """A path as a rule about a file of the workspace has it: from its folder, without `./`. Elsewhere, the whole path."""
+    for folder in (workspace_or_start(), permission_workspace()):
+        full = Path(os.path.normpath(folder / os.path.expanduser(path)))
+        if folder in full.parents:
+            return str(full.relative_to(folder))
+    return os.path.normpath(os.path.expanduser(path))
+
+
 def with_tilde(folder: Path) -> str:
     home = Path.home().resolve()
     return f"~/{folder.relative_to(home).as_posix()}" if home in folder.parents else folder.as_posix().rstrip("/")
@@ -164,5 +173,6 @@ def settings_action(file: Path, before: str | None, after: str | None) -> Action
     return Action(
         "write", f"{verb} {with_tilde(file)}, {settings_file_name(file)}?\n\n{shown}\n\nIt decides what runs without a question, so each "
                  f"change to it is asked about.",
-        summary=f"{verb.lower()} {named}", path=file, change=change, person_decides=True, doing=f"{verb.lower()} {file}",
+        summary=f"{verb.lower()} {named}", path=file, change=change, person_decides=True, person_only=True,
+        doing=f"{verb.lower()} {file}",
         needs=f"changing {named}, needs a person's approval, and no one can approve it here", otherwise=LEAVE_SETTINGS)

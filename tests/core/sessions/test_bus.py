@@ -460,7 +460,7 @@ def test_sessions_with_the_same_id_in_two_long_homes_keep_their_own_sockets(tmp_
         first.stop()
 
 
-def test_start_session_bus_prints_warning_on_oserror(live, monkeypatch):
+async def test_start_session_bus_prints_warning_on_oserror(live, monkeypatch):
     """If SessionBusServer.start() fails with OSError, _start_session_bus prints a warning."""
     printed: list[str] = []
 
@@ -473,15 +473,10 @@ def test_start_session_bus_prints_warning_on_oserror(live, monkeypatch):
         raise OSError("bind failed")
 
     monkeypatch.setattr(SessionBusServer, "start", boom)
-
-    async def _run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)):
-            assert app._session_bus is None
-            for obj in chat.tasks.current.transcript:
-                printed.append(str(obj))
-
-    asyncio.run(_run())
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)):
+        assert app._session_bus is None
+        printed.extend(str(obj) for obj in chat.tasks.current.transcript)
     assert any("[modulus] warning: session messaging unavailable: bind failed" in line for line in printed)
 
 
@@ -628,7 +623,7 @@ async def test_a_watch_goes_on_after_a_request_that_asked_questions(worker_pane)
     inbox.cancel_all(close=True)
 
 
-def test_sessions_command_marks_live_sessions(live):
+async def test_sessions_command_marks_live_sessions(live):
     """/sessions marks currently running sessions with [live]."""
     printed: list[str] = []
 
@@ -638,15 +633,10 @@ def test_sessions_command_marks_live_sessions(live):
     record_session(chat.deployment.name, str(live), "dead-mark-2", snippet="stopped")
     orig_print = chat.console.print
     chat.console.print = lambda obj, *a, **kw: (printed.append(str(obj)), orig_print(obj, *a, **kw))
-
-    async def _run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)):
-            chat.handle("/sessions")
-            for obj in chat.tasks.current.transcript:
-                printed.append(str(obj))
-
-    asyncio.run(_run())
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)):
+        chat.handle("/sessions")
+        printed.extend(str(obj) for obj in chat.tasks.current.transcript)
     live_line = next(line for line in printed if "live-mark-1" in line)
     dead_line = next(line for line in printed if "dead-mark-2" in line)
     assert "[live]" in live_line

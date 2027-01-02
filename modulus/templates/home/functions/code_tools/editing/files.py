@@ -421,8 +421,7 @@ def _hits_in(out: str, regex: "re.Pattern") -> Hits | None:
     deadline = time.monotonic() + SEARCH_SECONDS
     with LineMatcher(regex) as matcher:
         for name, lines in printed.items():
-            matching = _matching(matcher, name, [text for _, text in lines], deadline)
-            if matching:
+            if matching := _matching(matcher, name, [text for _, text in lines], deadline):
                 hits.setdefault(name, []).extend((lines[n][0], lines[n][1].removesuffix("\r")) for n in matching)
     return hits
 
@@ -499,8 +498,7 @@ def _python_search(regex: "re.Pattern", target: Path, glob: str, secrets: bool) 
             except OSError as e:
                 skipped.append(f"{shown_path(file)} ({e.strerror or e})")
                 continue
-            found = _matching(matcher, shown_path(file), lines, deadline)
-            if found:
+            if found := _matching(matcher, shown_path(file), lines, deadline):
                 hits[shown_path(file)] = [(n + 1, lines[n].removesuffix("\r")) for n in found]
     more = f" and {len(skipped) - 5} more" if len(skipped) > 5 else ""
     return hits, [f"[not searched: {', '.join(skipped[:5])}{more}]"] if skipped else []

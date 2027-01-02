@@ -14,7 +14,8 @@ from code_tools.approvals.paths import path_action, settings_action
 from code_tools.approvals.permissions import permit
 
 from modulus.core.resources.agent import ORIGIN_WORKSPACE, Agent
-from modulus.core.resources.human import asking, question_info, unattended
+from modulus.core.resources.human import UNKNOWN, Answer, BatchedAnswer, asking, question_info, unattended
+from modulus.core.resources.inbox import TaskInbox, with_inbox
 from tests.support.approvals import (
     SESSION,
     Person,
@@ -115,6 +116,30 @@ def test_only_the_person_answers_what_is_theirs_alone(ask_mode):
         permit(_site("a.com"))
         permit(_site("a.com", person_only=True))
     assert marked == [False, True]
+
+
+def test_an_answer_that_isnt_the_persons_saves_nothing_however_it_arrives(ask_mode, capsys):
+    """Put now, kept for later, and in a batch: the last check, wherever an answer comes from."""
+    for by in ("session:boss", UNKNOWN):
+        for way in ("now", "kept", "batch"):
+            said = Answer("yes, always in every project", by)
+            got = []
+            box = TaskInbox(got.append)
+            with with_inbox(box), unattended() if way == "kept" else asking(
+                    lambda *_, way=way, said=said: BatchedAnswer(said, said.by) if way == "batch" else said):
+                refused = permit(_site("a.com"))
+                if way == "kept":
+                    box.answer_question(box.kept_questions()[0].id, said)
+                    refused = None if "allowed this" in got[0] else got[0]
+            assert refused is None and not saved_rules.user_rules_file().exists(), (by, way)
+            assert state.approved_keys and "no rule was saved" in capsys.readouterr().err, (by, way)
+            state.approved_keys.clear()
+            with asking(lambda *_, said=said: said):
+                allowed = permit(_site("a.com", person_only=True)) is None
+            # What's the person's alone isn't a session's to allow, and who an unknown one came from can't be said
+            assert allowed is (by == UNKNOWN), by
+            state.approved_keys.clear()
+            capsys.readouterr()
 
 
 @pytest.mark.parametrize("more", [{"secrets": ".env"}, {"person_decides": True}], ids=["secrets", "person_decides"])

@@ -26,6 +26,7 @@ from code_tools.shell.rules import (
     READ_ONLY,
     SAFE_COMMANDS,
     Grant,
+    asked_by,
     command_is_safe,
     denied_by,
     grant_for,
@@ -91,8 +92,7 @@ def _where_shown() -> str:
     it, whose path means nothing to them), else the folder with ~ for home."""
     from modulus.core.resources.agent import ORIGIN_WORKSPACE
 
-    origin = ORIGIN_WORKSPACE.get()
-    if origin:
+    if origin := ORIGIN_WORKSPACE.get():
         return Path(origin).name
     root = workspace()
     if _is_git_root(root):
@@ -139,8 +139,7 @@ def refuse_denied(command: str) -> None:
     Raise when a deny rule forbids a command (permit() checks too; this is for commands that run without it), or when it
     changes the stash from a flow's worktree, which no rule, answer or mode allows.
     """
-    rule = denied_by(command)
-    if rule:
+    if rule := denied_by(command):
         raise ValueError(f"the permission rule deny = {rule!r} forbids this command. Don't try to get around it: "
                          f"do without it, or ask the person")
     if in_flow_worktree() and changes_stash(command):
@@ -148,6 +147,12 @@ def refuse_denied(command: str) -> None:
                          "change an entry of the person or another session. To put edits aside, use checkpoint and "
                          "undo_to_checkpoint; to try the code from before, run_tests with before_change=true, or "
                          "`git archive <commit>` into a temporary folder")
+
+
+def ask_if_named(command: str) -> None:
+    """For a command that runs without permit(): raise when an ask rule names it and the person doesn't say yes."""
+    if asked_by(command) and (refused := _approve(command)):
+        raise ValueError(refused)
 
 
 def sandbox_or_approve(command: str) -> str | None:
@@ -228,7 +233,7 @@ def command_action(command: str, contained: bool = False, pane: str = "") -> Act
         covers="only this exact command" if as_it_is else _covers_text(needed or []),
         rule_covers="" if as_it_is else _covers_text(needed or [], saved=True),
         lasting=not as_it_is and all(grant.lasting for grant in needed or []),
-        danger=danger, destructive=destroys, denied=denied_by(command), secrets=secrets,
+        danger=danger, destructive=destroys, denied=denied_by(command), asks=asked_by(command), secrets=secrets,
         # What runs without asking by itself isn't something the person allowed: its tool lets it through before this
         allowed=command_is_safe(command) and not command_is_safe(command, saved=False), contained=contained,
         in_workspace=stays_inside(command, typed=bool(pane)),
@@ -239,6 +244,6 @@ def command_action(command: str, contained: bool = False, pane: str = "") -> Act
             action, contained=False, person_decides=True,
             otherwise="" if beyond == CONNECTS else
             "From a worktree, a rule for git counts for such a command only when it names it exactly, without a *")
-    return replace(action, contained=False, person_decides=True, otherwise=LEAVE_SETTINGS,
+    return replace(action, contained=False, person_decides=True, person_only=True, otherwise=LEAVE_SETTINGS,
                    needs=f"this command may change {settings}, {settings_file_name(settings)}, which needs a person's approval, and no one can "
                          f"approve it here")

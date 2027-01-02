@@ -56,26 +56,23 @@ def matched(n, process="p1"):
     return f"[automatic] background {process} (make (all) x) matched /ERR/ ({n} match{'es' * (n > 1)}):\n> ERR {n}"
 
 
-def test_wakeups_at_a_limit_wait_and_run_as_one_turn_when_it_allows(live):
+async def test_wakeups_at_a_limit_wait_and_run_as_one_turn_when_it_allows(live):
     turns = []
     chat = chat_of(turns, reports_to=BOSS)
-
-    async def _run():
-        async with running(chat):
-            inbox = paused(chat)
-            for text in ("[automatic] wake-up: look at CI", matched(1), "[automatic] wake-up: look at CI", matched(2),
-                         matched(1, "p2"), "[automatic] wake-up: look at CI"):
-                inbox.deliver(text)
-            await asyncio.sleep(0.3)
-            assert turns == []
-            chat.watchers_command("")
-            assert "1 per hour reached, 3 waiting" in first_task_transcript(chat) and first_task_transcript(chat).count("they wait until") == 1
-            # They're no work of the task: its coordinator doesn't wait for it
-            assert chat._session_bus_tasks()[0]["state"] == "idle"
-            an_hour_later(inbox)
-            assert await wait_for(lambda: turns)
-            await asyncio.sleep(0.3)
-    asyncio.run(_run())
+    async with running(chat):
+        inbox = paused(chat)
+        for text in ("[automatic] wake-up: look at CI", matched(1), "[automatic] wake-up: look at CI", matched(2),
+                     matched(1, "p2"), "[automatic] wake-up: look at CI"):
+            inbox.deliver(text)
+        await asyncio.sleep(0.3)
+        assert turns == []
+        chat.watchers_command("")
+        assert "1 per hour reached, 3 waiting" in first_task_transcript(chat) and first_task_transcript(chat).count("they wait until") == 1
+        # They're no work of the task: its coordinator doesn't wait for it
+        assert chat._session_bus_tasks()[0]["state"] == "idle"
+        an_hour_later(inbox)
+        assert await wait_for(lambda: turns)
+        await asyncio.sleep(0.3)
     [turn] = turns
     assert turn.startswith("[automatic]")
     order = [turn.index(part) for part in ("> ERR 2\n(This came 2 times", "p2", "look at CI\n(This came 3 times")]
@@ -83,98 +80,86 @@ def test_wakeups_at_a_limit_wait_and_run_as_one_turn_when_it_allows(live):
     assert sum("automatic wake-ups are paused" in r.text for r in reports.pending(BOSS)) == 1
 
 
-def test_the_persons_request_brings_along_what_waits_and_stays_the_persons(live):
+async def test_the_persons_request_brings_along_what_waits_and_stays_the_persons(live):
     turns = []
     chat = chat_of(turns)
-
-    async def _run():
-        async with running(chat):
-            inbox = paused(chat)
-            inbox.deliver("[automatic] wake-up: look at CI")
-            chat._textual_app._dispatch_text("how is it going?")
-            assert await wait_for(lambda: turns)
-            chat._textual_app._dispatch_text("and now?")
-            assert await wait_for(lambda: len(turns) == 2)
-            assert chat.tasks.tasks[1].said == ["how is it going?", "and now?"]
-            assert len(inbox._auto_turn_times) == 1
-    asyncio.run(_run())
+    async with running(chat):
+        inbox = paused(chat)
+        inbox.deliver("[automatic] wake-up: look at CI")
+        chat._textual_app._dispatch_text("how is it going?")
+        assert await wait_for(lambda: turns)
+        chat._textual_app._dispatch_text("and now?")
+        assert await wait_for(lambda: len(turns) == 2)
+        assert chat.tasks.tasks[1].said == ["how is it going?", "and now?"]
+        assert len(inbox._auto_turn_times) == 1
     assert persons_words(turns[0]) == "how is it going?" and "## Automatic messages that waited\n" in turns[0]
     assert "not the person's words" in turns[0] and "[automatic] wake-up: look at CI" in turns[0]
     assert turns[1] == "and now?"
 
 
-def test_a_wakeup_queued_before_the_limit_was_reached_waits_too(live):
+async def test_a_wakeup_queued_before_the_limit_was_reached_waits_too(live):
     turns, gate = [], Gate()
     chat = chat_of(turns, gate)
-
-    async def _run():
-        async with running(chat):
-            chat._textual_app._dispatch_text("slow one")
-            assert await wait_for(gate.started.is_set)
-            inbox = chat._ensure_task_inbox(chat.tasks.tasks[1])
-            inbox.deliver("[automatic] wake-up: look at CI")
-            assert chat.tasks.tasks[1].queued
-            inbox.record_auto_turn()
-            gate.go.set()
-            assert await wait_for(lambda: chat.tasks.tasks[1].held)
-            assert await wait_for(lambda: "they wait until" in first_task_transcript(chat))
-            an_hour_later(inbox)
-            assert await wait_for(lambda: len(turns) == 2)
-    asyncio.run(_run())
+    async with running(chat):
+        chat._textual_app._dispatch_text("slow one")
+        assert await wait_for(gate.started.is_set)
+        inbox = chat._ensure_task_inbox(chat.tasks.tasks[1])
+        inbox.deliver("[automatic] wake-up: look at CI")
+        assert chat.tasks.tasks[1].queued
+        inbox.record_auto_turn()
+        gate.go.set()
+        assert await wait_for(lambda: chat.tasks.tasks[1].held)
+        assert await wait_for(lambda: "they wait until" in first_task_transcript(chat))
+        an_hour_later(inbox)
+        assert await wait_for(lambda: len(turns) == 2)
     assert turns[1] == "[automatic] wake-up: look at CI"
 
 
 @pytest.mark.parametrize("how", ["later", "person", "withdrawn", "new"])
-def test_a_session_message_the_limit_holds_up_is_handled_once_and_can_be_withdrawn(live, how):
+async def test_a_session_message_the_limit_holds_up_is_handled_once_and_can_be_withdrawn(live, how):
     turns, gate = [], Gate()
     chat = chat_of(turns, gate)
     first = chat.session_id
 
     def state():
         return messages.status(first, "m1")["state"]
-
-    async def _run():
-        async with running(chat):
-            chat._textual_app._dispatch_text("slow one")
-            assert await wait_for(gate.started.is_set)
-            await asyncio.to_thread(send_session_message, WORKER, "by the way", from_info={"session": BOSS}, id="m1")
-            inbox = chat._ensure_task_inbox(chat.tasks.tasks[1])
-            inbox.record_auto_turn()
-            gate.go.set()
-            assert await wait_for(lambda: chat.tasks.tasks[1].held)
-            assert state() == "queued"
-            if how == "withdrawn":
-                await asyncio.to_thread(bus.withdraw_message, WORKER, "m1", BOSS)
-                assert state() == "withdrawn" and not chat.tasks.tasks[1].held
-                an_hour_later(inbox)
-                await asyncio.sleep(0.3)
-                return
+    async with running(chat):
+        chat._textual_app._dispatch_text("slow one")
+        assert await wait_for(gate.started.is_set)
+        await asyncio.to_thread(send_session_message, WORKER, "by the way", from_info={"session": BOSS}, id="m1")
+        inbox = chat._ensure_task_inbox(chat.tasks.tasks[1])
+        inbox.record_auto_turn()
+        gate.go.set()
+        assert await wait_for(lambda: chat.tasks.tasks[1].held)
+        assert state() == "queued"
+        if how == "withdrawn":
+            await asyncio.to_thread(bus.withdraw_message, WORKER, "m1", BOSS)
+            assert state() == "withdrawn" and not chat.tasks.tasks[1].held
+            an_hour_later(inbox)
+            await asyncio.sleep(0.3)
+        else:
             if how == "later":
                 an_hour_later(inbox)
             else:
                 chat._textual_app._dispatch_text("go on" if how == "person" else "/new")
             assert await wait_for(lambda: state() == "done")
             await asyncio.sleep(0.2)
-    asyncio.run(_run())
     assert sum("by the way" in turn for turn in turns) == (0 if how == "withdrawn" else 1)
     assert (turns[-1].startswith("go on")) == (how == "person")
 
 
-def test_new_ends_the_wakeups_that_waited(live):
+async def test_new_ends_the_wakeups_that_waited(live):
     turns = []
     chat = chat_of(turns)
-
-    async def _run():
-        async with running(chat):
-            paused(chat).deliver("[automatic] wake-up: look at CI")
-            chat._textual_app._dispatch_text("/new")
-            assert await wait_for(lambda: chat.conversation != WORKER)
-            await asyncio.sleep(0.3)
-    asyncio.run(_run())
+    async with running(chat):
+        paused(chat).deliver("[automatic] wake-up: look at CI")
+        chat._textual_app._dispatch_text("/new")
+        assert await wait_for(lambda: chat.conversation != WORKER)
+        await asyncio.sleep(0.3)
     assert turns == [] and not chat.tasks.tasks[1].held
 
 
-def test_new_ends_what_waits_in_every_task_before_it_lifts_the_limit(live, monkeypatch):
+async def test_new_ends_what_waits_in_every_task_before_it_lifts_the_limit(live, monkeypatch):
     """The app lets go what waits as soon as the limit allows it, also while /new is still at work."""
     turns, lift = [], TaskInbox.reset_auto_limits
     chat = chat_of(turns)
@@ -183,81 +168,72 @@ def test_new_ends_what_waits_in_every_task_before_it_lifts_the_limit(live, monke
         lift(self)
         time.sleep(0.5)
     monkeypatch.setattr(TaskInbox, "reset_auto_limits", slow)
-
-    async def _run():
-        async with running(chat):
-            tasks = [chat.tasks.tasks[1], chat.tasks.new()]
-            for task in tasks:
-                inbox = chat._ensure_task_inbox(task)
-                inbox.record_auto_turn()
-                inbox.deliver(f"[automatic] wake-up: look at CI, task {task.id}")
-            assert all(task.held for task in tasks)
-            chat._textual_app._dispatch_text("/new", task=tasks[0])
-            assert await wait_for(lambda: chat.conversation != WORKER)
-            await asyncio.sleep(0.3)
-            assert not any(task.held or task.queued for task in tasks)
-    asyncio.run(_run())
+    async with running(chat):
+        tasks = [chat.tasks.tasks[1], chat.tasks.new()]
+        for task in tasks:
+            inbox = chat._ensure_task_inbox(task)
+            inbox.record_auto_turn()
+            inbox.deliver(f"[automatic] wake-up: look at CI, task {task.id}")
+        assert all(task.held for task in tasks)
+        chat._textual_app._dispatch_text("/new", task=tasks[0])
+        assert await wait_for(lambda: chat.conversation != WORKER)
+        await asyncio.sleep(0.3)
+        assert not any(task.held or task.queued for task in tasks)
     assert turns == []
 
 
-def test_what_waits_is_still_there_after_a_restart(live, tmp_path, monkeypatch):
+async def test_what_waits_is_still_there_after_a_restart(live, tmp_path, monkeypatch):
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
     turns = []
-
-    async def _run():
-        first = chat_of(turns)
-        first.deployment.name = "code"
-        async with running(first):
-            inbox = paused(first)
-            inbox.deliver("[automatic] wake-up: look at CI")
-            inbox.deliver("[automatic] wake-up: look at CI")
-        second = chat_of(turns)
-        second.deployment.name = "code"
-        async with running(second):
-            assert await wait_for(lambda: second.tasks.tasks[1].held)
-            await asyncio.sleep(0.2)
-            assert turns == []
-            an_hour_later(second.tasks.tasks[1].inbox)
-            assert await wait_for(lambda: turns)
-    asyncio.run(_run())
+    first = chat_of(turns)
+    first.deployment.name = "code"
+    async with running(first):
+        inbox = paused(first)
+        inbox.deliver("[automatic] wake-up: look at CI")
+        inbox.deliver("[automatic] wake-up: look at CI")
+    second = chat_of(turns)
+    second.deployment.name = "code"
+    async with running(second):
+        assert await wait_for(lambda: second.tasks.tasks[1].held)
+        await asyncio.sleep(0.2)
+        assert turns == []
+        an_hour_later(second.tasks.tasks[1].inbox)
+        assert await wait_for(lambda: turns)
     assert len(turns) == 1 and "look at CI\n(This came 2 times" in turns[0]
 
 
 @pytest.mark.parametrize("end", ["withdraw", "dismiss", "restart"])
-def test_of_two_held_messages_that_say_the_same_each_has_its_own_end(live, end):
+async def test_of_two_held_messages_that_say_the_same_each_has_its_own_end(live, end):
     turns, gate = [], Gate()
     chat = chat_of(turns, gate)
 
     def states():
         return [messages.status(WORKER, id)["state"] for id in ("m1", "m2")]
-
-    async def _run():
-        async with running(chat):
-            chat._textual_app._dispatch_text("slow one")
-            assert await wait_for(gate.started.is_set)
-            for id in ("m1", "m2"):
-                await asyncio.to_thread(send_session_message, WORKER, "go on", from_info={"session": BOSS}, id=id)
-            task = chat.tasks.tasks[1]
-            inbox = chat._ensure_task_inbox(task)
-            inbox.record_auto_turn()
-            gate.go.set()
-            assert await wait_for(lambda: len(task.held.messages()) == 2)
-            if end == "withdraw":
-                await asyncio.to_thread(bus.withdraw_message, WORKER, "m2", BOSS)
-                assert states() == ["queued", "withdrawn"]
-                an_hour_later(inbox)
-                assert await wait_for(lambda: states() == ["done", "withdrawn"])
-            elif end == "dismiss":
-                chat.sent.dismissed(task)
-                assert states() == ["dropped", "dropped"]
-        if end == "restart":
-            assert states() == ["queued", "queued"]
-            back = chat_of(turns)
-            async with running(back):
-                # The limit is one turn an hour, so each needs an hour of its own
-                inbox = back._ensure_task_inbox(back.tasks.tasks[1])
-                assert await wait_for(lambda: an_hour_later(inbox) or states() == ["done", "done"])
-    asyncio.run(_run())
+    async with running(chat):
+        chat._textual_app._dispatch_text("slow one")
+        assert await wait_for(gate.started.is_set)
+        for id in ("m1", "m2"):
+            await asyncio.to_thread(send_session_message, WORKER, "go on", from_info={"session": BOSS}, id=id)
+        task = chat.tasks.tasks[1]
+        inbox = chat._ensure_task_inbox(task)
+        inbox.record_auto_turn()
+        gate.go.set()
+        assert await wait_for(lambda: len(task.held.messages()) == 2)
+        if end == "withdraw":
+            await asyncio.to_thread(bus.withdraw_message, WORKER, "m2", BOSS)
+            assert states() == ["queued", "withdrawn"]
+            an_hour_later(inbox)
+            assert await wait_for(lambda: states() == ["done", "withdrawn"])
+        elif end == "dismiss":
+            chat.sent.dismissed(task)
+            assert states() == ["dropped", "dropped"]
+    if end == "restart":
+        assert states() == ["queued", "queued"]
+        back = chat_of(turns)
+        async with running(back):
+            # The limit is one turn an hour, so each needs an hour of its own
+            inbox = back._ensure_task_inbox(back.tasks.tasks[1])
+            assert await wait_for(lambda: an_hour_later(inbox) or states() == ["done", "done"])
     assert sum("go on" in turn for turn in turns) == {"withdraw": 1, "dismiss": 0, "restart": 2}[end]
 
 
@@ -296,31 +272,25 @@ def test_a_report_that_waits_at_the_limit_doesnt_save_the_session_each_time(live
     assert saved and task.held
 
 
-def test_a_refused_session_message_doesnt_use_up_the_word_that_wakeups_wait(live):
+async def test_a_refused_session_message_doesnt_use_up_the_word_that_wakeups_wait(live):
     chat = chat_of([], reports_to=BOSS)
-
-    async def _run():
-        async with running(chat):
-            inbox = paused(chat)
-            with pytest.raises(ValueError, match="paused"):
-                chat.deliver_session_message(1, {"session": BOSS}, "by the way")
-            inbox.deliver("[automatic] wake-up: look at CI")
-            await asyncio.sleep(0.2)
-            assert first_task_transcript(chat).count("they wait until") == 1
-    asyncio.run(_run())
+    async with running(chat):
+        inbox = paused(chat)
+        with pytest.raises(ValueError, match="paused"):
+            chat.deliver_session_message(1, {"session": BOSS}, "by the way")
+        inbox.deliver("[automatic] wake-up: look at CI")
+        await asyncio.sleep(0.2)
+        assert first_task_transcript(chat).count("they wait until") == 1
     assert sum("automatic wake-ups are paused" in r.text for r in reports.pending(BOSS)) == 1
 
 
-def test_a_withdrawn_wakeup_doesnt_wait_any_more(live):
+async def test_a_withdrawn_wakeup_doesnt_wait_any_more(live):
     chat = chat_of([])
-
-    async def _run():
-        async with running(chat):
-            inbox = paused(chat)
-            inbox.deliver("[automatic] session x asks: may I?")
-            assert inbox.withdraw("[automatic] session x asks: may I?") and not chat.tasks.tasks[1].held
-            assert not inbox.withdraw("[automatic] session x asks: may I?")
-    asyncio.run(_run())
+    async with running(chat):
+        inbox = paused(chat)
+        inbox.deliver("[automatic] session x asks: may I?")
+        assert inbox.withdraw("[automatic] session x asks: may I?") and not chat.tasks.tasks[1].held
+        assert not inbox.withdraw("[automatic] session x asks: may I?")
 
 
 @given(st.lists(st.one_of(st.integers(0, 40).map(lambda n: f"[automatic] wake-up: {n}"),
@@ -457,18 +427,15 @@ def test_the_list_of_runs_shows_the_persons_words(tmp_path):
     assert record.describe()["text"] == ASKED and record.data["text"] == BOTH
 
 
-def test_a_chat_marks_what_it_adds_and_keeps_its_own_lists_clean(live):
+async def test_a_chat_marks_what_it_adds_and_keeps_its_own_lists_clean(live):
     turns = []
     chat = chat_of(turns)
-
-    async def _run():
-        async with running(chat):
-            paused(chat).deliver("[automatic] wake-up: don't commit anything")
-            chat._textual_app._dispatch_text(ASKED)
-            assert await wait_for(lambda: turns)
-            task = chat.tasks.tasks[1]
-            assert [r["text"] for r in task.requests] == [ASKED] and task.said == [ASKED]
-    asyncio.run(_run())
+    async with running(chat):
+        paused(chat).deliver("[automatic] wake-up: don't commit anything")
+        chat._textual_app._dispatch_text(ASKED)
+        assert await wait_for(lambda: turns)
+        task = chat.tasks.tasks[1]
+        assert [r["text"] for r in task.requests] == [ASKED] and task.said == [ASKED]
     assert "don't commit anything" in turns[0] and persons_words(turns[0]) == ASKED
 
 

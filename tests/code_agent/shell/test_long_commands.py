@@ -101,7 +101,7 @@ def test_patterns_that_read_a_word_once_find_what_the_plain_ones_do():
     braces = re.compile(r"(?<!\$)\{[^{}]*,[^{}]*\}")
     wrong = [text for text in texts("{},$a", 6) if bool(unread.search(text)) != bool(parsing.UNREAD.search(text))
              or bool(git_unread.search(text)) != bool(git_reach._UNREAD.search(text))
-             or braces.sub("*", text) != shell_rules._BRACES.sub("*", text)]
+             or braces.sub("*", text) != shell_rules.BRACES.sub("*", text)]
     names = list(texts("[]!a", 3))
     wrong += [pattern for pattern in texts("[]!a", 5)
               if fnmatch.filter([*names, pattern], pattern) != fnmatch.filter([*names, pattern], parsing.with_brackets_closed(pattern))]

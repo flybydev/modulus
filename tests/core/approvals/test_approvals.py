@@ -241,35 +241,33 @@ def test_stopping_the_task_releases_every_question_of_a_batch(repo, session):
     assert not made(repo)
 
 
-def test_what_comes_while_a_question_is_open_joins_the_next_one(repo, monkeypatch):
+async def test_what_comes_while_a_question_is_open_joins_the_next_one(repo, monkeypatch):
     """Questions from threads of their own, without anything saying they come together."""
     monkeypatch.setenv("MODULUS_DISABLE_SESSION_BUS", "1")
     monkeypatch.setattr(bottom_dock, "KEPT_QUESTION_PAUSE", 0.0)
     chat = make_chat()
     got = {}
 
-    async def main():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(110, 40)) as pilot:
-            task = chat.tasks.current
-            ask = chat._make_task_asker(task)
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(110, 40)) as pilot:
+        task = chat.tasks.current
+        ask = chat._make_task_asker(task)
 
-            def one(command):
-                with asking(ask):
-                    got[command] = shell._approve(command)
-            threads = [threading.Thread(target=one, args=(c,), daemon=True) for c in THREE]
-            threads[0].start()
-            await until(lambda: task.questions)
-            for thread in threads[1:]:
-                thread.start()
-            await until(lambda: len(task.gathering) == 2)
-            # What the person is looking at doesn't change under their fingers
-            assert len(task.questions) == 1 and "batch" not in task.questions[0]
-            await pilot.press("1")
-            assert len(task.questions) == 1 and len(task.questions[0]["batch"]) == 2
-            await pilot.press("1")
-            await until(lambda: len(got) == 3)
-    asyncio.run(main())
+        def one(command):
+            with asking(ask):
+                got[command] = shell._approve(command)
+        threads = [threading.Thread(target=one, args=(c,), daemon=True) for c in THREE]
+        threads[0].start()
+        await until(lambda: task.questions)
+        for thread in threads[1:]:
+            thread.start()
+        await until(lambda: len(task.gathering) == 2)
+        # What the person is looking at doesn't change under their fingers
+        assert len(task.questions) == 1 and "batch" not in task.questions[0]
+        await pilot.press("1")
+        assert len(task.questions) == 1 and len(task.questions[0]["batch"]) == 2
+        await pilot.press("1")
+        await until(lambda: len(got) == 3)
     assert got == dict.fromkeys(THREE)
 
 

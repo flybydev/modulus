@@ -16,6 +16,7 @@ chat puts them to the person once they're back, and the answer is delivered as a
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import threading
 import time
@@ -196,10 +197,8 @@ class TaskInbox:
     def _notify_change(self) -> None:
         cb = self._on_change
         if cb is not None:
-            try:
+            with contextlib.suppress(Exception):
                 cb()
-            except Exception:
-                pass
 
     @property
     def pending_count(self) -> int:
@@ -227,9 +226,7 @@ class TaskInbox:
     def remaining_auto_cost(self) -> float | None:
         """Remaining automatic dollar budget for this task, or None if unlimited."""
         with self._lock:
-            if self.max_auto_cost <= 0:
-                return None
-            return max(0.0, self.max_auto_cost - self._auto_cost)
+            return None if self.max_auto_cost <= 0 else max(0.0, self.max_auto_cost - self._auto_cost)
 
     def mark_paused_notified(self) -> bool:
         """Return True the first time a pause is reported (False on subsequent calls until reset)."""
@@ -644,10 +641,8 @@ class TaskInbox:
             if entry is None:
                 return False
             self._keep_ended_locked(entry, "stopped")
-        try:
+        with contextlib.suppress(Exception):
             entry.cancel()
-        except Exception:
-            pass
         self._notify_change()
         return True
 
@@ -697,10 +692,8 @@ class TaskInbox:
             self._ended.clear()
             self._shells = shells
         for e in [*entries, *firing]:
-            try:
+            with contextlib.suppress(Exception):
                 e.cancel()
-            except Exception:
-                pass
         if not close and (entries or cleared):
             self._notify_change()
         return len(entries)

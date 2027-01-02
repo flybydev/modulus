@@ -230,33 +230,29 @@ def test_a_report_says_its_version(live):
     assert other.protocol == 9 and reports.leave(BOSS, other.id) and reports.pending(BOSS)[0].protocol == 9
 
 
-def test_a_report_reaches_the_coordinator_as_it_is(quick):
+async def test_a_report_reaches_the_coordinator_as_it_is(quick):
     turns = []
     put_report(old_report())
 
-    async def _run():
-        async with running(coordinator(turns)):
-            assert await wait_for(lambda: turns and reports.pending(BOSS) == [])
-    asyncio.run(_run())
+    async with running(coordinator(turns)):
+        assert await wait_for(lambda: turns and reports.pending(BOSS) == [])
     [told] = turns
     assert told.endswith(f"--- Report from session {WORKER}, task #1 ---\nfinished (done)")
 
 
-def test_a_report_of_an_unknown_kind_reaches_the_coordinator_with_the_reason(quick):
+async def test_a_report_of_an_unknown_kind_reaches_the_coordinator_with_the_reason(quick):
     turns = []
     # Not a short one: list_sessions also shows the folder, whose random name can have that in it
     unknown = "handover-of-the-parser"
     put_report(old_report(id=unknown, kind="handover", text="Take over the parser.", standing=True, protocol=9, goal="parser"))
 
-    async def _run():
-        async with running(coordinator(turns)):
-            assert await wait_for(lambda: turns)
-            with bus.with_session_context(BOSS, 1, str(quick)):
-                refused = await asyncio.to_thread(answer_session, WORKER, unknown, "yes")
-                assert "can't be answered" in refused and "unknown report type: 'handover'" in refused
-                assert unknown not in await asyncio.to_thread(list_sessions)
-            assert [r.id for r in reports.pending(BOSS)] == [unknown]
-    asyncio.run(_run())
+    async with running(coordinator(turns)):
+        assert await wait_for(lambda: turns)
+        with bus.with_session_context(BOSS, 1, str(quick)):
+            refused = await asyncio.to_thread(answer_session, WORKER, unknown, "yes")
+            assert "can't be answered" in refused and "unknown report type: 'handover'" in refused
+            assert unknown not in await asyncio.to_thread(list_sessions)
+        assert [r.id for r in reports.pending(BOSS)] == [unknown]
     [told] = turns
     assert told.startswith("[automatic] 1 report from") and "Take over the parser." in told
     assert "unknown report type: 'handover'" in told and "speaks protocol 9" in told
@@ -268,18 +264,16 @@ def test_a_report_of_an_unknown_kind_reaches_the_coordinator_with_the_reason(qui
     ({"protocol": "two"}, "its protocol can't be read"),
     ({"worker": ...}, "it has no worker"),
 ])
-def test_a_report_that_cant_be_read_is_skipped_with_the_reason_and_holds_up_no_other(quick, change, why):
+async def test_a_report_that_cant_be_read_is_skipped_with_the_reason_and_holds_up_no_other(quick, change, why):
     turns = []
     broken = {k: v for k, v in old_report(**{"id": "broken", "protocol": 9, **change}).items() if v is not ...}
     put_report(broken)
     put_report(old_report())
     chat = coordinator(turns)
 
-    async def _run():
-        async with running(chat):
-            assert await wait_for(lambda: turns and reports.pending(BOSS) == [])
-            assert await wait_for(lambda: why in transcript(chat))
-            assert transcript(chat).count("was skipped") == 1
-    asyncio.run(_run())
+    async with running(chat):
+        assert await wait_for(lambda: turns and reports.pending(BOSS) == [])
+        assert await wait_for(lambda: why in transcript(chat))
+        assert transcript(chat).count("was skipped") == 1
     assert len(turns) == 1 and "finished (done)" in turns[0]
     assert (reports.folder() / BOSS / "broken.json").exists()

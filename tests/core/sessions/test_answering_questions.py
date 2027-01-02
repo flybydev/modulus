@@ -9,6 +9,9 @@ from __future__ import annotations
 import asyncio
 import json
 import shlex
+import sys
+from contextlib import nullcontext
+from types import SimpleNamespace
 
 import pytest
 from code_tools.coordination import rex
@@ -16,12 +19,13 @@ from code_tools.coordination.sessions import answer_session, list_sessions
 from code_tools.processes import run_process
 from code_tools.shell.approval import _approve
 
+from modulus.core.resources.human import asking
 from modulus.core.sessions import reports
-from modulus.core.sessions.bus import with_session_context
+from modulus.core.sessions.bus import SESSION_ENV, AttachConnection, with_session_context
 from tests.support.python_process import python_command, python_env
 from tests.support.questions import answer_here, ask, asker, coordinator, pending_ids, quiet, the_question
 from tests.support.sessions import BOSS, OTHER, WORKER, chat_as, running
-from tests.support.tool_parts import shell
+from tests.support.tool_parts import refused, shell
 from tests.support.waiting import wait_for
 
 pytestmark = pytest.mark.usefixtures("quick_questions")
@@ -168,6 +172,7 @@ async def test_modulus_answer_answers_a_hard_limit_as_the_person(live, monkeypat
     from modulus.cli.commands.attach import answer_question
 
     monkeypatch.setenv("MODULUS_CWD", str(live))
+    monkeypatch.delenv(SESSION_ENV, raising=False)      # set when an agent runs the tests
     got = []
     worker = chat_as(WORKER, BOSS, lambda text: got.append(_approve("sudo rm -rf /")) or "done")
 
@@ -178,6 +183,141 @@ async def test_modulus_answer_answers_a_hard_limit_as_the_person(live, monkeypat
         assert await asyncio.to_thread(answer_question, "wwww", pending_ids()[0], "yes") == 0
         assert await wait_for(lambda: got == [None])
         assert await wait_for(lambda: pending_ids() == [])
+
+
+@pytest.mark.parametrize("way, always", [
+    ("answer_session", "refused"), ("modulus answer by an agent", "refused"), ("modulus answer by a script", "this session"),
+    ("modulus answer in a terminal", "saved"), ("attach", "saved"), ("pane", "saved")])
+async def test_only_the_persons_yes_always_saves_a_rule(live, repo, monkeypatch, way, always):
+    from modulus.cli.commands.attach import answer_question
+
+    printed = []
+    monkeypatch.setitem(answer_question.__globals__, "_print_json", lambda value: printed.append(str(value)))
+    monkeypatch.delenv(SESSION_ENV, raising=False)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: way != "modulus answer by a script"))
+    rules = live / "permissions.toml"
+    got = []
+    worker = chat_as(WORKER, BOSS, lambda text: got.append(_approve(text)) or "done")
+
+    def give(answer):
+        [question] = pending_ids()
+        if way in ("pane", "attach"):
+            answer = the_question(worker)["choices"][int(answer) - 1]
+        if way == "pane":
+            answer_here(worker, answer)
+            return ""
+        if way == "attach":
+            connection = AttachConnection(WORKER)
+            connection.answer(question, answer)
+            connection.close()
+            return ""
+        with with_session_context(BOSS, 1, str(live)) if "agent" in way or way == "answer_session" else nullcontext():
+            if way == "answer_session":
+                return answer_session("wwww", question, answer)
+            answer_question("wwww", question, answer)
+            return printed[-1]
+
+    async with running(worker):
+        ask(worker, "touch a.txt")
+        assert await wait_for(pending_ids)
+        if always == "refused":
+            for words in ("3", "5", "yes, always", " YES, always in every project: `touch`"):
+                said = await asyncio.to_thread(give, words)
+                assert "only the person saves a rule" in said and "yes, for this session" in said and "pass_up" in said, said
+                assert worker.tasks.current.questions and got == [] and not rules.exists()
+            await asyncio.to_thread(give, "yes")        # what was the coordinator's to give still is
+            assert await wait_for(lambda: got == [None] and worker.tasks.current.status == "done" and not pending_ids())
+            ask(worker, "touch b.txt")
+            assert await wait_for(pending_ids)
+        said = await asyncio.to_thread(give, "2" if always == "refused" else "3")
+        assert await wait_for(lambda: got[-1:] == [None] and worker.tasks.current.status == "done" and not pending_ids())
+        assert rules.exists() is (always == "saved") and ("no rule was saved" in said) is (always == "this session")
+        asked = len(got)
+        ask(worker, "touch c.txt")                      # for the session, either way
+        assert await wait_for(lambda: got[asked:] == [None]) and not pending_ids()
+
+
+async def test_an_agent_cant_type_the_persons_answer_into_the_chat_that_asks(live, repo, monkeypatch):
+    monkeypatch.setenv("REX_BLOCK", "block:9")      # where the worker says it runs
+    typed = []
+    monkeypatch.setattr(rex, "rex_available", lambda: "rex")
+    monkeypatch.setattr(rex, "run_program", lambda args, timeout=30: (
+        typed.append(args[-1]) if args[1] in ("send", "send-key") else None) or (0, ""))
+    monkeypatch.setattr(rex, "rex_panes", {"block:9"})
+    monkeypatch.setattr(rex, "_typed", {})
+    monkeypatch.setattr(shell, "run_process", lambda command, *_, **__: typed.append(command) or (0, ""))
+    worker = chat_as(WORKER, BOSS, lambda text: str(_approve(text)))
+
+    async def says(**what):
+        def call():
+            with with_session_context(BOSS, 1, str(live)), asking(lambda *_: "yes"):
+                return shell.run_command(**what) if "command" in what else rex.send_terminal("block:9", **what)
+        try:
+            return await asyncio.to_thread(call)
+        except ValueError as exc:
+            return str(exc)
+
+    answers = [{"text": "1"}, {"key": "y"}, {"key": "enter"}, {"command": "rex send -b block:9 yes"},
+               {"command": "true && rex send-key -b block:9 enter"}, {"command": "rex send --block=block:9 yes"}]
+    async with running(worker):
+        for command in ("sudo rm -rf /", "touch a.txt"):        # only theirs to allow, and one that offers "yes, always"
+            ask(worker, command)
+            assert await wait_for(pending_ids)
+            for answer in answers:
+                assert "only the person may answer" in await says(**answer), answer
+            assert typed == [] and worker.tasks.current.questions
+            await says(key="ctrl-c")
+            assert typed.pop() == "ctrl-c" and not typed
+            answer_here(worker, "no")
+            assert await wait_for(lambda: worker.tasks.current.status == "done" and not pending_ids())
+        await says(text="go on")
+        assert typed.pop(0) == "go on"
+        typed.clear()
+
+        def unreadable(*_, **__):
+            raise OSError("no reply")
+        monkeypatch.setattr(AttachConnection, "__init__", unreadable)
+        assert "can't be read" in await says(text="1") and not typed
+        await says(key="ctrl-c")
+        assert typed == ["ctrl-c"]
+
+
+async def test_an_agent_cant_send_the_command_that_saves_a_rule(live):
+    got = []
+    worker = chat_as(WORKER, BOSS, lambda text: got.append(text) or "done")
+
+    def send(text):
+        connection = AttachConnection(WORKER)
+        try:
+            with with_session_context(BOSS, 1, str(live)):
+                connection.send_and_wait(1, text)
+        finally:
+            connection.close()
+    async with running(worker):
+        for text in ("/permissions allow 1", " /Permissions  ALLOW 1 always"):
+            with pytest.raises(OSError, match="only the person saves a rule"):
+                await asyncio.to_thread(send, text)
+        await asyncio.to_thread(send, "Say what /permissions allow does")
+        assert await wait_for(lambda: got == ["Say what /permissions allow does"])
+
+
+@pytest.mark.parametrize("command", [
+    "env -u MODULUS_SESSION modulus answer wwww q1 yes", "MODULUS_SESSION= modulus answer wwww q1 yes",
+    "env -i modulus attach wwww", "unset MODULUS_SESSION; modulus answer wwww q1 yes"])
+def test_a_command_cant_hide_whose_answer_it_gives(live, repo, monkeypatch, command):
+    monkeypatch.setenv("CODE_APPROVALS", "allow")
+    monkeypatch.setattr(rex, "rex_available", lambda: "rex")
+    for run in (shell.run_command, rex.open_terminal):
+        with refused("would count as the person's own"):
+            run(command)
+    for typed in ("modulus answer wwww q1 yes", "modulus --project ~/.modulus -c answer wwww q1 yes", "! uv run modulus attach wwww",
+                  "bash <<< 'python -m modulus answer wwww q1 yes'"):
+        with refused("would count as the person's own"):
+            rex.open_terminal(typed)     # a new pane has no session of its own
+        with refused("would count as the person's own"):
+            shell.run_command(f"rex send -b block:1 {shlex.quote(typed)}")
+    for said in ("Document modulus attach in running.md", "rg 'MODULUS_SESSION|modulus answer' docs", "modulus send wwww 'answer it'"):
+        rex.refuse_as_the_person(said, pane=True)
 
 
 async def test_a_question_passed_up_is_left_to_the_person(live, monkeypatch):

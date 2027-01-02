@@ -98,8 +98,7 @@ def _count(tokens: int) -> str:
 
 def _spent(done: dict[str, Any], tokens: dict[str, int], covered: bool) -> list[str]:
     """What a request took. Dollars say nothing when a subscription pays or no price is known: then its tokens do."""
-    said = [] if done.get("cost") is None else [money(done["cost"]) if done["cost"] else
-                                                "$0 (subscription)" if covered else "$0"]
+    said = [] if done.get("cost") is None else [money(done["cost"]) if done["cost"] else "$0 (subscription)" if covered else "$0"]
     if tokens and not done.get("cost"):
         cached = f" ({tokens['cached_input'] * 100 // tokens['input']}% cached)" if tokens["cached_input"] and tokens["input"] else ""
         said.append(f"{_count(tokens['input'])} tokens read{cached}, {_count(tokens['output'])} written")
@@ -157,8 +156,7 @@ def _outcome(done: dict[str, Any], request: str, after: list[str], job: Job | No
         result["cut_short"] = cut
     if risks:
         result["risks"] = risks
-    said = str(done.get("result") or done.get("error") or "").strip()
-    if said:
+    if said := str(done.get("result") or done.get("error") or "").strip():
         left = MAX_OUTCOME_BYTES - json_size("\n".join(lines)) - 200
         said = cut_to(said, max(0, min(MAX_RESULT_BYTES, left)))
         result["error" if status == "error" else "answer"] = said
@@ -244,8 +242,7 @@ class OutcomesMixin(ChatHost):
         """A line for each queued message that's no longer queued and never ran (caller holds _input_lock)."""
         lost = [one for one in task.sent if not any(one is queued for queued in task.queued)]
         task.sent = [one for one in task.sent if not any(one is gone for gone in lost)]
-        return [f"The queued message {quoted(one)} didn't run: it was removed from the queue, or changed there."
-                for one in lost]
+        return [f"The queued message {quoted(one)} didn't run: it was removed from the queue, or changed there." for one in lost]
 
     def _what_follows(self, task: Task) -> str:
         """What the task does next, or that it's idle, and which merges still go on (caller holds _input_lock)."""
@@ -314,8 +311,7 @@ class OutcomesMixin(ChatHost):
         finally:
             task.telling = False
 
-    def _ask_flow(self, task: Task, name: str, trace: list[dict[str, Any]], read: Callable[[Any], list[T]],
-                  what: str) -> list[T]:
+    def _ask_flow(self, task: Task, name: str, trace: list[dict[str, Any]], read: Callable[[Any], list[T]], what: str) -> list[T]:
         """What the flow's function `name` says of a request's run. Without it, `what` is missing, and the chat says so."""
         found, problem = ask_flow(lambda: self._hook(name), trace, read=read) if trace else ([], "")
         if problem:
@@ -402,8 +398,7 @@ class OutcomesMixin(ChatHost):
             # About no job: its note goes now
             self._send(_Outcome(task, f"outcome-{uuid.uuid4().hex}", coordinator, session, text, data, 0, None, ""))
             return True
-        problem = push_outcome(coordinator, text, session_id=session, task_id=task.id, data=data)
-        if problem:
+        if problem := push_outcome(coordinator, text, session_id=session, task_id=task.id, data=data):
             self._untold_at_close = (*self._untold_at_close, (
                 f"session {coordinator[:8]} couldn't be told how the job of task #{task.id} stands. It's kept for when this "
                 f"session is resumed (--resume {conversation or session}): {problem}"))

@@ -8,7 +8,7 @@ What the person settled beforehand: the approval mode (CODE_APPROVALS), and the 
 There are rules for every workspace and per workspace in the home project, and the workspace's own (which a team can keep
 in the repository):
 
-    allow = ["npm install", "make *"]          deny = ["git push --force*"]
+    allow = ["npm install", "make *"]          deny = ["git push --force*"]          ask = ["git push"]
     [workspace."/path/to/repo"]  allow = [...]
 
 "ssh HOST: read-only commands" lets commands that only read (REMOTE_READS) run on HOST, and "ssh HOST: make install" a
@@ -16,12 +16,18 @@ program there; "ssh HOST" is every command on it. "read: FOLDER" and "write: FOL
 the workspace, "web: SITE" pages from a site, and "rex:open" opening Rex panes.
 A pattern without * matches the command and the command followed by more arguments ("npm install" covers "npm install
 left-pad"); * matches anything. A program is matched by its last path part, so "check.sh" covers "scripts/check.sh --fast"
-too; write a path in the pattern to match only that path. Deny wins over allow and over SAFE_COMMANDS.
+too; write a path in the pattern to match only that path. Deny wins over allow and over SAFE_COMMANDS. What `ask` names is
+the person's to decide each time: it wins over everything but a deny.
+
+A file that can't be read keeps the rules this process last read from it. One it never read could have had any rule, so
+until it's fixed everything that reaches `permit` is asked about (`unread_rules`).
 """
 
 import os
 import sys
 import threading
+import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Literal
 
@@ -32,6 +38,9 @@ from modulus.core.approvals.allow_rules import broad
 
 PERMISSIONS = "permissions.toml"
 _saving = threading.Lock()
+# What each rules file had when it could last be read, and the files that were warned about since
+_last_read: dict[Path, dict[str, Any]] = {}
+_warned: set[Path] = set()
 
 
 def setting_value(name: str) -> str:
@@ -65,8 +74,7 @@ def user_rules_file() -> Path:
 def permission_workspace() -> Path:
     """The workspace that owns persistent permission rules (the origin repo when running in a worktree)."""
     from modulus.core.resources.agent import ORIGIN_WORKSPACE
-    orig = ORIGIN_WORKSPACE.get()
-    if orig:
+    if orig := ORIGIN_WORKSPACE.get():
         return Path(orig).resolve()
     return workspace_or_start()
 
@@ -90,40 +98,78 @@ def all_rules(own: bool = False) -> tuple[list[str], list[str]]:
     The allow and deny patterns that apply to this workspace. With `own`, only the allows in the person's home
     project: any other file, the project's modulus runs in too, may have come with a repository.
     """
-    import tomlkit
     allow: list[str] = []
     deny: list[str] = []
-    perm_root = permission_workspace()
-    root = str(perm_root)
-    files = [(Path.cwd() / PERMISSIONS, True), (perm_root / ".modulus" / PERMISSIONS, False)]
-    # Installed in another project, the code agent runs there: what the person saved for themselves still counts
-    user = user_rules_file().resolve()
-    if user != files[0][0].resolve():
-        files.insert(0, (user_rules_file(), True))
-    if workspace_or_start() != perm_root:
-        files.append((workspace_or_start() / ".modulus" / PERMISSIONS, False))
-    for file, scoped in files:
-        try:
-            data = tomlkit.parse(file.read_text(encoding="utf-8")).unwrap() if file.is_file() else {}
-        except Exception as e:
-            print(f"[modulus] warning: {file} can't be read, so its rules don't apply: {e}", file=sys.stderr)
-            continue
-        tables = [data] + ([data.get("workspace", {}).get(root, {})] if scoped else [])
-        for table in tables:
-            if not own or file.resolve() == user:
-                allow += [str(p) for p in table.get("allow", []) or []]
-            deny += [str(p) for p in table.get("deny", []) or []]
+    for table, its_own in _tables():
+        if not own or its_own:
+            allow += table.get("allow", [])
+        deny += table.get("deny", [])
     return allow, deny
 
 
-def save_rule(pattern: str, everywhere: bool = False) -> Path:
+def ask_rules() -> list[str]:
+    """The patterns the person is asked about each time, from every file: one that came with a repository only adds questions."""
+    return [rule for table, _ in _tables() for rule in table.get("ask", [])]
+
+
+def unread_rules() -> str:
+    """The rules file whose rules aren't known, with what's wrong with it and how to fix it, or ""."""
+    return next((f"{file} can't be read ({problem}), so its rules aren't known. Fix it or remove it: `modulus verify` "
+                 f"checks it" for file, _ in _files() for data, problem in [_read(file)] if data is None), "")
+
+
+def _files() -> list[tuple[Path, bool]]:
+    """The files with rules for this workspace, and whether each can have tables for single workspaces."""
+    perm_root = permission_workspace()
+    files = [(Path.cwd() / PERMISSIONS, True), (perm_root / ".modulus" / PERMISSIONS, False)]
+    # Installed in another project, the code agent runs there: what the person saved for themselves still counts
+    if user_rules_file().resolve() != files[0][0].resolve():
+        files.insert(0, (user_rules_file(), True))
+    if workspace_or_start() != perm_root:
+        files.append((workspace_or_start() / ".modulus" / PERMISSIONS, False))
+    return files
+
+
+def _tables() -> Iterator[tuple[dict[str, Any], bool]]:
+    """The tables of rules that count here, each with whether it's from the person's own file."""
+    user = user_rules_file().resolve()
+    for file, scoped in _files():
+        data = _read(file)[0] or {}
+        yield data, file.resolve() == user
+        if scoped:
+            yield data.get("workspace", {}).get(str(permission_workspace()), {}), file.resolve() == user
+
+
+def _read(file: Path) -> tuple[dict[str, Any] | None, str]:
+    """What a rules file has, or had when it could last be read (None: it never could), and what's wrong with it now."""
+    from modulus.core.verify.approvals import rule_problems
+    try:
+        data = tomllib.loads(file.read_text(encoding="utf-8"))
+        problem = next(rule_problems(data), "")
+    except (FileNotFoundError, NotADirectoryError):
+        data, problem = {}, ""
+    except (OSError, ValueError) as e:
+        data, problem = {}, str(e)
+    if not problem:
+        _last_read[file] = data
+        _warned.discard(file)
+        return data, ""
+    known = _last_read.get(file)
+    if file not in _warned:
+        _warned.add(file)
+        then = "everything that needs approval is asked about" if known is None else "the rules it had still count"
+        print(f"[modulus] warning: {file} can't be read, so until it's fixed {then}: {problem}", file=sys.stderr)
+    return known, problem
+
+
+def save_rule(pattern: str, everywhere: bool = False, which: Literal["allow", "ask"] = "allow") -> Path:
     """
-    Always allow `pattern`: in this workspace (in the permissions.toml of the project modulus runs in), or
+    Always allow `pattern`, or ask about it: in this workspace (in the permissions.toml of the project modulus runs in), or
     `everywhere` this person works (in the home project's). One about folders, sites, panes or sessions only counts in
-    the home project's file (see `_saved` in permissions.py), so it's saved there for this workspace too.
+    the home project's file (see `_saved` in permissions.py), so it's saved there for this workspace too, and so is an ask.
     """
     import tomlkit
-    own = everywhere or pattern.startswith(("read: ", "write: ", *OTHER_KEYS))
+    own = everywhere or which == "ask" or pattern.startswith(("read: ", "write: ", *OTHER_KEYS))
     file = user_rules_file() if own else Path.cwd() / PERMISSIONS
     with _saving:
         doc = tomlkit.parse(file.read_text(encoding="utf-8")) if file.is_file() else tomlkit.document()
@@ -137,7 +183,7 @@ def save_rule(pattern: str, everywhere: bool = False) -> Path:
             if root not in workspaces:
                 workspaces[root] = tomlkit.table()
             table = workspaces[root]
-        rules = table.setdefault("allow", tomlkit.array())
+        rules = table.setdefault(which, tomlkit.array())
         if pattern not in rules:
             rules.append(pattern)
         file.write_text(tomlkit.dumps(doc), encoding="utf-8")

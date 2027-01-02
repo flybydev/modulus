@@ -66,8 +66,7 @@ def _python_snippet(command: str) -> tuple[str, str] | None:
 
 def secrets_in(text: str, between: str = r"[\s=()`<;|&]+") -> str:
     """The files a command names that may hold secrets (the first three), or "". `between` separates its words."""
-    snippet = _python_snippet(text)
-    if snippet:
+    if snippet := _python_snippet(text):
         text = f"{snippet[0]} -c {without_attributes(snippet[1])}"
     return ", ".join([t for t in re.split(between, text) if SENSITIVE.search(os.path.expanduser(t.strip("'\"")))][:3])
 

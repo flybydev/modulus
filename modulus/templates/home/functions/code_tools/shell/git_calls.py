@@ -94,8 +94,7 @@ def _git_calls(command: str, depth: int = 0, start: Collection[Path] | None = ()
     text = command if SHELL_READS_HEREDOC.search(command) else strip_heredocs(command) or command
     text = text.replace("\\\n", "")
     # In single quotes, $(...) and backticks are only text
-    found = take_substitutions(text)
-    if found:
+    if found := take_substitutions(text):
         text, inner = found[:2]
         marks = iter([LISTED_OUTPUT if lists_names(part) else SUBSTITUTED for part in inner])
         text = re.sub(SUBSTITUTED, lambda mark: next(marks, SUBSTITUTED), text)
@@ -155,10 +154,10 @@ def in_flow_worktree() -> bool:
     return bool(ORIGIN_WORKSPACE.get() and ORIGIN_BRANCH.get())
 
 
-# /connect as a chat's command, and not the end of a path or an address
-CONNECT = re.compile(r"(?<![\w./~-])/connect\b", re.IGNORECASE)
+# /connect and /permissions allow as a chat's command, and not the end of a path or an address
+CONNECT = re.compile(r"(?<![\w./~-])/(?:connect\b|permissions\s+allow\s+\d)", re.IGNORECASE)
 CONNECTS = ("`/connect` in a Modulus chat adds a server that runs as the person and can be given their keys, so only they "
-            "decide to type it")
+            "decide to type it, as they do `/permissions allow`, which saves a rule")
 # Programs that can type into a terminal, or start a chat with a message
 _TYPES = {"rex", "tmux", "screen", "zellij", "wezterm", "kitty", "osascript", "expect", "modulus"}
 

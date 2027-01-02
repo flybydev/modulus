@@ -9,7 +9,7 @@ What the agents and flows name as `functions/code.<name>`: only that is here, an
 """
 from code_tools.adding_skills import add_skill
 from code_tools.approvals.approval_eval import judge_approval
-from code_tools.approvals.broad_rules import set_aside_rules
+from code_tools.approvals.ask_rules import propose_ask_rule, rules_note
 from code_tools.approvals.connections import permit_connection
 from code_tools.approvals.rule_commands import allow_suggested, forget_approval, session_approvals, suggested_rules
 from code_tools.background_helpers import helper_result, message_helper, stop_helper

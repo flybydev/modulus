@@ -227,8 +227,8 @@ class Report:
                 # Decided once, by the @scope of the person's request: each use of it is logged
                 self.approvals["scope_allowed"] += 1
                 continue
-            if (by := line.get("by")) in ("rule", "mode"):
-                # Nobody decided on it then: a saved rule or the mode `allow` let it through
+            if (by := line.get("by")) in ("rule", "mode", "session"):
+                # Nobody decided on it then: a saved rule, the mode `allow` or a yes for the session let it through
                 self.approvals[f"{by}_allowed"] += 1
                 continue
             person, session = line.get("person"), line.get("session")

@@ -114,12 +114,10 @@ def _read(raw: bytes) -> Report:
     if not isinstance(found, dict):
         raise ValueError("it isn't a JSON object")
     values = {f.name: found[f.name] for f in fields(Report) if f.name in found}
-    missing = [f.name for f in fields(Report)
-               if f.name not in values and f.default is MISSING and f.default_factory is MISSING]
+    missing = [f.name for f in fields(Report) if f.name not in values and f.default is MISSING and f.default_factory is MISSING]
     if missing:
         raise ValueError(f"it has no {', '.join(missing)}")
-    wrong = [name for name, value in values.items() if not isinstance(value, _TYPES[name])]
-    if wrong:
+    if wrong := [name for name, value in values.items() if not isinstance(value, _TYPES[name])]:
         raise ValueError(f"its {', '.join(wrong)} can't be read (it speaks protocol {values['protocol']!r}, "
                          f"this session {protocol.VERSION})")
     return Report(**values)
@@ -174,8 +172,7 @@ def _post_of_the_gone(store: LocalStateStore, coordinator: str, home: Path | Non
             Path(lock).unlink(missing_ok=True)
 
 
-def pending(coordinator: str, home: Path | None = None,
-            skipped: Callable[[str, str], None] | None = None) -> list[Report]:
+def pending(coordinator: str, home: Path | None = None, skipped: Callable[[str, str], None] | None = None) -> list[Report]:
     """
     A session's reports that aren't settled, oldest first. Standing ones whose worker is gone are closed here. A file that
     can't be read is left out and left there; `skipped` is told its key and why.
@@ -306,8 +303,7 @@ def leave(coordinator: str, report_id: str, home: Path | None = None, to: str = 
         return False
     data = {**report.data, **({"passed_to": to} if to else {})}
     try:
-        store.put(key, json.dumps(asdict(replace(report, left=True, data=data))).encode("utf-8"),
-                  if_generation=entry.generation)
+        store.put(key, json.dumps(asdict(replace(report, left=True, data=data))).encode("utf-8"), if_generation=entry.generation)
     except Conflict:      # closed meanwhile: writing it would bring it back
         return False
     return True
@@ -370,8 +366,7 @@ def tell_if_died(entry: dict[str, Any], home: Path | None = None) -> bool:
             text += (f" The messages it was sent and hadn't finished are kept, and go on when it's resumed "
                      f"(--resume {entry.get('conversation') or session}): don't send them again.")
         # What it said and hadn't reported yet (terminal/sessions/jobs.py), which goes with the job's note below
-        notes = [one for task in jobs for one in (job_note(session, task, home) or {}).get("notes") or []]
-        if notes:
+        if notes := [one for task in jobs for one in (job_note(session, task, home) or {}).get("notes") or []]:
             text = "\n\n".join([text, "Said since the last report, oldest first:", *(one["answer"] for one in notes)])
         post(Report(f"died-{session}", protocol.OUTCOME, coordinator, session, text,
                     summary=f"session {session[:8]} is gone", pane=str(entry.get("rex_block") or ""),
@@ -501,8 +496,7 @@ def restarting(coordinator: str, home: Path | None = None) -> set[str]:
     for file in folder(home).glob(f"*/{_JOBS}/*.json"):
         with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
             note = json.loads(file.read_text(encoding="utf-8"))
-            if (note.get("up") == coordinator
-                    and 0 <= time.time() - float(note.get("restarting") or 0) < STARTING_SECONDS):
+            if note.get("up") == coordinator and 0 <= time.time() - float(note.get("restarting") or 0) < STARTING_SECONDS:
                 found.add(file.parent.parent.name)
     return found
 
@@ -517,8 +511,7 @@ def job_open(coordinator: str, task: int = 1, starting: bool = False, home: Path
         return False
     if workers_by_task(coordinator, home).get(task):
         return True
-    if any((opened_by(report, home) or 1) == task for report in pending(coordinator, home)
-           if report.kind != protocol.ANSWER):
+    if any((opened_by(report, home) or 1) == task for report in pending(coordinator, home) if report.kind != protocol.ANSWER):
         return True
     return starting and pane_starting(coordinator, task, home=home)
 

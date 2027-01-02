@@ -305,18 +305,16 @@ async def test_send_waits_its_turn_and_never_answers_an_open_question(short_home
         assert await wait_for(lambda: sent == ["work", "yes"])   # then the message, as the next request
 
 
-def test_send_reports_what_the_session_refuses(short_home: Path, monkeypatch: pytest.MonkeyPatch):
+async def test_send_reports_what_the_session_refuses(short_home: Path, monkeypatch: pytest.MonkeyPatch):
     chat = make_chat()
     attach_live(chat, short_home, monkeypatch, "live-send-2")
 
-    async def _run() -> None:
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)):
-            for args, error in ((("/quit",), "not allowed"), (("hi", "--task", "9"), "unknown task")):
-                result = await asyncio.to_thread(_send_from_a_program, "live-send-2", *args)
-                line = _lines(result.output)[0]
-                assert result.exit_code == 1 and line["accepted"] is False and error in line["error"]
-    asyncio.run(_run())
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)):
+        for args, error in ((("/quit",), "not allowed"), (("hi", "--task", "9"), "unknown task")):
+            result = await asyncio.to_thread(_send_from_a_program, "live-send-2", *args)
+            line = _lines(result.output)[0]
+            assert result.exit_code == 1 and line["accepted"] is False and error in line["error"]
     assert _send_from_a_program("nope", "hi").exit_code == 1
 
 

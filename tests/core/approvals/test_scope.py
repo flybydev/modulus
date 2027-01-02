@@ -532,7 +532,7 @@ def test_the_agent_is_told_the_jobs_scope(repo, notes):
 
 
 @pytest.mark.parametrize("sender", ["person", "tool", "command", "worker"])
-def test_only_a_person_or_their_program_can_send_a_scope(job, monkeypatch, sender):
+async def test_only_a_person_or_their_program_can_send_a_scope(job, monkeypatch, sender):
     """Over the socket: `modulus send` from a person's shell gives one; an agent's tool or command can't, nor anyone
     to a session that reports to another, which its coordinator writes to."""
     monkeypatch.delenv("MODULUS_DISABLE_SESSION_BUS")
@@ -552,7 +552,9 @@ def test_only_a_person_or_their_program_can_send_a_scope(job, monkeypatch, sende
         finally:
             connection.close()
 
-    async def run(home):
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="mscope-") as short:
+        monkeypatch.setenv("MODULUS_HOME", short)
+        home = Path(short)
         async with ModulusTerminalApp(chat).run_test(size=(100, 30)) as pilot:
             for text in (f"{job.scope} Do it", f"/parallel {job.scope} Do it"):
                 count = len(job.seen)
@@ -569,10 +571,6 @@ def test_only_a_person_or_their_program_can_send_a_scope(job, monkeypatch, sende
                     assert job.seen == []
             granted = [task.scope is not None for task in chat.tasks.tasks.values()]
             assert granted == ([True, True] if sender == "person" else [False])
-
-    with tempfile.TemporaryDirectory(dir="/tmp", prefix="mscope-") as short:
-        monkeypatch.setenv("MODULUS_HOME", short)
-        asyncio.run(run(Path(short)))
 
 
 @pytest.mark.parametrize("by", ["person", "agent"])

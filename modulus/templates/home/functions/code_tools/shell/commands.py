@@ -17,17 +17,19 @@ from pathlib import Path
 from typing import Annotated, Any, TextIO
 
 from code_tools.approvals.secret_files import secrets_allowed
+from code_tools.approvals.typed_answers import refuse_as_the_person
 from code_tools.checks.running_tests import TEST_TIMEOUT
 from code_tools.editing.diagnostics import tells_errors
 from code_tools.git import rewind
 from code_tools.git.coauthor import with_coauthor
 from code_tools.processes import StillRunning, command_env, run_process, sandbox_on, sandboxed
-from code_tools.shell.approval import refuse_denied, sandbox_or_approve
+from code_tools.shell.approval import ask_if_named, refuse_denied, sandbox_or_approve
 from code_tools.shell.dangers import EDIT_TOOLS, PYTHON_WRITES, trap_reason, workaround_reason
 from code_tools.shell.named_files import PYTHON_BETWEEN, secrets_in, without_attributes
 from code_tools.shell.parsing import SEPARATORS, folders_run_in
 from code_tools.shell.rules import REMOTE_READS, command_is_safe, program_and_args, remote_segments, stood_in_for
 from code_tools.shell.suite_turn import turn_for
+from code_tools.shell.transcripts import transcripts_allowed
 from code_tools.shell.watching import ExitWatch, PatternWatch
 from code_tools.state import background_processes, files_read, output_file, resolve_in_workspace, with_origin, workspace
 from code_tools.stopping import stop_flag
@@ -100,34 +102,31 @@ def run_command(command: Annotated[str, "The command line"],
     if cooldown < 0:
         raise ValueError("notify_cooldown must be >= 0")
     refuse_denied(command)
-    secrets = secrets_in(command)
-    if secrets:
+    refuse_as_the_person(command)
+    transcripts_allowed(command)
+    if secrets := secrets_in(command):
         # Even an otherwise safe command (cat) would send a secret file to the model's provider
         secrets_allowed(secrets)
-    trap = trap_reason(command)
-    if trap:
+    if trap := trap_reason(command):
         raise ValueError(f"not run: {trap}")
-    workaround = workaround_reason(command, background)
-    if workaround:
+    if workaround := workaround_reason(command, background):
         raise ValueError(f"not run: {workaround}")
-    read_only = in_read_only_checkout()
-    if read_only:
+    if read_only := in_read_only_checkout():
         # No worktree keeps this from the person's files, so no approval, saved rule or sandbox makes it run
         if not _only_reads(command):
             raise ValueError("not run: this request works in the person's own checkout, where only commands that read "
                              "run (ls, grep, git log, ...: no tests, scripts, substitutions or redirects, and git only here). Answer "
                              "from reading, or if the answer takes running it, call hand_over: it asks the person, "
                              "and on their yes the quick agent runs it in a worktree")
+        ask_if_named(command)
     elif not command_is_safe(command, saved=False):    # what a saved rule covers goes through permit, which logs it
-        refused = sandbox_or_approve(command)
-        if refused:
+        if refused := sandbox_or_approve(command):
             raise ValueError(refused)
     command = with_coauthor(command)
     # Tests take their turn or their cores on this machine first: the wait isn't part of the command's own time
     with nullcontext() if read_only else turn_for(command) as suite:
         if background:
-            return _start_background(command, notify=notify, notify_on=compiled_pattern, notify_cooldown=cooldown,
-                                     suite=suite)
+            return _start_background(command, notify=notify, notify_on=compiled_pattern, notify_cooldown=cooldown, suite=suite)
         return _run_to_the_end(command, timeout, read_only, suite)
 
 
@@ -139,8 +138,7 @@ def _run_to_the_end(command: str, timeout: int, read_only: bool = False, suite: 
     scanned = None if read_only else rewind.before_command()
     try:
         use_sandbox = sandbox_on()
-        code, output = run_process(command, workspace(), seconds, stop_flag(), env=env, sandbox=use_sandbox,
-                                   quiet=_quiet_limit())
+        code, output = run_process(command, workspace(), seconds, stop_flag(), env=env, sandbox=use_sandbox, quiet=_quiet_limit())
     except StillRunning as e:
         rewind.after_command(scanned)
         pid = _keep_in_background(command, e, suite)
@@ -176,8 +174,7 @@ def _pythonpath_for(folder: Path) -> str:
     src = folder / "src"
     if src.is_dir():
         parts.append(str(src))
-    existing = os.environ.get("PYTHONPATH", "")
-    if existing:
+    if existing := os.environ.get("PYTHONPATH", ""):
         parts.append(existing)
     return os.pathsep.join(parts)
 
@@ -197,13 +194,12 @@ def run_python(
     python_bin = _project_python(folder)
     cmd = f"{shlex.quote(python_bin)} -c {shlex.quote(code)}"
     refuse_denied(cmd)
-    touched = secrets_in(without_attributes(code), PYTHON_BETWEEN)
-    if touched:
+    transcripts_allowed(cmd)
+    if touched := secrets_in(without_attributes(code), PYTHON_BETWEEN):
         secrets_allowed(touched)
     if PYTHON_WRITES.search(code):
         raise ValueError(f"not run: Write files in the workspace with {EDIT_TOOLS}")
-    refused = sandbox_or_approve(cmd)
-    if refused:
+    if refused := sandbox_or_approve(cmd):
         raise ValueError(refused)
     return _run_to_the_end(cmd, timeout, env={"PYTHONPATH": _pythonpath_for(folder)})
 

@@ -11,7 +11,7 @@ from code_tools.approvals import saved_rules
 from code_tools.shell.commands import _only_reads
 
 from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
-from modulus.core.resources.human import asking
+from modulus.core.resources.human import PERSON, Answer, asking
 from tests.support.tool_parts import code, misjudged, refused, shell
 
 
@@ -168,7 +168,7 @@ def test_permission_rules_allow_and_deny_commands_and_always_allow_saves_one(rep
         code("run_command")("make deploy")
 
     # "yes, always" saves the rule for the person, and keeps what was in the file
-    with asking(lambda question, choices: choices[2]):
+    with asking(lambda question, choices: Answer(choices[2], PERSON)):
         assert "exit code" in code("run_command")("touch made.txt")
     saved = (home / "permissions.toml").read_text()
     assert 'deny = ["git push --force*"]' in saved and '"touch"' in saved

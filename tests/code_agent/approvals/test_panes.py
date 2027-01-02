@@ -12,9 +12,10 @@ from types import SimpleNamespace
 
 import pytest
 from code_tools import state
-from code_tools.approvals import permissions
+from code_tools.approvals import permissions, saved_rules
 from code_tools.coordination import rex
 from code_tools.coordination.sessions import is_own_worker
+from code_tools.editing import files
 
 from modulus.core.resources.human import asking, question_summary, unattended
 from modulus.core.resources.inbox import TaskInbox, with_inbox
@@ -509,16 +510,39 @@ def test_a_connect_line_on_the_screen_is_asked_about_once_for_each_call(repo, ch
     assert "send-key -b" not in looked and len(person.asked) == 4 and "/connect" in person.asked[3][0]
 
 
-def test_a_connect_question_that_waits_is_marked_as_only_the_persons(repo, chat_pane, monkeypatch):
+def test_a_question_that_opens_before_the_text_or_its_enter_is_sent_holds_it_back(repo, panes, monkeypatch):
+    open_now, sent = [], []
+
+    def refuse(*_):
+        if open_now:
+            raise ValueError("a question is open")
+    monkeypatch.setattr(rex, "refuse_typing", refuse)
+    monkeypatch.setattr(rex, "run_program", lambda args, timeout=30: (
+        open_now.append(sent.append(args[1])) if args[1] in ("send", "send-key") else None) or (0, ""))
+    with asking(lambda *_: open_now.append(1) or "yes"), refused("a question is open"):
+        rex.send_terminal("block:9", "yes")
+    assert not sent
+    open_now.clear()
+    with asking(lambda *_: "yes"), refused("a question is open"):
+        rex.send_terminal("block:9", "yes")
+    assert sent == ["send"]
+
+
+@pytest.mark.parametrize("line", [CONNECT_LINE, "/permissions allow 1 always"])
+def test_a_question_about_such_a_line_or_the_rules_file_is_marked_as_only_the_persons(repo, chat_pane, monkeypatch, line):
     mode(monkeypatch, "allow")
+    rules = saved_rules.user_rules_file()
+    write_rules(f'allow = ["*", "rex:*", "read: {rules.parent}", "write: {rules.parent}"]\n')
+    files.read_file(str(rules))
     rex.rex_panes.add("block:9")
     inbox = TaskInbox(lambda text: None)
     with with_inbox(inbox), unattended():
-        for ask in (lambda: rex.send_terminal("block:9", CONNECT_LINE), lambda: shell.run_command(f"rex send '{CONNECT_LINE}'"),
-                    lambda: rex.open_terminal(f"modulus -m '{CONNECT_LINE}'")):
+        for ask in (lambda: rex.send_terminal("block:9", line), lambda: shell.run_command(f"rex send '{line}'"),
+                    lambda: rex.open_terminal(f"modulus -m '{line}'"), lambda: shell.run_command(f"echo > {rules}"),
+                    lambda: rex.send_terminal("block:9", f"rm {rules}"), lambda: files.write_file(str(rules), "")):
             with refused("waiting"):
                 ask()
-    assert [kept.info.get("person_only") for kept in inbox.kept_questions()] == [True] * 3
+    assert [kept.info.get("person_only") for kept in inbox.kept_questions()] == [True] * 6
 
 
 def test_a_rule_that_denies_a_pane_wins_over_asking_about_a_connect_line(repo, chat_pane):

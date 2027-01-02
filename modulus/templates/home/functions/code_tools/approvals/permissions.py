@@ -7,8 +7,10 @@ One permission model for everything the code agent does that a person may want a
 
 Whatever the action (a command, a path, a terminal pane, the network), the first step that decides wins:
 
-1. a deny rule the person saved refuses it;
-2. hard limits (secrets, dangerous commands) ask the person, with only yes or no; what only a person decides
+1. a deny rule the person saved refuses it, and what an ask rule of theirs names goes to them: yes or no, each time, and
+   only their own (`_ask_by_rule`). The same goes for everything while a rules file can't be read;
+2. hard limits (secrets, dangerous commands) ask the person, with only yes or no; the first read of Claude Code's
+   transcripts asks them too, and counts for the session at most (transcripts.py); what only a person decides
    (`person_decides`, such as a git command that reaches beyond a flow's worktree) skips 4 and 5, and a mode in 3;
 3. an allow rule the person saved (in auto mode not a broad one, see broad_rules.py; never for a delete outside the
    workspace that it doesn't name, see delete_targets.py), a folder they added (/add-dir), what their request's @scope
@@ -25,7 +27,8 @@ Whatever the action (a command, a path, a terminal pane, the network), the first
 
 Where the person is asked (2 and 6), a session this one reports to can answer for them (`answer_session`), also in an
 automatic turn of its own: the action isn't its own, and this ladder has already decided that it's one to ask about. What
-step 1 refuses never becomes a question, and a hard limit (2) is marked so that answer_session refuses a yes to it.
+step 1 refuses never becomes a question, and what an ask rule names and a hard limit (2) are marked so that answer_session
+refuses a yes to them.
 """
 
 import json
@@ -63,18 +66,23 @@ from code_tools.approvals.paths import (
 from code_tools.approvals.saved_rules import (
     PERMISSIONS,
     approval_mode,
+    ask_rules,
     permission_workspace,
     rules_in_force,
     save_rule,
     setting_value,
     unattended_approval_policy,
+    unread_rules,
 )
 from code_tools.approvals.secret_names import SENSITIVE
+from code_tools.approvals.transcripts import TRANSCRIPTS, transcripts_action, where
 from code_tools.state import approved_keys, in_session_folder, plans, readable_outside, session_folder, workspace
 from modulus.core.approvals.allow_rules import matches_pane
 from modulus.core.approvals.scope import current_scope
 from modulus.core.git.flow_worktree import in_read_only_checkout
 from modulus.core.resources.human import (
+    FROM_SESSION,
+    PERSON,
     BatchedAnswer,
     BatchItem,
     NoOneToAsk,
@@ -85,6 +93,7 @@ from modulus.core.resources.human import (
     is_unattended,
     only_the_person,
     report_unattended,
+    unattended,
 )
 from modulus.core.resources.human import ask_user as ask_person
 from modulus.core.resources.inbox import KeptQuestion, current_inbox
@@ -100,13 +109,19 @@ WITHDRAWN = "not done: the question about it was withdrawn"
 
 def permit(action: Action) -> str | None:
     """None when the action may go ahead, else why not, for the agent (see the module's docstring for the steps)."""
-    rule = deny_rule(action)
-    if rule:
+    if rule := deny_rule(action):
         what = "command" if action.command else "action"
         return (f"the permission rule deny = {rule!r} forbids this {what}. Don't try to get around it: "
                 f"do without it, or ask the person")
+    if (named := ask_rule(action)) or (unread := unread_rules()):
+        return _ask_by_rule(action, f"Your rule ask = {named!r} has you asked about this each time" if named else unread)
     if hard_limit(action):
         return _ask(action, hard=True)
+    if TRANSCRIPTS in action.keys:
+        if TRANSCRIPTS not in approved_keys:
+            return _ask_them(action)
+        log_decision(action, None, None, "allowed", by="session")
+        return None
     if (saved := _saved(action)) is not None:
         if saved.rules:
             log_decision(action, None, None, "allowed", by="rule", rules=saved.rules)
@@ -149,33 +164,67 @@ def reach(path: str, kind: Literal["read", "write"], change: str = "") -> Path:
     """
     root = workspace()    # raises for one that's too broad, whatever the path
     full = (root / os.path.expanduser(path)).resolve()
+    if place := where(full):
+        if refused := permit(transcripts_action(f"{kind} {full}", full)):
+            raise ValueError(refused)
+        if kind == "read" and place == "in":
+            return full
     unasked = in_workspace(full) or in_session_folder(full) or any(folder in full.parents for folder in added_folders())
     settings = kind == "write" and project_settings(full)    # files._keep asks about these, with the change
+    asks = ask_rule(path_action(kind, full)) is not None
     if kind == "write" and unasked and not settings and (what := decides_what_runs(full)):
         raise ValueError(f"{path} is {what}, which decides what runs without a question: the file tools don't change it. "
                          f"If the person asked for this change, make it with run_command, which asks them")
-    if in_workspace(full):
-        return full
-    if in_session_folder(full):
+    near = in_workspace(full)
+    if not near and in_session_folder(full):
         # The session's own folder: the agent's to read and write, like the workspace
         session_folder(create=True)
+        near = True
+    if not asks and (near or kind == "read" and readable_outside(full) and deny_rule(path_action(kind, full)) is None):
         return full
-    if kind == "read" and readable_outside(full) and deny_rule(path_action(kind, full)) is None:
-        return full
-    if kind == "write":
+    if kind == "write" and not near:
         if in_read_only_checkout():
             raise ValueError(f"{path} is outside the workspace, and this request only reads: nothing was written. "
                              f"Changing it takes sending the request again with @quick")
         if plans.get(root) == "pending":
             raise ValueError("this is a @plan request: write your plan and ask the person to approve it with ask_user "
                              "(choices \"approve\" and \"change it\") before changing any file")
-    keep_to_worktree(path, full)
+    if not near:
+        keep_to_worktree(path, full)
     if settings:
         return full
-    refused = permit(path_action(kind, full, change))
-    if refused:
+    if refused := permit(path_action(kind, full, change)):
         raise ValueError(refused)
     return full
+
+
+def _ask_by_rule(action: Action, why: str) -> str | None:
+    """
+    Ask the person, and no one else, about an action that has to be asked about each time: nothing allows it beforehand, and
+    a yes isn't remembered.
+    """
+    def marked(shown: Action) -> Action:
+        details = {**shown.details, "needs": [], "hint": why} if shown.details else None
+        return replace(shown, question=f"{shown.question}\n\n{why}.", keys=(), contained=False, yes_lasts=False, details=details,
+                       person_decides=True, person_only=True, otherwise="", needs=f"{why}, and no one can answer here")
+    asked = action.asked
+    action = replace(marked(action), asked=(lambda: marked(asked())) if asked else None)
+    return _ask_them(action, hard_limit(action))
+
+
+def _ask_them(action: Action, hard: bool = False) -> str | None:
+    """
+    Ask about what only the person answers, unless they said yes to it while away. A worker leaves the question and goes on,
+    as it may be long before someone looks.
+    """
+    from modulus.core.sessions.bus import coordinator_of
+    if not hard and (inbox := current_inbox()) is not None:
+        if inbox.use_allowed(action_identity(action)):
+            return None
+        if coordinator_of() is not None:
+            with unattended():
+                return _ask(action)
+    return _ask(action, hard=hard)
 
 
 def hard_limit(action: Action) -> bool:
@@ -246,9 +295,28 @@ def _covers(rule: str, action: Action, key: str, denies: bool = False) -> bool:
 def deny_rule(action: Action) -> str | None:
     if action.denied or action.kind == "command":
         return action.denied
-    deny = rules_in_force()[1]
-    keys = action.keys or ("",)
-    return next((rule for rule in deny for key in keys if _covers(rule, action, key, denies=True)), None)
+    return _rule_about(action, rules_in_force()[1])
+
+
+def ask_rule(action: Action) -> str | None:
+    """
+    The ask rule that names an action, if any. One for a folder counts inside the workspace too, for the same folder of
+    the repository when this is a worktree of it, and when a folder around it is read (a search goes through all of it).
+    """
+    if action.asks or action.kind == "command" or not (rules := ask_rules()):
+        return action.asks
+    if action.path is None:
+        return _rule_about(action, rules)
+    paths = [action.path.resolve()]
+    if in_workspace(action.path):
+        paths.append(permission_workspace() / paths[0].relative_to(workspace().resolve()))
+    inside = [rule for rule in rules if (found := _folder_rule(rule)) and found[0] == action.kind == "read"
+              and any(path in found[1].parents for path in paths)]
+    return next((rule for path in paths if (rule := _rule_about(replace(action, path=path), rules))), None) or next(iter(inside), None)
+
+
+def _rule_about(action: Action, rules: list[str]) -> str | None:
+    return next((rule for rule in rules for key in action.keys or ("",) if _covers(rule, action, key, denies=True)), None)
 
 
 class Saved(NamedTuple):
@@ -357,9 +425,9 @@ def _choices(action: Action, hard: bool = False) -> list[str]:
 def _batch_item(action: Action) -> BatchItem | None:
     """
     How the action is put when several wait for the person: in a line, with what "for this session" would cover. None
-    for one they have to see whole, which is asked about by itself.
+    for one they have to see whole, or that only they may say yes to, which is asked about by itself.
     """
-    if _only_now(action):
+    if _only_now(action) or action.person_only:
         return None
     lines = (action.command or action.brief).strip().splitlines() or [""]
     text = one_line(lines[0], 160) + (f" (+{len(lines) - 1} more lines)" if len(lines) > 1 else "")
@@ -379,18 +447,23 @@ def _batch_item(action: Action) -> BatchItem | None:
     return BatchItem(text, yes=YES, session=YES_SESSION if action.keys and not action.yes_lasts else None, no=NO)
 
 
-def _answered(action: Action, answer: str, verdict: Verdict | None = None, hard: bool = False,
-              question: str = "") -> str | None:
+def _answered(action: Action, answer: str, verdict: Verdict | None = None, hard: bool = False, question: str = "") -> str | None:
     """Log and remember the person's answer. None when it's a yes, else what to tell the agent."""
-    chosen = _choice(action, answer, hard)
-    log_decision(action, verdict, chosen or "other", "declined" if chosen in (None, NO) else "allowed", hard, question,
-         batched=isinstance(answer, BatchedAnswer), answered_by=answerer(answer))
+    chosen, by = _choice(action, answer, hard), answerer(answer)
+    not_theirs = chosen not in (None, NO) and (hard or action.person_only) and by.startswith(FROM_SESSION)
+    log_decision(action, verdict, chosen or "other", "declined" if chosen in (None, NO) or not_theirs else "allowed", hard, question,
+         batched=isinstance(answer, BatchedAnswer), answered_by=by)
+    if not_theirs:
+        return "not done: only the person's own yes allows this, and the answer came from another session's agent"
     if chosen is None or chosen == NO:
         return _declined(action, answer if chosen is None else "")
     if hard or not _remembers(action, answer):
         return None
     approved_keys.update(action.keys)
-    if can_be_saved(action) and chosen == YES_ALWAYS:
+    if can_be_saved(action) and chosen == YES_ALWAYS and by != PERSON:
+        print(f"[modulus] warning: no rule was saved, as the answer didn't come from the person, as far as can be told: "
+              f"{', '.join(action.keys)} is allowed for this session only", file=sys.stderr)
+    elif can_be_saved(action) and chosen == YES_ALWAYS:
         everywhere = answer.strip().lower().startswith(YES_EVERYWHERE)
         for key in action.keys:
             try:
@@ -424,7 +497,8 @@ def _choice(action: Action, answer: str, hard: bool = False) -> str | None:
 def action_identity(action: Action) -> str:
     """What makes a later try the same action: all of what the person was shown, not only its keys."""
     what = [action.summary, action.command, str(action.path or ""), action.change, *([action.pane()] if action.pane else [])]
-    return json.dumps([str(permission_workspace()), action.kind, *(what if any(what) else [action.question])])
+    asks = ["the person"] if action.person_only else []    # a yes that wasn't theirs, to the same action before, isn't it
+    return json.dumps([str(permission_workspace()), action.kind, *asks, *(what if any(what) else [action.question])])
 
 
 def _declined(action: Action, said: str) -> str:
@@ -528,8 +602,7 @@ def _what_would_allow(action: Action, hard: bool) -> str:
         ways.append(f"a rule in permissions.toml (allow = {json.dumps(list(action.keys), ensure_ascii=False)})")
     mode = approval_mode()
     if is_unattended():
-        if action.kind == "command" and not action.secrets and not action.person_decides and (
-                not _classifier_may_decide(action)):
+        if action.kind == "command" and not action.secrets and not action.person_decides and not _classifier_may_decide(action):
             ways.append('UNATTENDED_APPROVAL_POLICY = "classifier"')
     elif mode == "ask" and not action.secrets and not action.person_decides:
         ways.append('CODE_APPROVALS = "auto" (`/permissions mode auto` in a chat)')

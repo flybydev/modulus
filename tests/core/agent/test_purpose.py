@@ -464,9 +464,7 @@ def test_the_step_in_progress_shows_until_the_plan_moves_on(monkeypatch):
     assert screen.status()[0] == "code is waiting for its model  0s"
 
 
-def test_a_request_shows_nothing_of_the_one_before_it():
-    import asyncio
-
+async def test_a_request_shows_nothing_of_the_one_before_it():
     from modulus.terminal.screen.textual_app import ModulusTerminalApp
     from tests.support.sessions import make_chat
     from tests.support.tui import _render_activity_to_text
@@ -490,14 +488,11 @@ def test_a_request_shows_nothing_of_the_one_before_it():
         return "ok"
     chat.deployment.push = push
     chat.publish_attach = published.append  # type: ignore[method-assign]
-
-    async def talk():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)):
-            for n, text in enumerate(("first", "second"), 1):
-                app._dispatch_text(text)
-                assert await wait_for(lambda n=n: len(shown) == 2 * n and chat.tasks.current.activity is None)
-    asyncio.run(talk())
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)):
+        for n, text in enumerate(("first", "second"), 1):
+            app._dispatch_text(text)
+            assert await wait_for(lambda n=n: len(shown) == 2 * n and chat.tasks.current.activity is None)
     assert "code · Fix the parser" in shown[0] and WHY in shown[1]
     for text in shown[2:]:
         assert "Fix the parser" not in text and WHY not in text

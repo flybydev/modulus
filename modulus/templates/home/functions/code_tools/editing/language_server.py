@@ -14,6 +14,7 @@ own TypeScript with the plugins its tsconfig names, cargo and rustc run with the
 go command runs the C compiler for cgo packages. The project's checks and tests run the same code.
 """
 import atexit
+import contextlib
 import itertools
 import json
 import os
@@ -191,14 +192,10 @@ class LanguageServer:
 
     def stop(self) -> None:
         self.closed = True
-        try:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(self.process.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-        try:
+        with contextlib.suppress(subprocess.TimeoutExpired):
             self.process.wait(2)
-        except subprocess.TimeoutExpired:
-            pass
 
     # ---------- messages ----------
 
@@ -216,10 +213,8 @@ class LanguageServer:
             except (OSError, ValueError):
                 # What it didn't take is still in the buffer: left open, the pipe would be written to once more, by
                 # whichever thread happens to drop the last reference to it
-                try:
+                with contextlib.suppress(OSError, ValueError):
                     self.process.stdin.close()
-                except (OSError, ValueError):
-                    pass
                 return
 
     def _receive(self) -> dict[str, Any] | None:
@@ -472,11 +467,9 @@ class LanguageServer:
                      for place in places]
             about = ""
             if place := next((place for place, targets in zip(places, found, strict=True) if targets), None):
-                try:
+                with contextlib.suppress(ServerError):
                     about = _hover_text(self.request("textDocument/hover", self._at(place),
                                                      min(deadline, time.monotonic() + HOVER_WAIT), stopped))
-                except ServerError:
-                    pass
             return found, about
 
 

@@ -628,38 +628,33 @@ def _line(app):
     return next(line.strip() for line in console.export_text().splitlines() if "enter sends" in line)
 
 
-def test_the_status_line_follows_an_open_job_without_a_request(chat_app):
-    async def _run():
-        app = chat_app()
-        async with app.run_test(size=(100, 30)):
-            assert _line(app).startswith("auto mode · enter sends")
-            with live_worker():
-                assert await wait_for(lambda: _line(app).startswith("coordinator · auto mode · enter sends"))
-                # What an attached viewer is sent
-                assert app.chat.attach_snapshot()["tasks"][0]["listening"] == "coordinator"
-                # Also while a request runs
-                app.chat.tasks.current.status = "running"
-                await asyncio.sleep(0.2)
-                assert _line(app).startswith("coordinator · ")
-                app.chat.tasks.current.status = "done"
-            assert await wait_for(lambda: _line(app).startswith("auto mode · enter sends"))
-            assert "listening" not in app.chat.attach_snapshot()["tasks"][0]
-    asyncio.run(_run())
+async def test_the_status_line_follows_an_open_job_without_a_request(chat_app):
+    app = chat_app()
+    async with app.run_test(size=(100, 30)):
+        assert _line(app).startswith("auto mode · enter sends")
+        with live_worker():
+            assert await wait_for(lambda: _line(app).startswith("coordinator · auto mode · enter sends"))
+            # What an attached viewer is sent
+            assert app.chat.attach_snapshot()["tasks"][0]["listening"] == "coordinator"
+            # Also while a request runs
+            app.chat.tasks.current.status = "running"
+            await asyncio.sleep(0.2)
+            assert _line(app).startswith("coordinator · ")
+            app.chat.tasks.current.status = "done"
+        assert await wait_for(lambda: _line(app).startswith("auto mode · enter sends"))
+        assert "listening" not in app.chat.attach_snapshot()["tasks"][0]
 
 
-def test_drawing_the_status_line_doesnt_ask_who_listens(chat_app, monkeypatch):
+async def test_drawing_the_status_line_doesnt_ask_who_listens(chat_app, monkeypatch):
     monkeypatch.setattr(listening, "POLL_SECONDS", 60.0)
-
-    async def _run():
-        app, calls = chat_app(), []
-        app.chat._hook = lambda name: lambda session, running: calls.append((name, session, running)) or "someone"
-        async with app.run_test(size=(100, 30)):
-            assert await wait_for(lambda: _line(app).startswith("someone · "))
-            before = list(calls)
-            for _ in range(20):
-                app._refresh_bottom()
-            assert calls == before and before[0] == ("listening", "s", False)
-    asyncio.run(_run())
+    app, calls = chat_app(), []
+    app.chat._hook = lambda name: lambda session, running: calls.append((name, session, running)) or "someone"
+    async with app.run_test(size=(100, 30)):
+        assert await wait_for(lambda: _line(app).startswith("someone · "))
+        before = list(calls)
+        for _ in range(20):
+            app._refresh_bottom()
+        assert calls == before and before[0] == ("listening", "s", False)
 
 
 def test_the_status_line_asks_the_function_that_routes(working_flow, monkeypatch):

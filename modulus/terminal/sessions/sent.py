@@ -56,8 +56,7 @@ class AttachedText(SentText):
     """Input that came from an attached viewer or a program; the transcript line says so."""
 
 
-def with_id(text: SentText, message_id: str, priority: str = "", by_person: bool = False, brief: Brief | None = None
-            ) -> SentText:
+def with_id(text: SentText, message_id: str, priority: str = "", by_person: bool = False, brief: Brief | None = None) -> SentText:
     text.message_id, text.priority, text.by_person, text.brief = message_id, priority, by_person, brief
     return text
 
@@ -405,8 +404,7 @@ class SentMessages:
 
     def _restore(self, task: Task, message: Message, latest: dict[str, Any], resumed: tuple[str, ...]) -> None:
         session, text = self.chat.session_id, message.text
-        started = message.state != QUEUED
-        if started:
+        if started := message.state != QUEUED:
             if text.startswith("/"):
                 self._drop(task, message, "the session ended while it ran, and a command isn't repeated")
                 return

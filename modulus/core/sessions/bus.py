@@ -57,10 +57,7 @@ MAX_OUTPUT_LINES = 200
 # The parts of the snapshot that are the transcripts, drawn for people: a program reads the events instead
 TRANSCRIPT_KEYS = frozenset({"transcript", "transcripts", "line_agents", "agent_lines", "cut"})
 
-_session_context: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
-    "modulus_session_context",
-    default=None,
-)
+_session_context: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("modulus_session_context", default=None)
 
 
 def current_session_context() -> dict[str, Any] | None:
@@ -108,10 +105,8 @@ def short_socket_dir() -> Path:
 def ensure_secure_dir(path: Path) -> None:
     """Create ``path`` with 0700 permissions and verify it is a real directory owned by this user."""
     uid = os.getuid() if hasattr(os, "getuid") else None
-    try:
+    with contextlib.suppress(FileExistsError):
         os.mkdir(path, 0o700)
-    except FileExistsError:
-        pass
     st = os.lstat(path)
     if stat.S_ISLNK(st.st_mode):
         raise OSError(f"refusing to use symlink socket directory: {path}")
@@ -164,9 +159,7 @@ def session_alive(entry: dict[str, Any], sock_path: Path | None = None) -> bool:
     if not is_pid_alive(entry.get("pid")):
         return False
     answers = _connects(sock_path or Path(str(entry.get("socket") or "")))
-    if answers is None:
-        return bool(entry.get("started_at")) and not owner_gone(entry)
-    return answers
+    return (bool(entry.get("started_at")) and not owner_gone(entry)) if answers is None else answers
 
 
 def _socket_alive(sock_path: Path) -> bool:
@@ -193,17 +186,13 @@ def _connects(sock_path: Path, timeout: float = 0.5) -> bool | None:
 
 
 def close_quiet(sock: socket.socket) -> None:
-    try:
+    with contextlib.suppress(OSError):
         sock.close()
-    except OSError:
-        pass
 
 
 def unlink_quiet(path: Path) -> None:
-    try:
+    with contextlib.suppress(OSError):
         path.unlink()
-    except OSError:
-        pass
 
 
 def read_json_line(conn: socket.socket, max_bytes: int = MAX_MESSAGE_BYTES) -> tuple[bytes | None, str | None]:
@@ -227,17 +216,13 @@ def read_json_line(conn: socket.socket, max_bytes: int = MAX_MESSAGE_BYTES) -> t
             return None, f"message too large (max {max_bytes} bytes)"
         chunks.append(chunk)
     data = b"".join(chunks)
-    if not data.strip():
-        return None, "empty message"
-    return data, None
+    return (None, "empty message") if not data.strip() else (data, None)
 
 
 def send_json_line(conn: socket.socket, payload: dict[str, Any]) -> None:
     raw = (json.dumps(payload) + "\n").encode("utf-8")
-    try:
+    with contextlib.suppress(OSError):
         conn.sendall(raw)
-    except OSError:
-        pass
 
 
 def list_live_sessions(home: Path | None = None) -> list[dict[str, Any]]:
@@ -301,9 +286,7 @@ def coordinator_of(session_id: str | None = None, home: Path | None = None) -> C
     """
     session_id = session_id or str((current_session_context() or {}).get("session_id") or "")
     link = str(registry_entry(session_id, home).get("reports_to") or "") if session_id else ""
-    if not link:
-        return None
-    return Coordinator(link, session_alive(registry_entry(link, home)))
+    return None if not link else Coordinator(link, session_alive(registry_entry(link, home)))
 
 
 def workers_of(session_id: str | None = None, home: Path | None = None) -> list[dict[str, Any]]:
@@ -318,9 +301,7 @@ def workers_of(session_id: str | None = None, home: Path | None = None) -> list[
 def _resolve_socket_path(session_id: str, home: Path | None = None) -> Path:
     """Resolve a live session's socket path from its registry entry, falling back to live_dir()."""
     sock = registry_entry(session_id, home).get("socket")
-    if isinstance(sock, str) and sock.strip():
-        return Path(sock)
-    return live_dir(home) / f"{session_id}.sock"
+    return Path(sock) if isinstance(sock, str) and sock.strip() else live_dir(home) / f"{session_id}.sock"
 
 
 def send_session_message(
@@ -344,12 +325,7 @@ def send_session_message(
     sock_path = _resolve_socket_path(session_id, home=home)
     if not sock_path.exists():
         return {"ok": False, "error": f"session '{session_id}' is not running"}
-    payload = {
-        "type": "message",
-        "to_task": to_task,
-        "from": from_info or {},
-        "text": text,
-    }
+    payload = {"type": "message", "to_task": to_task, "from": from_info or {}, "text": text}
     speaks = registry_entry(session_id, home).get("capabilities") or []
     keeps = protocol.MESSAGE_KEPT in speaks
     if keeps:
@@ -378,8 +354,7 @@ def _not_there(message_id: str) -> str:
             f"{message_id} is safe: it runs once")
 
 
-def message_state(session_id: str, message_id: str, home: Path | None = None,
-                  timeout: float = _STATUS_SECONDS) -> dict[str, Any]:
+def message_state(session_id: str, message_id: str, home: Path | None = None, timeout: float = _STATUS_SECONDS) -> dict[str, Any]:
     """
     How a message to a session stands (messages.status): asked of the session, or read from its file when that's closed or
     doesn't answer.
@@ -445,10 +420,8 @@ def _ask(sock_path: Path, raw: bytes, timeout: float) -> tuple[dict[str, Any], b
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     pass
             return {"ok": False, "error": "connection closed by peer"}, True
-        try:
+        with contextlib.suppress(OSError):
             s.shutdown(socket.SHUT_WR)
-        except OSError:
-            pass
         reply_raw, err = read_json_line(s, max_bytes=MAX_MESSAGE_BYTES)
         if err is not None:
             return {"ok": False, "error": err}, True
@@ -560,17 +533,19 @@ class AttachConnection:
             self._sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
 
     @staticmethod
-    def _input(task_id: int, text: str) -> dict[str, Any]:
-        # An agent's input counts as the person's own, except for what only the person may give (@scope)
+    def _input(task_id: int, text: str, from_person: bool) -> dict[str, Any]:
+        # An input counts as the person's own, except for what only they may give: @scope, and a rule saved for good
         sender = agent_session()
-        return {"type": "input", "task": task_id, "text": text, **({"from_session": sender} if sender else {})}
+        return {"type": "input", "task": task_id, "text": text,
+                **({"from_session": sender} if sender else {"from_person": True} if from_person else {})}
 
     def send_input(self, task_id: int, text: str) -> None:
         """Type `text` into a task as the person's own input (plain text or an allowed command)."""
-        self._send(self._input(task_id, text))
+        self._send(self._input(task_id, text, from_person=True))
 
     def send_and_wait(self, task_id: int, text: str, timeout: float = CLIENT_TIMEOUT_SECONDS,
-                      id: str = "", priority: str = "", brief: dict[str, Any] | None = None) -> dict[str, Any]:
+                      id: str = "", priority: str = "", brief: dict[str, Any] | None = None,
+                      from_person: bool = False) -> dict[str, Any]:
         """
         Send `text` to a task and wait for the session to take it: {"queued", "output"?}, and from a session that keeps
         its messages the message's "id" (`id`, or a new one) and "state". OSError if it doesn't take it. With a `priority`
@@ -584,11 +559,11 @@ class AttachConnection:
         if brief and protocol.MESSAGE_BRIEF not in speaks:
             raise OSError("that session can't take a brief")
         if protocol.MESSAGE_KEPT not in speaks:
-            return self._send_once(task_id, text, timeout, "")
+            return self._send_once(task_id, text, timeout, "", from_person=from_person)
         id = id or new_id()
         why: OSError
         try:
-            return self._send_once(task_id, text, timeout, id, priority, brief)
+            return self._send_once(task_id, text, timeout, id, priority, brief, from_person)
         except _Unconfirmed as exc:
             why = exc
         if (found := _arrived(self._session_id, id, self._home)) is None:
@@ -599,7 +574,7 @@ class AttachConnection:
                 again = None
             try:
                 if again is not None:
-                    return again._send_once(task_id, text, timeout, id, priority, brief)
+                    return again._send_once(task_id, text, timeout, id, priority, brief, from_person)
             except _Unconfirmed as exc:
                 why = exc
             finally:
@@ -611,12 +586,12 @@ class AttachConnection:
         return {"queued": found["state"] == QUEUED, **found}
 
     def _send_once(self, task_id: int, text: str, timeout: float, id: str, priority: str = "",
-                   brief: dict[str, Any] | None = None) -> dict[str, Any]:
+                   brief: dict[str, Any] | None = None, from_person: bool = False) -> dict[str, Any]:
         ack = secrets.token_hex(8)
         deadline = time.monotonic() + timeout
         self._sock.settimeout(timeout)
         try:
-            self._send({**self._input(task_id, text), "ack": ack, **({"id": id} if id else {}),
+            self._send({**self._input(task_id, text, from_person), "ack": ack, **({"id": id} if id else {}),
                         **({"priority": priority} if priority else {}), **({"brief": brief} if brief else {})})
             while (msg := self._read_line(deadline)) is not None:
                 if msg.get("ack") == ack:
@@ -628,8 +603,7 @@ class AttachConnection:
                 if msg.get("type") == "closed":
                     break
         except TimeoutError as exc:
-            raise _Unconfirmed(f"the session did not confirm the message in time; "
-                               f"{_MAYBE_SENT}") from exc
+            raise _Unconfirmed(f"the session did not confirm the message in time; {_MAYBE_SENT}") from exc
         except (BrokenPipeError, ConnectionResetError) as exc:
             raise _Unconfirmed(f"the session closed the connection; {_MAYBE_SENT}") from exc
         finally:

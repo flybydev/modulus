@@ -77,8 +77,7 @@ class Brief:
         lines = []
         if self.files:
             lines.append(f"Files that are yours in this job: {', '.join(self.files)}")
-        limits = [self.limit(name) for name in LIMITS if getattr(self, name) is not None]
-        if limits:
+        if limits := [self.limit(name) for name in LIMITS if getattr(self, name) is not None]:
             lines.append(f"Limits, over all requests of this brief: {' and '.join(limits)}")
         return "\n".join(lines)
 
@@ -162,8 +161,7 @@ class Work:
 
     def hold(self) -> str:
         """Why the work on the branch must not be merged, or ""."""
-        limits = [name for name in self._open() if name != UNREADABLE]
-        if limits:
+        if limits := [name for name in self._open() if name != UNREADABLE]:
             return f"the work stopped at its brief's limit ({', '.join(limits)}), and wasn't finished since"
         return "the brief saved with this session can't be read, so whether its work was finished isn't known" \
             if self.held else ""

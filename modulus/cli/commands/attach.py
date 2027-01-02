@@ -12,10 +12,9 @@ from typing import TextIO
 
 import typer
 
-from modulus.core.resources.human import pick
+from modulus.core.resources.human import only_theirs, pick
 from modulus.core.sessions import messages
 from modulus.core.sessions.bus import (
-    SESSION_ENV,
     TRANSCRIPT_KEYS,
     AttachConnection,
     agent_session,
@@ -25,7 +24,6 @@ from modulus.core.sessions.bus import (
     withdraw_message,
 )
 from modulus.core.sessions.messages import PRIORITIES, UNKNOWN, WITHDRAWN, valid_id
-from modulus.core.sessions.reports import chain_above
 from modulus.core.text import numbered
 
 
@@ -183,20 +181,21 @@ def answer_question(session: str | None, question_id: str | None = None, text: s
             _print_json({"id": question_id, "accepted": False, "error": "give the answer after the question id"})
             return 2
         picked = pick(text, asked.get("choices"))
-        # Run by the agent of a session above it, this is that agent's answer, with answer_session's limit
-        if (asked.get("person_only") and picked.lower().startswith("yes")
-                and os.environ.get(SESSION_ENV) in chain_above(str(entry["session_id"]))):
+        # Run by a session's agent, this is that agent's answer, with answer_session's limits
+        if agent_session() and (why := only_theirs(asked, picked)):
             _print_json({"id": question_id, "accepted": False,
-                         "error": "only the person can say yes to this one (a dangerous command, or what may hold "
-                                  "secrets): answer no, or leave it to them (answer_session with pass_up=true)"})
+                         "error": f"{why}. Else answer no, or leave it to them (answer_session with pass_up=true)"})
             return 1
+        person = sys.stdin is not None and sys.stdin.isatty()
         try:
             # Without a terminal it may be a script. An agent's is its session's, also in a terminal (AttachConnection)
-            accepted = conn.answer_and_wait(question_id, picked, from_person=sys.stdin is not None and sys.stdin.isatty())
+            accepted = conn.answer_and_wait(question_id, picked, from_person=person)
         except OSError as exc:
             _print_json({"id": question_id, "accepted": False, "error": str(exc)})
             return 1
         result: dict = {"id": question_id, "answer": picked, "accepted": accepted}
+        if accepted and not person and only_theirs({}, picked):
+            result["note"] = "no rule was saved: without a terminal, the answer can't be told to be the person's"
         if not accepted:
             result["error"] = "someone else answered it first, or it was withdrawn"
         _print_json(result)
@@ -245,7 +244,8 @@ def send(session: str | None, text: str, task: int | None = None, message_id: st
     try:
         target = task if task is not None else int(conn.snapshot.get("focused") or 1)
         try:
-            done = conn.send_and_wait(target, text, id=message_id or "", priority=priority or "")
+            done = conn.send_and_wait(target, text, id=message_id or "", priority=priority or "",
+                                      from_person=sys.stdin is not None and sys.stdin.isatty())
         except OSError as exc:
             _print_json({"task": target, "accepted": False, "error": str(exc)})
             return 1

@@ -99,8 +99,7 @@ def _ruff(ruff: str, path: str, text: str) -> list[tuple[int, str, str]]:
         return []
     found = []
     for line in done.stdout.splitlines():
-        m = RUFF_LINE.match(line)
-        if m:
+        if m := RUFF_LINE.match(line):
             found.append((int(m.group(1)), m.group(2), m.group(3)))
     return found
 
@@ -385,8 +384,7 @@ def _by_server(job: Job, before: dict[str, str | None], after: dict[str, str], o
             had = documents.problems(compared)
             new |= {name: _new_problems(had[name], has[name], before.get(name), after.get(name, ""))
                     for name in compared}
-            again = [name for name in compared if new[name]]
-            if again:
+            if again := [name for name in compared if new[name]]:
                 # Only what it says again: a server that was still loading the project finds errors that aren't there
                 documents.show(after)
                 has = documents.problems(again)
@@ -412,8 +410,7 @@ def _run_checker(command: list[str], root: Path) -> tuple[int, dict[str, list[Pr
         _log_failure(root, name, f"exit code {done.returncode}: {done.stderr or done.stdout}")
     found: dict[str, list[Problem]] = {}
     for line in done.stdout.splitlines():
-        m = TYPE_LINE.match(line)
-        if m:
+        if m := TYPE_LINE.match(line):
             file = (root / m["file"]).resolve()
             if file.is_relative_to(root):
                 found.setdefault(file.relative_to(root).as_posix(), []).append(Problem(int(m["line"]), m["message"].strip()))
@@ -704,8 +701,7 @@ def after_edit(path: str, before: str | None, after: str) -> str:
     broken = _syntax(path, after)
     problems = [p for p in broken if before is None or p not in _syntax(path, before)]
     if not problems and Path(path).suffix.lower() in PYTHON:
-        ruff = _ruff_command()
-        if ruff:
+        if ruff := _ruff_command():
             had = Counter((code, message) for _, code, message in (_ruff(ruff, path, before) if before else []))
             for line, code, message in _ruff(ruff, path, after):
                 if had[(code, message)] > 0:

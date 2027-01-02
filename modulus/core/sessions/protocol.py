@@ -53,8 +53,7 @@ _WITH_KEPT = ("withdraw", MESSAGE_KEPT, MESSAGE_PRIORITY, MESSAGE_BRIEF)
 
 def spoken(keeps: bool = True) -> dict[str, Any]:
     """What a session says of itself in its registry entry and its snapshot; `keeps`: it keeps its messages."""
-    return {"protocol": VERSION,
-            "capabilities": [c for c in CAPABILITIES if keeps or c not in _WITH_KEPT]}
+    return {"protocol": VERSION, "capabilities": [c for c in CAPABILITIES if keeps or c not in _WITH_KEPT]}
 
 
 def unknown(what: str, kind: Any) -> str:

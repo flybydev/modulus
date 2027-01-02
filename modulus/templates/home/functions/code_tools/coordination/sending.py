@@ -16,7 +16,7 @@ from typing import Annotated, Any, Literal, NamedTuple
 
 from code_tools.approvals.actions import Action
 from code_tools.approvals.paths import first_lines
-from code_tools.approvals.permissions import permit
+from code_tools.approvals.permissions import ask_rule, permit
 from code_tools.coordination.ownership import overlaps
 from code_tools.coordination.sessions import find_session, is_own_worker
 
@@ -107,15 +107,14 @@ def send_to_session(
             return f"Error: {exc}"
 
     opened_here = is_own_worker(target)
+    if fresh and not opened_here:
+        return "Error: fresh=true is only for a session you started (in a pane you opened with open_terminal)."
+    where = str(target.get("folder") or "unknown folder")
+    action = message_action("session", _id(target), f"session {_short(target)}", where, body)
+    if (not opened_here or ask_rule(action)) and (refused := permit(action)):
+        return f"Error: {refused}"
     if opened_here and not note:
         return _send_request(target, 1 if task is None else task, given, fresh, priority, me)
-    if fresh:
-        return "Error: fresh=true is only for a session you started (in a pane you opened with open_terminal)."
-    if not opened_here:
-        where = str(target.get("folder") or "unknown folder")
-        refused = permit(message_action("session", _id(target), f"session {_short(target)}", where, body))
-        if refused:
-            return f"Error: {refused}"
     sender = {"session": me, "task": ctx.get("task_id"), "folder": str(ctx.get("folder") or "")}
     return _send_note(target, task, body, priority, sender, at_next_step=note)
 

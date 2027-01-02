@@ -319,6 +319,7 @@ The state of the files (branch, uncommitted changes, recent commits, the todo li
 | `todo_write` | The task's todo list. The chat shows it as a checklist under the status line. The list the agent works from starts empty with each request. What you see keeps steps an earlier request left until they're done or the agent writes another list, and `@plan` and `/new` start afresh. |
 | `ask_user` | A question for you, with choices when there are clear options. |
 | `withdraw_question` | Takes back a question of its own task that no longer needs an answer, with a reason: one that [waits for you](running.md#questions-that-wait-for-you), or one a helper or another tool call is asking. |
+| `propose_ask_rule` | Proposes a rule that [always asks you](#always-asking-you) before something, with what it catches and what it doesn't. Only your yes saves it. |
 | `web_search` | Search the public web (documentation, error messages, changelogs) and return titles, URLs and snippets. |
 | `web_fetch` | A page on the public web (documentation, a changelog, an issue) as text, under its title. |
 | `models` | The models that the project's providers list now, those of its profiles included, with the prices Modulus and `[prices]` know. `only` narrows it to a provider type or part of a name. It uses each provider's own list, which costs nothing, and gives them 8 seconds. For a provider that can't be asked (Claude on Vertex AI and Claude Code have no list) it says why, and gives the models Modulus knows of. |
@@ -407,8 +408,9 @@ Beyond that:
 - **Who decides.**
   An action that needs approval (a command, a file outside the workspace, a terminal pane, a website, a message to another session) goes through these steps, and the first that settles it wins:
 
-  1. A deny rule you saved refuses it.
+  1. A deny rule you saved refuses it, and what an [ask rule](#always-asking-you) of yours names goes to you, every time, with only `yes` and `no`.
   2. Secrets and dangerous commands ask you, every time, with only `yes` and `no`.
+     The first read of [Claude Code's transcripts](#claude-codes-transcripts) in a session asks you too.
   3. What you allowed goes ahead: for this session, in `permissions.toml`, for this job with [`@scope`](#what-a-job-may-do-without-asking), or with `CODE_APPROVALS = "allow"`: ordinary actions in the workspace.
      A command counts as one when its words show that it writes nowhere outside the workspace, the session's folder and temporary folders.
      `cp a ~/.zshrc`, or a command that doesn't tell where it writes (`touch $X/a`, `python3 -c ...`, `make install`), goes on to the next steps, as with `"auto"`. So does text typed into a terminal pane, whose folder isn't known, unless it names whole paths inside or runs the project (`npm run dev`, `make`).
@@ -459,9 +461,9 @@ Beyond that:
   It is `"unknown"` when Modulus can't tell, for example when a script runs `modulus answer` without a terminal; lines from before the log said have no `answered_by`.
   An answer from a command or a line-by-line chat that an agent runs is its session's, also in a terminal.
   What an agent types into a pane, or runs in a pane it opened, can't be told from yours: the log says `"person"` there.
-  Each action that a saved rule let through is added to `allowed.jsonl` beside it, with `"by": "rule"` and the `rules` it took, and so is what the mode `allow` let through, with `"by": "mode"`.
+  Each action that a saved rule let through is added to `allowed.jsonl` beside it, with `"by": "rule"` and the `rules` it took, and so is what the mode `allow` let through, with `"by": "mode"`, and each read of Claude Code's transcripts that your yes for the session covered, with `"by": "session"`.
   That file has a limit: past 5 MB it becomes `allowed.1.jsonl`, in place of the one before, and a new one is begun. `approvals.jsonl` has none.
-  What runs without needing approval, and what you allowed for the session before, is in neither.
+  What runs without needing approval, and anything else you allowed for the session before, is in neither.
   You can delete these files at any time; suggested rules and the counts of `modulus insights` then start again.
 - **Several approvals at once.**
   Actions the agent asks for side by side (tools that run at the same time, or what an automatic turn left for you) are listed in one question, a numbered line each.
@@ -543,6 +545,15 @@ Beyond that:
   `/add-dir <path>` lets the coder read and change files in a folder without asking, for this chat; on its own it lists the added folders, and `/add-dir default` removes them.
   The home folder and the filesystem root are refused.
   It sets `CODE_ADDED_DIRS`, which you can also set as an environment variable for one run (folders separated by `:`, or `;` on Windows); in `modulus.toml` it has no effect, so a cloned project can't add folders.
+- <a id="claude-codes-transcripts"></a>**Claude Code's transcripts.**
+  Claude Code keeps every conversation you had with it, in any project, in `~/.claude/projects` (or under `$CLAUDE_CONFIG_DIR`).
+  The first time in a session that something would read them you're asked, whatever else is allowed: an allow rule, an added folder, `@scope`, a mode or the sandbox.
+  `yes` is for that read, and `yes, for this session` for the rest of this session: it's never saved, and workers and other sessions ask again.
+  Only you can say yes, and each read that's allowed is logged.
+  It covers the file tools, and commands that name the folder in any form: with `~`, `$HOME`, a pattern or a link, after a `cd`, or by going through a folder around it (`grep -r plan ~`).
+  What can't be seen still reads them without a question: a script or program that puts the path together itself (`Path.home().rglob("*")` too), a folder that another command hands over (`echo ~ | xargs grep -r plan`), a search index (`mdfind`, `locate`), a tool of a connection, and a relative path typed into a pane that is in `~/.claude` already.
+  The sandbox doesn't stop that either: it limits where commands write, not what they read.
+  Modulus's own use of Claude Code's sessions, such as listing them or sending them a message, asks as before.
 - **Commands that need approval.**
   Reading, searching, read-only git, tests, linters and type checkers run straight away.
   Git, tests, builds and type checkers run a folder's own code or settings, so they do only in the workspace and the checkout it came from: after a `cd` that leads or may lead elsewhere they ask, and so they do when an option, path or setting points them there (`git -C`, `GIT_DIR=...`, `npm --prefix`, `make -C`, `pytest /tmp/test_x.py`, `--rootdir`, `-c <file>`, `PYTHONPATH=/tmp/x`).
@@ -591,12 +602,21 @@ Beyond that:
   The first read-only one (`ls`, `tail`, `ps`) on a host asks, and you can allow all read-only commands on that host at once; anything else there asks by program and host.
 - **Destructive commands stand out.**
   Commands that delete, kill or overwrite (`rm -rf`, `pkill`, `git restore`) are labelled as such in the question, with the reason, and so are known traps, such as `ssh host 'pkill -f "name"'`, which also kills the remote shell running it.
+- <a id="who-saves-rules"></a>**Only you save rules.**
+  `yes, always` saves a rule only when the answer is yours: from the chat, `modulus attach`, or `modulus answer` in a terminal.
+  From another session's agent it's refused and the question stays open; that agent can answer `yes`, or `yes, for this session` where that's a choice, or pass the question on to you.
+  When Modulus can't tell who answered (`modulus answer` in a script, or a program of your own that answers a deployment's questions), a `yes, always` counts for the session, nothing is saved, and it says so.
+  Every change to a `permissions.toml`, by a file tool or a command, asks you each time, and only your yes counts.
+  `/permissions allow` saves a rule from the chat, `modulus attach`, or `modulus send` in a terminal; from another session's agent or a script without a terminal it's refused.
+  The coder can't type into a pane whose chat has a question open that only you may answer, or that could save a rule. Ctrl-c always works, and when the chat can't be asked, nothing else is sent.
+  This stops mistakes, not an agent set on getting around it: a script can hide what it runs, take `MODULUS_SESSION` out of its environment, pretend to be a terminal, type with another program (`tmux`), or write to the session's socket itself.
 - **Rules that last.**
   `permissions.toml` in the home project, or `.modulus/permissions.toml` in a repository for a team to share:
 
   ```toml
   allow = ["npm install", "make *"]         # run without asking ("yes, always" adds rules here)
   deny = ["git push --force*", "rm -rf *"]  # never run, even when asked
+  ask = ["npm publish", "read: ~/taxes"]    # only ever run with your yes, each time
 
   [workspace."/Users/me/code/app"]          # only in this repository
   allow = ["docker compose up"]
@@ -604,8 +624,28 @@ Beyond that:
 
   A pattern without `*` covers the command and the command with more arguments.
   `web: example.com` is a site, `rex:open` opening Rex panes, `message: session <id>` messages to a session, and `mcp:<connection>:<server>:<tool>` a tool of a [connection](agents.md#connections-mcp-servers-added-from-the-chat), where `<server>` is a code for its command or address (`mcp:tracker:*:delete_issue` is that tool whatever the server); those, and folders outside the workspace, are only allowed by the home project's file, never by one that came with a repository.
-  A deny rule wins over everything, including the commands that would run without asking.
+  A deny rule wins over everything, including the commands that would run without asking, and an ask rule over everything but a deny.
+  Both also see the command inside `env`, `sudo`, `timeout`, `xargs`, `bash -c '...'` and `ssh host '...'`, and past the options of `git` and `python`: a rule for `git push` is about `git -C ../app push` too.
+  A file of rules that can't be read never switches its rules off silently: a running session goes on with the rules it last read there, with a warning.
+  One that it never could read might hold any rule, so until you fix it you're asked about everything that needs approval, and the question names the file and what's wrong in it.
+  `modulus verify` checks the lists too.
   `rex:<what> <pane>` is something done in a Rex pane the coder didn't open: `send`, `key <key>`, `read`, `close`, `wait` or `watch`, and the pane's ID (`block:...`) or its label. What you allow from a question goes by the ID, so it stays with that pane when its label moves to another one. A rule you write with an ID also counts when the coder uses the pane's label. An allow rule with a label counts only when the coder uses that label; a deny rule with one counts when it uses the ID too. When a pane can't be found, or several have the label, you're asked each time, whatever is allowed.
+- <a id="always-asking-you"></a>**Always asking you.**
+  What the `ask` list names is yours to decide each time.
+  Nothing else lets it through: no allow rule, earlier yes, added folder, `@scope`, mode or sandbox, and not that it only reads.
+  It holds for helpers, workers, background commands, `run_tests`, commands typed into a terminal pane (also in pieces, or brought back with the up arrow), and each part of a longer command.
+  The question says which rule asks, and offers only `yes` and `no`. A yes counts once, for exactly that action.
+  Only you can say yes: a coordinator can say no, or pass the question on to you.
+  In an automatic turn, and in a worker, the question waits while the agent goes on with other work; with `-p`, a schedule or an API request the action is declined, and the agent is told the rule.
+  Write the rule yourself, or say it in the chat ("always ask me before you publish"): the coder proposes the exact pattern, tried on a few commands so that you see which it catches and which it doesn't, and your yes saves it for this workspace or for every project.
+  What no pattern can say ("before anything risky") stays guidance, which nothing enforces, and the coder tells you so.
+  The patterns are those of `allow` and `deny`, and every file counts, also one that came with a repository.
+  A folder rule (`read: ~/taxes`, `write: ~/app/migrations`) counts inside the workspace too, in a worktree of the same repository, and for a search of a folder around it. It's about the file tools, not about what a command reads or writes. `references` leaves out the files of such a folder, and says which.
+
+  A rule sees the words of a command, not what happens when it runs.
+  It can't see the same action inside a script or program with another name (`./release.sh`, `python3 -c ...`, a Makefile), a command that another one writes out (`echo git push | sh`), or what Modulus does itself (the flow's tests, commits and merge).
+  A rule for a script (`scripts/deploy.sh`) counts however it's started (`bash`, `source`, `uv run`, its whole path), but not for its name alone after `cd scripts`.
+  Name those scripts in rules of their own, and keep what must not happen from being possible at all: a token the coder doesn't have, a protected branch.
 - **Broad rules don't count in auto mode.**
   A rule is broad when it names a program that can run or change anything, and not what: `python3`, `bash *`, `sudo`, `npx`, `npm run`, `make *`, `rm -rf`, `sed -i`, `git *`, or a pattern that starts with `*`.
   With `CODE_APPROVALS = "auto"`, what only such a rule covers goes on to the model, as if there were no rule, in automatic turns too.
@@ -633,7 +673,8 @@ Beyond that:
   `environment` says what things are, `allow` what may go ahead without asking, and `ask` what you want to be asked about, even when you asked for it yourself.
   `ask` wins over `allow`.
   These count in automatic turns too.
-  The model reads these sentences and judges by them, so they aren't as exact as rules: use `deny` for what must never run.
+  The model reads these sentences and judges by them, so they aren't as exact as rules, and nothing enforces them: use the `deny` list for what must never run, and the `ask` list above `[auto]` for what must always be asked.
+  `/permissions` shows the `ask` sentences as guidance, apart from the rules that are enforced.
   They reach nothing that's decided before the model: deny rules, dangerous commands, secrets, and messages to other sessions.
   Nor does `ask` reach what runs without the model being asked: reading and editing files in the workspace, read-only commands and tests, and what a rule you saved covers, such as `allow = ["git push"]`.
   Only the home project's file counts: `[auto]` in a repository's `permissions.toml` is ignored, with a warning.
@@ -801,8 +842,9 @@ A worker that no longer needs an answer takes its question back (`withdraw_quest
 
 **What a coordinator can't approve.**
 The worker's deny rules refuse before anything is asked.
-A yes to a dangerous command, to reading what may hold secrets, or to typing a `/connect` line has to be yours: `answer_session` refuses it, and so does `modulus answer` in a command that the agent of its coordinator, or of one further up, runs.
-Anywhere else, `modulus answer` counts as your own answer, as `modulus attach` does.
+A yes to a dangerous command, to reading what may hold secrets or Claude Code's transcripts, to what an ask rule names, to a change of the settings, or to typing a `/connect` line has to be yours, and so does a [`yes, always`](#who-saves-rules): `answer_session` refuses it, and so does `modulus answer` in a command that the agent of any session runs.
+In a terminal of yours, `modulus answer` counts as your own answer, as `modulus attach` does.
+Anywhere else it can't tell who answers: a plain yes counts, but saves nothing.
 The agent's commands are recognized by `MODULUS_SESSION` in their environment, which a command can remove and a Rex pane doesn't have.
 It stops a mistake, not an agent set on getting around it, so don't add an allow rule for `modulus answer` to a coordinator.
 

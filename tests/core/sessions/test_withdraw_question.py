@@ -355,23 +355,21 @@ async def test_starting_over_puts_the_approval_that_waited_behind_a_kept_questio
         assert worker._textual_app._resolve_pending_question("no") and held["done"].is_set()
 
 
-def test_only_an_open_question_of_the_own_task_can_be_withdrawn():
+async def test_only_an_open_question_of_the_own_task_can_be_withdrawn():
     worker, got = worker_that(lambda: approve("touch a.txt"), lambda: withdraw("nope1234"))
 
-    async def _run():
-        async with running(worker):
-            await automatic_turn(worker, got)
-            [mine] = kept_ids(worker)
-            await automatic_turn(worker, got)
-            assert isinstance(got[1], ValueError) and "'nope1234'" in str(got[1])
-            assert mine in str(got[1]) and "touch a.txt" in str(got[1])      # what it could have meant
-            other = worker._ensure_task_inbox(worker.tasks.new("another task"))
-            with with_inbox(other), pytest.raises(ValueError, match="None is open here"):
-                withdraw(mine)
-            with with_inbox(worker.tasks.current.inbox), pytest.raises(ValueError, match="say why"):
-                withdraw(mine, " ")
-            assert kept_ids(worker) == [mine]
-    asyncio.run(_run())
+    async with running(worker):
+        await automatic_turn(worker, got)
+        [mine] = kept_ids(worker)
+        await automatic_turn(worker, got)
+        assert isinstance(got[1], ValueError) and "'nope1234'" in str(got[1])
+        assert mine in str(got[1]) and "touch a.txt" in str(got[1])      # what it could have meant
+        other = worker._ensure_task_inbox(worker.tasks.new("another task"))
+        with with_inbox(other), pytest.raises(ValueError, match="None is open here"):
+            withdraw(mine)
+        with with_inbox(worker.tasks.current.inbox), pytest.raises(ValueError, match="say why"):
+            withdraw(mine, " ")
+        assert kept_ids(worker) == [mine]
     with with_inbox(None), pytest.raises(ValueError, match="terminal chat"):
         withdraw("nope1234")
 

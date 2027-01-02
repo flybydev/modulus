@@ -78,92 +78,84 @@ async def looks(chat, count=5):
     chat.reporting._look_after = before
 
 
-def test_a_question_goes_up_one_level_and_its_answer_comes_back_once(live, told):
+async def test_a_question_goes_up_one_level_and_its_answer_comes_back_once(live, told):
     answers, middle, top, said = [], [], [], []
     worker = chat_as(WORKER, MANAGER, asker(answers, QUESTION))
     manager = level(MANAGER, BOSS, middle, said, pass_up=True)
 
-    async def _run():
-        async with running(level(BOSS, None, top)), running(manager), running(worker):
-            ask(worker)
-            assert await wait_for(lambda: top)
-            [question] = ids(BOSS)
-            assert said == [f"Passed question {question} up to session {BOSS[:8]}, which this one reports to. Its answer goes "
-                            f"straight to session {WORKER[:8]}, and you read it with the next message that wakes you."]
-            [report] = reports.pending(BOSS)
-            assert report.worker == WORKER and report.data["chain"] == [WORKER, MANAGER]
-            assert f"Session {WORKER} asked this first.\nSession {MANAGER} passed it up.\n--- Question {question}" in top[0]
-            assert "use pass_up=true: what only the person can allow goes to them" in middle[0]
-            with with_session_context(MANAGER, 1, str(live)):
-                assert f"{QUESTION} (passed up to {BOSS[:8]})" in list_sessions()
-            with with_session_context(BOSS, 1, str(live)):
-                assert "Answered" in answer_session("wwww", question, "MIT")
-                assert "Nothing was answered" in answer_session("wwww", question, "GPL")
-            assert await wait_for(lambda: answers and everywhere() == [])
-            # The manager isn't woken for the answer, and reads it with what wakes it next
-            [note] = reports.pending(MANAGER)
-            assert note.kind == protocol.ANSWER and note.data == {"question": question, "by": BOSS, "answer": "MIT"}
-            assert not reports.job_open(MANAGER) or reports.workers_by_task(MANAGER)
-            assert len(middle) == 1
-            reports.post(reports.Report("news", protocol.OUTCOME, MANAGER, WORKER, "Merged"))
-            assert await wait_for(lambda: len(middle) == 2 and reports.pending(MANAGER) == [])
-            assert "Merged" in middle[1] and f"Session {BOSS} answered the question" in middle[1] and "MIT" in middle[1]
-    asyncio.run(_run())
+    async with running(level(BOSS, None, top)), running(manager), running(worker):
+        ask(worker)
+        assert await wait_for(lambda: top)
+        [question] = ids(BOSS)
+        assert said == [f"Passed question {question} up to session {BOSS[:8]}, which this one reports to. Its answer goes "
+                        f"straight to session {WORKER[:8]}, and you read it with the next message that wakes you."]
+        [report] = reports.pending(BOSS)
+        assert report.worker == WORKER and report.data["chain"] == [WORKER, MANAGER]
+        assert f"Session {WORKER} asked this first.\nSession {MANAGER} passed it up.\n--- Question {question}" in top[0]
+        assert "use pass_up=true: what only the person can allow goes to them" in middle[0]
+        with with_session_context(MANAGER, 1, str(live)):
+            assert f"{QUESTION} (passed up to {BOSS[:8]})" in list_sessions()
+        with with_session_context(BOSS, 1, str(live)):
+            assert "Answered" in answer_session("wwww", question, "MIT")
+            assert "Nothing was answered" in answer_session("wwww", question, "GPL")
+        assert await wait_for(lambda: answers and everywhere() == [])
+        # The manager isn't woken for the answer, and reads it with what wakes it next
+        [note] = reports.pending(MANAGER)
+        assert note.kind == protocol.ANSWER and note.data == {"question": question, "by": BOSS, "answer": "MIT"}
+        assert not reports.job_open(MANAGER) or reports.workers_by_task(MANAGER)
+        assert len(middle) == 1
+        reports.post(reports.Report("news", protocol.OUTCOME, MANAGER, WORKER, "Merged"))
+        assert await wait_for(lambda: len(middle) == 2 and reports.pending(MANAGER) == [])
+        assert "Merged" in middle[1] and f"Session {BOSS} answered the question" in middle[1] and "MIT" in middle[1]
     assert answers == ["MIT"] and len(top) == 1 and told == []
 
 
-def test_with_four_levels_each_passes_it_on_and_hears_the_answer(live, told):
+async def test_with_four_levels_each_passes_it_on_and_hears_the_answer(live, told):
     answers, lowest, middle, top = [], [], [], []
     worker = chat_as(WORKER, MANAGER, asker(answers, QUESTION))
 
-    async def _run():
-        async with (running(level(TOP, None, top, answer="MIT")), running(level(BOSS, TOP, middle, pass_up=True)),
-                    running(level(MANAGER, BOSS, lowest, pass_up=True)), running(worker)):
-            ask(worker)
-            assert await wait_for(lambda: answers and everywhere() == [])
-            for session in (MANAGER, BOSS):
-                assert [r.data["answer"] for r in reports.pending(session)] == ["MIT"]
-    asyncio.run(_run())
+    async with (running(level(TOP, None, top, answer="MIT")), running(level(BOSS, TOP, middle, pass_up=True)),
+                running(level(MANAGER, BOSS, lowest, pass_up=True)), running(worker)):
+        ask(worker)
+        assert await wait_for(lambda: answers and everywhere() == [])
+        for session in (MANAGER, BOSS):
+            assert [r.data["answer"] for r in reports.pending(session)] == ["MIT"]
     assert (f"Session {WORKER} asked this first.\nSession {MANAGER} passed it up.\nSession {BOSS} passed it up.\n"
             "--- Question ") in top[0]
     assert answers == ["MIT"] and (len(lowest), len(middle), len(top)) == (1, 1, 1) and told == []
 
 
-def test_only_the_top_passes_a_question_to_the_person_and_their_answer_clears_every_level(live, told):
+async def test_only_the_top_passes_a_question_to_the_person_and_their_answer_clears_every_level(live, told):
     answers, top = [], []
     worker = chat_as(WORKER, MANAGER, asker(answers, QUESTION))
 
-    async def _run():
-        async with (running(level(BOSS, None, top, pass_up=True)), running(level(MANAGER, BOSS, [], pass_up=True)),
-                    running(worker)):
-            ask(worker)
-            assert await wait_for(lambda: told)
-            assert everywhere() == [BOSS, MANAGER] and reports.pending(BOSS)[0].left
-            await looks(worker)
-            answer_here(worker, "MIT")
-            assert await wait_for(lambda: answers and everywhere() == [])
-    asyncio.run(_run())
+    async with (running(level(BOSS, None, top, pass_up=True)), running(level(MANAGER, BOSS, [], pass_up=True)),
+                running(worker)):
+        ask(worker)
+        assert await wait_for(lambda: told)
+        assert everywhere() == [BOSS, MANAGER] and reports.pending(BOSS)[0].left
+        await looks(worker)
+        answer_here(worker, "MIT")
+        assert await wait_for(lambda: answers and everywhere() == [])
     assert len(told) == 1 and QUESTION in told[0] and len(top) == 1
 
 
-def test_a_question_answered_in_the_workers_pane_leaves_every_level_before_it_is_read(live, told):
+async def test_a_question_answered_in_the_workers_pane_leaves_every_level_before_it_is_read(live, told):
     answers, top = [], []
     worker = chat_as(WORKER, MANAGER, asker(answers, QUESTION))
 
-    async def _run():
-        async with running(level(MANAGER, BOSS, [], pass_up=True)), running(worker):
-            ask(worker)
-            assert await wait_for(lambda: ids(BOSS) and len(everywhere()) == 2)
-            answer_here(worker, "MIT")
-            assert await wait_for(lambda: everywhere() == [])
-            async with running(level(BOSS, None, top)):
-                await looks(worker)
-    asyncio.run(_run())
+    async with running(level(MANAGER, BOSS, [], pass_up=True)), running(worker):
+        ask(worker)
+        assert await wait_for(lambda: ids(BOSS) and len(everywhere()) == 2)
+        answer_here(worker, "MIT")
+        assert await wait_for(lambda: everywhere() == [])
+        async with running(level(BOSS, None, top)):
+            await looks(worker)
     assert top == [] and answers == ["MIT"]
 
 
 @pytest.mark.parametrize("where", ["pane", "modulus answer"])
-def test_the_levels_that_passed_a_question_up_hear_what_the_person_answered(live, told, monkeypatch, where):
+async def test_the_levels_that_passed_a_question_up_hear_what_the_person_answered(live, told, monkeypatch, where):
     from modulus.cli.commands.attach import answer_question
 
     monkeypatch.delenv(SESSION_ENV, raising=False)      # set when an agent runs the tests
@@ -171,23 +163,21 @@ def test_the_levels_that_passed_a_question_up_hear_what_the_person_answered(live
     answers, lowest, middle = [], [], []
     worker = chat_as(WORKER, MANAGER, asker(answers, QUESTION))
 
-    async def _run():
-        async with (running(level(TOP, None, [], pass_up=True)), running(level(BOSS, TOP, middle, pass_up=True)),
-                    running(level(MANAGER, BOSS, lowest, pass_up=True)), running(worker)):
-            ask(worker)
-            assert await wait_for(lambda: told)
-            if where == "pane":
-                answer_here(worker, "MIT")
-            else:
-                assert await asyncio.to_thread(answer_question, WORKER, the_question(worker)["id"], "MIT") == 0
-            assert await wait_for(lambda: answers and everywhere() == [])
-            for session, chain in ((MANAGER, None), (BOSS, [WORKER, MANAGER])):
-                [note] = reports.pending(session)
-                assert (note.kind, note.data["by"], note.data["answer"]) == (protocol.ANSWER, "", "MIT")
-                assert note.data.get("chain") == chain and "The person" in note.text
-            # The top left it to the person, so nothing went on from there
-            assert reports.pending(TOP) == []
-    asyncio.run(_run())
+    async with (running(level(TOP, None, [], pass_up=True)), running(level(BOSS, TOP, middle, pass_up=True)),
+                running(level(MANAGER, BOSS, lowest, pass_up=True)), running(worker)):
+        ask(worker)
+        assert await wait_for(lambda: told)
+        if where == "pane":
+            answer_here(worker, "MIT")
+        else:
+            assert await asyncio.to_thread(answer_question, WORKER, the_question(worker)["id"], "MIT") == 0
+        assert await wait_for(lambda: answers and everywhere() == [])
+        for session, chain in ((MANAGER, None), (BOSS, [WORKER, MANAGER])):
+            [note] = reports.pending(session)
+            assert (note.kind, note.data["by"], note.data["answer"]) == (protocol.ANSWER, "", "MIT")
+            assert note.data.get("chain") == chain and "The person" in note.text
+        # The top left it to the person, so nothing went on from there
+        assert reports.pending(TOP) == []
     assert answers == ["MIT"] and (len(lowest), len(middle)) == (1, 1)
 
 
@@ -203,7 +193,7 @@ async def test_a_question_that_is_taken_back_tells_no_level_of_an_answer(live, t
         assert [r for s in (MANAGER, BOSS) for r in reports.pending(s) if r.kind == protocol.ANSWER] == []
 
 
-def test_what_only_the_person_allows_skips_the_levels_and_none_of_them_can_allow_it(live, told, monkeypatch):
+async def test_what_only_the_person_allows_skips_the_levels_and_none_of_them_can_allow_it(live, told, monkeypatch):
     answers, top, printed = [], [], []
     attach = importlib.import_module("modulus.cli.commands.attach")
     monkeypatch.setattr(attach, "_print_json", printed.append)
@@ -213,23 +203,21 @@ def test_what_only_the_person_allows_skips_the_levels_and_none_of_them_can_allow
             return asker(answers, "Delete the disk?", choices=["yes", "no"])(text)
     worker = chat_as(WORKER, MANAGER, respond)
 
-    async def _run():
-        async with running(level(BOSS, None, top)), running(level(MANAGER, BOSS, [], pass_up=True)), running(worker):
-            ask(worker)
-            assert await wait_for(lambda: told)
-            question = the_question(worker)["id"]
-            assert everywhere() == [MANAGER]
-            for session in (MANAGER, BOSS):
-                with with_session_context(session, 1, str(live)):
-                    assert answer_session("wwww", question, "yes").startswith("Error")
-                monkeypatch.setenv(SESSION_ENV, session)
-                assert attach.answer_question(WORKER, question, "yes") == 1
-                assert "only the person can say yes" in printed[-1]["error"]
-            assert answers == [] and worker.tasks.current.questions
-            monkeypatch.delenv(SESSION_ENV)
-            assert attach.answer_question(WORKER, question, "yes") == 0
-            assert await wait_for(lambda: answers == ["yes"] and everywhere() == [])
-    asyncio.run(_run())
+    async with running(level(BOSS, None, top)), running(level(MANAGER, BOSS, [], pass_up=True)), running(worker):
+        ask(worker)
+        assert await wait_for(lambda: told)
+        question = the_question(worker)["id"]
+        assert everywhere() == [MANAGER]
+        for session in (MANAGER, BOSS):
+            with with_session_context(session, 1, str(live)):
+                assert answer_session("wwww", question, "yes").startswith("Error")
+            monkeypatch.setenv(SESSION_ENV, session)
+            assert attach.answer_question(WORKER, question, "yes") == 1
+            assert "only the person can say yes" in printed[-1]["error"]
+        assert answers == [] and worker.tasks.current.questions
+        monkeypatch.delenv(SESSION_ENV)
+        assert attach.answer_question(WORKER, question, "yes") == 0
+        assert await wait_for(lambda: answers == ["yes"] and everywhere() == [])
     assert top == [] and len(told) == 1
 
 
@@ -251,98 +239,88 @@ async def test_passing_up_a_question_never_lets_a_level_allow_more(live):
 
 
 @pytest.mark.parametrize("how", ["closed", "crashed"])
-def test_a_question_goes_on_from_a_manager_that_is_gone_and_isnt_asked_twice(live, told, how):
+async def test_a_question_goes_on_from_a_manager_that_is_gone_and_isnt_asked_twice(live, told, how):
     answers, middle, top = [], [], []
     worker = chat_as(WORKER, MANAGER, asker(answers, QUESTION))
 
-    async def _run():
-        async with running(level(BOSS, None, top)), running(worker):
-            async with running(level(MANAGER, BOSS, middle)):
-                ask(worker)
-                assert await wait_for(lambda: middle)
-            if how == "crashed":
-                from tests.support.sessions import crash
-                crash(MANAGER, BOSS, state="idle")
-            assert await wait_for(lambda: top)
-            assert f"Session {MANAGER}, which it went to, isn't running any more, so it comes to you." in top[0]
-            # Back, it has it on its list, and isn't asked again
-            async with running(level(MANAGER, None, middle)):
-                await looks(worker)
-                assert ids(MANAGER)
-                answer_here(worker, "MIT")
-                assert await wait_for(lambda: answers and everywhere() == [])
-    asyncio.run(_run())
+    async with running(level(BOSS, None, top)), running(worker):
+        async with running(level(MANAGER, BOSS, middle)):
+            ask(worker)
+            assert await wait_for(lambda: middle)
+        if how == "crashed":
+            from tests.support.sessions import crash
+            crash(MANAGER, BOSS, state="idle")
+        assert await wait_for(lambda: top)
+        assert f"Session {MANAGER}, which it went to, isn't running any more, so it comes to you." in top[0]
+        # Back, it has it on its list, and isn't asked again
+        async with running(level(MANAGER, None, middle)):
+            await looks(worker)
+            assert ids(MANAGER)
+            answer_here(worker, "MIT")
+            assert await wait_for(lambda: answers and everywhere() == [])
     assert len(middle) == 1 and len(top) == 1 and told == []
 
 
-def test_a_question_waits_for_a_manager_that_restarts(live, told):
+async def test_a_question_waits_for_a_manager_that_restarts(live, told):
     answers, middle, top = [], [], []
     worker, manager = chat_as(WORKER, MANAGER, asker(answers, QUESTION)), level(MANAGER, BOSS, middle)
 
-    async def _run():
-        async with running(level(BOSS, None, top)), running(worker):
-            async with running(manager):
-                ask(worker)
-                assert await wait_for(lambda: middle)
-                manager.restart_argv = ["modulus", "--resume", MANAGER]
-            await looks(worker, 10)
-            # Well over the time a closed one gets
-            assert time.monotonic() - worker.reporting._away[MANAGER] > reporting.GONE_SECONDS
-            assert everywhere() == [MANAGER]
-            async with running(level(MANAGER, None, middle, answer="MIT")):
-                assert await wait_for(lambda: answers == ["MIT"] and everywhere() == [])
-    asyncio.run(_run())
+    async with running(level(BOSS, None, top)), running(worker):
+        async with running(manager):
+            ask(worker)
+            assert await wait_for(lambda: middle)
+            manager.restart_argv = ["modulus", "--resume", MANAGER]
+        await looks(worker, 10)
+        # Well over the time a closed one gets
+        assert time.monotonic() - worker.reporting._away[MANAGER] > reporting.GONE_SECONDS
+        assert everywhere() == [MANAGER]
+        async with running(level(MANAGER, None, middle, answer="MIT")):
+            assert await wait_for(lambda: answers == ["MIT"] and everywhere() == [])
     assert len(middle) == 2 and top == [] and told == []
 
 
-def test_a_question_goes_on_from_a_director_that_is_gone_too(live, told):
+async def test_a_question_goes_on_from_a_director_that_is_gone_too(live, told):
     answers, top = [], []
     worker = chat_as(WORKER, MANAGER, asker(answers, QUESTION))
 
-    async def _run():
-        async with running(level(TOP, None, top, answer="MIT")), running(worker):
-            async with running(level(BOSS, TOP, [])):
-                pass
-            async with running(level(MANAGER, BOSS, [], pass_up=True)):
-                ask(worker)
-                assert await wait_for(lambda: answers and everywhere() == [])
-    asyncio.run(_run())
+    async with running(level(TOP, None, top, answer="MIT")), running(worker):
+        async with running(level(BOSS, TOP, [])):
+            pass
+        async with running(level(MANAGER, BOSS, [], pass_up=True)):
+            ask(worker)
+            assert await wait_for(lambda: answers and everywhere() == [])
     assert f"Session {MANAGER} passed it up.\nSession {BOSS}, which it went to, isn't running" in top[0]
 
 
-def test_the_person_is_told_once_when_no_session_is_left(live, told, monkeypatch):
+async def test_the_person_is_told_once_when_no_session_is_left(live, told, monkeypatch):
     monkeypatch.setattr(reports, "STARTING_SECONDS", 0.2)
     answers, middle = [], []
     worker = chat_as(WORKER, MANAGER, asker(answers, QUESTION))
 
-    async def _run():
-        async with running(worker):
-            ask(worker)
-            assert await wait_for(lambda: told)
-            await looks(worker)
-            # It's still there for the manager, should that come back first
-            async with running(level(MANAGER, None, middle, answer="MIT")):
-                assert await wait_for(lambda: answers == ["MIT"])
-    asyncio.run(_run())
+    async with running(worker):
+        ask(worker)
+        assert await wait_for(lambda: told)
+        await looks(worker)
+        # It's still there for the manager, should that come back first
+        async with running(level(MANAGER, None, middle, answer="MIT")):
+            assert await wait_for(lambda: answers == ["MIT"])
     assert len(told) == 1 and f"{MANAGER[:8]}, which has its question, isn't running" in told[0]
 
 
 @pytest.mark.parametrize("old", [MANAGER, BOSS])
-def test_a_question_left_to_the_person_on_the_way_up_stays_there(live, told, old):
+async def test_a_question_left_to_the_person_on_the_way_up_stays_there(live, told, old):
     answers, top = [], []
     worker = chat_as(WORKER, MANAGER, asker(answers, QUESTION))
 
-    async def _run():
-        async with running(level(TOP, None, top)), running(worker):
-            ask(worker)
-            assert await wait_for(lambda: ids(MANAGER))
-            question = ids(MANAGER)[0]
-            if old == BOSS:
-                reports.pass_up(MANAGER, question, BOSS)
-            assert reports.leave(old, question)
-            await looks(worker)
-            assert ids(TOP) == [] and reports.pending(old)[0].left
-            answer_here(worker, "MIT")
-            assert await wait_for(lambda: answers and everywhere() == [])
-    asyncio.run(_run())
+    async with running(level(TOP, None, top)), running(worker):
+        ask(worker)
+        assert await wait_for(lambda: ids(MANAGER))
+        question = ids(MANAGER)[0]
+        if old == BOSS:
+            reports.pass_up(MANAGER, question, BOSS)
+        assert reports.leave(old, question)
+        await looks(worker)
+        assert ids(TOP) == [] and reports.pending(old)[0].left
+        answer_here(worker, "MIT")
+        assert await wait_for(lambda: answers and everywhere() == [])
     assert top == [] and told == []

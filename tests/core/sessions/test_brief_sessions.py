@@ -56,7 +56,7 @@ def spender(seen, cost=0.5):
 # Sent, kept, replaced and ended
 # ----------------------------
 
-def test_a_brief_holds_for_later_requests_until_a_new_one_or_a_new_conversation(live):
+async def test_a_brief_holds_for_later_requests_until_a_new_one_or_a_new_conversation(live):
     seen = []
     chat, (boss, _got) = worker_chat(spender(seen)), boss_chat()
 
@@ -67,66 +67,58 @@ def test_a_brief_holds_for_later_requests_until_a_new_one_or_a_new_conversation(
         assert await wait_for(lambda: len(seen) > before and idle(chat)())
         return brief_of(chat)
 
-    async def _run():
-        async with running(boss), running(chat):
-            first = await ask("build it", max_cost=3, max_minutes=60)
-            assert await ask("and its docs") is first
-            assert first.cost == pytest.approx(1.0)
-            assert (await ask("another part", max_minutes=5)).cost == pytest.approx(0.5)
-            assert await ask("a new task", fresh=True) is None
-            await ask("with limits", max_cost=1, fresh=True)
-            chat.handle("/new")
-            assert brief_of(chat) is None
-    asyncio.run(_run())
+    async with running(boss), running(chat):
+        first = await ask("build it", max_cost=3, max_minutes=60)
+        assert await ask("and its docs") is first
+        assert first.cost == pytest.approx(1.0)
+        assert (await ask("another part", max_minutes=5)).cost == pytest.approx(0.5)
+        assert await ask("a new task", fresh=True) is None
+        await ask("with limits", max_cost=1, fresh=True)
+        chat.handle("/new")
+        assert brief_of(chat) is None
     limits = {"max_cost": 3.0, "max_minutes": 60.0}
     assert seen == [("build it", limits), ("and its docs", limits), ("another part", {"max_minutes": 5.0}),
                     ("a new task", None), ("with limits", {"max_cost": 1.0})]
 
 
-def test_a_brief_with_nothing_the_session_knows_takes_no_limits_away(live):
+async def test_a_brief_with_nothing_the_session_knows_takes_no_limits_away(live):
     seen = []
 
-    async def _run():
-        async with running(worker_chat(spender(seen))):
-            for text, brief in (("build it", {"max_cost": 3}), ("go on", {"rounds": 5})):
-                await asyncio.to_thread(deliver, text, brief)
-            assert await wait_for(lambda: len(seen) == 2)
-    asyncio.run(_run())
+    async with running(worker_chat(spender(seen))):
+        for text, brief in (("build it", {"max_cost": 3}), ("go on", {"rounds": 5})):
+            await asyncio.to_thread(deliver, text, brief)
+        assert await wait_for(lambda: len(seen) == 2)
     assert seen[1] == ("go on", {"max_cost": 3.0})
 
 
-def test_a_brief_and_what_was_spent_are_there_after_a_restart(live):
+async def test_a_brief_and_what_was_spent_are_there_after_a_restart(live):
     seen = []
 
-    async def _run():
-        chat = worker_chat(spender(seen))
-        async with running(chat):
-            await asyncio.to_thread(deliver, "build it", {"max_cost": 3})
-            assert await wait_for(lambda: seen and idle(chat)())
-        again = worker_chat(spender(seen), reports_to="")
-        async with running(again):
-            assert brief_of(again).cost == pytest.approx(0.5)
-            await asyncio.to_thread(deliver, "go on")
-            assert await wait_for(lambda: len(seen) == 2 and idle(again)())
-            assert brief_of(again).cost == pytest.approx(1.0)
-    asyncio.run(_run())
+    chat = worker_chat(spender(seen))
+    async with running(chat):
+        await asyncio.to_thread(deliver, "build it", {"max_cost": 3})
+        assert await wait_for(lambda: seen and idle(chat)())
+    again = worker_chat(spender(seen), reports_to="")
+    async with running(again):
+        assert brief_of(again).cost == pytest.approx(0.5)
+        await asyncio.to_thread(deliver, "go on")
+        assert await wait_for(lambda: len(seen) == 2 and idle(again)())
+        assert brief_of(again).cost == pytest.approx(1.0)
     assert seen[1] == ("go on", {"max_cost": 3.0})
 
 
-def test_a_brief_that_waited_with_its_message_comes_with_it_after_a_restart(live):
+async def test_a_brief_that_waited_with_its_message_comes_with_it_after_a_restart(live):
     seen, gate = [], Gate()
 
-    async def _run():
-        first = worker_chat(gate)
-        async with running(first):
-            await asyncio.to_thread(deliver, "slow one")
-            assert await wait_for(gate.started.is_set)
-            await asyncio.to_thread(deliver, "build it", {"max_cost": 3})
-        gate.go.set()
-        again = worker_chat(spender(seen))
-        async with running(again):
-            assert await wait_for(lambda: any(text == "build it" for text, _ in seen))
-    asyncio.run(_run())
+    first = worker_chat(gate)
+    async with running(first):
+        await asyncio.to_thread(deliver, "slow one")
+        assert await wait_for(gate.started.is_set)
+        await asyncio.to_thread(deliver, "build it", {"max_cost": 3})
+    gate.go.set()
+    again = worker_chat(spender(seen))
+    async with running(again):
+        assert await wait_for(lambda: any(text == "build it" for text, _ in seen))
     assert ("build it", {"max_cost": 3.0}) in seen
 
 
@@ -147,22 +139,20 @@ def test_the_same_message_given_again_keeps_what_was_spent(live):
 # ----------------------------
 
 @pytest.mark.parametrize("sender", ["", OTHER])
-def test_only_the_session_it_reports_to_can_give_a_brief(live, sender):
+async def test_only_the_session_it_reports_to_can_give_a_brief(live, sender):
     seen = []
 
-    async def _run():
-        async with running(worker_chat(spender(seen))):
-            with pytest.raises(OSError, match="only the session this one reports to"):
-                await asyncio.to_thread(deliver, "build it", {"max_cost": 3}, sender)
-            with pytest.raises(OSError, match="max_cost"):
-                await asyncio.to_thread(deliver, "build it", {"max_cost": "lots"})
-            with pytest.raises(OSError, match="not with a command"):
-                await asyncio.to_thread(deliver, "/new", {"max_cost": 3})
-    asyncio.run(_run())
+    async with running(worker_chat(spender(seen))):
+        with pytest.raises(OSError, match="only the session this one reports to"):
+            await asyncio.to_thread(deliver, "build it", {"max_cost": 3}, sender)
+        with pytest.raises(OSError, match="max_cost"):
+            await asyncio.to_thread(deliver, "build it", {"max_cost": "lots"})
+        with pytest.raises(OSError, match="not with a command"):
+            await asyncio.to_thread(deliver, "/new", {"max_cost": 3})
     assert seen == [] and messages.unsettled(WORKER) == []
 
 
-def test_a_brief_grants_nothing_and_unknown_fields_are_named(live, tmp_path):
+async def test_a_brief_grants_nothing_and_unknown_fields_are_named(live, tmp_path):
     from modulus.core.resources.human import ask_user
 
     granted = []
@@ -172,21 +162,19 @@ def test_a_brief_grants_nothing_and_unknown_fields_are_named(live, tmp_path):
         return "done"
     chat = worker_chat(answer)
 
-    async def _run():
-        async with running(boss_chat()[0]), running(chat):
-            reply = await asyncio.to_thread(deliver, "push it", {"max_cost": 3, "allow": ["git push*"], "scope": "/"})
-            assert reply["brief"] == {"ignored": ["allow", "scope"]}
-            # It's asked all the same
-            assert await wait_for(lambda: reports.pending(BOSS))
-            [asked] = [r for r in reports.pending(BOSS) if r.kind == protocol.QUESTION]
-            await session_tool("answer_session", WORKER, asked.id, "no")
-            assert await wait_for(idle(chat))
-            assert "allow" not in json.dumps(brief_of(chat).to_dict())
-    asyncio.run(_run())
+    async with running(boss_chat()[0]), running(chat):
+        reply = await asyncio.to_thread(deliver, "push it", {"max_cost": 3, "allow": ["git push*"], "scope": "/"})
+        assert reply["brief"] == {"ignored": ["allow", "scope"]}
+        # It's asked all the same
+        assert await wait_for(lambda: reports.pending(BOSS))
+        [asked] = [r for r in reports.pending(BOSS) if r.kind == protocol.QUESTION]
+        await session_tool("answer_session", WORKER, asked.id, "no")
+        assert await wait_for(idle(chat))
+        assert "allow" not in json.dumps(brief_of(chat).to_dict())
     assert granted == [(None, "no")]
 
 
-def test_an_older_session_gets_the_limits_and_the_files_as_text_and_the_sender_is_told(live, monkeypatch):
+async def test_an_older_session_gets_the_limits_and_the_files_as_text_and_the_sender_is_told(live, monkeypatch):
     seen = []
     monkeypatch.setattr(protocol, "CAPABILITIES", tuple(c for c in protocol.CAPABILITIES if c != protocol.MESSAGE_BRIEF))
 
@@ -194,42 +182,38 @@ def test_an_older_session_gets_the_limits_and_the_files_as_text_and_the_sender_i
         seen.append(text)
         return "ok"
 
-    async def _run():
-        async with running(boss_chat()[0]), running(worker_chat(answer)):
-            said = await session_tool("send_to_session", WORKER, "build it", max_cost=3)
-            assert "nothing holds it to them" in said and "older Modulus" in said
-            assert await wait_for(lambda: seen)
-            with pytest.raises(OSError, match="can't take a brief"):
-                await asyncio.to_thread(deliver, "build it", {"max_cost": 3})
-            said = await session_tool("send_to_session", WORKER, "build it", files=["core/x.py"])
-            assert "Its files are only in the text" in said and "nor asks other workers" in said and "older Modulus" in said
-            assert await wait_for(lambda: len(seen) == 2)
-    asyncio.run(_run())
+    async with running(boss_chat()[0]), running(worker_chat(answer)):
+        said = await session_tool("send_to_session", WORKER, "build it", max_cost=3)
+        assert "nothing holds it to them" in said and "older Modulus" in said
+        assert await wait_for(lambda: seen)
+        with pytest.raises(OSError, match="can't take a brief"):
+            await asyncio.to_thread(deliver, "build it", {"max_cost": 3})
+        said = await session_tool("send_to_session", WORKER, "build it", files=["core/x.py"])
+        assert "Its files are only in the text" in said and "nor asks other workers" in said and "older Modulus" in said
+        assert await wait_for(lambda: len(seen) == 2)
     limits, files = seen
     assert limits.startswith("build it\n\nLimits, over all requests of this brief: $3.00")
     assert files.startswith("build it\n\nFiles that are yours in this job: core/x.py")
 
 
-def test_limits_and_files_are_refused_where_they_mean_nothing(live, tmp_path, monkeypatch):
+async def test_limits_and_files_are_refused_where_they_mean_nothing(live, tmp_path, monkeypatch):
     seen = []
 
-    async def _run():
-        async with running(boss_chat()[0]), running(worker_chat(spender(seen))), \
-                running(worker_chat(spender(seen), reports_to="", session=OTHER)):
-            for target, text, options, why in (
-                    (OTHER, "build it", {"max_cost": 3}, "doesn't report to this one"),
-                    (WORKER, "/new", {"max_cost": 3}, "not with a note or a command"),
-                    (WORKER, "build it", {"max_minutes": -1}, "max_minutes"),
-                    (WORKER, "build it", {"brief_files": ["missing.md"]}, "doesn't exist"),
-                    *((WORKER, "build it", {"files": [bad]}, "files") for bad in ("/etc/hosts", "../x.py", "~/x")),
-                    (WORKER, "x" * 25_000, {"max_cost": 3}, "more than the 24,576")):
-                said = await session_tool("send_to_session", target, text, **options)
-                assert said.startswith("Error") and why in said and "Nothing was sent" in said, said
-    asyncio.run(_run())
+    async with running(boss_chat()[0]), running(worker_chat(spender(seen))), \
+            running(worker_chat(spender(seen), reports_to="", session=OTHER)):
+        for target, text, options, why in (
+                (OTHER, "build it", {"max_cost": 3}, "doesn't report to this one"),
+                (WORKER, "/new", {"max_cost": 3}, "not with a note or a command"),
+                (WORKER, "build it", {"max_minutes": -1}, "max_minutes"),
+                (WORKER, "build it", {"brief_files": ["missing.md"]}, "doesn't exist"),
+                *((WORKER, "build it", {"files": [bad]}, "files") for bad in ("/etc/hosts", "../x.py", "~/x")),
+                (WORKER, "x" * 25_000, {"max_cost": 3}, "more than the 24,576")):
+            said = await session_tool("send_to_session", target, text, **options)
+            assert said.startswith("Error") and why in said and "Nothing was sent" in said, said
     assert seen == []
 
 
-def test_files_go_along_as_text_and_secret_ones_only_with_a_yes(live, repo):
+async def test_files_go_along_as_text_and_secret_ones_only_with_a_yes(live, repo):
     from modulus.core.resources.human import asking
 
     seen, asked = [], []
@@ -244,14 +228,12 @@ def test_files_go_along_as_text_and_secret_ones_only_with_a_yes(live, repo):
         asked.append(question)
         return "no"
 
-    async def _run():
-        async with running(boss_chat()[0]), running(worker_chat(answer)):
-            with asking(no):
-                said = await session_tool("send_to_session", WORKER, "build it", brief_files=[".env"])
-                assert "Nothing was sent" in said and "secrets" in asked[0]
-                await session_tool("send_to_session", WORKER, "build it", brief_files=["design.md"])
-            assert await wait_for(lambda: seen)
-    asyncio.run(_run())
+    async with running(boss_chat()[0]), running(worker_chat(answer)):
+        with asking(no):
+            said = await session_tool("send_to_session", WORKER, "build it", brief_files=[".env"])
+            assert "Nothing was sent" in said and "secrets" in asked[0]
+            await session_tool("send_to_session", WORKER, "build it", brief_files=["design.md"])
+        assert await wait_for(lambda: seen)
     assert seen == [f"build it\n\n{FILES_HEAD}\n\n### design.md\n\nTwo parsers, one table."] and len(asked) == 1
 
 

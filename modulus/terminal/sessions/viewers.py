@@ -35,8 +35,7 @@ class ViewersMixin(ChatHost):
         for t in tasks:
             entry: dict[str, Any] = {"id": t.id, "title": t.title, "state": jobs.task_state(self, t),
                                      **self.background(t).counts(), **self._shown_job(t)}
-            address = self.claude_address(t)
-            if address:
+            if address := self.claude_address(t):
                 entry["claude_address"] = address
             if files := self._files_of(t, entry["state"]):
                 entry["files"] = files
@@ -182,8 +181,7 @@ class ViewersMixin(ChatHost):
             message["cost"] = cost
         if by_agent:
             message["cost_by_agent"] = {name: round(dollars, 6) for name, dollars in by_agent.items()}
-        elapsed = getattr(task, "elapsed", None)
-        if elapsed:
+        if elapsed := getattr(task, "elapsed", None):
             message["elapsed"] = round(float(elapsed), 1)
         if questions is not None:
             # How often it interrupted the person (questions and approvals): the attention it cost, to drive down

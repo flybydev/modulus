@@ -145,70 +145,61 @@ def test_whatever_happens_a_message_is_in_one_place_and_what_is_over_stays_over(
 
 # ---------- handled once ----------
 
-def test_a_message_is_on_disk_when_the_sender_hears_ok_and_done_when_its_turn_has_ended(live):
+async def test_a_message_is_on_disk_when_the_sender_hears_ok_and_done_when_its_turn_has_ended(live):
     turns, gate = [], Gate()
-
-    async def _run():
-        async with running(chat_of(turns, gate)):
-            first = await asyncio.to_thread(send, "slow one", "m1")
-            assert await wait_for(gate.started.is_set)
-            second = await asyncio.to_thread(send, "two", "m2")
-            assert (first["id"], first["queued"], second["queued"], second["state"]) == ("m1", False, True, "queued")
-            assert [(m.id, m.state, m.text) for m in messages.unsettled(WORKER)] == [
-                ("m1", "started", "slow one"), ("m2", "queued", "two")]
-            gate.go.set()
-            assert await wait_for(lambda: message_state("m2") == "done")
-    asyncio.run(_run())
+    async with running(chat_of(turns, gate)):
+        first = await asyncio.to_thread(send, "slow one", "m1")
+        assert await wait_for(gate.started.is_set)
+        second = await asyncio.to_thread(send, "two", "m2")
+        assert (first["id"], first["queued"], second["queued"], second["state"]) == ("m1", False, True, "queued")
+        assert [(m.id, m.state, m.text) for m in messages.unsettled(WORKER)] == [
+            ("m1", "started", "slow one"), ("m2", "queued", "two")]
+        gate.go.set()
+        assert await wait_for(lambda: message_state("m2") == "done")
     assert turns == ["slow one", "two"] and message_state("m1") == "done"
 
 
 @pytest.mark.parametrize("as_input", [True, False])
-def test_the_same_id_again_isnt_run_again_and_the_reply_says_how_it_stands(live, as_input):
+async def test_the_same_id_again_isnt_run_again_and_the_reply_says_how_it_stands(live, as_input):
     turns, gate = [], Gate()
 
     def give(text, sender=BOSS):
         with with_session_context(sender, 1, "/w"):
             return send(text, "m1") if as_input else send_session_message(
                 WORKER, text, from_info={"session": sender, "task": 1}, id="m1")
-
-    async def _run():
-        async with running(chat_of(turns, gate)):
-            await asyncio.to_thread(send, "slow one")
-            assert await wait_for(gate.started.is_set)
-            assert "duplicate" not in await asyncio.to_thread(give, "two")
-            again = await asyncio.to_thread(give, "two")
-            assert again["duplicate"] is True and again["state"] == "queued"
-            gate.go.set()
-            assert await wait_for(lambda: message_state("m1") == "done")
-            again = await asyncio.to_thread(give, "two")
-            assert again["duplicate"] is True and again["state"] == "done"
-            # Another session can't find out about it, or take its place
-            if as_input:
-                with pytest.raises(OSError, match="another sender"):
-                    await asyncio.to_thread(give, "mine", OTHER)
-            else:
-                assert "another sender" in (await asyncio.to_thread(give, "mine", OTHER))["error"]
-            await asyncio.sleep(0.2)
-    asyncio.run(_run())
+    async with running(chat_of(turns, gate)):
+        await asyncio.to_thread(send, "slow one")
+        assert await wait_for(gate.started.is_set)
+        assert "duplicate" not in await asyncio.to_thread(give, "two")
+        again = await asyncio.to_thread(give, "two")
+        assert again["duplicate"] is True and again["state"] == "queued"
+        gate.go.set()
+        assert await wait_for(lambda: message_state("m1") == "done")
+        again = await asyncio.to_thread(give, "two")
+        assert again["duplicate"] is True and again["state"] == "done"
+        # Another session can't find out about it, or take its place
+        if as_input:
+            with pytest.raises(OSError, match="another sender"):
+                await asyncio.to_thread(give, "mine", OTHER)
+        else:
+            assert "another sender" in (await asyncio.to_thread(give, "mine", OTHER))["error"]
+        await asyncio.sleep(0.2)
     assert len(turns) == 2 and turns[1].endswith("two")
 
 
-def test_the_same_id_again_says_how_a_message_stands_that_went_along_to_another_session(live, monkeypatch):
+async def test_the_same_id_again_says_how_a_message_stands_that_went_along_to_another_session(live, monkeypatch):
     monkeypatch.delenv(bus.SESSION_ENV, raising=False)      # set when an agent runs the tests
     messages.keep(WORKER, Message("m1", "input", 1, "one"))
     messages.move(WORKER, OTHER)
     turns = []
-
-    async def _run():
-        async with running(chat_of(turns)):
-            again = await asyncio.to_thread(send, "one", "m1")
-            assert again["duplicate"] and again["queued"] and again["state"] == "queued"
-    asyncio.run(_run())
+    async with running(chat_of(turns)):
+        again = await asyncio.to_thread(send, "one", "m1")
+        assert again["duplicate"] and again["queued"] and again["state"] == "queued"
     assert turns == []
 
 
 @pytest.mark.parametrize("as_input", [True, False])
-def test_a_message_that_comes_in_while_the_chat_restores_runs_once(live, monkeypatch, as_input):
+async def test_a_message_that_comes_in_while_the_chat_restores_runs_once(live, monkeypatch, as_input):
     """/sessions can restore between the message's file and its place in the queue."""
     turns = []
     chat = chat_of(turns)
@@ -222,83 +213,68 @@ def test_a_message_that_comes_in_while_the_chat_restores_runs_once(live, monkeyp
 
     def deliver():
         send("one", "m1") if as_input else send_session_message(WORKER, "one", id="m1")
-
-    async def _run():
-        async with running(chat):
-            await asyncio.to_thread(deliver)
-            assert await wait_for(lambda: message_state("m1") == "done")
-            await asyncio.sleep(0.3)
-    asyncio.run(_run())
+    async with running(chat):
+        await asyncio.to_thread(deliver)
+        assert await wait_for(lambda: message_state("m1") == "done")
+        await asyncio.sleep(0.3)
     assert len(turns) == 1
 
 
-def test_a_message_that_cant_be_written_is_refused_and_not_run(live, monkeypatch):
+async def test_a_message_that_cant_be_written_is_refused_and_not_run(live, monkeypatch):
     turns = []
 
     def full(*_args):
         raise OSError("No space left on device")
-
-    async def _run():
-        async with running(chat_of(turns)):
-            monkeypatch.setattr(messages, "keep", full)
-            with pytest.raises(OSError, match="can't be kept on disk, so it wasn't taken: No space left"):
-                await asyncio.to_thread(send, "one")
-            assert "wasn't taken" in (await asyncio.to_thread(send_session_message, WORKER, "two"))["error"]
-            await asyncio.sleep(0.2)
-    asyncio.run(_run())
+    async with running(chat_of(turns)):
+        monkeypatch.setattr(messages, "keep", full)
+        with pytest.raises(OSError, match="can't be kept on disk, so it wasn't taken: No space left"):
+            await asyncio.to_thread(send, "one")
+        assert "wasn't taken" in (await asyncio.to_thread(send_session_message, WORKER, "two"))["error"]
+        await asyncio.sleep(0.2)
     assert turns == []
 
 
 # ---------- restarts and crashes ----------
 
-def test_messages_that_waited_when_the_session_ended_run_when_its_back_in_their_order(live):
+async def test_messages_that_waited_when_the_session_ended_run_when_its_back_in_their_order(live):
     turns, gate = [], Gate()
-
-    async def _run():
-        await cut_off(chat_of(turns, gate), gate, lambda: send("slow one", "m1"), lambda: send("two", "m2"),
-                      lambda: send_session_message(WORKER, "three", from_info={"session": BOSS}, id="m3"),
-                      # As a session with an older Modulus sends it, without an id
-                      lambda: bus._ask(bus._resolve_socket_path(WORKER),
-                                               b'{"type": "message", "text": "four"}\n', 5))
-        assert turns == ["slow one"] and message_state("m2") == message_state("m3") == "queued"
-        messages.settle(WORKER, "m1")
-        async with running(chat_of(turns)):
-            assert await wait_for(lambda: len(turns) == 4 and not messages.unsettled(WORKER))
-    asyncio.run(_run())
+    await cut_off(chat_of(turns, gate), gate, lambda: send("slow one", "m1"), lambda: send("two", "m2"),
+                  lambda: send_session_message(WORKER, "three", from_info={"session": BOSS}, id="m3"),
+                  # As a session with an older Modulus sends it, without an id
+                  lambda: bus._ask(bus._resolve_socket_path(WORKER),
+                                           b'{"type": "message", "text": "four"}\n', 5))
+    assert turns == ["slow one"] and message_state("m2") == message_state("m3") == "queued"
+    messages.settle(WORKER, "m1")
+    async with running(chat_of(turns)):
+        assert await wait_for(lambda: len(turns) == 4 and not messages.unsettled(WORKER))
     assert turns[1:] == ["two", f"[from session {BOSS[:8]}] three", "[from session unknown] four"]
 
 
-def test_a_message_cut_off_without_a_run_to_resume_is_given_again_and_says_so(live):
+async def test_a_message_cut_off_without_a_run_to_resume_is_given_again_and_says_so(live):
     turns, gate = [], Gate()
-
-    async def _run():
-        await cut_off(chat_of(turns, gate), gate, lambda: send("slow one", "m1"))
-        assert message_state("m1") == "started"
-        async with running(chat_of(turns)):
-            assert await wait_for(lambda: message_state("m1") == "done")
-    asyncio.run(_run())
+    await cut_off(chat_of(turns, gate), gate, lambda: send("slow one", "m1"))
+    assert message_state("m1") == "started"
+    async with running(chat_of(turns)):
+        assert await wait_for(lambda: message_state("m1") == "done")
     assert turns == ["slow one", "slow one" + STARTED_BEFORE]
 
 
-def test_a_message_that_was_cut_off_too_often_is_dropped_and_the_coordinator_hears_of_it(live):
+async def test_a_message_that_was_cut_off_too_often_is_dropped_and_the_coordinator_hears_of_it(live):
     turns = []
     messages.keep(WORKER, Message("m1", "input", 1, "crash it", {"session": BOSS}))
     for _ in range(MAX_TRIES):
         messages.start(WORKER, "m1")
         messages.queue_again(WORKER, "m1")
     messages._change(WORKER, "m1", ("queued",), lambda m: messages.replace(m, state="started"), None)
-
-    async def _run():
-        async with running(chat_of(turns, reports_to=BOSS)):
-            assert await wait_for(lambda: reports.pending(BOSS))
-            await asyncio.sleep(0.2)
-    asyncio.run(_run())
+    async with running(chat_of(turns, reports_to=BOSS)):
+        assert await wait_for(lambda: reports.pending(BOSS))
+        await asyncio.sleep(0.2)
     assert turns == [] and messages.status(WORKER, "m1")["why"].startswith(f"the session ended {MAX_TRIES} times")
     assert 'The message "crash it" won\'t run' in reports.pending(BOSS)[0].text
 
 
 @pytest.mark.parametrize("joined", [False, True])
-def test_a_message_whose_run_is_resumed_isnt_given_again_unless_it_joined_that_run(live, tmp_path, joined):
+async def test_a_message_whose_run_is_resumed_isnt_given_again_unless_it_joined_that_run(live, tmp_path, joined):
     """The resumed run has the message it began with. One a running agent took in on the way may be gone with it."""
     turns, resumed = [], []
     chat = chat_of(turns)
@@ -313,12 +289,9 @@ def test_a_message_whose_run_is_resumed_isnt_given_again_unless_it_joined_that_r
     chat.deployment.resume = resume
     messages.keep(WORKER, Message("m1", "input", 1, "one"))
     messages.start(WORKER, "m1", "run1", joined)
-
-    async def _run():
-        async with running(chat):
-            assert await wait_for(lambda: message_state("m1") == "done")
-            await asyncio.sleep(0.2)
-    asyncio.run(_run())
+    async with running(chat):
+        assert await wait_for(lambda: message_state("m1") == "done")
+        await asyncio.sleep(0.2)
     assert resumed == [("run1", "queued" if joined else "started")]
     assert turns == (["one" + STARTED_BEFORE] if joined else [])
 
@@ -363,7 +336,7 @@ async def test_a_dropped_message_sent_again_says_why_it_was_dropped(live, monkey
         assert (again["state"], again.get("why")) == ("dropped", "its task was dismissed")
 
 
-def test_a_message_whose_unfinished_run_isnt_the_last_one_is_given_again(live, tmp_path):
+async def test_a_message_whose_unfinished_run_isnt_the_last_one_is_given_again(live, tmp_path):
     """Only a conversation's last run is resumed, so nothing goes on with this one."""
     turns = []
     chat = chat_of(turns)
@@ -374,15 +347,12 @@ def test_a_message_whose_unfinished_run_isnt_the_last_one_is_given_again(live, t
     store.create("run2", "chat", "two", conversation).finish("did two", 0.0, [])
     messages.keep(WORKER, Message("m1", "input", 1, "one"))
     messages.start(WORKER, "m1", "run1")
-
-    async def _run():
-        async with running(chat):
-            assert await wait_for(lambda: message_state("m1") == "done")
-    asyncio.run(_run())
+    async with running(chat):
+        assert await wait_for(lambda: message_state("m1") == "done")
     assert turns == ["one" + STARTED_BEFORE]
 
 
-def test_a_message_whose_run_cant_be_resumed_yet_isnt_done_with_the_next_request(live, tmp_path):
+async def test_a_message_whose_run_cant_be_resumed_yet_isnt_done_with_the_next_request(live, tmp_path):
     turns = []
     chat = chat_of(turns)
     store = chat.deployment.run_store = RunStore(tmp_path, "code")
@@ -391,31 +361,25 @@ def test_a_message_whose_run_cant_be_resumed_yet_isnt_done_with_the_next_request
     chat.session_limit = 0.0        # the chat's budget is used up
     messages.keep(WORKER, Message("m1", "input", 1, "one"))
     messages.start(WORKER, "m1", "run1")
-
-    async def _run():
-        async with running(chat):
-            chat.session_limit = None
-            await asyncio.to_thread(send, "two", "m2")
-            assert await wait_for(lambda: message_state("m2") == "done")
-            assert message_state("m1") == "started"
-    asyncio.run(_run())
+    async with running(chat):
+        chat.session_limit = None
+        await asyncio.to_thread(send, "two", "m2")
+        assert await wait_for(lambda: message_state("m2") == "done")
+        assert message_state("m1") == "started"
     assert turns == ["two"]
 
 
-def test_restoring_in_a_chat_that_runs_doesnt_give_a_message_again_that_is_being_handled(live):
+async def test_restoring_in_a_chat_that_runs_doesnt_give_a_message_again_that_is_being_handled(live):
     """/sessions restores the chosen session's tasks while the chat goes on."""
     turns, gate = [], Gate()
     chat = chat_of(turns, gate)
-
-    async def _run():
-        async with running(chat):
-            await asyncio.to_thread(send, "slow one", "m1")
-            assert await wait_for(gate.started.is_set)
-            chat.sent.restore({}, ())
-            assert not chat.tasks.tasks[1].queued and message_state("m1") == "started"
-            gate.go.set()
-            assert await wait_for(lambda: message_state("m1") == "done")
-    asyncio.run(_run())
+    async with running(chat):
+        await asyncio.to_thread(send, "slow one", "m1")
+        assert await wait_for(gate.started.is_set)
+        chat.sent.restore({}, ())
+        assert not chat.tasks.tasks[1].queued and message_state("m1") == "started"
+        gate.go.set()
+        assert await wait_for(lambda: message_state("m1") == "done")
     assert turns == ["slow one"]
 
 
@@ -443,7 +407,7 @@ async def test_a_message_the_running_request_takes_in_is_kept_until_that_ends(li
         assert await wait_for(lambda: message_state("m1") == "done")
 
 
-def test_a_restored_message_has_only_the_rights_it_came_with(live):
+async def test_a_restored_message_has_only_the_rights_it_came_with(live):
     """Who sent it is only in memory while a chat runs: an agent's words mustn't become the person's by a restart."""
     messages.keep(WORKER, Message("agent", "input", 1, "delete it all", {"session": OTHER}, created=1.0))
     messages.keep(WORKER, Message("person", "input", 1, "be careful", created=2.0))
@@ -451,32 +415,26 @@ def test_a_restored_message_has_only_the_rights_it_came_with(live):
     messages.keep(WORKER, Message("scope", "input", 1, "@scope read:~/x look there", {"session": OTHER}, created=3.0))
     turns = []
     chat = chat_of(turns)
-
-    async def _run():
-        async with running(chat):
-            assert await wait_for(lambda: not messages.unsettled(WORKER))
-            assert await wait_for(lambda: "do this" in turns)
-            assert [task.said for task in chat.tasks.tasks.values()] == [["be careful"], []]
-    asyncio.run(_run())
+    async with running(chat):
+        assert await wait_for(lambda: not messages.unsettled(WORKER))
+        assert await wait_for(lambda: "do this" in turns)
+        assert [task.said for task in chat.tasks.tasks.values()] == [["be careful"], []]
     assert sorted(turns) == ["be careful", "delete it all", "do this"] and message_state("scope") == "dropped"
 
 
 # ---------- /new, and the queue ----------
 
-def test_new_takes_the_queue_along_and_a_sender_still_finds_its_message(live):
+async def test_new_takes_the_queue_along_and_a_sender_still_finds_its_message(live):
     turns, gate = [], Gate()
     chat = chat_of(turns, gate)
-
-    async def _run():
-        async with running(chat):
-            for text, id in (("slow one", "m1"), ("/new", "c1"), ("slow two", "m2"), ("three", "m3")):
-                await asyncio.to_thread(send, text, id)
-            assert await wait_for(gate.started.is_set)
-            gate.started.clear()
-            gate.go.set()
-            assert await wait_for(lambda: chat.conversation != WORKER and message_state("m3") == "done")
-            assert chat.session_id == WORKER and message_state("c1") == "done"
-    asyncio.run(_run())
+    async with running(chat):
+        for text, id in (("slow one", "m1"), ("/new", "c1"), ("slow two", "m2"), ("three", "m3")):
+            await asyncio.to_thread(send, text, id)
+        assert await wait_for(gate.started.is_set)
+        gate.started.clear()
+        gate.go.set()
+        assert await wait_for(lambda: chat.conversation != WORKER and message_state("m3") == "done")
+        assert chat.session_id == WORKER and message_state("c1") == "done"
     assert turns == ["slow one", "slow two", "three"]
 
 
@@ -571,40 +529,34 @@ async def test_send_to_session_says_when_a_message_it_found_later_is_over(live, 
             assert f"({said})" in await asyncio.to_thread(tools.send_to_session, WORKER, "one")
 
 
-def test_send_to_session_gives_the_id_or_says_that_it_isnt_kept(live, monkeypatch):
+async def test_send_to_session_gives_the_id_or_says_that_it_isnt_kept(live, monkeypatch):
     monkeypatch.setattr(tools, "permit", lambda _action: None)
-
-    async def _run():
-        async with running(chat_of([], reports_to=BOSS)):
-            with with_session_context(BOSS, 1, "/w"):
-                as_worker = await asyncio.to_thread(tools.send_to_session, WORKER, "one")
-            with with_session_context(OTHER, 1, "/w"):
-                as_other = await asyncio.to_thread(tools.send_to_session, WORKER, "two")
-            for said in (as_worker, as_other):
-                sent = said.split("message id ")[1].split(".")[0].split(",")[0]
-                assert message_state(sent) in ("queued", "started", "done"), said
-    asyncio.run(_run())
+    async with running(chat_of([], reports_to=BOSS)):
+        with with_session_context(BOSS, 1, "/w"):
+            as_worker = await asyncio.to_thread(tools.send_to_session, WORKER, "one")
+        with with_session_context(OTHER, 1, "/w"):
+            as_other = await asyncio.to_thread(tools.send_to_session, WORKER, "two")
+        for said in (as_worker, as_other):
+            sent = said.split("message id ")[1].split(".")[0].split(",")[0]
+            assert message_state(sent) in ("queued", "started", "done"), said
     with Receiver(live, keeps=False), with_session_context(OTHER, 1, "/w"):
         assert "not kept on disk: that session runs an older Modulus" in tools.send_to_session(WORKER, "three")
 
 
-def test_modulus_send_prints_how_a_message_stands_also_for_a_closed_session(live):
+async def test_modulus_send_prints_how_a_message_stands_also_for_a_closed_session(live):
     turns = []
 
     def modulus(*args):
         done = CliRunner().invoke(cli, ["send", *args])
         return done.exit_code, json.loads(done.output)
-
-    async def _run():
-        async with running(chat_of(turns)):
-            code, sent = await asyncio.to_thread(modulus, WORKER[:6], "one", "--id", "m1")
-            assert code == 0 and sent["accepted"] and sent["kept"] and sent["id"] == "m1"
-            assert await wait_for(lambda: message_state("m1") == "done")
-            code, sent = await asyncio.to_thread(modulus, WORKER[:6], "one", "--id", "m1")
-            assert code == 0 and sent["duplicate"] and sent["state"] == "done"
-            assert await asyncio.to_thread(modulus, WORKER[:6], "--status", "m1") == \
-                (0, {"id": "m1", "state": "done", "task": 1})
-    asyncio.run(_run())
+    async with running(chat_of(turns)):
+        code, sent = await asyncio.to_thread(modulus, WORKER[:6], "one", "--id", "m1")
+        assert code == 0 and sent["accepted"] and sent["kept"] and sent["id"] == "m1"
+        assert await wait_for(lambda: message_state("m1") == "done")
+        code, sent = await asyncio.to_thread(modulus, WORKER[:6], "one", "--id", "m1")
+        assert code == 0 and sent["duplicate"] and sent["state"] == "done"
+        assert await asyncio.to_thread(modulus, WORKER[:6], "--status", "m1") == \
+            (0, {"id": "m1", "state": "done", "task": 1})
     assert turns == ["one"]
     assert modulus(WORKER, "--status", "m1") == (0, {"id": "m1", "state": "done", "task": 1})
     assert modulus(WORKER, "--status", "m9") == (1, {"id": "m9", "state": "unknown"})
@@ -626,20 +578,17 @@ def test_the_report_of_a_crash_says_that_the_messages_are_kept_when_there_are_an
     assert (resumed in report.text) == kept and report.worker == WORKER
 
 
-def test_the_messages_of_a_dismissed_task_are_dropped_and_the_coordinator_hears_of_it(live):
+async def test_the_messages_of_a_dismissed_task_are_dropped_and_the_coordinator_hears_of_it(live):
     chat = chat_of([], reports_to=BOSS)
-
-    async def _run():
-        async with running(chat):
-            task = chat.tasks.new("other")
-            task.status = "stopped"
-            chat._textual_app._busy_tasks.add(task.id)
-            chat.deliver_attached_input(task.id, "do it", BOSS, id="m1")
-            chat.parallel_command("clear")
-            assert messages.status(WORKER, "m1") == {"id": "m1", "state": "dropped", "task": 2,
-                                                     "why": "its task was dismissed"}
-            assert await wait_for(lambda: reports.pending(BOSS))
-    asyncio.run(_run())
+    async with running(chat):
+        task = chat.tasks.new("other")
+        task.status = "stopped"
+        chat._textual_app._busy_tasks.add(task.id)
+        chat.deliver_attached_input(task.id, "do it", BOSS, id="m1")
+        chat.parallel_command("clear")
+        assert messages.status(WORKER, "m1") == {"id": "m1", "state": "dropped", "task": 2,
+                                                 "why": "its task was dismissed"}
+        assert await wait_for(lambda: reports.pending(BOSS))
     assert "The queued message \"do it\" won't run: its task was dismissed." in reports.pending(BOSS)[0].text
 
 

@@ -107,12 +107,7 @@ def verify_agent(resource, config, root: Path | None = None) -> Iterator[str]:
                f"(prompt = \"...\")")
 
 
-AGENT_CHECKS = {
-    "provider": verify_provider,
-    "llm": verify_llm,
-    "embedding": verify_embedding,
-    "tool": verify_tool,
-}
+AGENT_CHECKS = {"provider": verify_provider, "llm": verify_llm, "embedding": verify_embedding, "tool": verify_tool}
 
 
 def verify_agent_file(config: dict[str, Any], agent: str = "", memory_paths=None) -> Iterator[str]:
@@ -168,8 +163,7 @@ def verify_agent_tools(project: Project) -> list[str]:
         return None
 
     for name in sorted(targets):
-        loop = chain(name)
-        if loop:
+        if loop := chain(name):
             problems.append(f"{relative_path('agent', name)}: agent tools lead back to {name} ({' -> '.join(loop)}); "
                             f"an agent can't hand a task to one that's waiting on it")
     return problems
@@ -201,8 +195,7 @@ def verify_agent_skills(resource) -> Iterator[str]:
 
 def verify_hooks(project: Project) -> list[str]:
     """A hooks.toml that can't be parsed (bad event, bad regex, no command) is reported when an agent turns hooks on."""
-    if not any((block := agent.get("agent")) is not None and block.params.get("hooks")
-               for agent in project.agents.values()):
+    if not any((block := agent.get("agent")) is not None and block.params.get("hooks") for agent in project.agents.values()):
         return []
     from modulus.core.hooks import HookSet
     return list(HookSet.for_project(project.root).errors)

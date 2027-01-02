@@ -70,8 +70,7 @@ def list_sessions() -> str:
             task_parts.append(" ".join(part for part in (f"#{tid}", title, behind) if part))
         tasks_str = ", ".join(task_parts) if task_parts else "#1"
         lines.append(f"- {short_id}{mark} [{dep}] {folder}{rex_part}{link_part} · age {age} · tasks: {tasks_str}")
-    waiting = [r for r in reports.pending(my_sid) if r.standing and r.kind == protocol.QUESTION] if my_sid else []
-    if waiting:
+    if waiting := [r for r in reports.pending(my_sid) if r.standing and r.kind == protocol.QUESTION] if my_sid else []:
         lines.append("Waiting for an answer (answer_session):")
         lines += [f"- question {r.id} from {r.worker[:8]}, asked {_format_age(r.created)} ago: {r.summary}"
                   + (f" (passed up to {str(r.data['passed_to'])[:8]})" if r.data.get("passed_to") else
@@ -119,11 +118,11 @@ def answer_session(
 
     The answer counts as the person's own, so read the whole question first and approve only what they would. It
     needs no approval, also in an automatic turn. It answers that question only: one that was answered or withdrawn
-    meanwhile is refused. A dangerous command, or reading what may hold secrets, only the person can allow: decline it, or
-    pass it up, which takes it straight to them. A question that's passed up stays open in the worker's own pane, and in
-    list_sessions.
+    meanwhile is refused. Only the person can allow a dangerous command, reading what may hold secrets and what their
+    rules leave to them, and only they save a rule ("yes, always"): decline it, or pass it up, which takes it straight to
+    them. A question that's passed up stays open in the worker's own pane, and in list_sessions.
     """
-    from modulus.core.resources.human import pick
+    from modulus.core.resources.human import only_theirs, pick
     from modulus.core.resources.notify import current_notifier
     from modulus.core.sessions import protocol, reports
     from modulus.core.sessions.bus import AttachConnection, current_session_context
@@ -145,8 +144,7 @@ def answer_session(
     short = report.worker[:8]
     person_only = bool(report.data.get("person_only"))
     if pass_up:
-        up = "" if person_only else _next_up(report, me)
-        if up:
+        if up := ("" if person_only else _next_up(report, me)):
             if not reports.pass_up(me, asked_id, up):
                 return f"Question {asked_id} was answered or withdrawn meanwhile: there's nothing to pass up."
             return (f"Passed question {asked_id} up to session {up[:8]}, which this one reports to. Its answer goes straight "
@@ -170,9 +168,8 @@ def answer_session(
         accepted, picked = False, ""
         if asked is not None:
             picked = pick(answer, asked.get("choices"))
-            if (person_only or asked.get("person_only")) and picked.lower().startswith("yes"):
-                return (f"Error: only the person can say yes to question {asked_id} (a dangerous command, or what may "
-                        "hold secrets). It's still open: answer no, or use pass_up=true.")
+            if why := only_theirs({**asked, "person_only": person_only or asked.get("person_only")}, picked):
+                return f"Error: question {asked_id} is still open: {why}. Else answer no, or use pass_up=true."
             accepted = connection.answer_and_wait(asked_id, picked)
     except OSError as exc:
         return f"Error: session {short} didn't confirm the answer: {exc}. list_sessions shows whether it's still open."
@@ -210,9 +207,7 @@ def _why_withdrawn(session: str, question_id: str, me: str) -> str | None:
     return (connection.snapshot.get("withdrawn") or {}).get(question_id)
 
 
-def watch_session(
-    session: Annotated[str, "Session ID or unique short ID prefix from list_sessions"],
-) -> str:
+def watch_session(session: Annotated[str, "Session ID or unique short ID prefix from list_sessions"]) -> str:
     """Wake this task when another live session finishes a request, asks a question, or closes.
 
     The fallback for a session that doesn't report to this one (list_sessions shows which do): the questions of a
@@ -246,8 +241,7 @@ def watch_session(
         stopped.set()
         current["connection"].close()
         # Refused after /new and when the chat closes: the conversation that relied on the watch is over
-        inbox.deliver(f"[automatic] your watch on session {meta['session'][:8]} was stopped: it no longer wakes you",
-                      generation)
+        inbox.deliver(f"[automatic] your watch on session {meta['session'][:8]} was stopped: it no longer wakes you", generation)
     with _adding_watch:
         same = next((m for m in inbox.monitors()
                      if m.live and m.kind == "session" and m.watches.get("session") == target_sid), None)
@@ -394,8 +388,7 @@ def _listed(snapshot: dict) -> list[dict]:
 def _question_text(session_id: str, question: dict) -> str:
     """A session's question in full, with what it takes to answer it: whoever approves has to see all of it."""
     qid = question.get("id")
-    parts = [str(question.get("question") or question.get("summary") or ""),
-             *(str(one) for one in question.get("batch") or [])]
+    parts = [str(question.get("question") or question.get("summary") or ""), *(str(one) for one in question.get("batch") or [])]
     if question.get("destructive"):
         parts.append(f"Careful: {question.get('danger') or 'it deletes, kills or overwrites something'}")
     if question.get("choices"):

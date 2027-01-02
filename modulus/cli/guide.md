@@ -142,8 +142,9 @@ coordinator that is a Modulus chat; from any other program, use the commands abo
   (a `question`) rather than ending. Answer it, or the task waits.
 - Long requests are shortened at an agent's `compact_at` (tokens; 0 for never); the chat says so with a `warning`.
   With `claude_code`, Claude Code does it: at 200000 or a higher `compact_at`, and when it likes with 0.
-- Commands the code agent may run without asking are listed in `~/.modulus/permissions.toml`. For the
-  rest, `CODE_APPROVALS` decides: `auto` (the default) has a cheap model allow what was asked for and
+- Commands the code agent may run without asking are in the `allow` list of `~/.modulus/permissions.toml`. What its
+  `ask` list names is asked about each time, with `yes` and `no`, whatever else would allow it; only the person can
+  say yes. For the rest, `CODE_APPROVALS` decides: `auto` (the default) has a cheap model allow what was asked for and
   asks the person otherwise, `ask` always asks, `allow` runs ordinary commands in the workspace and
   does as `auto` with those that write outside it, or may. An approval's choices are `yes`, `yes, for this session`, `yes, always in this workspace`, `no` and `yes, always in every project` (only
   `yes` and `no` for a dangerous command, and no `always` for a destructive one); the longer ones say what they

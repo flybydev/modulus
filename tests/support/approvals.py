@@ -17,7 +17,7 @@ from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.insights import decision_logs, load_decisions
 from modulus.core.project import home
 from modulus.core.resources.agent import Agent
-from modulus.core.resources.human import PERSON, Answer
+from modulus.core.resources.human import PERSON, Answer, question_info
 from modulus.core.resources.llm.messages import LLMResponse
 from modulus.core.resources.tool import Function
 from tests.support.fakes import ScriptedLLM
@@ -35,9 +35,11 @@ class Person:
     def __init__(self, *answers):
         self.answers = list(answers)
         self.asked = []
+        self.only_theirs = []    # whether each question was marked as only the person's
 
     def __call__(self, question, choices):
         self.asked.append((question, choices))
+        self.only_theirs.append(question_info().get("person_only", False))
         return Answer(self.answers.pop(0) if len(self.answers) > 1 else self.answers[0], PERSON)
 
 

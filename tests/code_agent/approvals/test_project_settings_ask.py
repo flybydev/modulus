@@ -78,8 +78,8 @@ def test_a_yes_makes_the_change_and_counts_for_it_alone(project):
         files.edit_file("modulus.toml", '"allow"', '"auto"')
     question, choices, only_the_person = asked[0]
     assert '-CODE_APPROVALS = "ask"' in question and '+CODE_APPROVALS = "allow"' in question
-    # A coordinator may answer it for a worker, as it may for a command that changes the permission rules
-    assert choices == ["yes", "no"] and not only_the_person and len(asked) == 2
+    # Nor may a coordinator say yes to it for a worker: it could take an ask or deny rule away
+    assert choices == ["yes", "no"] and only_the_person and len(asked) == 2
 
 
 def test_the_question_shows_all_of_a_long_change(project, asked):

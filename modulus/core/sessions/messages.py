@@ -177,8 +177,7 @@ def start(session: str, message_id: str, run: str = "", joined: bool = False, ho
 
 def queue_again(session: str, message_id: str, home: Path | None = None) -> bool:
     """The turn that had it is gone, and nothing carries on with it. False when it isn't started."""
-    return _change(session, message_id, (STARTED,), lambda m: replace(m, state=QUEUED, run="", joined=False),
-                   home) is not None
+    return _change(session, message_id, (STARTED,), lambda m: replace(m, state=QUEUED, run="", joined=False), home) is not None
 
 
 def settle(session: str, message_id: str, state: str = DONE, why: str = "", home: Path | None = None) -> bool:
@@ -234,9 +233,7 @@ def move(session: str, to: str, leave: Collection[str] = (), home: Path | None =
 def status(session: str, message_id: str, home: Path | None = None) -> dict[str, Any]:
     """How a message stands: its `id`, `state`, `task` and `priority`, and `why` when it was dropped. UNKNOWN when it isn't there."""
     found = find(holder(session, message_id, home), message_id, home)
-    if found is None:
-        return {"id": message_id, "state": UNKNOWN}
-    return told(found)
+    return {"id": message_id, "state": UNKNOWN} if found is None else told(found)
 
 
 def holder(session: str, message_id: str, home: Path | None = None) -> str:

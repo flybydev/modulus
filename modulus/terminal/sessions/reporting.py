@@ -194,8 +194,7 @@ def question_text(session: str, asked: dict[str, Any], info: dict[str, Any]) -> 
              f"Asked by: task #{info.get('task_id')} \"{info.get('task_title') or ''}\""
              + (f", agent {who}" if who else "") + (f", in Rex pane {pane}" if pane else ""),
              f"Kind: {info.get('kind')}"]
-    batch = asked.get("batch") or []
-    if batch:
+    if batch := asked.get("batch") or []:
         lines += ["Question:", str(info.get("question") or "").strip()]
         for i, one in enumerate(batch, 1):
             own = one.get("from") or {}
@@ -205,8 +204,7 @@ def question_text(session: str, asked: dict[str, Any], info: dict[str, Any]) -> 
         lines.append("")
     else:
         lines += _asked_lines(str(info.get("question") or ""), info)
-    choices = info.get("choices") or []
-    if choices:
+    if choices := info.get("choices") or []:
         lines += ["Choices:", *(f"  {i}. {choice}" for i, choice in enumerate(choices, 1))]
     lines.append(f"To answer: session {session}, question {info['id']}, "
                  + ("a choice, its number, or words of your own" if choices else "in your own words"))
@@ -423,8 +421,7 @@ class Reporting:
         now = time.monotonic()
         here = [r for r in reports.pending(self.session, skipped=self._skip) if not r.left]
         # Also those whose question the agent was shown already: it hasn't answered
-        self.asking = Counter(tid for tid, _ in {(self._task_of(r), r.worker) for r in here
-                                                 if r.kind == protocol.QUESTION})
+        self.asking = Counter(tid for tid, _ in {(self._task_of(r), r.worker) for r in here if r.kind == protocol.QUESTION})
         waiting = [r for r in here if self._told.get(r.id, 0.0) <= now]
         held = {tid for tid in list(self._failures) if self._held(tid, [r for r in waiting if self._task_of(r) == tid])}
         return [r for r in waiting if self._task_of(r) not in held] if held else waiting

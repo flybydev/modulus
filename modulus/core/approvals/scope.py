@@ -141,8 +141,7 @@ def take(text: str, base: Path) -> tuple[str, Scope | None, list[str]]:
             problems.append(f"write:{value}: a scope only lets files be read")
         elif kind == "claude":
             address = value.removeprefix("uds:")
-            claude.append(str((base / os.path.expanduser(address)).resolve())
-                          if address.startswith(("/", "~", ".")) else value)
+            claude.append(str((base / os.path.expanduser(address)).resolve()) if address.startswith(("/", "~", ".")) else value)
         else:
             folder, home = (base / os.path.expanduser(value)).resolve(), Path.home().resolve()
             if not folder.is_dir():

@@ -136,8 +136,7 @@ class SessionBusServer:
             "merging": self._merging,
             "socket": str(self.socket_path),
         }
-        rex_block = os.environ.get("REX_BLOCK")
-        if rex_block:
+        if rex_block := os.environ.get("REX_BLOCK"):
             entry["rex_block"] = rex_block
         if self.reports_to:
             entry["reports_to"] = self.reports_to
@@ -160,10 +159,8 @@ class SessionBusServer:
                 return
             self._tasks, self._merging = list(tasks), merging
             if self._sock is not None and not self._stop.is_set():
-                try:
+                with contextlib.suppress(OSError):
                     self._write_registry()
-                except OSError:
-                    pass
 
     def turned_to(self, conversation: str, was: list[str]) -> None:
         """The chat holds another conversation now, at the same address: attached clients stay, and are told."""
@@ -204,11 +201,7 @@ class SessionBusServer:
             self._sock = None
             raise
         self._stop.clear()
-        self._thread = threading.Thread(
-            target=self._serve,
-            name=f"session-bus-{self.session_id[:8]}",
-            daemon=True,
-        )
+        self._thread = threading.Thread(target=self._serve, name=f"session-bus-{self.session_id[:8]}", daemon=True)
         self._thread.start()
 
     def publish(self, message: dict[str, Any]) -> None:
@@ -288,19 +281,19 @@ class SessionBusServer:
         if not isinstance(text, str):
             return refused("text must be a string")
         sender = {"sender": str(req["from_session"])} if req.get("from_session") else {}
+        person = {"from_person": True} if req.get("from_person") is True and not sender else {}
         try:
             if kind == "input":
                 task = req.get("task")
                 if not isinstance(task, int) or isinstance(task, bool) or self._on_input is None:
                     return refused("invalid input request")
-                done = self._on_input(task, text, **sender, **self._message_fields(req), **self._brief(req))
+                done = self._on_input(task, text, **sender, **person, **self._message_fields(req), **self._brief(req))
                 if not req.get("ack"):
                     return None
                 return {"type": "input_result", "ack": req["ack"], "task": task, "accepted": True, **(done or {})}
             qid = req.get("id")
             if not isinstance(qid, str) or self._on_answer is None:
                 return refused("invalid answer request")
-            person = {"from_person": True} if req.get("from_person") is True and not sender else {}
             return {"type": "answer_result", "id": qid, "accepted": bool(self._on_answer(qid, text, **sender, **person))}
         except Exception as exc:
             return refused(str(exc))

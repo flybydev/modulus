@@ -41,7 +41,7 @@ command = "permissions mode"
 status = "{value} mode"
 env = true
 reads_as = { "" = "auto", classifier = "auto", "*" = "ask" }
-note = "functions/code.set_aside_rules"    # the allow rules that auto mode sets aside
+note = "functions/code.rules_note"    # the ask rules, and the allow rules that auto mode sets aside
 
 [node.chat.settings.approvals.describe]
 ask = "you're asked about each action that needs approval"

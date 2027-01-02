@@ -34,8 +34,7 @@ SAFE_ENV = {"PYTHONPATH", "PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED", "CI", "
             "TZ", "LANG", "LC_ALL", "NODE_ENV", "RUST_BACKTRACE", "GOFLAGS", "PYTEST_ADDOPTS"}
 
 
-SHELL_BEHAVIOR_VARS = {"IFS", "CDPATH", "BASH_ENV", "ENV", "PROMPT_COMMAND", "PS4", "SHELLOPTS", "BASHOPTS",
-                       "GLOBIGNORE"}
+SHELL_BEHAVIOR_VARS = {"IFS", "CDPATH", "BASH_ENV", "ENV", "PROMPT_COMMAND", "PS4", "SHELLOPTS", "BASHOPTS", "GLOBIGNORE"}
 
 
 # Of SAFE_ENV, the ones that can still load other code. A test run may start with them, but they aren't left out of
@@ -225,8 +224,7 @@ HIDES_OPTION = re.compile(r"^(?:\$(?:\w+|\{\w+\}|[@*!]))+-|^-[^=]*\$|^(?:-+\w*)?
 MAX_NESTING = 8
 
 
-def take_substitutions(text: str, start: int = 0, depth: int = 0,
-                        inside: bool = False) -> tuple[str, list[str], int] | None:
+def take_substitutions(text: str, start: int = 0, depth: int = 0, inside: bool = False) -> tuple[str, list[str], int] | None:
     """
     The text with SUBSTITUTED in place of each $(...) and backticks, the commands inside those, and where it
     stopped: the end or, `inside` a $(...), its closing parenthesis. None when it can't be read for certain
@@ -878,8 +876,7 @@ def split_for_danger(command: str, redirects: bool = False) -> list[list[str]]:
     except ValueError:
         out: list[list[str]] = []
         for chunk in re.split(r"&&|\|\||[;|&()\n]", cleaned):
-            toks = chunk.split()
-            if toks:
+            if toks := chunk.split():
                 out.append(toks)
         return out
 
@@ -955,8 +952,27 @@ def unwrapped(tokens: list[str]) -> list[str]:
     return tokens
 
 
-def inner_commands(command: str) -> Iterator[tuple[list[str], str | None]]:
-    """Every part of a command, with the ones it runs through ssh, a shell, sudo, xargs or $(...), and the ssh host."""
+def read_by_shell(command: str) -> str:
+    """The commands a shell reads from a here-document or a here-string, or ""."""
+    found = SHELL_READS_HEREDOC.search(command) or re.search(r"<<[^\n]*\|\s*(?:ba|z|da|k)?sh\b", command)
+    after = command[found.end():] if found else ""
+    return after.strip(" '\"") if found and found[0].endswith("<<<") else after.partition("\n")[2]
+
+
+def after_options(words: list[str]) -> Iterator[list[str]]:
+    """The words from the first that isn't an option on. One after an option may be its value, so the next is given too."""
+    for i, word in enumerate(words):
+        if not word.startswith("-"):
+            yield words[i:]
+            if not i or not words[i - 1].startswith("-"):
+                return
+
+
+def inner_commands(command: str, paths: bool = False) -> Iterator[tuple[list[str], str | None]]:
+    """
+    Every part of a command, with the ones it runs through ssh, a shell, sudo, xargs or $(...), and the ssh host. With
+    `paths`, a program is given as it's written, not by its name alone.
+    """
     def walk(text: str, host: str | None, depth: int) -> Iterator[tuple[list[str], str | None]]:
         if depth > 4:
             return
@@ -967,7 +983,7 @@ def inner_commands(command: str) -> Iterator[tuple[list[str], str | None]]:
             if not tokens:
                 continue
             program, args = os.path.basename(tokens[0]), tokens[1:]
-            yield [program, *args], host
+            yield [tokens[0] if paths else program, *args], host
             if program == "ssh":
                 there, remote, _ = ssh_parts(args)
                 yield from walk(remote, there or "another host", depth + 1)

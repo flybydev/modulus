@@ -49,8 +49,7 @@ def function_problem(function: str) -> str | None:
     defined += [t.id for n in tree.body if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)]
     if name not in defined and not any(isinstance(n, (ast.Import, ast.ImportFrom)) and
                                        any((a.asname or a.name) == name for a in n.names) for n in tree.body):
-        has = [n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-               and not n.name.startswith("_")]
+        has = [n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and not n.name.startswith("_")]
         return f"{module}.py has no function {name}" + (f" (it has: {', '.join(has)})" if has else "")
     return None
 
@@ -245,8 +244,7 @@ def verify_tool(resources, config) -> Iterator[str]:
 
         if resource.type == "mcp":
             from modulus.core.resources.mcp import check_settings
-            problem = check_settings(resource.params)
-            if problem:
+            if problem := check_settings(resource.params):
                 yield f"MCP tool '{resource_name}' {problem}"
             approve = resource.params.get("approve")
             if approve is not None and (problem := setting_problem(approve)):

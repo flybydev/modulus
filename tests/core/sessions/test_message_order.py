@@ -65,80 +65,68 @@ async def tool(function, *args, sender=BOSS, **more):
         return await asyncio.to_thread(function, *args, **more)
 
 
-def test_a_next_message_goes_behind_the_persons_requests_and_ahead_of_the_rest_and_an_idle_one_last(live, person):
+async def test_a_next_message_goes_behind_the_persons_requests_and_ahead_of_the_rest_and_an_idle_one_last(live, person):
     turns, gate = [], Gate()
-
-    async def _run():
-        async with running(chat_of(turns, gate)):
-            await sending("", "slow one")
-            assert await wait_for(gate.started.is_set)
-            idle = await sending(BOSS, "idle", "m0", "idle")
-            assert (idle["priority"], idle["ahead"]) == ("idle", 0)
-            for sender, text in ((BOSS, "agent a"), ("", "person"), (BOSS, "agent b")):
-                assert "priority" not in await sending(sender, text, text.replace(" ", "-"))
-            first = await sending(BOSS, "next 1", "m1", "next")
-            # A request isn't taken in by the one that runs, so for it now is next
-            second = await sending(BOSS, "next 2", "m2", "now")
-            assert [(r["priority"], r["ahead"]) for r in (first, second)] == [("next", 2), ("next", 3)]
-            gate.go.set()
-            assert await wait_for(lambda: len(turns) == 7)
-    asyncio.run(_run())
+    async with running(chat_of(turns, gate)):
+        await sending("", "slow one")
+        assert await wait_for(gate.started.is_set)
+        idle = await sending(BOSS, "idle", "m0", "idle")
+        assert (idle["priority"], idle["ahead"]) == ("idle", 0)
+        for sender, text in ((BOSS, "agent a"), ("", "person"), (BOSS, "agent b")):
+            assert "priority" not in await sending(sender, text, text.replace(" ", "-"))
+        first = await sending(BOSS, "next 1", "m1", "next")
+        # A request isn't taken in by the one that runs, so for it now is next
+        second = await sending(BOSS, "next 2", "m2", "now")
+        assert [(r["priority"], r["ahead"]) for r in (first, second)] == [("next", 2), ("next", 3)]
+        gate.go.set()
+        assert await wait_for(lambda: len(turns) == 7)
     assert turns == ["slow one", "agent a", "person", "next 1", "next 2", "agent b", "idle"]
 
 
-def test_a_restart_keeps_the_priorities(live):
+async def test_a_restart_keeps_the_priorities(live):
     turns = []
     for at, (text, priority, sender) in enumerate([("plain", "", BOSS), ("idle", "idle", BOSS), ("next", "next", BOSS),
                                                    ("person", "", "")]):
         who = {"session": sender} if sender else {}
         messages.keep(WORKER, Message(f"m{at}", "input", 1, text, who, priority=priority, created=float(at + 1)))
-
-    async def _run():
-        async with running(chat_of(turns)):
-            assert await wait_for(lambda: len(turns) == 4)
-    asyncio.run(_run())
+    async with running(chat_of(turns)):
+        assert await wait_for(lambda: len(turns) == 4)
     assert turns == ["next", "plain", "person", "idle"]
 
 
-def test_new_keeps_the_priorities(live, person):
+async def test_new_keeps_the_priorities(live, person):
     turns, gate = [], Gate()
     chat = chat_of(turns, gate)
-
-    async def _run():
-        async with running(chat):
-            await sending("", "slow one")
-            assert await wait_for(gate.started.is_set)
-            for text, id, priority in (("/new", "c1", ""), ("idle", "m1", "idle"), ("last", "m2", "")):
-                await sending("", text, id, priority)
-            gate.go.set()
-            assert await wait_for(lambda: len(turns) == 3)
-            idle = messages.find(chat.session_id, "m1")
-            assert chat.conversation != WORKER and idle is not None and idle.priority == "idle"
-    asyncio.run(_run())
+    async with running(chat):
+        await sending("", "slow one")
+        assert await wait_for(gate.started.is_set)
+        for text, id, priority in (("/new", "c1", ""), ("idle", "m1", "idle"), ("last", "m2", "")):
+            await sending("", text, id, priority)
+        gate.go.set()
+        assert await wait_for(lambda: len(turns) == 3)
+        idle = messages.find(chat.session_id, "m1")
+        assert chat.conversation != WORKER and idle is not None and idle.priority == "idle"
     assert turns == ["slow one", "last", "idle"]
 
 
-def test_a_note_to_a_busy_worker_is_read_at_its_next_step_only_with_now_and_the_reply_says_so(live):
+async def test_a_note_to_a_busy_worker_is_read_at_its_next_step_only_with_now_and_the_reply_says_so(live):
     """A coordinator tells its worker something about the task it's doing."""
     turns, gate = [], Gate()
     chat = chat_of(turns, gate, reports_to=BOSS)
-
-    async def _run():
-        async with running(chat):
-            task = chat.tasks.tasks[1]
-            assert "(started)" in await tool(tools.send_to_session, WORKER, "slow one", priority="now")
-            assert await wait_for(gate.started.is_set)
-            said = await tool(tools.send_to_session, WORKER, "after this", priority="next")
-            assert "doesn't see it during the current request" in said and "not applied" not in said
-            assert "it starts when the current request ends" in await tool(tools.send_to_session, WORKER, "and this")
-            assert chat._drain_task_interjections(task) == []
-            said = await tool(tools.send_to_session, WORKER, "use tabs", priority="now")
-            assert "reads it at its next step" in said
-            read = take_notes(chat)
-            assert read.startswith(f"[from session {BOSS[:8]}") and read.endswith("use tabs")
-            gate.go.set()
-            assert await wait_for(lambda: len(turns) == 3)
-    asyncio.run(_run())
+    async with running(chat):
+        task = chat.tasks.tasks[1]
+        assert "(started)" in await tool(tools.send_to_session, WORKER, "slow one", priority="now")
+        assert await wait_for(gate.started.is_set)
+        said = await tool(tools.send_to_session, WORKER, "after this", priority="next")
+        assert "doesn't see it during the current request" in said and "not applied" not in said
+        assert "it starts when the current request ends" in await tool(tools.send_to_session, WORKER, "and this")
+        assert chat._drain_task_interjections(task) == []
+        said = await tool(tools.send_to_session, WORKER, "use tabs", priority="now")
+        assert "reads it at its next step" in said
+        read = take_notes(chat)
+        assert read.startswith(f"[from session {BOSS[:8]}") and read.endswith("use tabs")
+        gate.go.set()
+        assert await wait_for(lambda: len(turns) == 3)
     assert turns == ["slow one", "after this", "and this"]
 
 
@@ -194,22 +182,19 @@ def at_work(turns, llm, work, stopped=None, heard=None):
     return worker_chat(answer)
 
 
-def test_a_note_doesnt_end_claude_codes_process_which_has_the_whole_result(live, fake_claude, monkeypatch):
+async def test_a_note_doesnt_end_claude_codes_process_which_has_the_whole_result(live, fake_claude, monkeypatch):
     llm, runs = fake_claude([{"call": [{"name": "work", "arguments": {}}]}, {"answer": "done"}], [{"answer": "done"}])
     turns, started, launch = [], [], ClaudeCodeLLM._launch
     monkeypatch.setattr(ClaudeCodeLLM, "_launch", lambda *args, **more: started.append(1) or launch(*args, **more))
     result = "START " + "x" * 30_000 + " END"
     chat = at_work(turns, llm, lambda: note("use tabs", "n1") or result)
-
-    async def _run():
-        async with running(chat):
-            chat._textual_app._dispatch_text("go")
-            assert await wait_for(lambda: message_state("n1") == "done")
-    asyncio.run(_run())
+    async with running(chat):
+        chat._textual_app._dispatch_text("go")
+        assert await wait_for(lambda: message_state("n1") == "done")
     assert len(started) == 1 and runs()[-1]["results"] == [[f"{result}\n\n{noted('use tabs')}"]] and turns == ["go"]
 
 
-def test_a_note_follows_the_persons_message_and_the_questions_and_waits_until_the_model_has_replied(live, monkeypatch):
+async def test_a_note_follows_the_persons_message_and_the_questions_and_waits_until_the_model_has_replied(live, monkeypatch):
     turns, requests, states, heard = [], [], [], []
     question, long = "a question " * 500, "y" * 5000
     asked = [question]
@@ -230,13 +215,10 @@ def test_a_note_follows_the_persons_message_and_the_questions_and_waits_until_th
         return tool_call("work")
     model = RepliesToNewest(tool_call("work"), tool_call("work"), reply, "done")
     chat = at_work(turns, model, work, heard=heard)
-
-    async def _run():
-        async with running(chat):
-            monkeypatch.setattr(chat.reporting, "on_the_way", lambda task: (question, asked.clear) if asked else None)
-            chat._textual_app._dispatch_text("go")
-            assert await wait_for(lambda: message_state("n2") == "done")
-    asyncio.run(_run())
+    async with running(chat):
+        monkeypatch.setattr(chat.reporting, "on_the_way", lambda task: (question, asked.clear) if asked else None)
+        chat._textual_app._dispatch_text("go")
+        assert await wait_for(lambda: message_state("n2") == "done")
     # Both fit in a step, but not in one with the question
     assert model.saw == ["go", "and be quick", f"step 2\n\n{question}\n\n{noted('use tabs')}", f"step 3\n\n{noted(long)}"]
     # Before it was sent, at the step of the person's message, while the model has it, withdrawn then, and once it replied
@@ -248,7 +230,7 @@ def test_a_note_follows_the_persons_message_and_the_questions_and_waits_until_th
 
 
 @pytest.mark.parametrize("why", ["too long", "stopped", "during the last answer", "Ctrl+O", "Ctrl+O with a message"])
-def test_a_note_the_model_didnt_reply_to_gets_one_turn_of_its_own(live, why):
+async def test_a_note_the_model_didnt_reply_to_gets_one_turn_of_its_own(live, why):
     turns, stopped, heard, streams = [], [], [], []
     steers, typed = why.startswith("Ctrl+O"), why.endswith("a message")
     text = "y" * reporting.ON_THE_WAY_CHARS if why == "too long" else "use tabs"
@@ -276,19 +258,16 @@ def test_a_note_the_model_didnt_reply_to_gets_one_turn_of_its_own(live, why):
             return super().chat(messages, system, tools)
     model = Streaming(tool_call("work"), reply, "done quickly")
     chat = at_work(turns, model, work, stopped, heard)
-
-    async def _run():
-        async with running(chat):
-            chat._textual_app._dispatch_text("go")
-            if why == "stopped":
-                # The queue waits for the task's next request
-                assert await wait_for(lambda: chat.tasks.tasks[1].status == "stopped")
-                await asyncio.sleep(0.3)
-                assert turns == ["go"] and message_state("n1") == "queued"
-                chat._textual_app._dispatch_text("go on")
-            assert await wait_for(lambda: message_state("n1") == "done")
+    async with running(chat):
+        chat._textual_app._dispatch_text("go")
+        if why == "stopped":
+            # The queue waits for the task's next request
+            assert await wait_for(lambda: chat.tasks.tasks[1].status == "stopped")
             await asyncio.sleep(0.3)
-    asyncio.run(_run())
+            assert turns == ["go"] and message_state("n1") == "queued"
+            chat._textual_app._dispatch_text("go on")
+        assert await wait_for(lambda: message_state("n1") == "done")
+        await asyncio.sleep(0.3)
     assert model.saw[1] == (f"worked\n\n{noted(text)}" if why == "stopped" else "worked")
     # Ctrl+O interrupts the reply for what the person typed, and leaves it alone when only a note waits
     assert model.saw[2:] == (["be quick"] if typed else [])
@@ -299,7 +278,7 @@ def test_a_note_the_model_didnt_reply_to_gets_one_turn_of_its_own(live, why):
 
 
 @pytest.mark.parametrize("replied", [False, True])
-def test_after_a_restart_a_note_is_new_only_when_the_model_hadnt_replied_to_it(live, replied):
+async def test_after_a_restart_a_note_is_new_only_when_the_model_hadnt_replied_to_it(live, replied):
     turns, again, gate = [], [], threading.Event()
     reached = threading.Event()
 
@@ -315,17 +294,14 @@ def test_after_a_restart_a_note_is_new_only_when_the_model_hadnt_replied_to_it(l
         return "worked"
     model = RepliesToNewest(tool_call("work"), tool_call("work") if replied else lambda saw: hold(), lambda saw: hold())
     chat = at_work(turns, model, work)
-
-    async def _run():
-        async with running(chat):
-            chat._textual_app._dispatch_text("go")
-            assert await wait_for(reached.is_set)
-        gate.set()
-        await asyncio.to_thread(lambda: chat.tasks.tasks[1].thread.join(5))
-        assert message_state("n1") == ("started" if replied else "queued")
-        async with running(chat_of(again)):
-            assert await wait_for(lambda: message_state("n1") == "done")
-    asyncio.run(_run())
+    async with running(chat):
+        chat._textual_app._dispatch_text("go")
+        assert await wait_for(reached.is_set)
+    gate.set()
+    await asyncio.to_thread(lambda: chat.tasks.tasks[1].thread.join(5))
+    assert message_state("n1") == ("started" if replied else "queued")
+    async with running(chat_of(again)):
+        assert await wait_for(lambda: message_state("n1") == "done")
     assert turns == ["go"] and again == [noted("use tabs") + (STARTED_BEFORE if replied else "")]
 
 
@@ -341,45 +317,39 @@ def test_a_priority_or_a_withdrawal_that_an_older_session_doesnt_know_is_reporte
             bus.withdraw_message(WORKER, "m1")
 
 
-def test_an_impossible_id_and_a_priority_there_isnt_are_refused(live):
+async def test_an_impossible_id_and_a_priority_there_isnt_are_refused(live):
     turns = []
-
-    async def _run():
-        async with running(chat_of(turns, reports_to=BOSS)):
-            with pytest.raises(OSError, match="invalid message id"):
-                await asyncio.to_thread(send, "one", "../../etc")
-            with pytest.raises(OSError, match="invalid priority"):
-                await asyncio.to_thread(send, "one", priority="urgent")
-            assert "Error: priority is" in await tool(tools.send_to_session, WORKER, "one", priority="urgent")
-    asyncio.run(_run())
+    async with running(chat_of(turns, reports_to=BOSS)):
+        with pytest.raises(OSError, match="invalid message id"):
+            await asyncio.to_thread(send, "one", "../../etc")
+        with pytest.raises(OSError, match="invalid priority"):
+            await asyncio.to_thread(send, "one", priority="urgent")
+        assert "Error: priority is" in await tool(tools.send_to_session, WORKER, "one", priority="urgent")
     assert CliRunner().invoke(cli, ["send", WORKER, "x", "--priority", "urgent"]).exit_code == 2
     assert turns == []
 
 
 # ---------- withdrawing ----------
 
-def test_a_coordinator_takes_back_what_waits_and_hears_when_its_too_late(live):
+async def test_a_coordinator_takes_back_what_waits_and_hears_when_its_too_late(live):
     from modulus.core.sessions import reports
 
     turns, gate = [], Gate()
     chat = chat_of(turns, gate, reports_to=BOSS)
-
-    async def _run():
-        async with running(chat):
-            await sending(BOSS, "slow one", "m1")
-            assert await wait_for(gate.started.is_set)
-            await sending(BOSS, "outdated", "m2")
-            assert "has started on it" in await tool(tools.withdraw_message, WORKER, "m1")
-            refused = await tool(tools.withdraw_message, WORKER, "m2", sender=OTHER)
-            assert refused.startswith("Error") and message_state("m2") == "queued"
-            assert "withdrawn, it won't run" in await tool(tools.withdraw_message, WORKER, "m2")
-            task = chat.tasks.tasks[1]
-            assert not task.queued and message_state("m2") == "withdrawn"
-            assert "outdated" not in [str(text) for text in task.sent] and "outdated" not in chat._from_agents
-            gate.go.set()
-            assert await wait_for(lambda: message_state("m1") == "done")
-            assert "handled already" in await tool(tools.withdraw_message, WORKER, "m1")
-    asyncio.run(_run())
+    async with running(chat):
+        await sending(BOSS, "slow one", "m1")
+        assert await wait_for(gate.started.is_set)
+        await sending(BOSS, "outdated", "m2")
+        assert "has started on it" in await tool(tools.withdraw_message, WORKER, "m1")
+        refused = await tool(tools.withdraw_message, WORKER, "m2", sender=OTHER)
+        assert refused.startswith("Error") and message_state("m2") == "queued"
+        assert "withdrawn, it won't run" in await tool(tools.withdraw_message, WORKER, "m2")
+        task = chat.tasks.tasks[1]
+        assert not task.queued and message_state("m2") == "withdrawn"
+        assert "outdated" not in [str(text) for text in task.sent] and "outdated" not in chat._from_agents
+        gate.go.set()
+        assert await wait_for(lambda: message_state("m1") == "done")
+        assert "handled already" in await tool(tools.withdraw_message, WORKER, "m1")
     assert turns == ["slow one"] and not any("outdated" in one.text for one in reports.pending(BOSS))
 
 
@@ -412,7 +382,7 @@ async def test_a_command_with_now_is_a_command_also_when_the_worker_is_busy(live
         gate.go.set()
 
 
-def test_a_message_is_withdrawn_from_a_closed_session_and_never_runs(live, person):
+async def test_a_message_is_withdrawn_from_a_closed_session_and_never_runs(live, person):
     turns = []
     messages.keep(WORKER, Message("m1", "input", 1, "one", {"session": BOSS}))
     messages.keep(WORKER, Message("m2", "input", 1, "two"))
@@ -421,50 +391,41 @@ def test_a_message_is_withdrawn_from_a_closed_session_and_never_runs(live, perso
         assert "withdrawn, it won't run" in tools.withdraw_message(WORKER, "m1")
     done = CliRunner().invoke(cli, ["send", WORKER, "--withdraw", "m2"])
     assert done.exit_code == 0 and json.loads(done.output)["state"] == "withdrawn"
-
-    async def _run():
-        async with running(chat_of(turns)):
-            await sending("", "three", "m3")
-            assert await wait_for(lambda: message_state("m3") == "done")
-    asyncio.run(_run())
+    async with running(chat_of(turns)):
+        await sending("", "three", "m3")
+        assert await wait_for(lambda: message_state("m3") == "done")
     assert turns == ["three"]
     assert CliRunner().invoke(cli, ["send", WORKER, "--withdraw", "m3"]).exit_code == 1
     assert CliRunner().invoke(cli, ["send", WORKER, "x", "--withdraw", "m3"]).exit_code == 2
 
 
-def test_a_message_withdrawn_before_it_arrives_doesnt_run_when_it_does(live, person):
+async def test_a_message_withdrawn_before_it_arrives_doesnt_run_when_it_does(live, person):
     turns = []
-
-    async def _run():
-        async with running(chat_of(turns)):
-            stands = await asyncio.to_thread(bus.withdraw_message, WORKER, "late")
-            assert stands["state"] == "withdrawn"
-            sent = await sending("", "one", "late")
-            assert (sent["state"], sent["queued"]) == ("withdrawn", False)
-            await asyncio.sleep(0.2)
-    asyncio.run(_run())
+    async with running(chat_of(turns)):
+        stands = await asyncio.to_thread(bus.withdraw_message, WORKER, "late")
+        assert stands["state"] == "withdrawn"
+        sent = await sending("", "one", "late")
+        assert (sent["state"], sent["queued"]) == ("withdrawn", False)
+        await asyncio.sleep(0.2)
     assert turns == []
 
 
-def test_a_message_that_went_along_to_a_new_conversation_can_still_be_withdrawn(live, person):
+async def test_a_message_that_went_along_to_a_new_conversation_can_still_be_withdrawn(live, person):
     turns, first, second = [], Gate(), Gate()
     chat = chat_of(turns, lambda text, *more: (first if text == "slow one" else second)(text, *more))
-
-    async def _run():
-        async with running(chat):
-            for text, id in (("slow one", "m1"), ("/new", "c1"), ("slow two", "m2"), ("three", "m3")):
-                await sending("", text, id)
-            assert await wait_for(first.started.is_set)
-            first.go.set()
-            # The new conversation is at work, so "three" waits in it
-            assert await wait_for(second.started.is_set)
-            assert chat.conversation != WORKER and message_state("m3") == "queued"
-            stands = await asyncio.to_thread(bus.withdraw_message, WORKER, "m3")
-            assert stands["state"] == message_state("m3") == "withdrawn"
-            second.go.set()
-            assert await wait_for(lambda: message_state("m2") == "done")
-            await asyncio.sleep(0.2)
-    asyncio.run(_run())
+    async with running(chat):
+        for text, id in (("slow one", "m1"), ("/new", "c1"), ("slow two", "m2"), ("three", "m3")):
+            await sending("", text, id)
+        assert await wait_for(first.started.is_set)
+        first.go.set()
+        # The new conversation is at work, so "three" waits in it
+        assert await wait_for(second.started.is_set)
+        assert chat.conversation != WORKER and message_state("m3") == "queued"
+        stands = await asyncio.to_thread(bus.withdraw_message, WORKER, "m3")
+        assert stands["state"] == message_state("m3") == "withdrawn"
+        second.go.set()
+        assert await wait_for(lambda: message_state("m2") == "done")
+        await asyncio.sleep(0.2)
     assert turns == ["slow one", "slow two"]
 
 

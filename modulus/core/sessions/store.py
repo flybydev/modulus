@@ -95,11 +95,9 @@ def _recorded(entries: list, session_id: str, snippet: str | None, tasks: list[d
         entry["snippet"] = saved_snippet
     if existing and existing.get("name"):
         entry["name"] = existing["name"]
-    saved_tasks = tasks if tasks is not None else (existing.get("tasks") if existing else None)
-    if saved_tasks:
+    if saved_tasks := (tasks if tasks is not None else (existing.get("tasks") if existing else None)):
         entry["tasks"] = saved_tasks
-    link = reports_to if reports_to is not None else (existing.get("reports_to") if existing else None)
-    if link:
+    if link := (reports_to if reports_to is not None else (existing.get("reports_to") if existing else None)):
         entry["reports_to"] = link
     for key, given in (("address", address), ("chat_name", chat_name)):
         if (kept := given if given is not None else (existing or {}).get(key)) is not None:
@@ -143,9 +141,7 @@ def session_tasks(deployment: str, workspace: str, session_id: str) -> list[dict
     if not entry:
         return []
     raw = entry.get("tasks")
-    if not isinstance(raw, list):
-        return []
-    return [t for t in raw if isinstance(t, dict) and "id" in t]
+    return [] if not isinstance(raw, list) else [t for t in raw if isinstance(t, dict) and "id" in t]
 
 
 def session_reports_to(deployment: str, workspace: str, session_id: str) -> str | None:
@@ -182,8 +178,7 @@ def rename_session(deployment: str, workspace: str, session_id: str, name: str) 
         entry = next((e for e in entries if e.get("id") == session_id), None)
         if entry is None:
             return False
-        name = " ".join(name.split())[:60]
-        if name:
+        if name := " ".join(name.split())[:60]:
             entry["name"] = name
         else:
             entry.pop("name", None)

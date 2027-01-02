@@ -47,10 +47,7 @@ class QuestionsMixin(ChatHost):
                     "answer it yourself or allow it in permissions.toml"
                 )
         first = clip(text.splitlines()[0].strip(), 90) if text else "question"
-        return (
-            f"automatic turn refused: {first} (needs approval); "
-            "answer it yourself or allow it in permissions.toml"
-        )
+        return f"automatic turn refused: {first} (needs approval); answer it yourself or allow it in permissions.toml"
 
     def _make_unattended_reporter(self, task: Task, task_console: Any):
         """Return the single hook for reporting unattended refusals/decisions for a task."""

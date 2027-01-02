@@ -47,6 +47,13 @@ def worktrees(repo, tmp_path):
     return made
 
 
+def plain_folder(tmp_path, monkeypatch):
+    folder = tmp_path / "plain"
+    folder.mkdir()
+    monkeypatch.setenv("CODE_WORKSPACE", str(folder))
+    return folder
+
+
 # Each names the worktree, as an agent that's told its path does: a program's script, git's -C, and a command that's
 # remembered only as it is
 @pytest.mark.parametrize("command", ["python3 {}/tools/x.py --all", "git -C {} fetch", "rm -rf {}/build > {}/log"])
@@ -224,9 +231,7 @@ def test_a_message_in_an_automatic_turn_waits_for_the_person_and_isnt_left_to_th
 
 
 def test_changing_files_without_git_offers_to_remember_the_folder(tmp_path, monkeypatch):
-    folder = tmp_path / "plain"
-    folder.mkdir()
-    monkeypatch.setenv("CODE_WORKSPACE", str(folder))
+    folder = plain_folder(tmp_path, monkeypatch)
     monkeypatch.setenv("CODE_APPROVALS", "allow")
     person, asked = answers("yes, always in this workspace")
     with asking(person):
@@ -241,9 +246,7 @@ def test_changing_files_without_git_offers_to_remember_the_folder(tmp_path, monk
 
 
 def test_a_no_to_changing_files_without_git_holds(tmp_path, monkeypatch):
-    folder = tmp_path / "plain"
-    folder.mkdir()
-    monkeypatch.setenv("CODE_WORKSPACE", str(folder))
+    folder = plain_folder(tmp_path, monkeypatch)
     person, asked = answers("only change notes.md")
     with asking(person):
         for said in ("said: only change notes.md", "isn't allowed"):    # what they typed reaches the agent
@@ -253,9 +256,7 @@ def test_a_no_to_changing_files_without_git_holds(tmp_path, monkeypatch):
 
 
 def test_a_deny_rule_for_a_folder_without_git_isnt_taken_for_a_no(tmp_path, monkeypatch):
-    folder = tmp_path / "plain"
-    folder.mkdir()
-    monkeypatch.setenv("CODE_WORKSPACE", str(folder))
+    folder = plain_folder(tmp_path, monkeypatch)
     saved_rules.user_rules_file().write_text(f'deny = ["write: {folder.resolve()}"]\n')
     with asking(never_asked), pytest.raises(ValueError, match="permission rule deny"):
         files.write_file("a.txt", "a\n")
@@ -266,9 +267,7 @@ def test_a_deny_rule_for_a_folder_without_git_isnt_taken_for_a_no(tmp_path, monk
 
 
 def test_a_question_left_in_an_automatic_turn_isnt_taken_for_a_no(tmp_path, monkeypatch):
-    folder = tmp_path / "plain"
-    folder.mkdir()
-    monkeypatch.setenv("CODE_WORKSPACE", str(folder))
+    folder = plain_folder(tmp_path, monkeypatch)
     inbox = TaskInbox(lambda text: None)
     with with_inbox(inbox), unattended(), pytest.raises(ValueError, match="waiting"):
         files.write_file("a.txt", "a\n")

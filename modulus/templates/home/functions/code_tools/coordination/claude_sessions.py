@@ -18,7 +18,7 @@ from dataclasses import replace
 from typing import Annotated, Any
 
 from code_tools.approvals.actions import Action
-from code_tools.approvals.permissions import permit
+from code_tools.approvals.permissions import ask_rule, permit
 from code_tools.coordination.sending import message_action
 from modulus.core.approvals.scope import current_scope
 
@@ -85,16 +85,15 @@ def send_to_claude(
     # the conversation when they let it listen (and a message wakes the task with no one there to ask)
     mine = _my_listener()
     replying = mine is not None and _real(target.socket_path) in mine.get("senders", set())
-    if not replying:
-        # A socket's path is its process's, which means nothing tomorrow: only a session's id can be allowed for good
-        action = message_action(
-            "claude", target.session_id or _real(target.socket_path), f"Claude Code session {label}",
-            target.cwd or "unknown folder", body, lasting=bool(target.session_id))
+    # A socket's path is its process's, which means nothing tomorrow: only a session's id can be allowed for good
+    action = message_action(
+        "claude", target.session_id or _real(target.socket_path), f"Claude Code session {label}",
+        target.cwd or "unknown folder", body, lasting=bool(target.session_id))
+    if not replying or ask_rule(action):
         scope = current_scope()
         if scope is not None and (named := scope.messages(target)):
             action = replace(action, scoped=f"claude:{named}")
-        refused = permit(action)
-        if refused:
+        if refused := permit(action):
             return f"Error: {refused}"
 
     from_address = mine["listener"].address if mine is not None else ""

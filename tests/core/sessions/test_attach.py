@@ -188,7 +188,7 @@ def test_chat_attach_snapshot_renders_transcript():
 @pytest.mark.parametrize("command", [
     "PATH=/opt/tools:$PATH scripts/check.sh", 'touch "$(basename x.txt)"', "touch x.txt",
 ])
-def test_an_answer_for_the_session_given_from_outside_is_remembered(repo, short_home, monkeypatch, command):
+async def test_an_answer_for_the_session_given_from_outside_is_remembered(repo, short_home, monkeypatch, command):
     """`modulus answer <session> <id> "yes, for this session"`: the same command isn't asked about again."""
     from modulus.cli.commands.attach import answer_question
     approve = code("_approve")
@@ -201,29 +201,25 @@ def test_an_answer_for_the_session_given_from_outside_is_remembered(repo, short_
         return "ok"
     chat = make_chat(responder)
     attach_live(chat, short_home, monkeypatch, "live-approve")
-
-    async def _run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)):
-            task = chat.tasks.current
-            app._dispatch_text("go")
-            assert await wait_for(lambda: task.questions)
-            code = await asyncio.to_thread(answer_question, "live-approve", task.questions[0]["id"],
-                                           "yes, for this session")
-            assert code == 0
-            assert await wait_for(lambda: got and not app._focused_task_busy())
-            app._dispatch_text("again")
-            assert await wait_for(lambda: len(got) == 2 or task.questions)
-            asked_again = bool(task.questions)
-            app._cancel_all_questions()
-            assert not asked_again, "asked about the same command again"
-
-    asyncio.run(_run())
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)):
+        task = chat.tasks.current
+        app._dispatch_text("go")
+        assert await wait_for(lambda: task.questions)
+        exit_code = await asyncio.to_thread(answer_question, "live-approve", task.questions[0]["id"],
+                                            "yes, for this session")
+        assert exit_code == 0
+        assert await wait_for(lambda: got and not app._focused_task_busy())
+        app._dispatch_text("again")
+        assert await wait_for(lambda: len(got) == 2 or task.questions)
+        asked_again = bool(task.questions)
+        app._cancel_all_questions()
+        assert not asked_again, "asked about the same command again"
     assert got == [None, None]
 
 
 @pytest.mark.parametrize("said", ["2", "yes, for this session: messages to session 0123abcd"])
-def test_a_choice_with_what_it_covers_given_from_outside_is_that_choice(repo, short_home, monkeypatch, said):
+async def test_a_choice_with_what_it_covers_given_from_outside_is_that_choice(repo, short_home, monkeypatch, said):
     from modulus.cli.commands.attach import answer_question
     permit = code("permit")
     monkeypatch.setenv("CODE_APPROVALS", "ask")
@@ -236,21 +232,18 @@ def test_a_choice_with_what_it_covers_given_from_outside_is_that_choice(repo, sh
     chat = make_chat(responder)
     attach_live(chat, short_home, monkeypatch, "live-choice")
 
-    async def _run():
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)):
-            task = chat.tasks.current
-            app._dispatch_text("go")
-            assert await wait_for(lambda: task.questions)
-            assert await asyncio.to_thread(answer_question, "live-choice", task.questions[0]["id"], said) == 0
-            assert await wait_for(lambda: got and not app._focused_task_busy())
-            app._dispatch_text("again")
-            assert await wait_for(lambda: len(got) == 2 or task.questions)
-            asked_again = bool(task.questions)
-            app._cancel_all_questions()
-            assert not asked_again, "asked about the same session again"
-
-    asyncio.run(_run())
+    app = ModulusTerminalApp(chat)
+    async with app.run_test(size=(100, 30)):
+        task = chat.tasks.current
+        app._dispatch_text("go")
+        assert await wait_for(lambda: task.questions)
+        assert await asyncio.to_thread(answer_question, "live-choice", task.questions[0]["id"], said) == 0
+        assert await wait_for(lambda: got and not app._focused_task_busy())
+        app._dispatch_text("again")
+        assert await wait_for(lambda: len(got) == 2 or task.questions)
+        asked_again = bool(task.questions)
+        app._cancel_all_questions()
+        assert not asked_again, "asked about the same session again"
     assert got == [None, None]
 
 

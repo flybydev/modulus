@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from code_tools import state
 
-from modulus.core.resources.human import asking
+from modulus.core.resources.human import PERSON, Answer, asking
 from tests.support.tool_parts import code, refused, shell
 
 DANGEROUS = [
@@ -164,7 +164,7 @@ def test_allowing_a_host_for_good_saves_the_scoped_rule(repo, tmp_path, monkeypa
     (tmp_path / "home").mkdir()
     monkeypatch.chdir(tmp_path / "home")
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
-    with asking(lambda q, c: c[2]):
+    with asking(lambda q, c: Answer(c[2], PERSON)):
         assert code("_approve")("ssh build1 uptime") is None
     assert "ssh build1: read-only commands" in Path("permissions.toml").read_text()
     shell.approved_keys.clear()

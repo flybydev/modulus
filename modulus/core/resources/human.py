@@ -34,7 +34,7 @@ import contextvars
 import re
 import threading
 import time
-from collections.abc import Callable, Container, Iterator
+from collections.abc import Callable, Container, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -129,6 +129,20 @@ class Answer(str):
 def answerer(answer: str) -> str:
     """Who gave an answer: UNKNOWN for plain text, from an asker that doesn't say."""
     return answer.by if isinstance(answer, Answer) else UNKNOWN
+
+
+def only_theirs(asked: Mapping[str, Any], answer: str) -> str:
+    """
+    Why a session's agent can't give a question this answer for the person, or "". A yes to what only_the_person marked is
+    theirs, and so is one that saves a rule for good.
+    """
+    said = answer.strip().lower()
+    if said.startswith("yes") and asked.get("person_only"):
+        return ("only the person can say yes to it: it's a dangerous command, what may hold secrets, or what their rules or "
+                "settings leave to them alone")
+    if said.startswith("yes, always"):
+        return "only the person saves a rule for good. You can answer yes, or \"yes, for this session\" where it's a choice"
+    return ""
 
 
 class BatchedAnswer(Answer):
@@ -434,17 +448,13 @@ def unattended(reporter: Callable[[str], None] | None = None) -> Iterator[None]:
 def drain_interjections() -> list[str]:
     """Pop any messages the user queued to interject into the running agent."""
     steerer = _steerer.get()
-    if steerer is None:
-        return []
-    return list(steerer[0]() or [])
+    return [] if steerer is None else list(steerer[0]() or [])
 
 
 def steer_requested() -> bool:
     """True when the user asked to interject immediately (e.g. Ctrl-O) rather than waiting for the turn to end."""
     steerer = _steerer.get()
-    if steerer is None or steerer[1] is None:
-        return False
-    return steerer[1].is_set()
+    return False if steerer is None or steerer[1] is None else steerer[1].is_set()
 
 
 def steering(drain: Callable[[], list[str]] | None,
@@ -522,8 +532,7 @@ def pick(answer: str, choices: list[str] | None) -> str:
     if (choice := numbered(text, choices)) is not None:
         return choice
     lowered = text.lower()
-    exact = [c for c in choices if c.lower() == lowered]
-    if exact:
+    if exact := [c for c in choices if c.lower() == lowered]:
         return exact[0]
     starts = [c for c in choices if lowered and c.lower().startswith(lowered)]
     return starts[0] if len(starts) == 1 else text

@@ -56,6 +56,7 @@ class Action:
     # What the tool can judge better than `keys` can: the deny rule a command matches, whether the person's rules
     # (or the tool's own setting) allow all of it, and whether it runs in a sandbox that contains it
     denied: str | None = None
+    asks: str | None = None    # and the ask rule
     allowed: bool = False
     contained: bool = False
     # What the request's @scope names that allows it, when only the tool can tell (a message to a Claude Code session)

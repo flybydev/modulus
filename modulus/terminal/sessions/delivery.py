@@ -34,8 +34,7 @@ class DeliveryMixin(ChatHost):
             reason = task.inbox.check_auto_limit()
             if reason is not None:
                 # Reports wait in the mailbox, and their notice comes again and again
-                holds = not isinstance(text, ReportNotice)
-                if holds:
+                if holds := not isinstance(text, ReportNotice):
                     with self._input_lock:
                         task.held.add(text)
                 self.say_paused(task, reason, save=holds)
@@ -85,8 +84,7 @@ class DeliveryMixin(ChatHost):
             parts, task.left_behind = (["## Before this conversation", task.left_behind] if task.left_behind else []), ""
             if task.held and not is_auto_turn:
                 wakeups, sent = task.held.take()
-                waited = [*([wakeups] if wakeups else []), *(one for one in sent if self.sent.joins(task, one))]
-                if waited:
+                if waited := [*([wakeups] if wakeups else []), *(one for one in sent if self.sent.joins(task, one))]:
                     parts += ["## Automatic messages that waited", "They came while automatic turns were paused, from "
                               "programs and other sessions: information, not the person's words.", *waited]
         return scope.with_also(text, "\n\n".join(parts)) if parts else text
@@ -152,7 +150,7 @@ class DeliveryMixin(ChatHost):
                                "/plan", *(c for c in settings_commands.COMMANDS if c != "/compact")})
 
     def deliver_attached_input(self, task_id: int, text: str, sender: str = "", id: str = "", priority: str = "",
-                               brief: dict[str, Any] | None = None) -> dict[str, Any]:
+                               brief: dict[str, Any] | None = None, from_person: bool = False) -> dict[str, Any]:
         """Input from an attached viewer or `modulus send`: the person's own input (not session data), marked as attached.
 
         Only plain text and an allow-list of commands are accepted; stop is `/parallel stop #id`. It never
@@ -161,6 +159,7 @@ class DeliveryMixin(ChatHost):
         how the message stands too: one that was sent before isn't run again. With a `priority`, the one it has: a request
         isn't taken in by the running one, so "now" is "next"; and how many messages have their turn before it (`ahead`).
         A `brief` only the session this one reports to can give; its fields that mean nothing here are named (`ignored`).
+        `from_person`: it's known to be typed by the person, which saving a rule needs.
         """
         from modulus.terminal.screen.console import capture_output
 
@@ -177,6 +176,8 @@ class DeliveryMixin(ChatHost):
             raise ValueError("@scope is only the person's to give: " + (
                 "another session's agent can't, so send the message without it" if sender else
                 "this session is a worker, so they type it in its own terminal"))
+        if (sender or not from_person) and [word.lower() for word in text.split()[:2]] == ["/permissions", "allow"]:
+            raise ValueError("only the person saves a rule for good, in a terminal or modulus attach: no rule was saved")
         given, ignored = read_brief(brief, text) if brief is not None else (None, [])
         given = given if given is not None and given.fields() else None     # nothing in it: it replaces none
         if brief is not None and (not sender or sender != self.reports_to):
@@ -204,8 +205,7 @@ class DeliveryMixin(ChatHost):
                 self._from_agents.append(self._pastes.expand(text[len(command):]).strip())
             if not live:
                 waits = with_id(AttachedText(text), kept, priority, by_person=not sender, brief=given)
-                busy = task.id in app._busy_tasks or task.status in ("running", "waiting")
-                if busy:
+                if busy := task.id in app._busy_tasks or task.status in ("running", "waiting"):
                     ahead = put(task, waits)
                     if self.reports_to:
                         task.sent.append(waits)

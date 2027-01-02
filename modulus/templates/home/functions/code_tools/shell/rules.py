@@ -20,8 +20,8 @@ from typing import NamedTuple
 from code_tools.approvals.actions import ONLY_THIS
 from code_tools.approvals.decision_log import scrubbed
 from code_tools.approvals.delete_targets import rules_for
-from code_tools.approvals.paths import settings_files
-from code_tools.approvals.saved_rules import permission_workspace, rules_in_force, workspace_or_start
+from code_tools.approvals.paths import as_named, settings_files
+from code_tools.approvals.saved_rules import ask_rules, permission_workspace, rules_in_force, workspace_or_start
 from code_tools.shell.dangers import LONE_AMPERSAND, dangerous_reason, destructive_reason
 from code_tools.shell.git_calls import reaches_beyond
 from code_tools.shell.parsing import (
@@ -50,13 +50,16 @@ from code_tools.shell.parsing import (
     UNREAD,
     WRAPPERS,
     Known,
+    after_options,
     command_segments,
     folders_run_in,
     has_short_flag,
+    inner_commands,
     inside_checkout,
     joined_tokens,
     no_circle,
     prepare_command,
+    read_by_shell,
     split_command,
     split_for_danger,
     ssh_parts,
@@ -95,9 +98,7 @@ def git_safe(args: list[str]) -> bool:
         return all(a in ("-a", "-r", "-v", "-vv", "--list", "--show-current", "--all") for a in args[1:])
     if args[0] == "remote":
         return args[1:] in ([], ["-v"]) or args[1:2] == ["show"]
-    if args[0] == "stash":
-        return args[1:2] in (["list"], ["show"])
-    return False
+    return args[1:2] in (["list"], ["show"]) if args[0] == "stash" else False
 
 
 def _ruff_reads(args: list[str]) -> bool:
@@ -607,8 +608,17 @@ def ssh_grants(args: list[str], allow: list[str]) -> list[Grant] | None:
 
 def denied_by(command: str) -> str | None:
     """The deny rule the command (or any part of it) matches, if any."""
-    _, deny = rules_in_force()
-    if not deny:
+    return named_by(command, rules_in_force()[1])
+
+
+def asked_by(command: str) -> str | None:
+    """The ask rule the command (or any part of it) matches, if any."""
+    return named_by(command, ask_rules())
+
+
+def named_by(command: str, rules: list[str]) -> str | None:
+    """The first rule that a command matches, as it's written or by what one of its parts really runs."""
+    if not rules:
         return None
     parts = [command]
     waiting = [command]
@@ -623,7 +633,30 @@ def denied_by(command: str) -> str | None:
             bare = list(itertools.dropwhile(lambda w: w in SHELL_KEYWORDS or ASSIGNMENT.match(w), seg))
             parts += [" ".join(seg), " ".join(bare)]
         waiting += inner
-    return next((rule for rule in deny for part in parts if matches(part, rule)), None)
+    # `!git push` is how a command is typed into a Modulus chat
+    found = [*inner_commands(command.lstrip("! "), paths=True), *inner_commands(read_by_shell(command), paths=True)]
+    found += [(rest, host) for (started, *args), host in found if os.path.basename(started) == "uv" and args[:1] == ["run"]
+              for rest in after_options(args[1:])]
+    for (started, *args), host in found:
+        program = os.path.basename(started)
+        names = [program, *([as_named(started)] if "/" in started else [])]
+        skip = GIT_VALUES if program == "git" else ("-o", "-O") if program in SHELLS else ("-W", "-X")
+        if program in ("git", "source", ".", *SHELLS) or INTERPRETER.fullmatch(program):
+            # Its options say how, not what: `git -C x push`, `python3 -u ./deploy.py`
+            at = 0
+            while at < len(args) and args[at].startswith("-") and not (program != "git" and has_short_flag(args[at], "cm")):
+                at += 2 if args[at] in skip else 1
+            args = args[at:]
+            if program != "git" and args and not args[0].startswith("-"):
+                args = [as_named(args[0]), *args[1:]]
+                parts.append(" ".join(args))    # a rule can name the script alone, whichever program runs it
+            if program.startswith("python"):
+                names = [program, "python", "python3"]
+        for name in names:
+            part = " ".join([name, *args])
+            parts += [part, f"ssh {host}: {part}"] if host else [part]
+    return next((rule for rule in rules for form in {rule, as_named(rule) if re.match(r"[./~]", rule) else rule}
+                 if any(matches(part, form) for part in parts)), None)
 
 
 def _saved_rule_covers(tokens: list[str], grant: Grant, allow: list[str]) -> bool:
@@ -763,7 +796,7 @@ def command_is_safe(command: str, _outer: Known | None = None, saved: bool = Tru
     substitution: the variables the command around them sets, and the folders it may be in. Without `saved`, what the
     person allowed doesn't count.
     """
-    if dangerous_reason(command):
+    if dangerous_reason(command) or _outer is None and asked_by(command):
         return False
     if saved and settings_changed(command):
         return False
@@ -794,7 +827,7 @@ _COPIES = {"cp", "rsync", "scp", "ditto", "install"}
 FILLED_IN = re.compile(rf"\$\{{[^}}]*\}}|\$\w*|`|{SUBSTITUTED}")
 _UNCLOSED = re.compile(rf"\$\w*|`|{SUBSTITUTED}")
 # {a,b}, which is written out before the command runs
-_BRACES = re.compile(r"(?<!\$)\{[^{},]*,[^{}]*\}")
+BRACES = re.compile(r"(?<!\$)\{[^{},]*,[^{}]*\}")
 
 
 def settings_changed(command: str) -> Path | None:
@@ -912,7 +945,7 @@ def _may_name(word: str, file: Path, mentioned: bool, folders: Collection[Path])
         if len(pieces) > 1 and any(no_circle(Path(place).resolve()) == file.parent
                                    for piece in pieces - {"", "."} for place in places(piece)):
             folders = {*folders, file.parent}    # a program that names the folder may put the two together
-        for piece in {_BRACES.sub("*", piece) for piece in pieces - {""}}:
+        for piece in {BRACES.sub("*", piece) for piece in pieces - {""}}:
             plain = PWD.sub(".", piece)
             # After the last } no ${ is closed, and each would be read to the end to see that
             closed = plain.rfind("}") + 1

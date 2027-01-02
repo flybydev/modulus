@@ -4,10 +4,13 @@
 
 """How far an answer to an approval reaches: which projects, which commands, how often, and what the log makes of it."""
 
+import asyncio
 import contextvars
 import json
+import sys
 import time
 import tomllib
+from types import SimpleNamespace
 
 import pytest
 from code_tools import state, web
@@ -16,12 +19,23 @@ from code_tools.approvals.saved_rules import user_rules_file
 from code_tools.coordination import claude_sessions, ownership, rex, sending
 from code_tools.editing import files
 
-from modulus.core.resources.human import ALL_SESSION, BatchedAnswer, asking, batch_answers, pick, unattended
+from modulus.core.resources.human import (
+    ALL_SESSION,
+    PERSON,
+    Answer,
+    BatchedAnswer,
+    asking,
+    batch_answers,
+    pick,
+    unattended,
+)
 from modulus.core.resources.human import batch_item as current_batch_item
 from modulus.core.resources.inbox import TaskInbox, with_inbox
+from modulus.core.sessions.bus import SESSION_ENV, AttachConnection
 from tests.support.approvals import SESSION, answers, decision, decisions, never_asked, write_log, write_rules
-from tests.support.sessions import make_chat
+from tests.support.sessions import make_chat, running
 from tests.support.tool_parts import shell
+from tests.support.waiting import wait_for
 
 HERE = "yes, always in this workspace"
 EVERYWHERE = "yes, always in every project"
@@ -61,7 +75,7 @@ def test_always_says_which_projects_it_is_for_and_saves_that(repo, tmp_path, mon
 
     def person(question, choices):
         asked.append(choices)
-        return next((c for c in choices if c.startswith(f"{said}: ")), said)
+        return Answer(next((c for c in choices if c.startswith(f"{said}: ")), said), PERSON)
     with asking(person):
         assert shell.run_command("mkdir a.d").startswith("exit code 0")
     covers = "`mkdir` with any arguments"
@@ -360,7 +374,7 @@ def test_each_choice_an_action_offers_does_what_it_says(repo, action):
         # As the terminal gives it, from a number (`answer_session` too), and typed in capitals
         for said in (choice, pick(str(number), choices), f" {choice.upper()} "):
             forget()
-            with asking(lambda question, offered, said=said: said):
+            with asking(lambda question, offered, said=said: Answer(said, PERSON)):
                 refused = permissions.permit(action)
             assert (refused is None) is (choice != "no"), (said, refused)
             assert (set(state.approved_keys), saved_rules()) == remembered(repo, action, choice), said
@@ -375,7 +389,7 @@ def test_each_choice_counts_for_a_question_that_waited(repo, action):
             assert "not done" in (permissions.permit(action) or "")
             [kept] = box.kept_questions()
             assert choice in (kept.choices or [])
-            contextvars.Context().run(box.answer_question, kept.id, choice)
+            contextvars.Context().run(box.answer_question, kept.id, Answer(choice, PERSON))
             assert ("allowed this" in got[-1]) is (choice != "no"), got
             kept_for_later = remembered(repo, action, choice)
             assert (set(state.approved_keys), saved_rules()) == kept_for_later
@@ -389,7 +403,7 @@ def test_each_choice_counts_in_a_batch(repo, action):
     def person(said):
         def answer(question, choices):
             items.append(current_batch_item())
-            [own] = batch_answers(said, items[-1:]) or []
+            [own] = batch_answers(Answer(said, PERSON), items[-1:]) or []
             return own
         return answer
     once = bool(action.destructive)
@@ -481,6 +495,35 @@ def test_allow_n_takes_only_a_number_from_the_list_that_was_shown(repo, tmp_path
     assert "Saved: `make x`" in approvals_chat("/permissions allow 1")
     approvals_chat("/new")
     assert "/permissions suggest" in approvals_chat("/permissions allow 1")
+
+
+@pytest.mark.parametrize("way", ["a script", "an agent's terminal", "modulus send in a terminal", "modulus attach"])
+async def test_only_the_person_can_send_the_command_that_saves_a_rule(repo, live, monkeypatch, approvals_chat, way):
+    from modulus.cli.commands.attach import send
+
+    printed = []
+    monkeypatch.setitem(send.__globals__, "_print_json", printed.append)
+    monkeypatch.setenv("MODULUS_HOME", str(live))
+    monkeypatch.chdir(live)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: way != "a script"))
+    monkeypatch.setenv(SESSION_ENV, "b055" if way == "an agent's terminal" else "")
+    write_log(thrice(repo.resolve()))
+    chat, allow = make_chat(), "/permissions allow 1"
+    [node] = approvals_chat.chat.deployment.config.nodes.values()
+    chat.deployment.config.nodes["chat"].params["settings"] = node.params["settings"]
+    async with running(chat):
+        assert await asyncio.to_thread(send, chat.session_id, "/permissions suggest") == 0
+        assert "1. make x" in printed.pop()["output"]
+        if way == "modulus attach":
+            connection = AttachConnection(chat.session_id)
+            connection.send_input(1, allow)
+            assert await wait_for(saved_rules)
+            connection.close()
+        else:
+            refused = way != "modulus send in a terminal"
+            assert await asyncio.to_thread(send, chat.session_id, allow) == int(refused)
+            assert ("no rule was saved" in printed.pop().get("error", "")) == refused
+            assert bool(saved_rules()) != refused
 
 
 def test_two_projects_with_the_same_folder_name_dont_share_counts(repo, tmp_path, monkeypatch, approvals_chat):

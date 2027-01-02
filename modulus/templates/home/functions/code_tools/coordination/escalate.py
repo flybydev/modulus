@@ -320,7 +320,6 @@ def hand_off(text: str, ctx) -> str:
     request = (getattr(ctx, "request", "") or "").strip()
     if request and to == CODER:
         parts.append(f"## The person's request, as they wrote it\n\n{request}")
-    found = (ctx.outputs.get(FIRST_STEP) or "").strip()
-    if found:
+    if found := (ctx.outputs.get(FIRST_STEP) or "").strip():
         parts.append(f"## What was found before handing it over\n\n{clip_scrubbed(found, FOUND_CHARS)}")
     return json.dumps({"to": to, "task": "\n\n".join(parts)})

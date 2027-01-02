@@ -206,8 +206,7 @@ def _in_run(run: list[str], shell: _Shell, piped: bool, depth: int) -> str:
 def _git_deletes(args: list[str]) -> bool:
     """Whether a git command deletes branches, stashed changes, untracked files or what was pushed."""
     reason = destructive_reason(shlex.join(["git", *args])) or ""
-    return reason.startswith("deletes") and (
-        "push" not in args or any(arg == "--delete" or arg.startswith(":") for arg in args))
+    return reason.startswith("deletes") and ("push" not in args or any(arg == "--delete" or arg.startswith(":") for arg in args))
 
 
 def _set(shell: _Shell, name: str, value: str | None) -> None:

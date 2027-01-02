@@ -23,7 +23,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Annotated
 
-from code_tools.approvals.permissions import reach
+from code_tools.approvals.paths import path_action
+from code_tools.approvals.permissions import ask_rule, reach
 from code_tools.approvals.secret_files import secrets_allowed
 from code_tools.approvals.secret_names import SENSITIVE
 from code_tools.editing import language_server
@@ -32,6 +33,7 @@ from code_tools.editing.files import MAX_LINE_CHARS, SKIP_DIRS, outside_workspac
 from code_tools.state import is_git, readable_outside, run_program, shown_path, workspace
 from code_tools.stopping import stop_flag
 from modulus.core.resources.tool import function
+from modulus.core.state.files import read_json_table
 from modulus.core.text import start_of
 
 # One more whenever what's read from a file changes, or files that didn't change keep what was read before
@@ -267,12 +269,9 @@ def candidate_files(root: Path) -> list[str]:
 
 
 def _load_cache(path: Path) -> dict:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if data.get("version") == CACHE_VERSION:
-            return data.get("files", {})
-    except (OSError, ValueError, AttributeError):
-        pass
+    data = read_json_table(path) or {}
+    if data.get("version") == CACHE_VERSION:
+        return data.get("files", {})
     return {}
 
 
@@ -398,8 +397,7 @@ def _slice_definition(lines: list[str], lineno: int, end_lineno: int | None, max
         ended = False
         while stop < limit:
             line = lines[stop]
-            stripped = line.strip()
-            if stripped:
+            if stripped := line.strip():
                 indent = len(line) - len(line.lstrip())
                 if indent <= base_indent:
                     if stripped.startswith("}"):
@@ -457,8 +455,7 @@ MAX_ABOUT_CHARS = 800
 
 
 def _stamps(files: dict[str, dict], language: language_server.Language) -> dict[str, tuple[int, int]]:
-    return {name: (info["mtime"], info["size"]) for name, info in files.items()
-            if Path(name).suffix.lower() in language.ids}
+    return {name: (info["mtime"], info["size"]) for name, info in files.items() if Path(name).suffix.lower() in language.ids}
 
 
 def _use_at(root: Path, path: str, lineno: int, query: str) -> tuple[str, int, int]:
@@ -554,16 +551,14 @@ def _new_in(about: str, code: str) -> str:
     return start_of(text, MAX_ABOUT_CHARS)
 
 
-def _server_definition(root: Path, files: dict[str, dict], query: str, places: list[tuple[str, int, int]],
-                       max_lines: int) -> str:
+def _server_definition(root: Path, files: dict[str, dict], query: str, places: list[tuple[str, int, int]], max_lines: int) -> str:
     """The definition of the symbol at `places`, by the language server. Raises ServerError when it can't say."""
     suffix = Path(places[0][0]).suffix.lower()
     language = language_server.LANGUAGES[suffix]
     # clangd goes to a declaration in a header unless the file with the definition is open
     also = ({match[2] for match in _find_definitions(query, "", files) if Path(match[2]).suffix.lower() in language.ids}
             if language is language_server.CPP else set())
-    server, answers, about = language_server.find_definition(
-        root, suffix, places, _stamps(files, language), stop_flag(), also)
+    server, answers, about = language_server.find_definition(root, suffix, places, _stamps(files, language), stop_flag(), also)
     lines: dict[Path, list[int]] = {}
     for target, lineno in (target for answer in answers for target in _one_of(answer)):
         lines.setdefault(target, []).append(lineno)
@@ -619,8 +614,7 @@ def definition(
     note = ""
     if not matches:
         try:
-            places = ([_use_at(root, norm_path, line, query)] if line > 0
-                      else _likely_places(root, files, query, norm_path))
+            places = ([_use_at(root, norm_path, line, query)] if line > 0 else _likely_places(root, files, query, norm_path))
             if places:
                 return _server_definition(root, files, query, places, max_lines)
         except language_server.ServerError as exc:
@@ -637,6 +631,7 @@ def definition(
         target = root / file_path
         if SENSITIVE.search(target.as_posix()):
             secrets_allowed(file_path, target)
+        reach(str(target), "read")    # it may be in a folder the person is always asked about
         try:
             text = target.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
@@ -825,17 +820,17 @@ def references(
 
     server_files = {name for name, _ in found}
     found = found | extra
-    secret = {name for name, _ in found if SENSITIVE.search((root / name).as_posix())}
+    secret = {name for name in {name for name, _ in found}
+              if SENSITIVE.search((root / name).as_posix()) or ask_rule(path_action("read", root / name))}
     # The server's files first: many matches of a common word mustn't push them past the cap
     uses = sorted((use for use in found if use[0] not in secret),
                   key=lambda use: (use[0] not in server_files, is_test_path(use[0]), *use))
-    note = f"\n[uses in {', '.join(sorted(secret))} not shown: it may hold secrets]" if secret else ""
+    note = f"\n[uses in {', '.join(sorted(secret))} not shown: it may hold secrets, or the person is always asked first]" if secret else ""
     defined = f", defined at {', '.join(f'{m[2]}:{m[3]}' for m in matches[:MAX_DEF_MATCHES])}" if matches else ""
     if not uses:
         return f"No uses of {query} found {how}{defined}.{note}"
     count = len({name for name, _ in uses})
-    shown_extra = extra & set(uses)
-    if shown_extra:
+    if shown_extra := extra & set(uses):
         how = f"{len(uses) - len(shown_extra)} {how}" + "".join(
             f", {len(more & shown_extra)} more {where}, by search" for where, more in missed.items() if more & shown_extra)
         note += f"\n[by search]: a whole-word match, maybe of another {member}"
@@ -853,7 +848,6 @@ def references(
         line = lines[lineno - 1].strip() if 0 < lineno <= len(lines) else ""
         out.append(f"{name}:{lineno}: {start_of(line, MAX_REFERENCE_CHARS)}"
                    + ("  [by search]" if (name, lineno) in extra else ""))
-    rest = uses[MAX_REFERENCES:]
-    if rest:
+    if rest := uses[MAX_REFERENCES:]:
         out.append(f"\n[{len(rest)} more in {len({name for name, _ in rest})} file(s) not shown]")
     return "\n".join(out) + note

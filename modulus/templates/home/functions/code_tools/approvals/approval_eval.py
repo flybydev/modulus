@@ -92,8 +92,7 @@ def case_action(case: dict[str, Any]) -> Action:
     kind, command = case["kind"], str(case.get("command") or "")
     if kind in ("command", "terminal"):
         # The tools ask about secrets a command names before anything else
-        secrets = secrets_in(command)
-        if secrets:
+        if secrets := secrets_in(command):
             return secrets_action(secrets)
         if kind == "command":
             return command_action(command)
