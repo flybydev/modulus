@@ -270,6 +270,7 @@ def _update(origin_folder: str, origin_branch: str, base: str | None) -> str:
         # Where the branch's commits conflict, this one has the origin's version, and how it's settled is uncommitted work
         tree = with_versions_of(root, committed.tree, origin, committed.conflicts)
         tip = commit_tree(root, tree, [head, origin], f"Merge {origin_branch} into {_branch() or 'this branch'}")
+    both = commit_tree(root, merged.tree, [work, origin], "modulus: the merged files")     # git before 2.45 merges no trees
     waiting = {"head": head, "work": work, "origin": origin, "tree": merged.tree, "files": merged.conflicts,
                "notes": merged.notes}
     fork = _out("merge-base", work, origin)
@@ -297,7 +298,7 @@ def _update(origin_folder: str, origin_branch: str, base: str | None) -> str:
         raise
 
     for whose, side, other in (("your own change", work, origin), (f"what {origin_branch} changed", origin, work)):
-        dropped = {what: files for what, files in left_out(root, other, merged.tree, fork, side).items()
+        dropped = {what: files for what, files in left_out(root, other, both, fork, side).items()
                    if not {*files} & {*merged.conflicts}}
         if dropped:
             back = shlex.join(name for files in dropped.values() for name in files)

@@ -193,6 +193,8 @@ request ─▶ rules ─▶ triage ─▶ route ─┬─▶ ask ─────
    Work that is on the origin branch already, because it landed another way, ends as merged, with nothing added.
    Your repository's own merge settings are respected: a merge driver from `.gitattributes` (`merge=ours`, `merge=union`, or one of your own), `merge.default`, and the branch's `mergeOptions`.
    When one of them leaves part of the change out, the answer (or a queued merge's report) names the files and the setting, and the branch is kept, as `<branch>-left-out`, with the commands that show what was left out and put it back.
+   A file that isn't text, such as an image, is named too.
+   With a git older than 2.40 this is told by counting the file's lines, which can miss a line the file also has somewhere else.
    A cheap agent writes the commit message from the change, following what `AGENTS.md` or `CONTRIBUTING.md` says about commit messages and the style of the recent commits: `type(scope):` prefixes only where the repository uses them, and a subject of at most 72 characters, or longer (up to 120) where the repository's own often are.
    It sees every changed file, each with a share of the diff, and describes the whole change rather than the last round of fixes.
    A prefix the repository doesn't use is taken off, and so is anything around the message (a code fence, a preamble).

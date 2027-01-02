@@ -6,7 +6,9 @@
 No line goes missing unsaid when a branch lands: what the repository's own merge settings leave out is named, with the
 branch kept, and random edits of the branch, of main and of the person are all accounted for.
 """
+import os
 import random
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -86,6 +88,25 @@ def test_a_branch_is_kept_only_for_what_a_driver_really_left_out(repo, tmp_path,
     landed, why = _land(repo, tmp_path / "tree", "plain", work)
     assert landed and (said in why if said else "left part" not in why), why
     assert bool(flow_branches(repo)) is bool(said)
+
+
+@pytest.mark.parametrize("old_git", [False, True])
+def test_a_picture_and_the_text_beside_it_are_both_named_also_by_an_older_git(repo, tmp_path, monkeypatch, old_git):
+    _settings(repo)
+    if old_git:         # before 2.40, which brought these two options
+        (tmp_path / "git").write_text('#!/bin/sh\ncase " $* " in *" --merge-base="*|*" --source="*) exit 129;; esac\n'
+                                      f'exec {shutil.which("git")} "$@"\n')
+        (tmp_path / "git").chmod(0o755)
+        monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    (repo / ".gitattributes").write_text("* merge=ours\n")
+    (repo / "picture.txt").write_text("\0\n")
+    commit_all(repo, "a picture")
+    git(repo, "worktree", "add", "-q", "-b", BRANCH, str(tmp_path / "tree"))
+    for folder, mark in ((tmp_path / "tree", "WORKER"), (repo, "MAIN")):
+        commit_texts(folder, mark, picture=f"\0{mark}\n", notes=_with(mark, 2), **{mark: "only here\n"})
+    said = merge_flow_branch(str(repo), git(repo, "branch", "--show-current"), BRANCH, worktree=str(tmp_path / "tree"))[1]
+    assert "out: notes.txt (merge=ours, 1 line), picture.txt (merge=ours, its contents, which aren't text). All" in said
+    assert flow_branches(repo) == [f"{BRANCH}-left-out"]
 
 
 @pytest.mark.parametrize("by, at", [("-X ours", 2), ("-s ours", 7), ("gone in the work", 7), ("gone in the checkout", 7)])

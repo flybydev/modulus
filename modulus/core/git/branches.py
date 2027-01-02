@@ -166,7 +166,8 @@ def left_out(folder: str | Path, head: str, landed: str, start: str, tip: str, i
     What a merge of the change from `start` to `tip` onto `head` left out of `landed` without a conflict, because the
     repository is set up so: a merge driver (`merge=ours`), or the mergeOptions of the branch `into`. For each such file,
     what to say of it, and its names. Merged in once more without those settings, a change that's all there makes no
-    difference; where that conflicts, as after `merge=union`, its lines are counted (so rewriting them leaves them out).
+    difference; where that conflicts, as after `merge=union`, or git is too old for it, its lines are counted (so
+    rewriting them leaves them out).
     """
     def names(newer: str) -> dict[str, str]:
         """The files changed since `start`, each with its name in `newer`."""
@@ -180,36 +181,39 @@ def left_out(folder: str | Path, head: str, landed: str, start: str, tip: str, i
         return git(folder, "config", "--get", ".".join(name)).stdout.strip()
 
     drivers, options, here, found = _drivers(folder), setting("branch", into, "mergeOptions"), names(head), {}
-    plain = (arg for name in drivers for arg in ("-c", f"merge.{name}.driver=git merge-file -q %A %O %B"))
+    # It fails on a file that isn't text, which has to be a conflict here: git gives up on the whole merge otherwise
+    plain = (arg for name in drivers for arg in ("-c", f"merge.{name}.driver=git merge-file -q %A %O %B || exit 1"))
     again = merge_trees(folder, landed, tip, base=start, config=[*plain])
-    if again is None:
-        return {}
-    stats = git(folder, "diff", "--numstat", "--no-renames", "-z", landed, again.tree).stdout.split("\0")
+    unsure = {*again.conflicts} if again else set()
+    stats = git(folder, "diff", "--numstat", "--no-renames", "-z", landed, again.tree).stdout.split("\0") if again else []
     missing = {name: max(int(n) if n.isdigit() else 0 for n in (added, deleted))
-               for added, deleted, name in (row.split("\t", 2) for row in stats if row) if name not in again.conflicts}
+               for added, deleted, name in (row.split("\t", 2) for row in stats if row) if name not in unsure}
     for old, new in names(tip).items():
         other = here.get(old, old)
         name = new if new != old else other
-        if name not in missing and not {old, new, other} & {*again.conflicts}:
+        if again and name not in missing and not {old, new, other} & unsure:
             continue
         # As the merge saw it, or as it is now: the change, or the person's own files, may have another .gitattributes
-        asked = [git(folder, "check-attr", *at, "-z", "merge", "--", name).stdout.split("\0")[2]
+        asked = [(git(folder, "check-attr", *at, "-z", "merge", "--", name).stdout + "\0\0").split("\0")[2]
                  for at in ([f"--source={head}"], [])]
         asked = [setting("merge", "default") if driver == "unspecified" else driver for driver in asked]
         by = next((f"merge={driver}" for driver in asked if driver in drivers), options and f"mergeOptions {options}")
         texts = [git_bytes(folder, "show", f"{commit}:{file}")
                  for commit, file in ((start, old), (tip, new), (head, other), (landed, name))]
-        if not by or name not in missing and (texts[3].returncode != 0 or texts[0].stdout == texts[1].stdout):
+        if not by or name not in missing and (again and texts[3].returncode != 0
+                                              or texts[1].stdout in (texts[0].stdout, texts[3].stdout)):
             continue
+        binary = any(b"\0" in text.stdout for text in texts)
         was, work, theirs, now = (Counter(filter(bytes.strip, text.stdout.split(b"\n"))) for text in texts)
         count = missing.get(name, 0)
-        for line in was | work if name not in missing else ():
+        for line in was | work if name not in missing and not binary else ():
             # As often as in the change alone, or as it makes it on top of the other side's: either has all of the change
             enough = work[line], theirs[line] + work[line] - was[line]
             count += max(0, min(enough) - now[line] if work[line] > was[line] else
                          now[line] - max(enough) if work[line] < was[line] else 0)
-        if name in missing or count or was == work and texts[2].stdout == texts[3].stdout:
-            what = f"{count} line{'' if count == 1 else 's'}" if count else "the order or spacing of its lines"
+        if name in missing or count or (binary or was == work) and texts[2].stdout == texts[3].stdout:
+            what = f"{count} line{'' if count == 1 else 's'}" if count else (
+                "its contents, which aren't text" if binary else "the order or spacing of its lines")
             found[f"{name} ({by}, {what})"] = sorted({old, new})
     return found
 
