@@ -49,16 +49,11 @@ def git_merge_lock(repo_root: str, stopped: Callable[[], bool] | None = None):
     Serialize merges into `repo_root` across both threads and separate OS processes. `stopped()` turning true ends the
     wait for it with Stopped.
     """
-    common = git(repo_root, "rev-parse", "--git-common-dir")
-    lock_dir = Path(common.stdout.strip()) if common.returncode == 0 else Path(repo_root) / ".git"
-    if not lock_dir.is_absolute():
-        lock_dir = Path(repo_root) / lock_dir
+    lock_dir = Path(repo_root) / (git(repo_root, "rev-parse", "--git-common-dir").stdout.strip() or ".git")
     lock_path = lock_dir / "modulus-merge.lock"
 
     def wait_for(take: Callable[[bool], Any]) -> Any:
-        """
-        What `take` got. `take(True)` waits by itself; `take(False)` only tries, so a stop is seen between two tries.
-        """
+        """What `take` got. `take(True)` waits by itself; `take(False)` only tries, so a stop is seen in between."""
         # Another merge can hold this for as long as it waits its turn to run the tests: that's not this one's time
         with clocks_paused():
             while not (taken := take(stopped is None)):
@@ -68,10 +63,9 @@ def git_merge_lock(repo_root: str, stopped: Callable[[], bool] | None = None):
             return taken
 
     def hold(wait: bool) -> IO[bytes] | None:
-        try:
+        with suppress(BlockingIOError):
             return hold_file(lock_path, wait=wait)
-        except BlockingIOError:
-            return None
+        return None
 
     wait_for(lambda wait: _MERGE_THREAD_LOCK.acquire(blocking=wait))
     try:
@@ -267,12 +261,9 @@ def flatten_merges(origin_workspace: str, origin_branch: str, head: str, branch:
         """`tree` committed on `parent` as the author of the work, or `parent` when it changes nothing."""
         if tree == git(origin_workspace, "rev-parse", f"{parent}^{{tree}}").stdout.strip():
             return parent
-        env = {"GIT_AUTHOR_NAME": author, "GIT_AUTHOR_EMAIL": author_email, "GIT_AUTHOR_DATE": date,
-               "GIT_COMMITTER_NAME": committer, "GIT_COMMITTER_EMAIL": committer_email}
-        made = git(origin_workspace, "commit-tree", tree, "-p", parent, "-m", text, env=env)
-        if made.returncode != 0:
-            raise RuntimeError(made.stderr.strip() or "git commit-tree failed")
-        return made.stdout.strip()
+        return commit_tree(origin_workspace, tree, [parent], text, {
+            "GIT_AUTHOR_NAME": author, "GIT_AUTHOR_EMAIL": author_email, "GIT_AUTHOR_DATE": date,
+            "GIT_COMMITTER_NAME": committer, "GIT_COMMITTER_EMAIL": committer_email})
 
     with _scratch_worktree(origin_workspace, "flatten", head) as (path, error):
         if error is not None:
@@ -403,9 +394,7 @@ def _put_back(origin_workspace: str, head: str, new_files: list[Path], stashed: 
     if stashed and not _pop(origin_workspace):
         return (f"Your uncommitted edits in {origin_workspace} couldn't be put back: they're in `git stash list`, as "
                 f"stash@{{0}}.")
-    if reset.returncode != 0:
-        return f"Putting {origin_workspace} back to {head[:10]} failed: {reset.stderr.strip()}"
-    return None
+    return f"Putting {origin_workspace} back to {head[:10]} failed: {reset.stderr.strip()}" if reset.returncode else None
 
 
 def _end_if_stopped(stopped: Callable[[], bool] | None) -> None:
@@ -432,18 +421,15 @@ def _apply_with_persons_files(origin_workspace: str, origin_branch: str, head: s
     moved = (_on_moved_origin(origin_workspace, head, branch, base, target)
              if verify is not None and str(why).startswith(_CHECK_FAILED) else None)
     if moved is not None and verify is not None:
-        problem = _check_applied_result(origin_workspace, *moved, verify)
-        if problem:
+        if problem := _check_applied_result(origin_workspace, *moved, verify):
             return False, (f"{origin_branch} moved since {branch} was checked, and the merged result fails, with your "
                            f"uncommitted files and without them: {problem}\n{origin_branch} was not touched. Kept "
                            f"branch {branch}: merge {origin_branch} into it, fix the problem, and report again.")
-        _end_if_stopped(stopped)
     elif verify_rest is not None:
-        problem = _check_applied_result(origin_workspace, base, target, verify_rest)
-        if problem:
+        if problem := _check_applied_result(origin_workspace, base, target, verify_rest):
             return False, (f"The change, with your uncommitted files (it needs them: {why}), fails its check: "
                            f"{problem}\nNothing was applied. Kept branch {branch}: fix the problem, and report again.")
-        _end_if_stopped(stopped)
+    _end_if_stopped(stopped)
     # Git applies all of it or nothing: past this point it lands, whatever the time
     with clocks_paused():
         error = _apply_to_working_tree(origin_workspace, target, base)
@@ -503,11 +489,9 @@ def _clear_unpacked(origin_workspace: str) -> None:
     root = Path(origin_workspace).resolve()
     for raw_name in filter(None, untracked.stdout.split(b"\x00")):
         name = Path(raw_name.decode("utf-8", errors="surrogateescape"))
-        if name.is_absolute() or ".." in name.parts:
-            continue
         path = root / name
         folder = path.parent.resolve()
-        if folder != root and root not in folder.parents:
+        if name.is_absolute() or ".." in name.parts or folder != root and root not in folder.parents:
             continue
         if path.is_symlink() or (path.exists() and not path.is_dir()):
             path.unlink(missing_ok=True)
@@ -568,41 +552,33 @@ def merge_flow_branch(origin_workspace: str, origin_branch: str, branch: str, wo
                       on_landed: Callable[[str], None] | None = None,
                       verify_rest: Callable[[str, list[str]], str | None] | None = None) -> tuple[bool, str]:
     """
-    Safely merge an isolated flow branch back into `origin_branch` in `origin_workspace`.
+    Merge a flow's branch into `origin_branch`, checked out in `origin_workspace`: whether it landed, and what to say. One
+    at a time across sessions and /parallel tasks (git_merge_lock). The person's uncommitted changes are stashed around
+    the merge and restored; if they or the merge conflict, it's all rolled back and `branch` is kept. Once it landed,
+    `delete_branch` deletes it, unless the repository's merge settings left out part of it: then it's kept under another
+    name, and that is said.
 
-    Acquires a cross-process lock so concurrent sessions and /parallel tasks don't race on
-    .git/index.lock. If `origin_workspace` has uncommitted changes, temporarily stashes them
-    around the merge and restores them afterwards; if the stash pop or merge conflicts, rolls
-    back cleanly and leaves `branch` intact for manual resolution. When `delete_branch` is True,
-    deletes `branch` after a successful merge. When `verify(origin_workspace, changed_files)` is given
-    and the origin branch moved since `branch` forked from it, it runs on the merged result in a
-    scratch worktree first; if it returns a problem, nothing is merged and `branch` is kept.
-    `verify_rest`, for a caller whose own check left something to the merge, does the same for a change that would land
-    without `verify` having passed: the origin branch did not move, or the change is applied uncommitted (see below).
-    Without it such a change lands as it was checked.
+    `verify(folder, changed_files)` runs on the merged result in a scratch worktree when the origin branch moved since
+    `branch` forked; if it returns a problem, nothing is merged. `verify_rest`, for a caller whose own check left
+    something to the merge, does the same for a change that would land without `verify` having passed: the origin branch
+    did not move, or the change is applied uncommitted (see below). Without it such a change lands as it was checked.
+    One that raises CheckUnfinished refuses the merge with nothing touched: it doesn't count as failing, so the change
+    isn't taken to need the person's uncommitted files either.
 
-    With `base` (the branch started from a snapshot of the person's uncommitted files, see open_flow_worktree), only
-    the work after it lands. Replayed onto the origin branch without the snapshot, and passing `verify` there, it
-    is merged like any change; when it needs those files, it's applied to the person's working tree, uncommitted,
-    for them to commit with their own work. A change that fails `verify` there needs them only if it passes with them:
-    when the origin branch moved, `verify` runs on all three together to tell. When the change conflicts with commits
-    made to the origin branch since, that is reported as a merge conflict and the working tree is left alone, whether or
-    not it needs those files too.
+    With `base` (the branch started from a snapshot of the person's uncommitted files, see open_flow_worktree), only the
+    work after it lands. Replayed onto the origin branch without the snapshot, and passing `verify` there, it's merged
+    like any change; when it needs those files, it's applied to the person's working tree, uncommitted, for them to commit
+    with their own work. One that fails `verify` there needs them only if it passes with them: when the origin branch
+    moved, `verify` runs on all three together to tell. A conflict with commits made to the origin branch since is
+    reported as one and the working tree left alone, whether or not the change needs those files too.
 
-    A branch the origin branch was merged into lands as one commit holding its net change, see flatten_merges; any
-    other keeps its own commits. Where the repository's merge settings left part of the change out, that is said, and the
-    branch is kept under another name.
+    A branch the origin branch was merged into lands as one commit holding its net change (flatten_merges); any other
+    keeps its own commits. `on_landed` is given the commit at the origin branch's tip once the change is merged there,
+    not when it's applied uncommitted.
 
-    When `stopped()` turns true (the request was stopped, or the merge ran out of time) before the change has landed,
-    it raises Stopped with nothing merged: `branch` is kept, and the checkout is put back as it was, even when the
-    merge had begun there. The exception's message then says what couldn't be put back, if anything. A `verify` that
-    raises Stopped ends it the same way.
-
-    A `verify` or `verify_rest` that raises CheckUnfinished refuses the merge, with `branch` kept and nothing touched: it
-    doesn't count as failing, so the change isn't taken to need the person's uncommitted files either.
-
-    `on_landed` is given the commit at the origin branch's tip once the change is merged there; it isn't called for a
-    change applied to the working tree uncommitted.
+    When `stopped()` turns true (the request was stopped, or the merge ran out of time) before the change has landed, or
+    `verify` raises Stopped, it raises Stopped with `branch` kept and the checkout put back as it was, even when the
+    merge had begun there. The exception's message says what couldn't be put back, if anything.
     """
     with git_merge_lock(origin_workspace, stopped):
         _end_if_stopped(stopped)
@@ -612,8 +588,7 @@ def merge_flow_branch(origin_workspace: str, origin_branch: str, branch: str, wo
             return (False, f"Origin checkout ({origin_workspace}) is on '{current_branch}', not '{origin_branch}'. "
                            f"Kept branch {branch}.")
 
-        head = git(origin_workspace, "rev-parse", "HEAD")
-        pre_merge_head = head.stdout.strip() if head.returncode == 0 else ""
+        pre_merge_head = git(origin_workspace, "rev-parse", "--verify", "-q", "HEAD").stdout.strip()
 
         if not base and pre_merge_head:
             # A flow started from a snapshot of the person's uncommitted files carries it as a commit. Callers that
@@ -650,14 +625,12 @@ def merge_flow_branch(origin_workspace: str, origin_branch: str, branch: str, wo
                 target = tip
             elif (verify is not None or verify_rest is not None) and pre_merge_head:
                 problem = _check_merged_result(origin_workspace, pre_merge_head, branch, verify, verify_rest)
-                moved = git(origin_workspace, "merge-base", "--is-ancestor", pre_merge_head, branch).returncode != 0
-                if problem and not moved:
-                    return (False, f"{branch} merged into {origin_branch} fails: {problem}\n{origin_branch} was not "
-                                   f"touched. Kept branch {branch}: fix the problem, and report again.")
                 if problem:
-                    return (False, f"{origin_branch} moved since {branch} was checked, and the merged result fails: "
-                                   f"{problem}\n{origin_branch} was not touched. Kept branch {branch}: merge "
-                                   f"{origin_branch} into it, fix the problem, and report again.")
+                    moved = not is_ancestor(origin_workspace, pre_merge_head, branch)
+                    what = (f"{origin_branch} moved since {branch} was checked, and the merged result" if moved else
+                            f"{branch} merged into {origin_branch}")
+                    return (False, f"{what} fails: {problem}\n{origin_branch} was not touched. Kept branch {branch}: "
+                                   f"{f'merge {origin_branch} into it, ' if moved else ''}fix the problem, and report again.")
         except CheckUnfinished as exc:
             return (False, f"The check of {branch} merged into {origin_branch} came to no result, which says nothing "
                            f"against the change: {exc}\n{origin_branch} was not touched. Kept branch {branch}: report "

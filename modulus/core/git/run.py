@@ -22,6 +22,14 @@ def git(folder: str | Path, *args: str, env: dict[str, str] | None = None, timeo
                           env={**os.environ, **env} if env else None, timeout=timeout)
 
 
+def git_out(folder: str | Path, *args: str, env: dict[str, str] | None = None) -> str:
+    """What a git command that has to work prints, stripped: raises RuntimeError with git's error when it fails."""
+    done = git(folder, *args, env=env)
+    if done.returncode != 0:
+        raise RuntimeError(done.stderr.strip() or f"git {args[0]} failed")
+    return done.stdout.strip()
+
+
 def git_bytes(folder: str | Path, *args: str, input: bytes | None = None, env: dict[str, str] | None = None,
               timeout: float | None = None) -> subprocess.CompletedProcess[bytes]:
     """As git(), for the contents of files and patches: nothing decoded, no line ending changed. `input` is stdin."""

@@ -25,7 +25,7 @@ from typing import Annotated, Any
 from code_tools.git import rewind
 from code_tools.state import baselines, plans, tree_state, workspace
 from modulus.core.git.branches import commit_tree, is_ancestor, left_out, merge_trees, with_versions_of, work_start
-from modulus.core.git.run import git
+from modulus.core.git.run import git, git_out
 from modulus.core.resources.tool import function
 
 WAITING = "refs/modulus/update/"
@@ -52,10 +52,7 @@ _before_update: dict[Path, dict] = {}
 
 def _out(*args: str) -> str:
     """A git command's output in the worktree; raises with git's error."""
-    done = git(workspace(), *args)
-    if done.returncode != 0:
-        raise RuntimeError(done.stderr.strip() or f"git {args[0]} failed")
-    return done.stdout.strip()
+    return git_out(workspace(), *args)
 
 
 def _names(*args: str) -> list[str]:
@@ -310,14 +307,13 @@ def _update(origin_folder: str, origin_branch: str, base: str | None) -> str:
     brought = _count(int(_out("rev-list", "--count", f"{head}..{origin}")), "commit")
     head_line = f"The branch now has {origin_branch} at {origin[:10]} ({brought}, {_count(len(names), 'file')})."
     if merged.conflicts:
-        return "\n\n".join(part for part in (
-            f"{head_line} {_count(len(merged.conflicts), 'file')} in conflict, for you to settle:",
-            _conflict_help(waiting, origin_branch), told) if part)
-    _done(waiting)
-    uncommitted = " Your uncommitted work is still there, uncommitted." if _out("status", "--porcelain") else ""
-    return "\n\n".join(part for part in (
-        f"{head_line} No conflicts.{uncommitted} Read files again before editing them, and run the related tests.",
-        told) if part)
+        said = (f"{head_line} {_count(len(merged.conflicts), 'file')} in conflict, for you to settle:\n\n"
+                f"{_conflict_help(waiting, origin_branch)}")
+    else:
+        _done(waiting)
+        uncommitted = " Your uncommitted work is still there, uncommitted." if _out("status", "--porcelain") else ""
+        said = f"{head_line} No conflicts.{uncommitted} Read files again before editing them, and run the related tests."
+    return f"{said}\n\n{told}" if told else said
 
 
 def _done(waiting: dict[str, Any]) -> None:
@@ -381,8 +377,7 @@ def _drop_stale_refs() -> None:
     branches = set(git(root, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads").stdout.splitlines())
     for prefix in (WAITING, SET_ASIDE):
         for ref in git(root, "for-each-ref", "--format=%(refname)", prefix).stdout.splitlines():
-            name = ref.removeprefix(prefix)
-            name = name.rpartition("/")[0] if prefix == SET_ASIDE else name
+            name = ref.removeprefix(prefix) if prefix == WAITING else ref.removeprefix(prefix).rpartition("/")[0]
             if name not in branches and not name.startswith("detached"):
                 if prefix == WAITING:
                     rewind.forget_kept(json.loads(_out("log", "-1", "--format=%B", ref, "--"))["work"])

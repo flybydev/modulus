@@ -295,15 +295,6 @@ def test_a_branch_with_an_unfinished_update_is_kept_and_so_is_what_a_kept_one_se
 
 # ---------- worktrees ----------
 
-def test_a_worktree_no_flow_marked_has_to_be_idle_first(origin, flow):
-    """A flow of an older Modulus may be using it."""
-    path = flow("0000000a")
-    _squash(origin, commit_texts(path, "work", new="1\n"))
-    assert _tidy(origin) == [] and path.is_dir()
-    _age(path)
-    assert _tidy(origin) == ["modulus/coding-0000000a"] and not path.exists()
-
-
 @pytest.mark.parametrize("snapshot", [False, True])
 def test_a_detached_worktree_goes_only_when_its_work_landed_and_it_is_clean(origin, flow, snapshot):
     if snapshot:
@@ -381,11 +372,11 @@ def test_a_commit_made_in_a_detached_worktree_while_it_is_looked_at_is_kept(orig
 
 
 @pytest.mark.parametrize("queued", ["modulus/coding-0000000a", "modulus/another-name"])
-def test_a_worktree_whose_merge_is_queued_stays_though_its_work_landed(origin, flow, queued):
-    """By its branch, or by its folder alone."""
+def test_a_worktree_no_flow_marked_goes_once_idle_and_no_merge_of_it_is_queued(origin, flow, queued):
+    """A flow of an older Modulus may be using it. Queued is by its branch, or by its folder alone."""
     path = flow("0000000a")
     _squash(origin, commit_texts(path, "work", new="1\n"))
-    _mark(path)
+    assert _tidy(origin) == [] and path.is_dir()
     _age(path)
     merge = QueuedMerge(str(origin), queued, str(path), lambda stopped: ({}, ""), lambda outcome: None)
     try:

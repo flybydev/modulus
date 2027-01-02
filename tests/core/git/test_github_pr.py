@@ -29,12 +29,8 @@ def _fail(stderr: str = "boom", code: int = 1) -> subprocess.CompletedProcess[st
 
 def test_inspect_pr_collects_failing_checks_and_scrubs_logs():
     pr_payload = {
-        "number": 42,
-        "title": "Fix parser edge case",
-        "url": "https://github.com/org/repo/pull/42",
-        "headRefName": "fix/parser",
-        "baseRefName": "main",
-        "state": "OPEN",
+        "number": 42, "title": "Fix parser edge case", "url": "https://github.com/org/repo/pull/42",
+        "headRefName": "fix/parser", "baseRefName": "main", "state": "OPEN",
         "statusCheckRollup": [
             {"name": "pytest", "conclusion": "FAILURE",
              "detailsUrl": "https://github.com/org/repo/actions/runs/999111/job/123"},
@@ -54,15 +50,11 @@ def test_inspect_pr_collects_failing_checks_and_scrubs_logs():
         raise AssertionError(f"unexpected command: {cmd}")
 
     info = inspect_pr("42", repo="org/repo", log_lines=2, runner=runner)
-    assert info.number == 42
-    assert info.head_branch == "fix/parser"
-    assert len(info.failing_checks) == 2
-    assert info.failing_checks[0].name == "pytest"
-    assert info.failing_checks[0].run_id == "999111"
-    assert "sk-ant-secret1234567890abcdef" not in info.failing_checks[0].log
-    assert "earlier line(s) omitted" in info.failing_checks[0].log
-    assert info.failing_checks[1].name == "external-ci"
-    assert "ci.example.com" in info.failing_checks[1].log
+    assert (info.number, info.head_branch) == (42, "fix/parser")
+    tests, external = info.failing_checks
+    assert (tests.name, tests.run_id, external.name) == ("pytest", "999111", "external-ci")
+    assert "sk-ant-secret1234567890abcdef" not in tests.log and "earlier line(s) omitted" in tests.log
+    assert "ci.example.com" in external.log
     assert any("-R" in c and "org/repo" in c for c in calls)
 
 
@@ -120,18 +112,12 @@ def test_push_branch_uses_upstream_and_blocks_protected_detached_base_and_missin
             return _ok("Everything up-to-date")
         raise AssertionError(f"unexpected command: {cmd}")
 
-    with pytest.raises(PRError, match="explicit confirmation"):
-        push_branch("feat/widget", confirmed=False, runner=fork_runner)
-    assert calls == []
-
-    for blocked in ("main", "master", "HEAD", ""):
-        with pytest.raises(PRError, match="protected, detached, or empty"):
-            push_branch(blocked, confirmed=True, runner=fork_runner)
-    assert calls == []
-
-    with pytest.raises(PRError, match="PR base branch"):
-        push_branch("develop", base_branch="develop", confirmed=True, runner=fork_runner)
-    assert calls == []
+    for blocked, confirmed, why in (
+            ("feat/widget", False, "explicit confirmation"), ("develop", True, "PR base branch"),
+            *((name, True, "protected, detached, or empty") for name in ("main", "master", "HEAD", ""))):
+        with pytest.raises(PRError, match=why):
+            push_branch(blocked, base_branch="develop", confirmed=confirmed, runner=fork_runner)
+        assert calls == [], blocked
 
     def no_upstream_runner(cmd: list[str], *, cwd: Path | None = None):
         return _fail("fatal: no upstream configured for branch 'feat/widget'")
@@ -148,15 +134,9 @@ def _failing_pr(tmp_path, monkeypatch, fixed: bool = True) -> list[dict]:
     """PR 12, whose branch is checked out and has a failing check. Returns what the code agent is asked, and where."""
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
-    info = PRInfo(
-        number=12,
-        title="Fix bug",
-        url="https://github.com/org/repo/pull/12",
-        head_branch="fix/bug",
-        base_branch="main",
-        state="OPEN",
-        failing_checks=[CheckFailure(name="pytest", state="FAILURE", log="FAILED tests/test_x.py")],
-    )
+    info = PRInfo(number=12, title="Fix bug", url="https://github.com/org/repo/pull/12", head_branch="fix/bug",
+                  base_branch="main", state="OPEN",
+                  failing_checks=[CheckFailure(name="pytest", state="FAILURE", log="FAILED tests/test_x.py")])
     monkeypatch.setattr("modulus.cli.commands.pr.inspect_pr", lambda *a, **kw: info)
     monkeypatch.setattr("modulus.cli.commands.pr.current_git_branch", lambda cwd: "fix/bug")
     monkeypatch.setattr("modulus.cli.commands.pr.git_status_summary", lambda cwd: " M modulus/foo.py")
@@ -200,36 +180,25 @@ def test_pr_command_push_guards_dirty_tree_and_zero_commits_ahead(tmp_path, monk
     monkeypatch.setattr("modulus.cli.commands.pr.push_branch",
                         lambda branch, **kw: push_calls.append((branch, kw)) or "ok")
 
-    # Dirty working tree must refuse push before confirmation
-    monkeypatch.setattr("modulus.cli.commands.pr.git_status_porcelain", lambda cwd: " M modulus/foo.py")
-    assert pr_command("12", fix=True, push=True, confirm_fn=lambda _q: True) is False
-    assert "uncommitted changes" in capsys.readouterr().out
-    assert push_calls == []
+    # A dirty working tree, or a clean one with 0 commits ahead, must refuse the push before confirmation
+    monkeypatch.setattr("modulus.cli.commands.pr.commits_ahead_of_upstream", lambda cwd: (0, ""))
+    for status, why in ((" M modulus/foo.py", "uncommitted changes"), ("", "0 commits ahead")):
+        monkeypatch.setattr("modulus.cli.commands.pr.git_status_porcelain", lambda cwd, now=status: now)
+        assert pr_command("12", fix=True, push=True, confirm_fn=lambda _q: True) is False
+        assert why in capsys.readouterr().out and push_calls == []
     # The coding flow makes the fix: worktree, tests and review
     assert code_calls[0]["flow"] == "code"
-
-    # Clean tree but 0 commits ahead must refuse push before confirmation
-    monkeypatch.setattr("modulus.cli.commands.pr.git_status_porcelain", lambda cwd: "")
-    monkeypatch.setattr("modulus.cli.commands.pr.commits_ahead_of_upstream", lambda cwd: (0, ""))
-    assert pr_command("12", fix=True, push=True, confirm_fn=lambda _q: True) is False
-    assert "0 commits ahead" in capsys.readouterr().out
-    assert push_calls == []
 
     # Clean tree + 1 commit ahead: prints commit log and upstream in prompt; respects decline
     monkeypatch.setattr("modulus.cli.commands.pr.commits_ahead_of_upstream", lambda cwd: (1, "abc1234 Fix test"))
     prompts: list[str] = []
     assert pr_command("12", fix=True, push=True, confirm_fn=lambda q: prompts.append(q) or False) is True
-    out = capsys.readouterr().out
-    assert "abc1234 Fix test" in out
-    assert "fork/fix/bug" in prompts[0]
-    assert push_calls == []
+    assert "abc1234 Fix test" in capsys.readouterr().out and "fork/fix/bug" in prompts[0] and push_calls == []
 
     # Approving confirmation pushes with confirmed=True and base_branch
     assert pr_command("12", fix=True, push=True, confirm_fn=lambda _q: True) is True
-    assert len(push_calls) == 1
-    assert push_calls[0][0] == "fix/bug"
-    assert push_calls[0][1]["confirmed"] is True
-    assert push_calls[0][1]["base_branch"] == "main"
+    [(branch, asked)] = push_calls
+    assert (branch, asked["confirmed"], asked["base_branch"]) == ("fix/bug", True, "main")
 
 
 def test_pr_cli_does_not_pollute_repo_with_modulus_toml(tmp_path, monkeypatch):

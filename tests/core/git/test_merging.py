@@ -92,17 +92,17 @@ def test_a_merge_that_is_refused_changes_nothing(checkout, options, said):
     assert checkout.state() == before
 
 
-@pytest.mark.parametrize("needs_the_persons_files", [False, True])
-def test_a_change_no_worktree_can_be_made_to_check_is_refused(checkout, monkeypatch, needs_the_persons_files):
-    base = None
-    if needs_the_persons_files:
-        checkout.edit()
-        base = snapshot_working_tree(str(checkout.repo))
+@pytest.mark.parametrize("needs_the_persons_files, failing, said", [
+    (False, "worktree add", "couldn't make a worktree to check it in"), (True, "worktree add", "couldn't make a worktree to check it in"),
+    (False, "stash push", "Could not stash")])
+def test_a_change_git_cant_check_or_stash_the_edits_for_is_refused(checkout, monkeypatch, needs_the_persons_files, failing, said):
+    checkout.edit()
+    base = snapshot_working_tree(str(checkout.repo)) if needs_the_persons_files else None
     checkout.start(on=base or "HEAD")
     before = checkout.state()
-    _git_failing(monkeypatch, "worktree", "add")
+    _git_failing(monkeypatch, *failing.split())
     merged, why = checkout.merge(base=base, verify_rest=lambda folder, changed: None)
-    assert not merged and "couldn't make a worktree to check it in: error: no space left" in why
+    assert not merged and said in why and "error: no space left" in why and f"ept branch {BRANCH}" in why
     assert checkout.state() == before
 
 
@@ -207,16 +207,6 @@ def test_a_commit_made_while_the_branch_was_merged_keeps_the_branch(checkout):
     late = []
     assert checkout.merge(on_landed=lambda landed: late.append(commit_texts(checkout.folder, "late", late="late\n")))[0]
     assert git(checkout.repo, "rev-parse", BRANCH) == late[0]
-
-
-def test_nothing_is_merged_when_the_uncommitted_edits_cant_be_stashed(checkout, monkeypatch):
-    checkout.start()
-    checkout.edit()
-    before = checkout.state()
-    _git_failing(monkeypatch, "stash", "push")
-    merged, why = checkout.merge()
-    assert not merged and "Could not stash" in why and "no space left" in why and f"Kept branch {BRANCH}" in why
-    assert checkout.state() == before
 
 
 def test_untracked_files_are_all_back_when_one_of_them_is_in_the_way_of_the_change(checkout):

@@ -181,15 +181,13 @@ def branch_for_detached() -> tuple[str, str | None]:
 
 def merge_to_origin() -> str:
     """
-    Merge the current isolated flow branch into the user's origin branch and delete the flow branch.
-    Serializes merges across concurrent sessions and /parallel tasks, and safely stashes/restores
-    uncommitted changes in the origin checkout. Commit your tested changes on the flow branch first.
+    Merge the current isolated flow branch into the user's origin branch and delete the flow branch (see
+    merge_flow_branch). Commit your tested changes on the flow branch first.
     """
     from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE
     from modulus.core.resources.flow import merge_flow_branch
 
-    orig_ws = ORIGIN_WORKSPACE.get()
-    orig_br = ORIGIN_BRANCH.get()
+    orig_ws, orig_br = ORIGIN_WORKSPACE.get(), ORIGIN_BRANCH.get()
     if not orig_ws or not orig_br:
         return "Not running in an isolated flow worktree; nothing to merge."
     if not is_git():
@@ -199,8 +197,7 @@ def merge_to_origin() -> str:
     branch = current_branch()
     if branch == orig_br:
         return f"Current branch ({branch}) is not a separate flow branch."
-    status = run_program(["git", "status", "--porcelain"], 30)[1].strip()
-    if status:
+    if run_program(["git", "status", "--porcelain"], 30)[1].strip():
         return "Uncommitted changes remain in the flow worktree; commit them before calling merge_to_origin."
     if not branch:
         branch, problem = branch_for_detached()

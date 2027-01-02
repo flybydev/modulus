@@ -14,7 +14,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from modulus.core.git.run import git, git_bytes
+from modulus.core.git.run import git, git_bytes, git_out
 
 _TRAILER = re.compile(r"(Co-authored|Signed-off)-by: .+", re.IGNORECASE)
 
@@ -66,31 +66,22 @@ def with_versions_of(folder: str | Path, tree: str, commit: str, names: list[str
         return tree
     with tempfile.TemporaryDirectory(prefix="modulus-idx-") as scratch:
         env = {"GIT_INDEX_FILE": str(Path(scratch) / "index")}
-
-        def run(*args: str) -> str:
-            done = git(folder, *args, env=env)
-            if done.returncode != 0:
-                raise RuntimeError(done.stderr.strip() or f"git {args[0]} failed")
-            return done.stdout
-        run("read-tree", tree)
+        git_out(folder, "read-tree", tree, env=env)
         for name in names:
-            listed = run("--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", name).strip("\0")
-            run("update-index", "--force-remove", "--", name)
+            listed = git_out(folder, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", name)
+            git_out(folder, "update-index", "--force-remove", "--", name, env=env)
             if listed:
                 mode, _, sha = listed.partition("\t")[0].split()
-                run("update-index", "--add", "--cacheinfo", mode, sha, name)
-        return run("write-tree").strip()
+                git_out(folder, "update-index", "--add", "--cacheinfo", mode, sha, name, env=env)
+        return git_out(folder, "write-tree", env=env)
 
 
-def commit_tree(folder: str | Path, tree: str, parents: list[str], message: str) -> str:
-    """A new commit of `tree`, on no branch."""
+def commit_tree(folder: str | Path, tree: str, parents: list[str], message: str, by: dict[str, str] | None = None) -> str:
+    """A new commit of `tree`, on no branch. `by` names its author and committer, as git's environment does."""
     who = {f"GIT_{role}_{what}": os.environ.get(f"GIT_{role}_{what}", value) for role in ("AUTHOR", "COMMITTER")
            for what, value in (("NAME", "Modulus"), ("EMAIL", "modulus@local"))}
-    made = git(folder, "commit-tree", tree, *[arg for parent in parents for arg in ("-p", parent)], "-m", message,
-               env=who)
-    if made.returncode != 0:
-        raise RuntimeError(made.stderr.strip() or "git commit-tree failed")
-    return made.stdout.strip()
+    onto = [arg for parent in parents for arg in ("-p", parent)]
+    return git_out(folder, "commit-tree", tree, *onto, "-m", message, env={**who, **(by or {})})
 
 
 def joined_message(messages: list[str]) -> str:

@@ -87,10 +87,10 @@ def merge(text: str, ctx) -> str:
 
 def _merge(text: str, ctx, rejected: dict, files: list[str]) -> str:
     """
-    Flow step: commit uncommitted work in the isolated worktree and merge the flow branch into the
-    origin branch. Returns JSON with "verdict" ("merged", "nothing", "recheck", or "fix") and "answer".
-    A merge that runs out of time (see merge_in_time) is "nothing", with where the work is in the answer. For a session
-    that reports to a coordinator it's "queued": the merge goes on after the request (see _queue_merge).
+    Flow step: commit uncommitted work in the isolated worktree and merge the flow branch into the origin branch. Returns
+    JSON with "verdict" ("merged", "nothing", "recheck", or "fix") and "answer". A merge that runs out of time (see
+    merge_in_time) is "nothing", with where the work is in the answer. For a session that reports to a coordinator it's
+    "queued": the merge goes on after the request (see _queue_merge).
     When the request ends here, "merge" holds what became of its work: `merged`, and the `commit` and `branch` it's on,
     or `why_not_merged` and the `branch` or folder (`worktree`) that has it, if any.
     `rejected` is filled in when a message of the commit agent's was: each one with why, and the subject used instead.
@@ -101,8 +101,7 @@ def _merge(text: str, ctx, rejected: dict, files: list[str]) -> str:
     watch_step(ctx)
     quick = getattr(ctx, "step", "") == "merge_quick"
     answer = _said_so_far(text, ctx, quick)
-    orig_ws = ORIGIN_WORKSPACE.get()
-    orig_br = ORIGIN_BRANCH.get()
+    orig_ws, orig_br = ORIGIN_WORKSPACE.get(), ORIGIN_BRANCH.get()
     before = baselines.get(workspace(), {})
     before.pop("merge_run", None)
     if not orig_ws or not orig_br or not is_git():
@@ -143,16 +142,13 @@ def _merge(text: str, ctx, rejected: dict, files: list[str]) -> str:
             return merge_ended("nothing", paragraphs(answer, note), not_merged(
                 stays or f"{NOTHING_CHANGED}, and an earlier request's work still isn't merged", branch))
 
-    state = tree_state()
-    due = bool(before.get("full_run_due"))
+    state, due = tree_state(), bool(before.get("full_run_due"))
     if state and before.get("checked_state") != state \
             or due and not full_run_at_merge(ctx, changed_files_since_baseline() or []):
         # The files changed since the check, or a setting did and the merge won't run what the check left to it
         return json.dumps({"verdict": "recheck", "answer": answer})
 
-    held: dict[str, str] = {}
-    caches: list[str] = []
-    left_out = ""
+    held, caches, left_out = {}, [], ""
     if status:
         caches, held, unclear = gate_new_files()
         if held:
@@ -213,10 +209,7 @@ def _merge(text: str, ctx, rejected: dict, files: list[str]) -> str:
 
 def _said_so_far(text: str, ctx, quick: bool) -> str:
     """The answer the merge's own words are added to: what the agent said, and the failures the person chose to leave."""
-    if ctx is None:
-        answer = text or ""
-    else:
-        answer = ("" if quick else ctx.outputs.get("lead")) or ctx.outputs.get("quick") or ""
+    answer = (text if ctx is None else ("" if quick else ctx.outputs.get("lead")) or ctx.outputs.get("quick")) or ""
     if known_failures():
         answer += "\n\nLeft failing as known issues, as you chose:\n" + "\n".join(f"- {name}" for name in sorted(known_failures()))
     return answer
@@ -291,9 +284,8 @@ def _conflicting_files(change: CommittedChange) -> list[str]:
 
     folder, branch, base = change.orig_ws, change.branch, change.base
     try:
-        found = git(folder, "rev-parse", "--verify", "-q", f"refs/heads/{change.orig_br}^{{commit}}")
-        head = found.stdout.strip()
-        if found.returncode != 0 or is_ancestor(folder, head, branch):
+        head = git(folder, "rev-parse", "--verify", "-q", f"refs/heads/{change.orig_br}^{{commit}}").stdout.strip()
+        if not head or is_ancestor(folder, head, branch):
             return []
         merged = merge_trees(folder, head, branch)
         files = merged.conflicts if merged is not None else []
@@ -420,8 +412,7 @@ class _Teller:
 
     def __init__(self, change: CommittedChange, coordinator: str, session: dict, kept: Path | None = None):
         self._change, self._coordinator = change, coordinator
-        # Where the change is kept for questions about it (last_change.py)
-        self._kept = kept
+        self._kept = kept       # where the change is kept for questions about it (last_change.py)
         self._who = {"session_id": str(session["session_id"]), "task_id": int(session["task_id"])}
         self._lock: Path | None = None
         self._commit = ""

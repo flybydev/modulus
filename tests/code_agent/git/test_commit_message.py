@@ -41,9 +41,7 @@ def _subject(diff, limit=72):
     return cm.describe(_files(diff), limit).partition("\n")[0]
 
 
-# ----------------------------
 # Repairs
-# ----------------------------
 
 SURROUNDED = [
     "```\nAdd a retry\n\nIt was flaky.\n```",
@@ -146,9 +144,7 @@ def test_a_subject_that_counts_files_is_refused_and_not_shown_as_an_example(monk
     assert _FLOW["recent_subjects"]() == RECENT
 
 
-# ----------------------------
 # Internal labels
-# ----------------------------
 
 LABELLED = [
     "Implement item 4", "Fix both review findings", "Address review comments in the parser", "Add worker B's changes",
@@ -170,9 +166,7 @@ def test_an_internal_label_sends_the_message_back_and_the_last_try_leaves_it_out
     assert [message for message, bare in BARE if usable(message, "", RECENT, last=True)[0] != bare] == []
 
 
-# ----------------------------
 # A message the diff contradicts
-# ----------------------------
 
 # What the commit agent wrote for 231e575, whose request had asked for a design first, and lines of what it changed
 FALSE = ("Add reuse of passed test runs for identical files\n\nNot yet built: this change is the design of a full-run cache "
@@ -222,9 +216,7 @@ def test_a_message_that_denies_nothing_or_rightly_passes():
             if usable(message, "", RECENT, diff=diff, files=_files(diff)) != (message, "")] == []
 
 
-# ----------------------------
 # A message in which the agent thinks aloud
-# ----------------------------
 
 # What the commit agent wrote for d7b422c, its body cut short
 THINKING = ('Treat "never" as minus infinity, not 0 (?)\n\nWait — the subject must not start with a type prefix, since '
@@ -278,9 +270,7 @@ def test_a_message_may_name_what_its_change_is_about_and_use_ordinary_words(repo
     assert wrong == []
 
 
-# ----------------------------
 # The commit agent's share of each file
-# ----------------------------
 
 def test_every_file_of_a_large_change_is_in_the_agents_input():
     big = "\n".join(f"+def f{n}():\n+    return {n}  # {'x' * 40}" for n in range(2000))
@@ -320,9 +310,7 @@ def test_any_diff_gets_a_message_that_fits(parts, limit):
     assert len(cm.digest(files, 2000)) < 6000
 
 
-# ----------------------------
 # A message from the diff
-# ----------------------------
 
 def test_only_a_version_bump_says_the_version():
     wrong = []
@@ -434,9 +422,7 @@ def test_a_message_from_the_diff_has_a_type_where_the_repository_uses_them():
     assert write(_files(_diff("README.md", "+## Install")), "", recent).startswith('docs: add "Install"')
 
 
-# ----------------------------
 # Which messages count
-# ----------------------------
 
 # The step's input, the messages that count and the step that failed
 ATTEMPTS = [
@@ -463,9 +449,7 @@ def test_the_first_round_since_the_last_commit_says_what_the_change_is_for():
     assert _FLOW["_lead_rounds"](SimpleNamespace(trace=trace)) == ["Added b", "Fixed a finding"]
 
 
-# ----------------------------
 # Commits the agent makes itself
-# ----------------------------
 
 def test_commits_name_modulus_as_co_author_not_author(repo):
     with_coauthor = code("with_coauthor")

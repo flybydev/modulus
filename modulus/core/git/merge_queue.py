@@ -37,15 +37,12 @@ from modulus.core.state.files import hold_file, is_held
 from modulus.core.state.machine_lock import machine_store
 from modulus.core.state.store import Conflict
 
-# Seconds between two looks at whether it's a merge's turn
-POLL = 0.5
+POLL = 0.5      # seconds between two looks at whether it's a merge's turn
 # How long a session that closes waits for its merges to stop: they end their tests, and put the checkout back
 CLOSING_SECONDS = 20.0
-# How many of the merges ahead a new one is compared with: the nearest
-MAX_COMPARED = 5
+MAX_COMPARED = 5        # how many of the merges ahead a new one is compared with: the nearest
 
-# What became of a merge: its facts as the `merge` event has them (`merged`, `commit`, `why_not_merged`, ...), and more
-# to say about it
+# What became of a merge: its facts as the `merge` event has them (`merged`, `why_not_merged`, ...), and more to say
 Outcome = tuple[dict[str, Any], str]
 
 
@@ -83,14 +80,12 @@ def _change(key: str, change: Callable[[list[dict[str, Any]]], list[dict[str, An
         after = change(_live(before))
         if after == before:
             return after
-        try:
+        with contextlib.suppress(Conflict):     # changed meanwhile: once more
             if after:
                 store.put(key, json.dumps(after).encode(), if_generation=entry.generation if entry is not None else None)
             elif entry is not None:
                 store.delete(key, if_generation=entry.generation)
             return after
-        except Conflict:
-            continue
 
 
 def queued(repo: str | None = None) -> list[dict[str, Any]]:
@@ -118,8 +113,7 @@ class QueuedMerge:
         self.branch, self.worktree = branch, worktree
         self._land, self._tell = land, tell
         self._stop, self._ready = threading.Event(), threading.Event()
-        self._settled = False
-        self._settling = threading.Lock()
+        self._settled, self._settling = False, threading.Lock()
         self._key = _key(repo)
         self.lock = _folder() / f"{self.id}.lock"
         self.lock.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -128,8 +122,7 @@ class QueuedMerge:
                        "pid": os.getpid(), "pane": os.environ.get("REX_BLOCK", ""), "since": time.time(),
                        "into": into, "base": base}
         try:
-            # How many are ahead of it
-            self.ahead = self._place()
+            self.ahead = self._place()      # how many are ahead of it
         except BaseException:
             self._let_go()
             raise
@@ -241,10 +234,8 @@ def going() -> list[QueuedMerge]:
 
 def going_line(merges: list[QueuedMerge]) -> str:
     """Which merges are still going, in a few words ("1 merge is still going (modulus/coding-1)"); "" for none."""
-    if not merges:
-        return ""
     count = "1 merge is" if len(merges) == 1 else f"{len(merges)} merges are"
-    return f"{count} still going ({', '.join(m.branch for m in merges)})"
+    return f"{count} still going ({', '.join(m.branch for m in merges)})" if merges else ""
 
 
 def close() -> None:
