@@ -378,7 +378,7 @@ def _put_back(origin_workspace: str, head: str, new_files: list[Path], stashed: 
             except OSError:
                 if not any(folder.iterdir()):    # else something was just written there, and it stays
                     raise
-    if stashed and all(git(origin_workspace, "stash", "pop", *index).returncode != 0 for index in (["--index"], [])):
+    if stashed and not _pop(origin_workspace):
         return (f"Your uncommitted edits in {origin_workspace} couldn't be put back: they're in `git stash list`, as "
                 f"stash@{{0}}.")
     if reset.returncode != 0:
@@ -447,6 +447,29 @@ def _stash(origin_workspace: str, branch: str) -> tuple[bool, str | None]:
     return bool(after and after != before), None
 
 
+def _pop(origin_workspace: str) -> bool:
+    """
+    Take the person's work back out of the stash, staged files staged, and whether that worked. Where git can't stage them
+    again they come back unstaged, unless one was staged in a version its file no longer has: only the stash has that one.
+    """
+    def differ(*commits: str) -> set[str]:
+        return set(git(origin_workspace, "diff", "--name-only", "--no-renames", "-z", *commits).stdout.split("\0")) - {""}
+
+    if git(origin_workspace, "stash", "pop", "--index").returncode == 0:
+        return True
+    if differ("stash@{0}^1", "stash@{0}^2") & differ("stash@{0}^2", "stash@{0}"):
+        return False
+    return git(origin_workspace, "stash", "pop").returncode == 0
+
+
+def _pop_at(origin_workspace: str, head: str) -> bool:
+    """As _pop, when what a merge or its hooks left in the checkout is in the way: with that taken back to `head` first."""
+    if head:
+        git(origin_workspace, "reset", "--hard", head)
+    _clear_unpacked(origin_workspace)
+    return _pop(origin_workspace)
+
+
 def _clear_unpacked(origin_workspace: str) -> None:
     """
     Remove the untracked files a failed stash pop already unpacked, which are still in the stash: popping it again would
@@ -475,14 +498,10 @@ def _unstash(origin_workspace: str, head: str, branch: str) -> str | None:
     """
     # The change has landed: a time limit can't end it here, with the person's own work still in the stash
     with clocks_paused():
-        pop = git(origin_workspace, "stash", "pop")
-    if pop.returncode == 0:
-        return None
-    if head:
-        git(origin_workspace, "reset", "--hard", head)
-    _clear_unpacked(origin_workspace)
+        if _pop(origin_workspace):
+            return None
     conflict = f"Uncommitted changes in {origin_workspace} conflict with {branch}. "
-    if git(origin_workspace, "stash", "pop").returncode == 0:
+    if _pop_at(origin_workspace, head):
         return (f"{conflict}Restored your working tree and kept branch {branch}; merge it once those edits are committed "
                 f"or stashed.")
     return (f"{conflict}Rolled back the merge and kept branch {branch}, but could not auto-pop stash@{{0}}; your "
@@ -509,11 +528,15 @@ def _merge_into_checkout(origin_workspace: str, origin_branch: str, head: str, b
             lost = _put_back(origin_workspace, head, new_files, stashed)
         raise (Stopped(lost) if lost else Stopped()) from None
     if merge.returncode != 0:
+        said = (merge.stderr or merge.stdout).strip()
         git(origin_workspace, "merge", "--abort")
-        if stashed:
-            git(origin_workspace, "stash", "pop")
-        return (f"Merge conflict merging {branch} into {origin_branch}: {(merge.stderr or merge.stdout).strip()}. "
-                f"Aborted merge and kept branch {branch}.")
+        if git(origin_workspace, "rev-parse", "--verify", "-q", "MERGE_HEAD").returncode == 0:
+            # Git doesn't abort over files a hook changed during the merge, which would leave the checkout in the middle of it
+            git(origin_workspace, "reset", "-q", "--hard", head)
+        if stashed and not _pop(origin_workspace) and not _pop_at(origin_workspace, head):
+            return (f"Uncommitted changes in {origin_workspace} couldn't be put back after merging {branch} failed ({said}): "
+                    f"they're in `git stash list`, as stash@{{0}}. Kept branch {branch}.")
+        return (f"Merge conflict merging {branch} into {origin_branch}: {said}. Aborted merge and kept branch {branch}.")
     return _unstash(origin_workspace, head, branch) if stashed else None
 
 

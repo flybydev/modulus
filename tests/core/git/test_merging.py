@@ -59,6 +59,14 @@ def _git_failing(monkeypatch, *failing):
     monkeypatch.setattr(merging, "git", run)
 
 
+def _hook(repo, command):
+    """A hook of the person's that refuses each merge commit, after `command`."""
+    hook = repo / ".git" / "hooks" / "pre-merge-commit"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(f"#!/bin/sh\n{command}\nexit 1\n")
+    hook.chmod(0o755)
+
+
 def _raising(error):
     def check(folder, changed):
         raise error
@@ -133,17 +141,45 @@ def test_the_snapshot_of_the_persons_files_a_branch_started_from_doesnt_land_wit
     assert git(checkout.repo, "status", "--porcelain") == "?? notes.txt"
 
 
-@pytest.mark.parametrize("edited", [False, True])
-def test_a_conflict_ends_with_the_checkout_as_it_was(checkout, edited):
+@pytest.mark.parametrize("edited, hook", [(False, None), (True, None), (True, "echo hook > notes.txt"),
+                                          (True, "echo hook >> feature.txt")])
+def test_a_merge_git_or_a_hook_refuses_ends_with_the_checkout_as_it_was(checkout, edited, hook):
     checkout.start()
-    commit_texts(checkout.repo, "meanwhile", feature="another\n")
+    commit_texts(checkout.repo, "meanwhile", **{"other" if hook else "feature": "another\n"})
     if edited:
         checkout.edit()
+    if hook:
+        _hook(checkout.repo, hook)
     before = checkout.state()
     merged, why = checkout.merge()
     assert not merged and "Merge conflict" in why and f"kept branch {BRANCH}" in why
     assert checkout.state() == before
     assert not (checkout.repo / ".git" / "MERGE_HEAD").exists()
+    assert not edited or (checkout.repo / "notes.txt").read_text() == "the person's\n"
+
+
+def test_edits_that_cant_be_put_back_after_a_failed_merge_are_said_to_be_in_the_stash(checkout, monkeypatch):
+    checkout.start()
+    checkout.edit()
+    commit_texts(checkout.repo, "meanwhile", feature="another\n")
+    _git_failing(monkeypatch, "stash", "pop")
+    merged, why = checkout.merge()
+    # As the merge step takes it: the person's to settle, not the lead's
+    assert not merged and why.startswith("Uncommitted changes in") and "stash@{0}" in why and "CONFLICT" in why
+
+
+@pytest.mark.parametrize("name, moved, lands", [("notes", False, True), ("notes", True, False), ("feature", False, False)])
+def test_a_version_of_a_file_that_is_only_staged_outlives_the_merge(checkout, name, moved, lands):
+    checkout.start()
+    if moved:
+        commit_texts(checkout.repo, "meanwhile", feature="another\n")
+    path = checkout.repo / f"{name}.txt"
+    path.write_text("staged\n")
+    git(checkout.repo, "add", path.name)
+    path.write_text("on disk\n")
+    assert checkout.merge()[0] is lands
+    assert git(checkout.repo, "show", f":{path.name}") == "staged" and path.read_text() == "on disk\n"
+    assert git(checkout.repo, "status", "--porcelain") == f"AM {path.name}" and not git(checkout.repo, "stash", "list")
 
 
 def test_a_branch_main_was_merged_into_that_conflicts_with_it_since_is_refused_before_the_checkout_is_touched(checkout):
