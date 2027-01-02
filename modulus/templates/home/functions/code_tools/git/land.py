@@ -105,7 +105,9 @@ def land_change(change: CommittedChange, ctx, on_landed: Callable[[str], None] |
     not_copied = hand_over_files(change.held, change.caches, orig_ws)
     if not_copied and change.left_out:      # a queued merge's report names the folder they're in itself
         answer = paragraphs(answer, not_copied)
-    merged = msg if msg.startswith(("Applied", "Everything on")) else f"Merged {branch} into {orig_br}."
+    # After its first paragraph: what the repository's merge settings left out
+    merged = msg if msg.startswith(("Applied", "Everything on")) else paragraphs(
+        f"Merged {branch} into {orig_br}.", msg.partition("\n\n")[2])
     if msg.startswith("Applied"):
         facts = not_merged("applied uncommitted to the checkout, because it needs the uncommitted files there",
                             worktree=orig_ws)
@@ -123,21 +125,22 @@ def leave_uncommitted(answer: str, branch: str, orig_ws: str, orig_br: str, base
     """
     from modulus.core.git.merging import apply_flow_branch
 
-    files, error = apply_flow_branch(orig_ws, orig_br, branch, base)
+    files, error, dropped = apply_flow_branch(orig_ws, orig_br, branch, base)
     if error:
         return (f"{answer}\n\nYou asked not to commit, and putting the change in your working tree failed: {error}. "
                 f"It's kept on branch {branch}."), not_merged(
                     f"the request said not to commit, and applying it to the checkout failed: {error}", branch)
     answer = paragraphs(answer, hand_over_files(held, caches, orig_ws))
     run_program(["git", "checkout", "-q", "--detach"], 30)
-    run_program(["git", "-C", orig_ws, "branch", "-D", branch], 30)
+    if not dropped:
+        run_program(["git", "-C", orig_ws, "branch", "-D", branch], 30)
     names = ", ".join(files[:8]) + (f" and {len(files) - 8} more" if len(files) > 8 else "")
     note = f"Left in your working tree, uncommitted, as you asked: {names or 'no files'}."
     if why:
         git_there = f"git -C {shlex.quote(orig_ws)}"
         note += (f" That's the likelier reading, but not certain: {why}. To commit it, run "
                  f"`{git_there} add -- {shlex.join(files)} && {git_there} commit`.")
-    return paragraphs(answer, note), not_merged(
+    return paragraphs(answer, note, dropped), not_merged(
         "applied uncommitted to the checkout, as the request asked" + (f" (not certain: {why})" if why else ""),
         worktree=orig_ws)
 

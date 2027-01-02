@@ -1,0 +1,154 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+No line goes missing unsaid when a branch lands: what the repository's own merge settings leave out is named, with the
+branch kept, and random edits of the branch, of main and of the person are all accounted for.
+"""
+import random
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from modulus.core.git.merging import apply_flow_branch, merge_flow_branch
+from modulus.core.git.tidying import tidy_flow_branches
+from modulus.core.git.worktree import snapshot_working_tree
+from tests.support.git_repos import commit_all, commit_texts, flow_branches, git, init_repo
+from tests.support.merge_queue import told
+
+LINES = [f"line {n}" for n in range(1, 9)]
+BRANCH = "modulus/coding-0123abcd"
+
+
+def _with(line, after):
+    """The file with `line` put in after its line number `after`."""
+    return "\n".join([*LINES[:after], line, *LINES[after:]]) + "\n"
+
+
+def _settings(repo, driver="ours"):
+    git(repo, "config", "merge.ours.driver", "true")
+    (repo / ".gitattributes").write_text(f"notes.txt merge={driver}\n")
+    (repo / "notes.txt").write_text("\n".join(LINES) + "\n")
+    commit_all(repo, "the notes")
+
+
+def _land(repo, tree, how, work, drops=False):
+    """A branch that changes the notes to `work` while main adds a line of its own, landed as `how` says."""
+    main, base = git(repo, "branch", "--show-current"), None
+    if how in ("replayed", "applied"):
+        (repo / "mine.txt").write_text("the person's\n")
+        base = snapshot_working_tree(str(repo))
+    git(repo, "worktree", "add", "-q", "-b", BRANCH, str(tree), base or "HEAD")
+    if how != "plain":
+        commit_texts(repo, "elsewhere", other="o\n")
+    if how in ("flattened", "applied", "uncommitted"):
+        commit_texts(tree, "first", feature="f\n")
+        git(tree, "merge", "-q", "--no-edit", main)
+    if drops:
+        git(tree, "rm", "-q", ".gitattributes")
+    commit_texts(tree, "the work", notes=work)
+    commit_texts(repo, "main moved", notes=_with("MAIN", 2))
+    if how == "uncommitted":
+        files, error, said = apply_flow_branch(str(repo), main, BRANCH, base)
+        return not error, said
+
+    def needs_the_persons(folder, changed):
+        return None if (Path(folder) / "mine.txt").exists() else "no file"
+    return merge_flow_branch(str(repo), main, BRANCH, worktree=str(tree), base=base,
+                             verify=needs_the_persons if how == "applied" else None)
+
+
+@pytest.mark.parametrize("how", ["plain", "flattened", "replayed", "applied", "uncommitted"])
+def test_a_line_a_merge_driver_leaves_out_is_named_and_can_be_put_back_from_the_kept_branch(repo, tmp_path, how):
+    _settings(repo)
+    landed, said = _land(repo, tmp_path / "tree", how, _with("WORKER", 7))
+    assert landed and "notes.txt (merge=ours, 1 line)" in said and f"branch {BRANCH}-left-out:" in said
+    assert (repo / "notes.txt").read_text() == _with("MAIN", 2)
+    # Git calls it merged, and its worktree has let go of it: a request that tidies up leaves it all the same
+    git(repo, "worktree", "remove", "--force", str(tmp_path / "tree"))
+    tidy_flow_branches(str(repo), git(repo, "branch", "--show-current"))
+    assert flow_branches(repo) == [f"{BRANCH}-left-out"]
+    show, back = said.split("`")[1], said.split("`")[3]
+    subprocess.run(f"{show} {back}", shell=True, check=True)
+    assert [line for line in (repo / "notes.txt").read_text().splitlines() if line not in LINES] == ["MAIN", "WORKER"]
+
+
+@pytest.mark.parametrize("driver, work, said", [
+    ("union", _with("WORKER", 2), None), ("ours", _with("MAIN", 2), None), ("text", _with("WORKER", 7), None),
+    ("ours", _with("MAIN", 7), "(merge=ours, 1 line)"),
+    ("union", "\n".join(LINES[:1] + LINES[3:]) + "\n", "(merge=union, 2 lines)"),
+    ("ours", "\n".join(reversed(LINES)) + "\n", "(merge=ours, the order or spacing of its lines)")],
+    ids=["both stay", "main has it too", "no driver", "main has it elsewhere", "a removed line is back", "lines moved"])
+def test_a_branch_is_kept_only_for_what_a_driver_really_left_out(repo, tmp_path, driver, work, said):
+    _settings(repo, driver)
+    landed, why = _land(repo, tmp_path / "tree", "plain", work)
+    assert landed and (said in why if said else "left part" not in why), why
+    assert bool(flow_branches(repo)) is bool(said)
+
+
+@pytest.mark.parametrize("by, at", [("-X ours", 2), ("-s ours", 7), ("gone in the work", 7), ("gone in the checkout", 7)])
+def test_it_is_named_whatever_setting_did_it_and_when_the_change_takes_that_away(repo, tmp_path, by, at):
+    options = by.startswith("-")
+    _settings(repo, "text" if options else "ours")
+    if options:
+        git(repo, "config", f"branch.{git(repo, 'branch', '--show-current')}.mergeOptions", by)
+    if by == "gone in the checkout":
+        (repo / ".gitattributes").write_text("")
+    said = _land(repo, tmp_path / "tree", "plain", _with("WORKER", at), drops=by == "gone in the work")[1]
+    assert f"notes.txt ({f'mergeOptions {by}' if options else 'merge=ours'}, 1 line)" in said, said
+
+
+@pytest.mark.parametrize("queued", [False, True])
+@pytest.mark.usefixtures("quick_merge_queue")
+def test_the_answer_or_the_queues_report_says_what_was_left_out(gated, repo, request, queued):
+    from tests.support.coding_flow import APPROVED, write_in_worktree
+    _settings(repo)
+
+    def work():
+        commit_texts(repo, "main moved", notes=_with("MAIN", 2))
+        return write_in_worktree({"notes.txt": _with("WORKER", 7)})
+    flow = gated[0](code=[work], code_review=[APPROVED], code_commit=["Note it"])
+    if queued:
+        request.getfixturevalue("merging_worker")(flow, "r1", "@task note it")
+    said = told()[0] if queued else flow.run("@task note it", session_id="s").output
+    [kept] = flow_branches(repo)
+    assert kept.endswith("-left-out") and "notes.txt (merge=ours, 1 line)" in said and f"kept on branch {kept}" in said
+
+
+def _edited(rng, mark):
+    """The file with a few lines replaced or added, each new one unlike any other."""
+    lines = [*LINES]
+    for n in range(rng.randint(1, 3)):
+        at = rng.randrange(len(lines) + 1)
+        lines[at:at + rng.randint(0, 1)] = [f"{mark}{n}"]
+    return "\n".join(lines) + "\n"
+
+
+def test_random_landings_account_for_every_line(tmp_path):
+    lost, ends = [], set()
+    for seed in range(24):
+        rng, repo, tree = random.Random(seed), tmp_path / f"{seed}", tmp_path / f"{seed}-tree"
+        init_repo(repo)
+        commit_texts(repo, "start", a="\n".join(LINES) + "\n", b="\n".join(LINES) + "\n")
+        main, staged, disk, work = (_edited(rng, mark) for mark in ("MAIN", "STAGED", "DISK", "WORK"))
+        for text in (staged, disk) if seed % 2 else ():
+            git(repo, "add", "b.txt")
+            (repo / "b.txt").write_text(text)
+        # One that starts from the person's files leaves the file they edit alone
+        base = snapshot_working_tree(str(repo)) if seed % 4 == 3 else None
+        name = "a" if base else rng.choice("ab")
+        git(repo, "worktree", "add", "-q", "-b", "work", str(tree), base or "HEAD")
+        commit_texts(tree, "the work", **{name: work})
+        (repo / "a.txt").write_text(main)
+        git(repo, "commit", "-qm", "main moved", "--", "a.txt")
+        landed, said = merge_flow_branch(str(repo), "main", "work", worktree=str(tree), base=base)
+        ends.add((landed, bool(seed % 2)))
+        files = {"MAIN": (main, "HEAD:a.txt"), "WORK": (work, f"{'HEAD' if landed else 'work'}:{name}.txt"),
+                 **({"STAGED": (staged, ":b.txt")} if seed % 2 else {})}
+        lost += [(seed, line, said) for mark, (text, where) in files.items() for line in text.splitlines()
+                 if line.startswith(mark) and line not in git(repo, "show", where).splitlines()]
+        on_disk = (repo / "b.txt").read_text().splitlines()
+        lost += [(seed, line, said) for line in disk.splitlines() if seed % 2 and line[:4] == "DISK" and line not in on_disk]
+    assert not lost and len(ends) == 4, (lost, ends)

@@ -10,6 +10,7 @@ is touched. With an older git these say they can't tell, and callers go on witho
 import os
 import re
 import tempfile
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -154,14 +155,72 @@ def work_start(folder: str | Path, origin_branch: str, base: str | None, tip: st
     return commit_tree(folder, merged.tree, [base, common], "modulus: where this branch's own work starts")
 
 
+def _drivers(folder: str | Path) -> list[str]:
+    """The merge drivers that settle by themselves what both sides changed: git's own `union`, and the configured ones."""
+    found = git(folder, "config", "--name-only", "--get-regexp", r"^merge\..*\.driver$").stdout.splitlines()
+    return list(dict.fromkeys(["union", *(name[len("merge."):-len(".driver")] for name in found)]))
+
+
 def _strict_merges(folder: str | Path) -> list[str]:
     """
     Options for git that make a merge a proof: where both sides changed the same lines it's a conflict, whatever the
     repository sets up to settle that by itself. A driver that keeps our side would make any change look landed.
     """
-    found = git(folder, "config", "--name-only", "--get-regexp", r"^merge\..*\.driver$").stdout.splitlines()
-    drivers = dict.fromkeys(["merge.union.driver", *found])
-    return ["-c", "merge.renormalize=false", *(arg for name in drivers for arg in ("-c", f"{name}=false"))]
+    return ["-c", "merge.renormalize=false",
+            *(arg for name in _drivers(folder) for arg in ("-c", f"merge.{name}.driver=false"))]
+
+
+def left_out(folder: str | Path, head: str, landed: str, start: str, tip: str, into: str = "") -> dict[str, list[str]]:
+    """
+    What a merge of the change from `start` to `tip` onto `head` left out of `landed` without a conflict, because the
+    repository is set up so: a merge driver (`merge=ours`), or the mergeOptions of the branch `into`. For each such file,
+    what to say of it, and its names. Merged in once more without those settings, a change that's all there makes no
+    difference; where that conflicts, as after `merge=union`, its lines are counted (so rewriting them leaves them out).
+    """
+    def names(newer: str) -> dict[str, str]:
+        """The files changed since `start`, each with its name in `newer`."""
+        fields, found = iter(git(folder, "diff", "--name-status", "-M", "-z", start, newer).stdout.split("\0")), {}
+        for status in filter(None, fields):
+            old = next(fields)
+            found[old] = next(fields) if status.startswith("R") else old
+        return found
+
+    def setting(*name: str) -> str:
+        return git(folder, "config", "--get", ".".join(name)).stdout.strip()
+
+    drivers, options, here, found = _drivers(folder), setting("branch", into, "mergeOptions"), names(head), {}
+    plain = (arg for name in drivers for arg in ("-c", f"merge.{name}.driver=git merge-file -q %A %O %B"))
+    again = merge_trees(folder, landed, tip, base=start, config=[*plain])
+    if again is None:
+        return {}
+    stats = git(folder, "diff", "--numstat", "--no-renames", "-z", landed, again.tree).stdout.split("\0")
+    missing = {name: max(int(n) if n.isdigit() else 0 for n in (added, deleted))
+               for added, deleted, name in (row.split("\t", 2) for row in stats if row) if name not in again.conflicts}
+    for old, new in names(tip).items():
+        other = here.get(old, old)
+        name = new if new != old else other
+        if name not in missing and not {old, new, other} & {*again.conflicts}:
+            continue
+        # As the merge saw it, or as it is now: the change, or the person's own files, may have another .gitattributes
+        asked = [git(folder, "check-attr", *at, "-z", "merge", "--", name).stdout.split("\0")[2]
+                 for at in ([f"--source={head}"], [])]
+        asked = [setting("merge", "default") if driver == "unspecified" else driver for driver in asked]
+        by = next((f"merge={driver}" for driver in asked if driver in drivers), options and f"mergeOptions {options}")
+        texts = [git_bytes(folder, "show", f"{commit}:{file}")
+                 for commit, file in ((start, old), (tip, new), (head, other), (landed, name))]
+        if not by or name not in missing and texts[3].returncode != 0:
+            continue
+        was, work, theirs, now = (Counter(filter(bytes.strip, text.stdout.split(b"\n"))) for text in texts)
+        count = missing.get(name, 0)
+        for line in was | work if name not in missing else ():
+            # As often as in the change alone, or as it makes it on top of the other side's: either has all of the change
+            enough = work[line], theirs[line] + work[line] - was[line]
+            count += max(0, min(enough) - now[line] if work[line] > was[line] else
+                         now[line] - max(enough) if work[line] < was[line] else 0)
+        if name in missing or count or was == work and texts[2].stdout == texts[3].stdout:
+            what = f"{count} line{'' if count == 1 else 's'}" if count else "the order or spacing of its lines"
+            found[f"{name} ({by}, {what})"] = sorted({old, new})
+    return found
 
 
 def _same_change(folder: str | Path, one: tuple[str, str], other: tuple[str, str]) -> bool:

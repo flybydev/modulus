@@ -125,6 +125,24 @@ def test_an_update_without_conflicts_keeps_the_work_and_lands_only_it(make, repo
     _assert_lands_as_one_clean_change(request, [*mine, "work.txt"], BOTH, snapshot)
 
 
+# Ours, theirs, both, and a driver that leaves the conflict to be settled, which says so itself
+@pytest.mark.parametrize("driver, lost", [
+    ("true", "what main changed"), ("cp %B %A", "your own change"), ("git merge-file --union %A %O %B", ""),
+    ("git merge-file %A %O %B; false", "")])
+def test_what_a_merge_driver_leaves_out_of_either_change_is_told(make, repo, driver, lost):
+    git(repo, "config", "merge.mine.driver", driver)
+    (repo / ".git" / "info" / "attributes").write_text("shared.txt merge=mine\n")
+    request = make()
+    _edit(request, "shared.txt", "work\n" + START)
+    commit_texts(repo, "main moved", shared="zero\n" + START)
+    said = request.update()
+    assert bool(lost) is ("left part" in said), said
+    if lost:
+        assert f"left part of {lost}" in said and "shared.txt (merge=mine, 1 line)" in said
+        shown = git(request.wt, *said.split("`git ")[1].split("`")[0].split())
+        assert ("+zero" if "main" in lost else "+work") in shown
+
+
 def _conflicting(make, repo, snapshot=False, committed=False):
     request = make(snapshot)
     if committed:

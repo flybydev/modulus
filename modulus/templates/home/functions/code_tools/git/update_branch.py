@@ -18,18 +18,13 @@ taken with the origin branch's commits in the branch, is then worked out again.
 
 import json
 import os
+import shlex
 from pathlib import Path
 from typing import Annotated, Any
 
 from code_tools.git import rewind
 from code_tools.state import baselines, plans, tree_state, workspace
-from modulus.core.git.branches import (
-    commit_tree,
-    is_ancestor,
-    merge_trees,
-    with_versions_of,
-    work_start,
-)
+from modulus.core.git.branches import commit_tree, is_ancestor, left_out, merge_trees, with_versions_of, work_start
 from modulus.core.git.run import git
 from modulus.core.resources.tool import function
 
@@ -304,6 +299,14 @@ def _update(origin_folder: str, origin_branch: str, base: str | None) -> str:
         _done(waiting)
         raise
 
+    for whose, side, other in (("your own change", work, origin), (f"what {origin_branch} changed", origin, work)):
+        dropped = {what: files for what, files in left_out(root, other, merged.tree, fork, side).items()
+                   if not {*files} & {*merged.conflicts}}
+        if dropped:
+            back = shlex.join(name for files in dropped.values() for name in files)
+            told = (f"This repository's merge settings left part of {whose} out of your branch: {', '.join(dropped)}. It "
+                    f"lands on {origin_branch} like that. Unless that's right, put it back: `git diff {fork[:12]} "
+                    f"{side[:12]} -- {back}` shows it.\n\n{told}")
     brought = _count(int(_out("rev-list", "--count", f"{head}..{origin}")), "commit")
     head_line = f"The branch now has {origin_branch} at {origin[:10]} ({brought}, {_count(len(names), 'file')})."
     if merged.conflicts:
