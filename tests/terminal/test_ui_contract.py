@@ -11,6 +11,7 @@ Set MODULUS_UPDATE_GOLDENS=1 to rewrite the golden files intentionally.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import pathlib
@@ -116,6 +117,22 @@ def _make_contract_chat(width: int, height: int, memories: dict[str, Any] | None
     return TerminalChat(SimpleNamespace(deployment=deployment), "chat", session_id="sess1", console=console)
 
 
+@contextlib.asynccontextmanager
+async def _contract_app(size, chat=None, app_class: Any = ModulusTerminalApp):
+    """(The contract chat, its app, the pilot) at `size`, once the app has drawn its first screen."""
+    chat = chat or _make_contract_chat(*size)
+    app = app_class(chat)
+    async with app.run_test(size=size) as pilot:
+        await pilot.pause(0.1)
+        yield chat, app, pilot
+
+
+def _ask(chat, app, question: str, choices: list[str], info: dict) -> None:
+    chat.tasks.current.questions.append({"question": question, "choices": choices, "from": info,
+                                         "event": threading.Event(), "answer": None})
+    app._refresh_bottom()
+
+
 def _capture_approval_prompt(fn) -> tuple[str, list[str], dict]:
     from modulus.core.resources.human import question_info
 
@@ -155,10 +172,7 @@ def test_ui_contract_idle_chrome(size):
     w, h = size
 
     async def _run():
-        chat = _make_contract_chat(w, h)
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=size) as pilot:
-            await pilot.pause(0.1)
+        async with _contract_app(size) as (_, app, pilot):
             screen_txt = _export_screen_text(app)
             assert_golden(f"idle_chrome_{w}x{h}.txt", screen_txt)
 
@@ -200,9 +214,7 @@ def test_ui_contract_task_list(size):
         t4.started = FIXED_NOW - 12.0
         t4.doing = "Polling status"
 
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=size) as pilot:
-            await pilot.pause(0.1)
+        async with _contract_app(size, chat) as (_, app, pilot):
             app._refresh_bottom()
             await pilot.pause(0.05)
             assert_golden(f"task_list_{w}x{h}.txt", _export_screen_text(app))
@@ -218,18 +230,8 @@ def test_ui_contract_command_approval(size, monkeypatch):
     question, choices, info = _capture_approval_prompt(lambda: shell.run_command("git push origin main"))
 
     async def _run():
-        chat = _make_contract_chat(w, h)
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=size) as pilot:
-            await pilot.pause(0.1)
-            chat.tasks.current.questions.append({
-                "question": question,
-                "choices": choices,
-                "from": info,
-                "event": threading.Event(),
-                "answer": None,
-            })
-            app._refresh_bottom()
+        async with _contract_app(size) as (chat, app, _):
+            _ask(chat, app, question, choices, info)
             assert_golden(f"command_approval_{w}x{h}.txt", await _question_shown(app))
 
     run_with_timeout(_run)
@@ -245,18 +247,8 @@ def test_ui_contract_long_command_approval(size, monkeypatch):
     question, choices, info = _capture_approval_prompt(lambda: shell.run_command(command))
 
     async def _run():
-        chat = _make_contract_chat(w, h)
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=size) as pilot:
-            await pilot.pause(0.1)
-            chat.tasks.current.questions.append({
-                "question": question,
-                "choices": choices,
-                "from": info,
-                "event": threading.Event(),
-                "answer": None,
-            })
-            app._refresh_bottom()
+        async with _contract_app(size) as (chat, app, pilot):
+            _ask(chat, app, question, choices, info)
             screen = await _question_shown(app)
             assert "press 1-" in screen and "1. " in screen
             assert "more lines (ctrl+o to view all)" in screen
@@ -278,18 +270,8 @@ def test_ui_contract_rex_approval(size, monkeypatch):
     question, choices, info = _capture_approval_prompt(lambda: rex.read_terminal("block:pane-2"))
 
     async def _run():
-        chat = _make_contract_chat(w, h)
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=size) as pilot:
-            await pilot.pause(0.1)
-            chat.tasks.current.questions.append({
-                "question": question,
-                "choices": choices,
-                "from": info,
-                "event": threading.Event(),
-                "answer": None,
-            })
-            app._refresh_bottom()
+        async with _contract_app(size) as (chat, app, _):
+            _ask(chat, app, question, choices, info)
             assert_golden(f"rex_approval_{w}x{h}.txt", await _question_shown(app))
 
     run_with_timeout(_run)
@@ -300,10 +282,7 @@ def test_ui_contract_activity_line(size):
     w, h = size
 
     async def _run():
-        chat = _make_contract_chat(w, h)
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=size) as pilot:
-            await pilot.pause(0.1)
+        async with _contract_app(size) as (chat, app, pilot):
             t1 = chat.tasks.current
             t1.status = "running"
             t1.started = FIXED_NOW - 15.0
@@ -313,24 +292,10 @@ def test_ui_contract_activity_line(size):
             act.input_tokens = 12_400
             act.output_tokens = 850
             act.cost = 0.0412
-            act.running = [
-                Running(
-                    flow="code",
-                    step="code",
-                    name="code",
-                    is_agent=True,
-                    depth=0,
-                    started=FIXED_NOW - 15.0,
-                    tool="run_tests",
-                    tool_args="tests/test_ui_contract.py",
-                    tool_started=FIXED_NOW - 5.0,
-                    turn=2,
-                    max_turns=25,
-                    context_used=24_000,
-                    output_tokens=850,
-                    cost=0.0412,
-                )
-            ]
+            act.running = [Running(
+                flow="code", step="code", name="code", is_agent=True, depth=0, started=FIXED_NOW - 15.0,
+                tool="run_tests", tool_args="tests/test_ui_contract.py", tool_started=FIXED_NOW - 5.0,
+                turn=2, max_turns=25, context_used=24_000, output_tokens=850, cost=0.0412)]
             app._refresh_bottom()
             await pilot.pause(0.05)
             assert_golden(f"activity_line_{w}x{h}.txt", _export_screen_text(app))
@@ -343,10 +308,7 @@ def test_ui_contract_help_output(size):
     w, h = size
 
     async def _run():
-        chat = _make_contract_chat(w, h)
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=size) as pilot:
-            await pilot.pause(0.1)
+        async with _contract_app(size) as (chat, app, pilot):
             chat.handle("/help")
             await pilot.pause(0.05)
             assert_golden(f"help_output_{w}x{h}.txt", _export_screen_text(app))
@@ -368,24 +330,14 @@ def test_ui_contract_watchers_output(size, monkeypatch):
         t1.inbox = TaskInbox(lambda _item: None)
         started_pids: list[str] = []
         try:
-            with (
-                with_inbox(t1.inbox),
-                asking(lambda *_args, **_kwargs: "yes"),
-            ):
+            with with_inbox(t1.inbox), asking(lambda *_args, **_kwargs: "yes"):
                 shell.schedule_wakeup(90, "check build status", every=90)
-                started = shell.run_command(
-                    "sleep 30",
-                    background=True,
-                    notify=True,
-                    notify_on="ERROR",
-                )
+                started = shell.run_command("sleep 30", background=True, notify=True, notify_on="ERROR")
                 first_line = started.splitlines()[0]
                 if " (" in first_line:
                     started_pids.append(first_line.split()[1])
 
-            app = ModulusTerminalApp(chat)
-            async with app.run_test(size=size) as pilot:
-                await pilot.pause(0.1)
+            async with _contract_app(size, chat) as (_, app, pilot):
                 chat.handle("/watchers")
                 await pilot.pause(0.05)
                 assert_golden(f"watchers_output_{w}x{h}.txt", _export_screen_text(app))
@@ -413,23 +365,14 @@ def test_ui_contract_memory_output(size):
 
         def list_notes(self):
             return [
-                SimpleNamespace(
-                    name="release_checklist",
-                    type="project",
-                    description="Always run scripts/check.sh before tagging",
-                ),
-                SimpleNamespace(
-                    name="no_emojis",
-                    type="feedback",
-                    description="Keep prose plain with no emojis",
-                ),
+                SimpleNamespace(name="release_checklist", type="project",
+                                description="Always run scripts/check.sh before tagging"),
+                SimpleNamespace(name="no_emojis", type="feedback", description="Keep prose plain with no emojis"),
             ]
 
     async def _run():
         chat = _make_contract_chat(w, h, memories={"code": {"notes": _StubNotesMemory()}})
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=size) as pilot:
-            await pilot.pause(0.1)
+        async with _contract_app(size, chat) as (_, app, pilot):
             chat.handle("/memory")
             await pilot.pause(0.05)
             assert_golden(f"memory_output_{w}x{h}.txt", _export_screen_text(app))
@@ -443,22 +386,15 @@ def test_ui_contract_cost_output(size):
 
     async def _run():
         chat = _make_contract_chat(w, h)
-        chat.spent = {
-            "cost": 0.1845,
-            "requests": 3,
-            "input": 48_200,
-            "output": 3_400,
-            "agents": {"code": 0.1520, "explore": 0.0325},
-        }
+        chat.spent = {"cost": 0.1845, "requests": 3, "input": 48_200, "output": 3_400,
+                      "agents": {"code": 0.1520, "explore": 0.0325}}
         t1 = chat.tasks.current
         t1.title = "implement feature"
         t1.spent = {"cost": 0.1420, "requests": 2, "input": 36_000, "output": 2_500, "agents": {"code": 0.1420}}
         t2 = chat.tasks.new("review diff")
         t2.spent = {"cost": 0.0425, "requests": 1, "input": 12_200, "output": 900, "agents": {"explore": 0.0425}}
 
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=size) as pilot:
-            await pilot.pause(0.1)
+        async with _contract_app(size, chat) as (_, app, pilot):
             chat.handle("/cost")
             await pilot.pause(0.05)
             assert_golden(f"cost_output_{w}x{h}.txt", _export_screen_text(app))
@@ -471,10 +407,7 @@ def test_ui_contract_btw_panel(size):
     w, h = size
 
     async def _run():
-        chat = _make_contract_chat(w, h)
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=size) as pilot:
-            await pilot.pause(0.1)
+        async with _contract_app(size) as (chat, app, _):
             chat._view.open_btw(1, "what port does the editor run on?")
             chat._view.update_btw(1, status="done", answer="Port 8765 by default.")
             app._refresh_bottom()
@@ -488,10 +421,7 @@ def test_ui_contract_btw_panel_long(size):
     w, h = size
 
     async def _run():
-        chat = _make_contract_chat(w, h)
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=size) as pilot:
-            await pilot.pause(0.1)
+        async with _contract_app(size) as (chat, app, pilot):
             chat._view.open_btw(1, "list the numbers")
             chat._view.update_btw(1, status="done", answer="\n".join(f"line {i}" for i in range(1, 41)))
             app._refresh_bottom()
@@ -510,13 +440,7 @@ def test_ui_contract_dashboard_screen(size):
 
     async def _run():
         chat = _make_contract_chat(w, h)
-        chat.spent = {
-            "cost": 0.1250,
-            "requests": 2,
-            "input": 32_000,
-            "output": 2_100,
-            "agents": {"coder": 0.1250},
-        }
+        chat.spent = {"cost": 0.1250, "requests": 2, "input": 32_000, "output": 2_100, "agents": {"coder": 0.1250}}
         t1 = chat.tasks.current
         t1.title = "main session"
         t1.status = "running"
@@ -526,9 +450,7 @@ def test_ui_contract_dashboard_screen(size):
         t2.status = "done"
         t2.elapsed = 9.0
 
-        app = DashboardApp(chat)
-        async with app.run_test(size=size) as pilot:
-            await pilot.pause(0.1)
+        async with _contract_app(size, chat, DashboardApp) as (_, app, _):
             assert_golden(f"dashboard_screen_{w}x{h}.txt", _export_screen_text(app))
 
     run_with_timeout(_run)
@@ -550,70 +472,30 @@ def _build_code_agent_tools(tmp_path: pathlib.Path, monkeypatch) -> list[dict[st
     for tool in sorted(code_agent.tools.values(), key=lambda t: t.name):
         # As the agent offers it to its model: with the purpose argument
         spec = with_purpose(tool.spec())
-        tools.append({
-            "name": spec.name,
-            "description": spec.description,
-            "parameters": spec.parameters,
-        })
+        tools.append({"name": spec.name, "description": spec.description, "parameters": spec.parameters})
     return tools
 
 
+_BEHAVIORS = "tests/terminal/test_ui_contract.py::test_key_binding_behaviors"
+
 _KEY_BINDING_CONTRACTS: list[dict[str, str]] = [
-    {
-        "binding": "alt+left/right",
-        "handler": "ModulusTerminalApp.on_key",
-        "test": "tests/terminal/test_ui_contract.py::test_key_binding_behaviors",
-    },
-    {
-        "binding": "down_then_enter",
-        "handler": "TerminalChat._feed_key / ModulusTerminalApp.on_key",
-        "test": "tests/terminal/test_ui_contract.py::test_key_binding_behaviors",
-    },
-    {
-        "binding": "task_list_x_and_d",
-        "handler": "TerminalChat._feed_key",
-        "test": "tests/terminal/test_ui_contract.py::test_key_binding_behaviors",
-    },
-    {
-        "binding": "esc",
-        "handler": "TerminalChat._feed_key / ModulusTerminalApp.on_key",
-        "test": "tests/terminal/test_ui_contract.py::test_key_binding_behaviors",
-    },
-    {
-        "binding": "ctrl+c",
-        "handler": "ModulusTerminalApp.on_key",
-        "test": "tests/terminal/test_ui_contract.py::test_key_binding_behaviors",
-    },
-    {
-        "binding": "ctrl+d",
-        "handler": "ModulusTerminalApp.on_key",
-        "test": "tests/terminal/test_ui_contract.py::test_key_binding_behaviors",
-    },
-    {
-        "binding": "ctrl+o",
-        "handler": "TerminalChat._feed_key",
-        "test": "tests/terminal/test_ui_contract.py::test_key_binding_behaviors",
-    },
-    {
-        "binding": "shift+up/shift+down (scroll the /btw box while it is open)",
-        "handler": "ModulusTerminalApp.on_key",
-        "test": "tests/terminal/test_ui_contract.py::test_ui_contract_btw_panel_long",
-    },
-    {
-        "binding": "shift+tab (the next mode, in a flow that declares one)",
-        "handler": "ModulusTerminalApp.on_key",
-        "test": "tests/terminal/screen/test_approval_mode.py::test_shift_tab_cycles_the_approval_mode_idle_and_leaves_the_draft",
-    },
-    {
-        "binding": "mouse_scroll",
-        "handler": "ModulusTerminalApp.on_mouse_scroll_up / on_mouse_scroll_down",
-        "test": "tests/terminal/test_ui_contract.py::test_key_binding_behaviors",
-    },
-    {
-        "binding": "text_selection",
-        "handler": "_SelectableRichLog.get_selection / selection_updated",
-        "test": "tests/terminal/test_ui_contract.py::test_key_binding_behaviors",
-    },
+    {"binding": "alt+left/right", "handler": "ModulusTerminalApp.on_key", "test": _BEHAVIORS},
+    {"binding": "down_then_enter", "handler": "TerminalChat._feed_key / ModulusTerminalApp.on_key",
+     "test": _BEHAVIORS},
+    {"binding": "task_list_x_and_d", "handler": "TerminalChat._feed_key", "test": _BEHAVIORS},
+    {"binding": "esc", "handler": "TerminalChat._feed_key / ModulusTerminalApp.on_key", "test": _BEHAVIORS},
+    {"binding": "ctrl+c", "handler": "ModulusTerminalApp.on_key", "test": _BEHAVIORS},
+    {"binding": "ctrl+d", "handler": "ModulusTerminalApp.on_key", "test": _BEHAVIORS},
+    {"binding": "ctrl+o", "handler": "TerminalChat._feed_key", "test": _BEHAVIORS},
+    {"binding": "shift+up/shift+down (scroll the /btw box while it is open)", "handler": "ModulusTerminalApp.on_key",
+     "test": "tests/terminal/test_ui_contract.py::test_ui_contract_btw_panel_long"},
+    {"binding": "shift+tab (the next mode, in a flow that declares one)", "handler": "ModulusTerminalApp.on_key",
+     "test": "tests/terminal/screen/test_approval_mode.py::"
+             "test_shift_tab_cycles_the_approval_mode_idle_and_leaves_the_draft"},
+    {"binding": "mouse_scroll", "handler": "ModulusTerminalApp.on_mouse_scroll_up / on_mouse_scroll_down",
+     "test": _BEHAVIORS},
+    {"binding": "text_selection", "handler": "_SelectableRichLog.get_selection / selection_updated",
+     "test": _BEHAVIORS},
 ]
 
 
@@ -724,10 +606,7 @@ def test_key_binding_behaviors():
 
 
 def test_command_surface_contract(tmp_path, monkeypatch):
-    app_bindings = [
-        b.key if hasattr(b, "key") else b[0]
-        for b in getattr(ModulusTerminalApp, "BINDINGS", [])
-    ]
+    app_bindings = [b.key if hasattr(b, "key") else b[0] for b in getattr(ModulusTerminalApp, "BINDINGS", [])]
     payload = {
         "slash_commands": [{"command": cmd, "help": desc} for cmd, desc in HELP],
         "key_bindings": {

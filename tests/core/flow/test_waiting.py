@@ -217,25 +217,36 @@ def _wait_for_question(ask_log: list, timeout: float = 5.0):
 
 
 def _build_deployment(tmp_path, flow, ask_log, send_log):
-    config = DeploymentConfig(
-        name="dep",
-        nodes={
-            "src": NodeConfig(name="src", type="node", params={"type": "test_source"}),
-            "work": NodeConfig(name="work", type="flow", inputs=["src"], params={"flow": flow.name}),
-            "out": NodeConfig(name="out", type="node", inputs=["work"], params={"type": "test_sink"}),
-        },
-    )
-    dep = Deployment(
-        config=config,
-        flows={flow.name: flow},
-        root=tmp_path,
-        vars={},
-        node_types={
-            "test_source": _source_node_type(tmp_path),
-            "test_sink": _sink_node_type(tmp_path, ask_log, send_log),
-        },
-    )
+    config = DeploymentConfig(name="dep", nodes={
+        "src": NodeConfig(name="src", type="node", params={"type": "test_source"}),
+        "work": NodeConfig(name="work", type="flow", inputs=["src"], params={"flow": flow.name}),
+        "out": NodeConfig(name="out", type="node", inputs=["work"], params={"type": "test_sink"}),
+    })
+    dep = Deployment(config=config, flows={flow.name: flow}, root=tmp_path, vars={}, node_types={
+        "test_source": _source_node_type(tmp_path),
+        "test_sink": _sink_node_type(tmp_path, ask_log, send_log),
+    })
     return dep, dep.run_store
+
+
+def ask_tool(question: str) -> str:
+    return ask_user(question)
+
+
+def _waiting_run(tmp_path, question, *replies):
+    """
+    A run that waits for the answer to its agent's `question`, whose model then says `replies`: (the deployment, its
+    store, the source's context, the run's id, what was asked, what was sent).
+    """
+    ask_log, send_log = [], []
+    llm = ScriptedLLM(LLMResponse(text="", tool_calls=[ToolCall("1", "ask_tool", {"question": question})]), *replies)
+    flow = Flow(FlowConfig(name="f", steps={"s": StepConfig(name="s", agent="a")}),
+                {"a": Agent("a", llm, tools={"ask_tool": make_tool(ask_tool)})})
+    dep, store = _build_deployment(tmp_path, flow, ask_log, send_log)
+    ctx = dep._source_context(dep.config.nodes["src"])
+    run_id = ctx.start_run("go", reply_to={"chat": 1})
+    _wait_for_status(store, run_id, "waiting")
+    return dep, store, ctx, run_id, ask_log, send_log
 
 
 def test_live_asker_wins_over_durable_waiter():
@@ -258,26 +269,7 @@ def test_live_asker_wins_over_durable_waiter():
 
 
 def test_concurrent_resume_waiting_resumes_once(tmp_path):
-    ask_log: list = []
-    send_log: list = []
-
-    def ask_tool(question: str) -> str:
-        return ask_user(question)
-
-    llm = ScriptedLLM(
-        LLMResponse(text="", tool_calls=[ToolCall("1", "ask_tool", {"question": "Color?"})]),
-        "Got it!",
-    )
-    agent = Agent("a", llm, tools={"ask_tool": make_tool(ask_tool)})
-    flow = Flow(
-        FlowConfig(name="f", steps={"s": StepConfig(name="s", agent="a")}),
-        {"a": agent},
-    )
-    dep, store = _build_deployment(tmp_path, flow, ask_log, send_log)
-    ctx = dep._source_context(dep.config.nodes["src"])
-    run_id = ctx.start_run("go", reply_to={"chat": 1})
-
-    _wait_for_status(store, run_id, "waiting")
+    _, store, ctx, run_id, ask_log, send_log = _waiting_run(tmp_path, "Color?", "Got it!")
     wait_key = _wait_for_question(ask_log)[3]
     assert len(ask_log) == 1
 
@@ -300,23 +292,7 @@ def test_concurrent_resume_waiting_resumes_once(tmp_path):
 
 
 def test_stop_clears_waiting_run(tmp_path):
-    ask_log: list = []
-    send_log: list = []
-
-    def ask_tool(question: str) -> str:
-        return ask_user(question)
-
-    llm = ScriptedLLM(LLMResponse(text="", tool_calls=[ToolCall("1", "ask_tool", {"question": "Continue?"})]))
-    agent = Agent("a", llm, tools={"ask_tool": make_tool(ask_tool)})
-    flow = Flow(
-        FlowConfig(name="f", steps={"s": StepConfig(name="s", agent="a")}),
-        {"a": agent},
-    )
-    dep, store = _build_deployment(tmp_path, flow, ask_log, send_log)
-    ctx = dep._source_context(dep.config.nodes["src"])
-    run_id = ctx.start_run("go", reply_to={"chat": 1})
-
-    _wait_for_status(store, run_id, "waiting")
+    dep, store, ctx, run_id, ask_log, _ = _waiting_run(tmp_path, "Continue?")
     wait_key = _wait_for_question(ask_log)[3]
 
     stopped = dep.stop(run_id)
@@ -331,23 +307,7 @@ def test_stop_clears_waiting_run(tmp_path):
 
 
 def test_modulus_runs_cli_shows_waiting_question(tmp_path, monkeypatch, capsys):
-    ask_log: list = []
-    send_log: list = []
-
-    def ask_tool(question: str) -> str:
-        return ask_user(question)
-
-    llm = ScriptedLLM(LLMResponse(text="", tool_calls=[ToolCall("1", "ask_tool", {"question": "Deploy to prod?"})]))
-    agent = Agent("a", llm, tools={"ask_tool": make_tool(ask_tool)})
-    flow = Flow(
-        FlowConfig(name="f", steps={"s": StepConfig(name="s", agent="a")}),
-        {"a": agent},
-    )
-    dep, store = _build_deployment(tmp_path, flow, ask_log, send_log)
-    ctx = dep._source_context(dep.config.nodes["src"])
-    run_id = ctx.start_run("go", reply_to={"chat": 1})
-    _wait_for_status(store, run_id, "waiting")
-
+    _waiting_run(tmp_path, "Deploy to prod?")
     monkeypatch.chdir(tmp_path)
     (tmp_path / "modulus.toml").write_text("", encoding="utf-8")
     cli_runs()
@@ -361,40 +321,24 @@ def test_multistep_cost_and_sibling_tool_calls_across_wait(tmp_path):
     send_log: list = []
     sibling_log: list = []
 
-    def ask_tool(question: str) -> str:
-        return ask_user(question)
-
     def echo_tool(tag: str) -> str:
         sibling_log.append(tag)
         return f"echo:{tag}"
 
     llm1 = ScriptedLLM(LLMResponse(text="step1-done", input_tokens=500_000, output_tokens=0))
     llm2 = ScriptedLLM(
-        LLMResponse(
-            text="",
-            tool_calls=[
-                ToolCall("1", "ask_tool", {"question": "Env?"}),
-                ToolCall("2", "echo_tool", {"tag": "after"}),
-            ],
-            input_tokens=300_000,
-            output_tokens=0,
-        ),
+        LLMResponse(text="", input_tokens=300_000, output_tokens=0, tool_calls=[
+            ToolCall("1", "ask_tool", {"question": "Env?"}), ToolCall("2", "echo_tool", {"tag": "after"})]),
         LLMResponse(text="all-done", input_tokens=300_000, output_tokens=0),
     )
     llm1.price = {"input": 0.10, "output": 0.0}  # $0.10 per 1M input tokens -> $0.05
     llm2.price = {"input": 0.10, "output": 0.0}  # $0.10 per 1M input tokens -> $0.03 + $0.03
     a1 = Agent("a1", llm1)
     a2 = Agent("a2", llm2, tools={"ask_tool": make_tool(ask_tool), "echo_tool": make_tool(echo_tool)})
-    flow = Flow(
-        FlowConfig(
-            name="f",
-            steps={
-                "s1": StepConfig(name="s1", agent="a1", next=[EdgeConfig(to="s2")]),
-                "s2": StepConfig(name="s2", agent="a2"),
-            },
-        ),
-        {"a1": a1, "a2": a2},
-    )
+    flow = Flow(FlowConfig(name="f", steps={
+        "s1": StepConfig(name="s1", agent="a1", next=[EdgeConfig(to="s2")]),
+        "s2": StepConfig(name="s2", agent="a2"),
+    }), {"a1": a1, "a2": a2})
     dep, store = _build_deployment(tmp_path, flow, ask_log, send_log)
     ctx = dep._source_context(dep.config.nodes["src"])
     run_id = ctx.start_run("start", reply_to={"chat": 1})

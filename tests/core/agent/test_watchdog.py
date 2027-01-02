@@ -356,12 +356,7 @@ def test_verify_agent_rejects_invalid_stall_and_tool_timeout():
     from modulus.core.models.agent import AgentConfig
     from modulus.core.verify.agents import verify_agent
 
-    agent_cfg = AgentConfig(
-        name="a",
-        llm="m",
-        prompt="hi",
-        params={"stall_timeout": 0, "tool_timeout": -5},
-    )
+    agent_cfg = AgentConfig(name="a", llm="m", prompt="hi", params={"stall_timeout": 0, "tool_timeout": -5})
     cfg = {"llm": {"m": object()}, "agent": agent_cfg}
     errors = list(verify_agent(agent_cfg, cfg))
     assert any("stall_timeout" in e for e in errors)

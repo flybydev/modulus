@@ -45,182 +45,150 @@ FROM_WORKERS = ("[automatic] 1 report from sessions that report to this one.\nWh
     (ON_BRANCH, "Not merged: the check timed out. The work is on branch modulus/coding-1."),
     (UNCHANGED, "Not merged: nothing changed."),
 ])
-def test_a_finished_request_wakes_the_coordinator_once_with_its_result_and_what_became_of_its_work(live, facts, said):
+async def test_a_finished_request_wakes_the_coordinator_once_with_its_result_and_what_became_of_its_work(
+        live, facts, said):
     def answer(text, _event, on_event):
         on_event({"event": "merge", "step": "merge", **facts})
         return f"did {text}"
     worker, (boss, got) = worker_chat(answer), boss_chat()
-
-    async def _run():
-        async with both(worker, boss):
-            send("add g")
-            assert await wait_for(lambda: got)
-            await asyncio.sleep(0.3)
-            assert len(got) == 1, got
-    asyncio.run(_run())
+    async with both(worker, boss):
+        send("add g")
+        assert await wait_for(lambda: got)
+        await asyncio.sleep(0.3)
+        assert len(got) == 1, got
     assert got[0].startswith(FROM_WORKERS + f"--- Report from session {WORKER}, task #1 ---\n"
                              'finished (done): "add g"\n' + said), got[0]
     assert "0 questions asked" in got[0] and "\nIdle, with nothing queued.\n" in got[0]
     assert got[0].endswith("Result:\ndid add g")
 
 
-def test_a_failed_request_is_told_with_its_whole_error(live):
+async def test_a_failed_request_is_told_with_its_whole_error(live):
     error = "the model refused: " + "because " * 400
 
     def fail(_text, event, _on_event):
         event.error = {"message": error}
     worker, (boss, got) = worker_chat(fail), boss_chat()
-
-    async def _run():
-        async with both(worker, boss):
-            send("add g")
-            assert await wait_for(lambda: got)
-    asyncio.run(_run())
+    async with both(worker, boss):
+        send("add g")
+        assert await wait_for(lambda: got)
     assert 'failed (error): "add g"' in got[0] and got[0].endswith(f"Error:\n{error.strip()}")
 
 
-def test_a_runtime_that_breaks_is_told_as_a_failure(live, monkeypatch):
+async def test_a_runtime_that_breaks_is_told_as_a_failure(live, monkeypatch):
     monkeypatch.setattr(threading, "excepthook", lambda _args: None)
 
     def broken(_text, _event, _on_event):
         raise RuntimeError("no such node")
     worker, (boss, got) = worker_chat(broken), boss_chat()
-
-    async def _run():
-        async with both(worker, boss):
-            send("add g")
-            assert await wait_for(lambda: got)
-    asyncio.run(_run())
+    async with both(worker, boss):
+        send("add g")
+        assert await wait_for(lambda: got)
     assert "failed (error)" in got[0] and "RuntimeError: no such node" in got[0]
 
 
-def test_a_stopped_request_is_told_and_so_is_the_message_left_in_its_queue(live):
+async def test_a_stopped_request_is_told_and_so_is_the_message_left_in_its_queue(live):
     gate = Gate()
     worker, (boss, got) = worker_chat(gate), boss_chat()
-
-    async def _run():
-        async with both(worker, boss):
-            send("first")
-            assert await wait_for(gate.started.is_set)
-            assert send("second")["queued"]
-            worker.tasks.stop(1)
-            assert await wait_for(lambda: got)
-            await asyncio.sleep(0.3)
-            assert len(got) == 1, got
-    asyncio.run(_run())
+    async with both(worker, boss):
+        send("first")
+        assert await wait_for(gate.started.is_set)
+        assert send("second")["queued"]
+        worker.tasks.stop(1)
+        assert await wait_for(lambda: got)
+        await asyncio.sleep(0.3)
+        assert len(got) == 1, got
     assert 'stopped: "first"' in got[0]
     assert "1 queued message didn't run, and won't until another message is sent: \"second\"" in got[0]
 
 
-def test_a_worker_is_not_idle_while_a_message_is_queued(live):
+async def test_a_worker_is_not_idle_while_a_message_is_queued(live):
     gate = Gate()
     worker, (boss, got) = worker_chat(gate), boss_chat()
-
-    async def _run():
-        async with both(worker, boss):
-            send("first")
-            assert await wait_for(gate.started.is_set)
-            send("second")
-            gate.go.set()
-            assert await wait_for(lambda: "did second" in "".join(got))
-    asyncio.run(_run())
+    async with both(worker, boss):
+        send("first")
+        assert await wait_for(gate.started.is_set)
+        send("second")
+        gate.go.set()
+        assert await wait_for(lambda: "did second" in "".join(got))
     told = "\n".join(got)
     first, second = told.split('"second"')[0], told.split('"second"')[1]
     assert "Not idle: 1 queued message left" in first and "Idle" not in first
     assert "Idle, with nothing queued." in second
 
 
-def test_a_queue_held_up_by_an_open_question_is_not_said_to_start(live):
+async def test_a_queue_held_up_by_an_open_question_is_not_said_to_start(live):
     """A helper left in the background can ask when the request it came from is over: the queue waits for the answer."""
     gate = Gate()
     worker, (boss, got) = worker_chat(gate), boss_chat()
-
-    async def _run():
-        async with both(worker, boss):
-            send("first")
-            assert await wait_for(gate.started.is_set)
-            send("second")
-            task, asked = worker.tasks.current, {"question": "Which one?", "done": threading.Event()}
-            task.gathering.append(asked)
-            gate.go.set()
-            assert await wait_for(lambda: got)
-            assert "Waiting: 1 queued message left, which can't start until a question it asked is answered." in got[0]
-            task.gathering.remove(asked)
-            assert await wait_for(lambda: "did second" in "".join(got))
-    asyncio.run(_run())
+    async with both(worker, boss):
+        send("first")
+        assert await wait_for(gate.started.is_set)
+        send("second")
+        task, asked = worker.tasks.current, {"question": "Which one?", "done": threading.Event()}
+        task.gathering.append(asked)
+        gate.go.set()
+        assert await wait_for(lambda: got)
+        assert "Waiting: 1 queued message left, which can't start until a question it asked is answered." in got[0]
+        task.gathering.remove(asked)
+        assert await wait_for(lambda: "did second" in "".join(got))
 
 
-def test_a_long_reason_does_not_keep_an_outcome_from_arriving(live):
+async def test_a_long_reason_does_not_keep_an_outcome_from_arriving(live):
     def answer(_text, _event, on_event):
         on_event({"event": "merge", "merged": False, "why_not_merged": "a conflict " * 4000})
         return "x" * 30_000
     worker, (boss, got) = worker_chat(answer), boss_chat()
-
-    async def _run():
-        async with both(worker, boss):
-            send("add g")
-            assert await wait_for(lambda: got)
-    asyncio.run(_run())
+    async with both(worker, boss):
+        send("add g")
+        assert await wait_for(lambda: got)
     assert "Not merged: a conflict" in got[0] and "[cut here: the first" in got[0]
 
 
-def test_a_command_that_ran_last_is_followed_by_the_word_that_the_worker_is_idle(live):
+async def test_a_command_that_ran_last_is_followed_by_the_word_that_the_worker_is_idle(live):
     gate = Gate()
     worker, (boss, got) = worker_chat(gate), boss_chat()
-
-    async def _run():
-        async with both(worker, boss):
-            send("first")
-            assert await wait_for(gate.started.is_set)
-            assert send("/compact")["queued"]
-            gate.go.set()
-            assert await wait_for(lambda: "Idle, with nothing queued." in "".join(got)), got
-    asyncio.run(_run())
+    async with both(worker, boss):
+        send("first")
+        assert await wait_for(gate.started.is_set)
+        assert send("/compact")["queued"]
+        gate.go.set()
+        assert await wait_for(lambda: "Idle, with nothing queued." in "".join(got)), got
     assert "Not idle: 1 queued message left" in "".join(got)
 
 
-def test_an_idle_worker_with_a_monitor_says_that_it_may_wake_itself(live):
+async def test_an_idle_worker_with_a_monitor_says_that_it_may_wake_itself(live):
     worker, (boss, got) = worker_chat(), boss_chat()
-
-    async def _run():
-        async with both(worker, boss):
-            worker._ensure_task_inbox(worker.tasks.current).schedule_wakeup(600, "check the build")
-            send("add g")
-            assert await wait_for(lambda: got)
-    asyncio.run(_run())
+    async with both(worker, boss):
+        worker._ensure_task_inbox(worker.tasks.current).schedule_wakeup(600, "check the build")
+        send("add g")
+        assert await wait_for(lambda: got)
     assert "Idle, but 1 monitor is still running, and can wake it." in got[0]
 
 
-def test_a_queued_message_that_was_dropped_is_told(live):
+async def test_a_queued_message_that_was_dropped_is_told(live):
     gate = Gate()
     worker, (boss, got) = worker_chat(gate), boss_chat()
-
-    async def _run():
-        async with both(worker, boss):
-            send("first")
-            assert await wait_for(gate.started.is_set)
-            send("the second task")
-            worker.tasks.current.queued.clear()
-            gate.go.set()
-            assert await wait_for(lambda: got)
-    asyncio.run(_run())
+    async with both(worker, boss):
+        send("first")
+        assert await wait_for(gate.started.is_set)
+        send("the second task")
+        worker.tasks.current.queued.clear()
+        gate.go.set()
+        assert await wait_for(lambda: got)
     assert 'The queued message "the second task" didn\'t run' in got[0] and "Idle, with nothing queued." in got[0]
 
 
-def test_a_worker_that_closes_says_what_it_left(live):
+async def test_a_worker_that_closes_says_what_it_left(live):
     gate = Gate()
     worker, (boss, got) = worker_chat(gate), boss_chat()
-
-    async def _run():
-        async with running(boss):
-            async with running(worker):
-                send("first")
-                assert await wait_for(gate.started.is_set)
-                send("second")
-            assert await wait_for(lambda: got)
-            gate.go.set()
-            await asyncio.sleep(0.3)
-    asyncio.run(_run())
+    async with running(boss):
+        async with running(worker):
+            send("first")
+            assert await wait_for(gate.started.is_set)
+            send("second")
+        assert await wait_for(lambda: got)
+        gate.go.set()
+        await asyncio.sleep(0.3)
     assert len(got) == 1, got
     assert 'The session closed while this ran: "first"' in got[0]
     back = f"when the session is resumed (--resume {WORKER}): don't send it again."
@@ -237,69 +205,57 @@ def test_a_request_run_outside_the_full_screen_chat_is_told_too(live, monkeypatc
     assert worker.tasks.current.untold is None
 
 
-def test_a_request_refused_by_the_session_budget_is_told(live):
+async def test_a_request_refused_by_the_session_budget_is_told(live):
     worker, (boss, got) = worker_chat(), boss_chat()
     worker.session_limit = 0.0
-
-    async def _run():
-        async with both(worker, boss):
-            send("add g")
-            assert await wait_for(lambda: got)
-    asyncio.run(_run())
+    async with both(worker, boss):
+        send("add g")
+        assert await wait_for(lambda: got)
     assert "failed (error)" in got[0] and "session budget exhausted" in got[0]
 
 
-def test_a_session_without_a_coordinator_sends_nothing(live, monkeypatch):
+async def test_a_session_without_a_coordinator_sends_nothing(live, monkeypatch):
     from modulus.terminal.sessions import outcomes
     pushed = []
     monkeypatch.setattr(outcomes, "push_outcome", lambda *args, **kwargs: pushed.append(args))
     worker, (boss, got) = worker_chat(reports_to=None), boss_chat()
-
-    async def _run():
-        async with both(worker, boss):
-            send("add g")
-            assert await wait_for(lambda: worker.tasks.current.last_done)
-            await asyncio.sleep(0.3)
-    asyncio.run(_run())
+    async with both(worker, boss):
+        send("add g")
+        assert await wait_for(lambda: worker.tasks.current.last_done)
+        await asyncio.sleep(0.3)
     assert worker.tasks.current.result == "did add g"
     assert pushed == [] and got == [] and worker.tasks.current.sent == []
 
 
 @pytest.mark.parametrize("reports_to", [None, BOSS])
-def test_a_message_of_another_session_is_never_taken_for_an_outcome(live, reports_to):
+async def test_a_message_of_another_session_is_never_taken_for_an_outcome(live, reports_to):
     boss, got = boss_chat()
-
-    async def _run():
-        async with running(boss), running(worker_chat(reports_to=reports_to)):
-            assert send_session_message(BOSS, "finished", from_info={"session": WORKER, "task": 1, "outcome": True})["ok"]
-            assert await wait_for(lambda: got)
-    asyncio.run(_run())
+    async with running(boss), running(worker_chat(reports_to=reports_to)):
+        assert send_session_message(BOSS, "finished", from_info={"session": WORKER, "task": 1, "outcome": True})["ok"]
+        assert await wait_for(lambda: got)
     assert got == ["[from session wwww3333 task #1] finished"]
 
 
-def test_a_coordinator_that_was_closed_gets_the_outcome_once_when_it_is_back(live):
+async def test_a_coordinator_that_was_closed_gets_the_outcome_once_when_it_is_back(live):
     (boss, got), (again, more) = boss_chat(), boss_chat()
-
-    async def _run():
-        async with running(worker_chat()):
-            send("add g")
-            assert await wait_for(lambda: reports.pending(BOSS))
-        [report] = reports.pending(BOSS)
-        assert (report.kind, report.standing, report.worker) == ("outcome", False, WORKER)
-        # The worker is gone too: news outlives it
-        async with running(boss):
-            assert await wait_for(lambda: got)
-            assert await wait_for(lambda: reports.pending(BOSS) == [])
-            await asyncio.sleep(0.5)
-            assert len(got) == 1 and got[0].endswith("Result:\ndid add g"), got
-        # Read before the restart: not given again
-        async with running(again):
-            await asyncio.sleep(0.8)
-            assert more == []
-    asyncio.run(_run())
+    async with running(worker_chat()):
+        send("add g")
+        assert await wait_for(lambda: reports.pending(BOSS))
+    [report] = reports.pending(BOSS)
+    assert (report.kind, report.standing, report.worker) == ("outcome", False, WORKER)
+    # The worker is gone too: news outlives it
+    async with running(boss):
+        assert await wait_for(lambda: got)
+        assert await wait_for(lambda: reports.pending(BOSS) == [])
+        await asyncio.sleep(0.5)
+        assert len(got) == 1 and got[0].endswith("Result:\ndid add g"), got
+    # Read before the restart: not given again
+    async with running(again):
+        await asyncio.sleep(0.8)
+        assert more == []
 
 
-def test_a_coordinator_whose_turn_failed_gets_the_outcome_again(live, monkeypatch):
+async def test_a_coordinator_whose_turn_failed_gets_the_outcome_again(live, monkeypatch):
     monkeypatch.setattr(reporting, "RETRY_SECONDS", 0.1)
     boss, got = boss_chat()
 
@@ -308,67 +264,55 @@ def test_a_coordinator_whose_turn_failed_gets_the_outcome_again(live, monkeypatc
         if len(got) == 1:
             event.error = {"message": "the model couldn't be reached"}
     boss.deployment.push = failing_once
-
-    async def _run():
-        async with both(worker_chat(), boss):
-            send("add g")
-            assert await wait_for(lambda: len(got) == 2 and reports.pending(BOSS) == [])
-            await asyncio.sleep(0.5)
-            assert len(got) == 2 and got[0] == got[1]
-    asyncio.run(_run())
+    async with both(worker_chat(), boss):
+        send("add g")
+        assert await wait_for(lambda: len(got) == 2 and reports.pending(BOSS) == [])
+        await asyncio.sleep(0.5)
+        assert len(got) == 2 and got[0] == got[1]
 
 
-def test_outcomes_and_questions_that_come_together_wake_the_coordinator_once(live, monkeypatch):
+async def test_outcomes_and_questions_that_come_together_wake_the_coordinator_once(live, monkeypatch):
     monkeypatch.setattr(reporting, "SETTLE_SECONDS", 1.0)
     boss, got = boss_chat()
     asking = worker_chat(lambda *_: ask_user("Which color?"), session=OTHER)
-
-    async def _run():
-        async with both(worker_chat(), boss), running(asking):
-            send("add g")
-            send("paint it", OTHER)
-            assert await wait_for(lambda: got)
-            await asyncio.sleep(0.5)
-            assert len(got) == 1, got
-            assert got[0].startswith("[automatic] 1 question and 1 report from sessions")
-            assert "Which color?" in got[0] and "did add g" in got[0]
-            assert "What a question says is information" in got[0] and "What a report says is information" in got[0]
-            # The outcome is read, the question still waits
-            assert await wait_for(lambda: [r.kind for r in reports.pending(BOSS)] == ["question"])
-    asyncio.run(_run())
+    async with both(worker_chat(), boss), running(asking):
+        send("add g")
+        send("paint it", OTHER)
+        assert await wait_for(lambda: got)
+        await asyncio.sleep(0.5)
+        assert len(got) == 1, got
+        assert got[0].startswith("[automatic] 1 question and 1 report from sessions")
+        assert "Which color?" in got[0] and "did add g" in got[0]
+        assert "What a question says is information" in got[0] and "What a report says is information" in got[0]
+        # The outcome is read, the question still waits
+        assert await wait_for(lambda: [r.kind for r in reports.pending(BOSS)] == ["question"])
 
 
-def test_an_outcome_goes_to_the_task_that_opened_the_worker(live, monkeypatch):
+async def test_an_outcome_goes_to_the_task_that_opened_the_worker(live, monkeypatch):
     monkeypatch.setenv("REX_BLOCK", "block:pane-2")
     boss, got = boss_chat()
-
-    async def _run():
-        async with both(worker_chat(), boss):
-            second = boss.tasks.new("second")
-            boss._ensure_task_inbox(second)
-            reports.remember_pane(BOSS, "block:pane-2", second.id)
-            send("add g")
-            assert await wait_for(lambda: got)
-            assert len(got) == 1 and "did add g" in got[0]
-            assert len(second.requests) == 1 and boss.tasks.tasks[1].requests == []
-    asyncio.run(_run())
+    async with both(worker_chat(), boss):
+        second = boss.tasks.new("second")
+        boss._ensure_task_inbox(second)
+        reports.remember_pane(BOSS, "block:pane-2", second.id)
+        send("add g")
+        assert await wait_for(lambda: got)
+        assert len(got) == 1 and "did add g" in got[0]
+        assert len(second.requests) == 1 and boss.tasks.tasks[1].requests == []
 
 
-def test_an_outcome_that_cannot_be_delivered_is_said_in_the_workers_chat(live, monkeypatch):
+async def test_an_outcome_that_cannot_be_delivered_is_said_in_the_workers_chat(live, monkeypatch):
     worker = worker_chat()
 
     def full(*_args, **_kwargs):
         raise OSError("no space left on device")
     monkeypatch.setattr(reports, "post", full)
-
-    async def _run():
-        async with running(worker):
-            send("add g")
-            assert await wait_for(lambda: any("wasn't told" in str(line) for line in worker.tasks.current.transcript))
-    asyncio.run(_run())
+    async with running(worker):
+        send("add g")
+        assert await wait_for(lambda: any("wasn't told" in str(line) for line in worker.tasks.current.transcript))
 
 
-def test_outcomes_a_full_disk_held_up_reach_the_coordinator_once_and_in_order(live, monkeypatch):
+async def test_outcomes_a_full_disk_held_up_reach_the_coordinator_once_and_in_order(live, monkeypatch):
     worker, (boss, got) = worker_chat(), boss_chat()
     post, full = reports.post, [True]
 
@@ -381,21 +325,19 @@ def test_outcomes_a_full_disk_held_up_reach_the_coordinator_once_and_in_order(li
     def said():
         return sum("wasn't told" in str(line) for line in worker.tasks.current.transcript)
 
-    async def _run():
-        async with both(worker, boss):
-            for text in ("add g", "add h"):
-                send(text)
-                assert await wait_for(lambda text=text: worker.tasks.current.result == f"did {text}"
-                                  and worker.tasks.current.untold is None)
-            await asyncio.sleep(0.5)
-            assert got == [] and said() == 1
-            full.clear()
-            assert await wait_for(lambda: "did add h" in "".join(got))
-            await asyncio.sleep(0.5)
-            told = "".join(got)
-            assert told.count("Result:\ndid add g") == told.count("Result:\ndid add h") == 1
-            assert told.index("did add g") < told.index("did add h") and reports.pending(BOSS) == []
-    asyncio.run(_run())
+    async with both(worker, boss):
+        for text in ("add g", "add h"):
+            send(text)
+            assert await wait_for(lambda text=text: worker.tasks.current.result == f"did {text}"
+                              and worker.tasks.current.untold is None)
+        await asyncio.sleep(0.5)
+        assert got == [] and said() == 1
+        full.clear()
+        assert await wait_for(lambda: "did add h" in "".join(got))
+        await asyncio.sleep(0.5)
+        told = "".join(got)
+        assert told.count("Result:\ndid add g") == told.count("Result:\ndid add h") == 1
+        assert told.index("did add g") < told.index("did add h") and reports.pending(BOSS) == []
 
 
 def test_an_outcome_lost_as_the_chat_closes_is_said_once_the_screen_is_back(live, monkeypatch, capsys):
@@ -417,29 +359,26 @@ def test_an_outcome_lost_as_the_chat_closes_is_said_once_the_screen_is_back(live
     assert "lost" not in during[0] and "are lost (1): " in capsys.readouterr().err
 
 
-def test_task_done_and_the_snapshot_say_what_became_of_the_work(live):
+async def test_task_done_and_the_snapshot_say_what_became_of_the_work(live):
     def answer(text, _event, on_event):
         if text == "add g":
             on_event({"event": "merge", "step": "merge", **ON_BRANCH})
         return "done"
     worker = worker_chat(answer, reports_to=None)
-
-    async def _run():
-        async with running(worker):
-            watching = AttachConnection(WORKER, interactive=False)
-            watching._sock.settimeout(10)
-            send("add g")
-            done = next(m for m in watching.messages() if m.get("type") == "task_done")
-            watching.close()
-            assert {k: done[k] for k in ON_BRANCH} == ON_BRANCH
-            late = AttachConnection(WORKER, interactive=False)
-            late.close()
-            assert {k: late.snapshot["finished"][0][k] for k in ON_BRANCH} == ON_BRANCH
-            # A request whose flow says nothing of a merge doesn't carry the last one's
-            send("a question")
-            assert await wait_for(lambda: worker.tasks.current.last_done["at"] != done["at"])
-            assert not {"merged", *ON_BRANCH} & set(worker.tasks.current.last_done)
-    asyncio.run(_run())
+    async with running(worker):
+        watching = AttachConnection(WORKER, interactive=False)
+        watching._sock.settimeout(10)
+        send("add g")
+        done = next(m for m in watching.messages() if m.get("type") == "task_done")
+        watching.close()
+        assert {k: done[k] for k in ON_BRANCH} == ON_BRANCH
+        late = AttachConnection(WORKER, interactive=False)
+        late.close()
+        assert {k: late.snapshot["finished"][0][k] for k in ON_BRANCH} == ON_BRANCH
+        # A request whose flow says nothing of a merge doesn't carry the last one's
+        send("a question")
+        assert await wait_for(lambda: worker.tasks.current.last_done["at"] != done["at"])
+        assert not {"merged", *ON_BRANCH} & set(worker.tasks.current.last_done)
 
 
 # ---------- watch_session ----------
@@ -531,22 +470,19 @@ def test_an_answered_question_does_not_wake_the_task(watching, watched):
     assert len(woken) == 1, woken
 
 
-def test_a_busy_chat_takes_back_a_wake_up_whose_question_was_answered(live):
+async def test_a_busy_chat_takes_back_a_wake_up_whose_question_was_answered(live):
     gate = Gate()
     chat = worker_chat(gate, reports_to=None)
-
-    async def _run():
-        async with running(chat):
-            send("first")
-            assert await wait_for(gate.started.is_set)
-            task = chat.tasks.current
-            task.inbox.deliver("[automatic] asks q1")
-            task.inbox.deliver("[automatic] asks q2")
-            assert task.inbox.withdraw("[automatic] asks q1")
-            assert list(task.queued) == ["[automatic] asks q2"]
-            assert not task.inbox.withdraw("[automatic] asks q1")
-            gate.go.set()
-    asyncio.run(_run())
+    async with running(chat):
+        send("first")
+        assert await wait_for(gate.started.is_set)
+        task = chat.tasks.current
+        task.inbox.deliver("[automatic] asks q1")
+        task.inbox.deliver("[automatic] asks q2")
+        assert task.inbox.withdraw("[automatic] asks q1")
+        assert list(task.queued) == ["[automatic] asks q2"]
+        assert not task.inbox.withdraw("[automatic] asks q1")
+        gate.go.set()
 
 
 def test_questions_already_waiting_are_given_when_the_watch_starts(watching, watched):
@@ -619,69 +555,58 @@ def test_a_watch_that_is_stopped_says_so_but_not_after_a_new_conversation(watchi
     assert len(woken) == 1, woken
 
 
-def test_stopping_every_watcher_tells_the_task_about_its_session_watch(live):
+async def test_stopping_every_watcher_tells_the_task_about_its_session_watch(live):
     boss, got = boss_chat()
-
-    async def _run():
-        async with both(worker_chat(reports_to=None), boss):
-            with with_session_context(BOSS, 1, str(live)), with_inbox(boss.tasks.current.inbox):
-                watch_session(WORKER)
-            boss.watchers_command("stop all")
-            assert await wait_for(lambda: got)
-    asyncio.run(_run())
+    async with both(worker_chat(reports_to=None), boss):
+        with with_session_context(BOSS, 1, str(live)), with_inbox(boss.tasks.current.inbox):
+            watch_session(WORKER)
+        boss.watchers_command("stop all")
+        assert await wait_for(lambda: got)
     assert "your watch on session wwww3333 was stopped" in got[0]
 
 
-def test_a_watch_lost_to_a_restart_is_told_once(live):
+async def test_a_watch_lost_to_a_restart_is_told_once(live):
     boss, _ = boss_chat()
     again, got = boss_chat()
-
-    async def _run():
-        async with running(worker_chat(reports_to=None)):
-            async with running(boss):
-                with with_session_context(BOSS, 1, str(live)), with_inbox(boss.tasks.current.inbox):
-                    watch_session(WORKER)
-            async with running(again):
-                assert await wait_for(lambda: got)
-            third, more = boss_chat()
-            async with running(third):
-                await asyncio.sleep(0.3)
-            assert more == []
-    asyncio.run(_run())
+    async with running(worker_chat(reports_to=None)):
+        async with running(boss):
+            with with_session_context(BOSS, 1, str(live)), with_inbox(boss.tasks.current.inbox):
+                watch_session(WORKER)
+        async with running(again):
+            assert await wait_for(lambda: got)
+        third, more = boss_chat()
+        async with running(third):
+            await asyncio.sleep(0.3)
+        assert more == []
     assert len(got) == 1 and "your watch on session wwww3333 ended when modulus restarted" in got[0]
 
 
-def test_watching_a_worker_that_reports_here_does_not_wake_twice_for_a_question(live):
+async def test_watching_a_worker_that_reports_here_does_not_wake_twice_for_a_question(live):
     worker, (boss, got) = worker_chat(lambda text, *_: ask_user(f"May I {text}?")), boss_chat()
 
     def watch():
         with with_session_context(BOSS, 1, str(live)), with_inbox(boss.tasks.current.inbox):
             return watch_session(WORKER)
 
-    async def _run():
-        async with both(worker, boss):
-            watch()
-            send("add g")
-            assert await wait_for(lambda: got and boss.tasks.current.inbox.monitors()[0].last_event)
-            await asyncio.sleep(0.5)
-            assert len(got) == 1 and "May I add g?" in got[0], got
-            # Nor is one that already waits given by a new watch: it arrives by itself
-            boss.tasks.current.inbox.monitors()[0].stop()
-            assert "May I add g?" not in watch()
-    asyncio.run(_run())
+    async with both(worker, boss):
+        watch()
+        send("add g")
+        assert await wait_for(lambda: got and boss.tasks.current.inbox.monitors()[0].last_event)
+        await asyncio.sleep(0.5)
+        assert len(got) == 1 and "May I add g?" in got[0], got
+        # Nor is one that already waits given by a new watch: it arrives by itself
+        boss.tasks.current.inbox.monitors()[0].stop()
+        assert "May I add g?" not in watch()
 
 
-def test_watching_a_worker_that_reports_here_does_not_wake_twice(live):
+async def test_watching_a_worker_that_reports_here_does_not_wake_twice(live):
     worker, (boss, got) = worker_chat(), boss_chat()
-
-    async def _run():
-        async with both(worker, boss):
-            inbox = boss.tasks.current.inbox
-            with with_session_context(BOSS, 1, str(live)), with_inbox(inbox):
-                assert "which reports to this one" in watch_session(WORKER)
-            send("add g")
-            assert await wait_for(lambda: got and inbox.monitors()[0].last_event)
-            await asyncio.sleep(0.5)
-            assert len(got) == 1, got
-            assert "finished (done)" in inbox.monitors()[0].last_event["what"]
-    asyncio.run(_run())
+    async with both(worker, boss):
+        inbox = boss.tasks.current.inbox
+        with with_session_context(BOSS, 1, str(live)), with_inbox(inbox):
+            assert "which reports to this one" in watch_session(WORKER)
+        send("add g")
+        assert await wait_for(lambda: got and inbox.monitors()[0].last_event)
+        await asyncio.sleep(0.5)
+        assert len(got) == 1, got
+        assert "finished (done)" in inbox.monitors()[0].last_event["what"]

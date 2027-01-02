@@ -92,12 +92,7 @@ def flow_specs(draw: st.DrawFn) -> _FlowSpec:
 
 
 def _render_flow_toml(spec: _FlowSpec) -> str:
-    lines = [
-        "[flow]",
-        f"max_rounds = {spec.max_rounds}",
-        'start = ["s0"]',
-        "",
-    ]
+    lines = ["[flow]", f"max_rounds = {spec.max_rounds}", 'start = ["s0"]', ""]
     for s in spec.steps:
         lines.append(f"[node.{s.name}]")
         lines.append('type = "function"')

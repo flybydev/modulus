@@ -190,21 +190,11 @@ def test_dashboard_machine_alignment_and_live_network_rates(monkeypatch):
     from modulus.terminal.dashboard import view
 
     first = {
-        "host": "workstation",
-        "os": "Darwin 24.0.0 (arm64)",
-        "python": "3.12.0",
-        "cpus": 8,
-        "load": (1.6, 1.4, 1.2),
-        "cpu_pct": 20.0,
-        "ram_used": 8 * 1024**3,
-        "ram_total": 16 * 1024**3,
-        "ram_pct": 50.0,
-        "disk_used": 100 * 1024**3,
-        "disk_total": 500 * 1024**3,
-        "disk_pct": 20.0,
-        "ip": "192.168.1.42",
-        "rx_bytes": 1_000_000,
-        "tx_bytes": 500_000,
+        "host": "workstation", "os": "Darwin 24.0.0 (arm64)", "python": "3.12.0",
+        "cpus": 8, "load": (1.6, 1.4, 1.2), "cpu_pct": 20.0,
+        "ram_used": 8 * 1024**3, "ram_total": 16 * 1024**3, "ram_pct": 50.0,
+        "disk_used": 100 * 1024**3, "disk_total": 500 * 1024**3, "disk_pct": 20.0,
+        "ip": "192.168.1.42", "rx_bytes": 1_000_000, "tx_bytes": 500_000,
     }
     # +200 KB in 2s -> 100.0 KB/s, and +50 KB in 2s -> 25.0 KB/s
     samples = iter([first, {**first, "rx_bytes": 1_000_000 + 204_800, "tx_bytes": 500_000 + 51_200}])
@@ -249,26 +239,12 @@ def test_dashboard_graphs_cpu_gpu_battery_and_network(monkeypatch):
 
     # 1. Machine without GPU or battery: Graphs panel omits GPU and Battery rows
     base_sample = {
-        "host": "server",
-        "os": "Linux 6.8 (x86_64)",
-        "python": "3.12.0",
-        "cpus": 4,
-        "load": (1.0, 0.8, 0.5),
-        "cpu_pct": 25.0,
-        "gpu_pct": None,
-        "gpu_name": None,
-        "battery_pct": None,
-        "battery_charging": None,
-        "battery_status": None,
-        "ram_used": 4 * 1024**3,
-        "ram_total": 16 * 1024**3,
-        "ram_pct": 25.0,
-        "disk_used": 50 * 1024**3,
-        "disk_total": 200 * 1024**3,
-        "disk_pct": 25.0,
-        "ip": "10.0.0.5",
-        "rx_bytes": 10_000,
-        "tx_bytes": 5_000,
+        "host": "server", "os": "Linux 6.8 (x86_64)", "python": "3.12.0",
+        "cpus": 4, "load": (1.0, 0.8, 0.5), "cpu_pct": 25.0, "gpu_pct": None, "gpu_name": None,
+        "battery_pct": None, "battery_charging": None, "battery_status": None,
+        "ram_used": 4 * 1024**3, "ram_total": 16 * 1024**3, "ram_pct": 25.0,
+        "disk_used": 50 * 1024**3, "disk_total": 200 * 1024**3, "disk_pct": 25.0,
+        "ip": "10.0.0.5", "rx_bytes": 10_000, "tx_bytes": 5_000,
     }
     now = [200.0]
     monkeypatch.setattr(view, "collect_machine_info", lambda: dict(base_sample))

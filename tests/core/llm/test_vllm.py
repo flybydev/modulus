@@ -64,6 +64,24 @@ def _provider_with(client: _FakeClient) -> VLLMProvider:
     return provider
 
 
+def _response(content, finish_reason="stop", tool_calls=None, usage=None, **more):
+    message = SimpleNamespace(content=content, tool_calls=tool_calls, **more)
+    return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason=finish_reason)], usage=usage)
+
+
+def _call(call_id, name, arguments, **more):
+    return SimpleNamespace(id=call_id, function=SimpleNamespace(name=name, arguments=arguments), **more)
+
+
+def _chunk(content=None, finish_reason=None, tool_calls=None, **more):
+    delta = SimpleNamespace(content=content, tool_calls=tool_calls, **more)
+    return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=finish_reason)], usage=None)
+
+
+def _tool_delta(index, name=None, arguments=None, call_id=None, finish_reason=None):
+    return _chunk(finish_reason=finish_reason, tool_calls=[_call(call_id, name, arguments, index=index)])
+
+
 def test_registry_and_verify_vllm_without_api_key():
     backend = get_backend("vllm")
     assert backend.provider is VLLMProvider
@@ -111,21 +129,9 @@ def test_vllm_provider_defaults_and_env(monkeypatch):
 
 
 def test_vllm_llm_non_streaming_text_and_usage():
-    usage = SimpleNamespace(
-        prompt_tokens=100,
-        completion_tokens=25,
-        prompt_tokens_details=SimpleNamespace(cached_tokens=40),
-    )
-    response = SimpleNamespace(
-        choices=[
-            SimpleNamespace(
-                message=SimpleNamespace(content="Hello!", reasoning_content="Greeting.", tool_calls=None),
-                finish_reason="stop",
-            )
-        ],
-        usage=usage,
-    )
-    client = _FakeClient(chat_response=response)
+    usage = SimpleNamespace(prompt_tokens=100, completion_tokens=25,
+                            prompt_tokens_details=SimpleNamespace(cached_tokens=40))
+    client = _FakeClient(chat_response=_response("Hello!", reasoning_content="Greeting.", usage=usage))
     llm = VLLMLLM(
         _provider_with(client),
         model="Qwen/Qwen2.5-7B-Instruct",
@@ -144,10 +150,7 @@ def test_vllm_llm_non_streaming_text_and_usage():
 
     sent = client.chat_calls[0]
     assert sent["model"] == "Qwen/Qwen2.5-7B-Instruct"
-    assert sent["messages"] == [
-        {"role": "system", "content": "Be brief."},
-        {"role": "user", "content": "Hi"},
-    ]
+    assert sent["messages"] == [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Hi"}]
     assert sent["temperature"] == 0.2
     assert sent["max_tokens"] == 512
     assert sent["extra_body"] == {"repetition_penalty": 1.1}
@@ -155,19 +158,8 @@ def test_vllm_llm_non_streaming_text_and_usage():
 
 
 def test_vllm_llm_non_streaming_tool_calls_and_malformed_json():
-    tc_ok = SimpleNamespace(
-        id="call_1",
-        function=SimpleNamespace(name="add", arguments='{"a": 2, "b": 3}'),
-    )
-    tc_bad = SimpleNamespace(
-        id="call_2",
-        function=SimpleNamespace(name="broken", arguments="{not json"),
-    )
-    response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=[tc_ok, tc_bad]), finish_reason="tool_calls")],
-        usage=None,
-    )
-    client = _FakeClient(chat_response=response)
+    calls = [_call("call_1", "add", '{"a": 2, "b": 3}'), _call("call_2", "broken", "{not json")]
+    client = _FakeClient(chat_response=_response(None, "tool_calls", calls))
     llm = VLLMLLM(_provider_with(client), model="meta-llama/Llama-3.1-8B-Instruct")
 
     tool = ToolSpec(name="add", description="Add two numbers", parameters={"type": "object", "properties": {}})
@@ -183,11 +175,7 @@ def test_vllm_llm_non_streaming_tool_calls_and_malformed_json():
 
 
 def test_vllm_llm_message_translation_with_tool_results_and_images():
-    response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="Done", tool_calls=None), finish_reason="length")],
-        usage=None,
-    )
-    client = _FakeClient(chat_response=response)
+    client = _FakeClient(chat_response=_response("Done", "length"))
     llm = VLLMLLM(_provider_with(client), model="test-model")
 
     img = Image(data=b"pngbytes", media_type="image/png")
@@ -214,46 +202,11 @@ def test_vllm_llm_message_translation_with_tool_results_and_images():
 
 def test_vllm_llm_streaming_text_thinking_and_tool_calls():
     chunks = [
-        SimpleNamespace(
-            choices=[SimpleNamespace(delta=SimpleNamespace(reasoning_content="Let me think", content=None, tool_calls=None), finish_reason=None)],
-            usage=None,
-        ),
-        SimpleNamespace(
-            choices=[SimpleNamespace(delta=SimpleNamespace(content="Calling tool", tool_calls=None), finish_reason=None)],
-            usage=None,
-        ),
-        SimpleNamespace(
-            choices=[
-                SimpleNamespace(
-                    delta=SimpleNamespace(
-                        content=None,
-                        tool_calls=[
-                            SimpleNamespace(index=0, id="call_9", function=SimpleNamespace(name="search", arguments='{"q": ')),
-                        ],
-                    ),
-                    finish_reason=None,
-                )
-            ],
-            usage=None,
-        ),
-        SimpleNamespace(
-            choices=[
-                SimpleNamespace(
-                    delta=SimpleNamespace(
-                        content=None,
-                        tool_calls=[
-                            SimpleNamespace(index=0, id=None, function=SimpleNamespace(name="", arguments='"vllm"}')),
-                        ],
-                    ),
-                    finish_reason="tool_calls",
-                )
-            ],
-            usage=None,
-        ),
-        SimpleNamespace(
-            choices=[],
-            usage=SimpleNamespace(prompt_tokens=50, completion_tokens=12),
-        ),
+        _chunk(reasoning_content="Let me think"),
+        _chunk("Calling tool"),
+        _tool_delta(0, name="search", arguments='{"q": ', call_id="call_9"),
+        _tool_delta(0, name="", arguments='"vllm"}', finish_reason="tool_calls"),
+        SimpleNamespace(choices=[], usage=SimpleNamespace(prompt_tokens=50, completion_tokens=12)),
     ]
     stream = _FakeStream(chunks)
     client = _FakeClient(chat_response=stream)
@@ -275,13 +228,7 @@ def test_vllm_llm_streaming_text_thinking_and_tool_calls():
 
 
 def test_vllm_llm_streaming_closes_on_cancel():
-    chunks = [
-        SimpleNamespace(
-            choices=[SimpleNamespace(delta=SimpleNamespace(content="first", tool_calls=None), finish_reason=None)],
-            usage=None,
-        ),
-    ]
-    stream = _FakeStream(chunks)
+    stream = _FakeStream([_chunk("first")])
     client = _FakeClient(chat_response=stream)
     llm = VLLMLLM(_provider_with(client), model="test-model")
 
@@ -312,10 +259,6 @@ def test_vllm_llm_thinking_is_as_set_else_as_the_effort_says():
     def thinking(on):
         return {"chat_template_kwargs": {"enable_thinking": on}}
     penalty = {"repetition_penalty": 1.1}
-    response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None), finish_reason="stop")],
-        usage=None,
-    )
     for params, sent in [
         ({"effort": "low", "extra_body": penalty}, {**penalty, **thinking(False)}),
         ({"effort": "none", "extra_body": penalty}, {**penalty, **thinking(False)}),
@@ -329,16 +272,10 @@ def test_vllm_llm_thinking_is_as_set_else_as_the_effort_says():
         ({"thinking": "0"}, thinking(False)),
         ({"thinking": "true"}, thinking(True)),
     ]:
-        client = _FakeClient(chat_response=response)
+        client = _FakeClient(chat_response=_response("ok"))
         VLLMLLM(_provider_with(client), model="Qwen/Qwen3-8B", params=params).chat([Message(role="user", content="Hi")])
         [request] = client.chat_calls
         assert request.get("extra_body") == sent and ("extra_body" in request) == (sent is not None), params
-
-
-def _tool_delta(index, name=None, arguments=None, call_id=None):
-    function = SimpleNamespace(name=name, arguments=arguments)
-    delta = SimpleNamespace(content=None, tool_calls=[SimpleNamespace(index=index, id=call_id, function=function)])
-    return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=None)], usage=None)
 
 
 def test_vllm_llm_streaming_drops_phantom_call_between_parallel_calls():
@@ -349,7 +286,7 @@ def test_vllm_llm_streaming_drops_phantom_call_between_parallel_calls():
         _tool_delta(1),
         _tool_delta(2, name="read_file", call_id="call_b"),
         _tool_delta(2, arguments='{"path": "b.py"}'),
-        SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=None, tool_calls=None), finish_reason="tool_calls")], usage=None),
+        _chunk(finish_reason="tool_calls"),
     ]
     client = _FakeClient(chat_response=_FakeStream(chunks))
     llm = VLLMLLM(_provider_with(client), model="qwen3.6-35b-a3b")
@@ -374,12 +311,7 @@ def test_vllm_llm_repairs_repeated_closing_brace_in_arguments():
 
 
 def test_vllm_llm_does_not_repair_arguments_with_trailing_content():
-    response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=[
-            SimpleNamespace(id="c1", function=SimpleNamespace(name="run", arguments='{"cmd": "ls"} {"cmd": "rm"}')),
-        ]), finish_reason="tool_calls")],
-        usage=None,
-    )
+    response = _response(None, "tool_calls", [_call("c1", "run", '{"cmd": "ls"} {"cmd": "rm"}')])
     llm = VLLMLLM(_provider_with(_FakeClient(chat_response=response)), model="qwen3.6-35b-a3b")
 
     out = llm.chat([Message(role="user", content="go")])
@@ -389,11 +321,7 @@ def test_vllm_llm_does_not_repair_arguments_with_trailing_content():
 
 def test_vllm_llm_never_replays_invalid_json_arguments():
     # vLLM's chat template parses replayed arguments and rejects the whole request ("Extra data") if they aren't JSON
-    response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None), finish_reason="stop")],
-        usage=None,
-    )
-    client = _FakeClient(chat_response=response)
+    client = _FakeClient(chat_response=_response("ok"))
     llm = VLLMLLM(_provider_with(client), model="qwen3.6-35b-a3b")
     history = [
         Message(role="user", content="read it"),
@@ -419,13 +347,7 @@ def test_vllm_llm_never_replays_invalid_json_arguments():
 def test_vllm_llm_accepts_raw_newlines_in_arguments_and_replays_them_escaped():
     # Qwen writes file contents with raw newlines inside the JSON string; vLLM rejects them when replayed
     raw = '{"path": "a.py", "content": "line one\nline two"}'
-    response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=[
-            SimpleNamespace(id="c1", function=SimpleNamespace(name="write_file", arguments=raw)),
-        ]), finish_reason="tool_calls")],
-        usage=None,
-    )
-    client = _FakeClient(chat_response=response)
+    client = _FakeClient(chat_response=_response(None, "tool_calls", [_call("c1", "write_file", raw)]))
     llm = VLLMLLM(_provider_with(client), model="qwen3.6-35b-a3b")
 
     call = llm.chat([Message(role="user", content="write it")]).tool_calls[0]
@@ -440,11 +362,6 @@ def test_vllm_llm_accepts_raw_newlines_in_arguments_and_replays_them_escaped():
 def test_a_server_that_refuses_images_gets_the_request_again_without_them():
     import openai
 
-    response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="It's a square", tool_calls=None), finish_reason="stop")],
-        usage=None,
-    )
-
     class Refusing(_FakeClient):
         def _create_chat(self, **kwargs):
             self.chat_calls.append(kwargs)
@@ -454,7 +371,7 @@ def test_a_server_that_refuses_images_gets_the_request_again_without_them():
                 raise openai.BadRequestError("Error code: 400 - unsupported content part", response=raw, body=None)
             return self._chat_response
 
-    client = Refusing(chat_response=response)
+    client = Refusing(chat_response=_response("It's a square"))
     llm = VLLMLLM(_provider_with(client), model="text-only")
     img = Image(data=b"pngbytes", media_type="image/png")
     out = llm.chat([Message(role="user", content="What is it?", images=[img])])

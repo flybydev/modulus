@@ -156,11 +156,7 @@ def test_subagent_traces_are_recorded_and_secrets_scrubbed():
     )
     delegate_tool = AgentTool("delegate_sub", "sub", description="Run sub-agent.")
     delegate_tool.agent = sub_agent
-    lead_agent = Agent(
-        "lead",
-        lead_llm,
-        tools={"delegate_sub": delegate_tool},
-    )
+    lead_agent = Agent("lead", lead_llm, tools={"delegate_sub": delegate_tool})
 
     flow = Flow(TomlParser().parse_flow_text("sub", '[node.lead]\nagent = "lead"\n'), {"lead": lead_agent})
     result = flow.run("go")

@@ -185,12 +185,7 @@ def test_flow_invariant_join_runs_with_missing_input(monkeypatch, tmp_path, caps
 def test_flow_invariant_rounds_exceed_max_rounds(monkeypatch, tmp_path, capsys):
     class ShiftingMaxRoundsConfig(FlowConfig):
         def __init__(self):
-            super().__init__(
-                "loop",
-                start=["a"],
-                steps={"a": StepConfig("a", "a", next=["a"])},
-                max_rounds=2,
-            )
+            super().__init__("loop", start=["a"], steps={"a": StepConfig("a", "a", next=["a"])}, max_rounds=2)
             self._reads = 0
 
         @property

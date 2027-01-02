@@ -75,10 +75,7 @@ def test_btw_renders_wrapped_and_adaptive_height():
 
     buf = io.StringIO()
     console = Console(file=buf, force_terminal=False, color_system=None, width=80, height=40)
-    activity = Activity(
-        console,
-        input_box=lambda: ("", [], None, {"btw": state.btw_snapshot()}),
-    )
+    activity = Activity(console, input_box=lambda: ("", [], None, {"btw": state.btw_snapshot()}))
     console.print(activity._render())
     out = buf.getvalue()
     # On a 40-row terminal, max_lines is 20, so all 12 lines should be visible (not capped at 6)
@@ -92,10 +89,7 @@ def test_main_view_render_is_bounded_to_console_height():
     buf = io.StringIO()
     console = Console(file=buf, force_terminal=False, color_system=None, width=60, height=12)
     btw = {"id": 1, "question": "q", "status": "done", "answer": "\n".join(f"ans {i}" for i in range(25)), "elapsed": 0.5}
-    activity = Activity(
-        console,
-        input_box=lambda: ("draft", [], None, {"btw": btw}),
-    )
+    activity = Activity(console, input_box=lambda: ("draft", [], None, {"btw": btw}))
     for i in range(30):
         activity.on_event({"type": "tool_call", "name": f"tool_{i}", "args": {}})
     rendered = activity._render()

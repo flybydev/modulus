@@ -125,14 +125,11 @@ def test_secrets_in_earlier_answers_are_taken_out(live):
     assert "Set it to" in report.text and key not in report.text and key not in json.dumps(report.data)
 
 
-def test_a_coordinator_reads_an_outcome_of_a_worker_that_does_not_know_rounds(live):
+async def test_a_coordinator_reads_an_outcome_of_a_worker_that_does_not_know_rounds(live):
     boss, got = boss_chat()
     put_report(old_report(protocol=1, capabilities=["message", "report.outcome"], data={"task": 1, "status": "done"}))
-
-    async def _run():
-        async with running(boss):
-            assert await wait_for(lambda: got and reports.pending(BOSS) == [])
-    asyncio.run(_run())
+    async with running(boss):
+        assert await wait_for(lambda: got and reports.pending(BOSS) == [])
     assert got[0].endswith("finished (done)")
 
 

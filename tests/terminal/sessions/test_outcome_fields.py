@@ -9,7 +9,6 @@ what a coordinating worker said in turns that weren't reported. And that none of
 
 from __future__ import annotations
 
-import asyncio
 import json
 from dataclasses import asdict
 
@@ -206,65 +205,56 @@ def in_parts():
     return gates, worker_of_manager(lambda text, event, on_event: gates[text](text, event, on_event))
 
 
-def test_a_problem_a_manager_only_states_goes_up_with_the_next_outcome_once(live):
+async def test_a_problem_a_manager_only_states_goes_up_with_the_next_outcome_once(live):
     (gates, below), (boss, got) = in_parts(), boss_chat()
     manager = stating([], ["handed out", f"Part 1 can't work: the API is gone, says {KEY}.", "all checked"])
-
-    async def _run():
-        async with running(boss), running(manager), running(below):
-            send("the job", MANAGER)
-            assert await wait_for(lambda: got)
-            gates["part 1"].go.set()
-            assert await wait_for(gates["part 2"].started.is_set)
-            await settled(got, 1)
-            [note] = (reports.job_note(MANAGER, 1) or {})["notes"]
-            assert note["answer"] == "Part 1 can't work: the API is gone, says <redacted>."
-            gates["part 2"].go.set()
-            assert await wait_for(lambda: len(got) == 2)
-            await settled(got, 2)
-    asyncio.run(_run())
+    async with running(boss), running(manager), running(below):
+        send("the job", MANAGER)
+        assert await wait_for(lambda: got)
+        gates["part 1"].go.set()
+        assert await wait_for(gates["part 2"].started.is_set)
+        await settled(got, 1)
+        [note] = (reports.job_note(MANAGER, 1) or {})["notes"]
+        assert note["answer"] == "Part 1 can't work: the API is gone, says <redacted>."
+        gates["part 2"].go.set()
+        assert await wait_for(lambda: len(got) == 2)
+        await settled(got, 2)
     assert f"{SINCE}\n\nPart 1 can't work: the API is gone, says <redacted>.\n\nResult:\nall checked" in got[1]
     assert SINCE not in got[0]
 
 
-def test_what_was_said_outlives_a_restart_and_is_a_field_of_the_closing(live):
+async def test_what_was_said_outlives_a_restart_and_is_a_field_of_the_closing(live):
     gates, below = in_parts()
     turns = []
     first = stating(turns, ["handed out", "Part 1 can't work."])
-
-    async def _run():
-        async with running(below):
-            async with running(first):
-                send("the job", MANAGER)
-                assert await wait_for(lambda: len(reports.pending(BOSS)) == 1)
-                gates["part 1"].go.set()
-                assert await wait_for(lambda: (reports.job_note(MANAGER, 1) or {}).get("notes"))
-                first.restart_argv = ["modulus", "--resume", MANAGER]
-            assert len(reports.pending(BOSS)) == 1
-            async with running(manager_chat([])):
-                pass
-            gates["part 2"].go.set()
-    asyncio.run(_run())
+    async with running(below):
+        async with running(first):
+            send("the job", MANAGER)
+            assert await wait_for(lambda: len(reports.pending(BOSS)) == 1)
+            gates["part 1"].go.set()
+            assert await wait_for(lambda: (reports.job_note(MANAGER, 1) or {}).get("notes"))
+            first.restart_argv = ["modulus", "--resume", MANAGER]
+        assert len(reports.pending(BOSS)) == 1
+        async with running(manager_chat([])):
+            pass
+        gates["part 2"].go.set()
     closing = reports.pending(BOSS)[1]
     assert closing.data["status"] == "closed" and [one["answer"] for one in closing.data["notes"]] == ["Part 1 can't work."]
     assert f"{SINCE}\n\nPart 1 can't work." in closing.text
 
 
-def test_what_does_not_fit_with_the_rest_is_reported_at_once_and_nothing_is_lost(live, monkeypatch):
+async def test_what_does_not_fit_with_the_rest_is_reported_at_once_and_nothing_is_lost(live, monkeypatch):
     monkeypatch.setattr(jobs, "MAX_NOTES_BYTES", 40)
     (gates, below), (boss, got) = in_parts(), boss_chat()
     long = "Part 1 can't work, and this is why: " + "because " * 20
     manager = stating([], ["handed out", long, "all checked"])
-
-    async def _run():
-        async with running(boss), running(manager), running(below):
-            send("the job", MANAGER)
-            assert await wait_for(lambda: got)
-            gates["part 1"].go.set()
-            assert await wait_for(lambda: len(got) == 2)
-            gates["part 2"].go.set()
-            assert await wait_for(lambda: len(got) == 3)
-    asyncio.run(_run())
+    async with running(boss), running(manager), running(below):
+        send("the job", MANAGER)
+        assert await wait_for(lambda: got)
+        gates["part 1"].go.set()
+        assert await wait_for(lambda: len(got) == 2)
+        gates["part 2"].go.set()
+        assert await wait_for(lambda: len(got) == 3)
     assert "its job is still open" in got[1] and got[1].endswith(long.strip()) and SINCE not in got[2]
 
 
