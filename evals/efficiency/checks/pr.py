@@ -12,7 +12,7 @@ import sys
 
 sys.path.insert(0, os.getcwd())
 # Where the task's commit has it. Today's checkout doesn't, so ruff sorts it as another package's
-from modulus.core.github_pr import CheckFailure, PRError, PRInfo
+from modulus.core.github_pr import CheckFailure, PRError, PRInfo  # pyright: ignore[reportMissingImports]
 
 import modulus.cli.commands.pr as pr
 
