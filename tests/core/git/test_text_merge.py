@@ -5,9 +5,10 @@
 """The three-way merge that brings a new template version into a file the person edited."""
 
 from collections import Counter
+from difflib import SequenceMatcher
 
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from modulus.core.git.text_merge import merge3
@@ -41,16 +42,29 @@ texts = st.lists(st.sampled_from([b"a", b"b", b"c", b"d", b""]), max_size=8).map
     lambda lines: b"".join(line + b"\n" for line in lines))
 
 
+def _edits(base, copy):
+    """The base's lines `copy` leaves out, by number, and the lines it adds: each with its place in the base."""
+    steps = [step for step in SequenceMatcher(None, base, copy, autojunk=False).get_opcodes() if step[0] != "equal"]
+    return ({n for _, i1, i2, _, _ in steps for n in range(i1, i2)},
+            {(i1, i2, n): line for _, i1, i2, j1, j2 in steps for n, line in enumerate(copy[j1:j2])})
+
+
 @given(texts, texts, texts, st.booleans())
+@example(b"a\nb\n", b"b\na\n", b"b\na\nb\n", True)      # both put b first, which goes in once; theirs kept the other b
 def test_a_merge_never_loses_a_line_either_copy_added(base, mine, theirs, adjacent):
     merged = merge3(base, mine, theirs, adjacent)
-    before = Counter(base.split(b"\n"))
     if merged is not None:
-        for copy in (mine, theirs):
-            # Each line it has more of than the base is there as many times more, less what the other took away
-            other = Counter((theirs if copy is mine else mine).split(b"\n"))
-            for line, extra in (Counter(copy.split(b"\n")) - before).items():
-                assert merged.split(b"\n").count(line) >= min(before[line], other[line]) + (extra if line else 0)
+        lines, result = base.splitlines(), merged.splitlines()
+        edits = [_edits(lines, copy.splitlines()) for copy in (mine, theirs)]
+        kept = {n: line for n, line in enumerate(lines) if all(n not in gone for gone, _ in edits)}
+        # Every line both kept and every line added is there, and no other. The same change in both is one change
+        assert edits[0][1].keys() & edits[1][1].keys() <= {at for at, line in edits[0][1].items() if edits[1][1].get(at) == line}
+        assert Counter(result) == Counter([*kept.values(), *(edits[0][1] | edits[1][1]).values()])
+        for _, added in edits:
+            # What one copy added is among the lines both kept where it put it
+            placed = sorted([((n, n + 1, 0), line) for n, line in kept.items()] + list(added.items()))
+            rest = iter(result)
+            assert all(line in rest for _, line in placed)
     # With one side unchanged, the merge is the other
     assert merge3(base, base, theirs, adjacent) == theirs and merge3(base, mine, base, adjacent) == mine
     assert merge3(base, mine, mine, adjacent) == mine
