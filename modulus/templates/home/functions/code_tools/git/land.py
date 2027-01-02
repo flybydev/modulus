@@ -125,14 +125,14 @@ def leave_uncommitted(answer: str, branch: str, orig_ws: str, orig_br: str, base
     """
     from modulus.core.git.merging import apply_flow_branch
 
-    files, error, dropped = apply_flow_branch(orig_ws, orig_br, branch, base)
+    files, error, dropped, kept = apply_flow_branch(orig_ws, orig_br, branch, base)
     if error:
         return (f"{answer}\n\nYou asked not to commit, and putting the change in your working tree failed: {error}. "
                 f"It's kept on branch {branch}."), not_merged(
                     f"the request said not to commit, and applying it to the checkout failed: {error}", branch)
     answer = hand_over_files(held, caches, orig_ws, answer)
     run_program(["git", "checkout", "-q", "--detach"], 30)
-    if not dropped:
+    if not kept:
         run_program(["git", "-C", orig_ws, "branch", "-D", branch], 30)
     names = ", ".join(files[:8]) + (f" and {len(files) - 8} more" if len(files) > 8 else "")
     note = f"Left in your working tree, uncommitted, as you asked: {names or 'no files'}."

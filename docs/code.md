@@ -194,6 +194,7 @@ request ─▶ rules ─▶ triage ─▶ route ─┬─▶ ask ─────
    Your repository's own merge settings are respected: a merge driver from `.gitattributes` (`merge=ours`, `merge=union`, or one of your own), `merge.default`, and the branch's `mergeOptions`.
    When one of them leaves part of the change out, the answer (or a queued merge's report) names the files and the setting, and the branch is kept, as `<branch>-left-out`, with the commands that show what was left out and put it back.
    A file that isn't text, such as an image, is named too.
+   When what goes missing is something the origin branch itself had changed, also because of an earlier `git merge main` on the request's branch, the answer names that as well, with the commands to put it back; the branch isn't kept for it, as the origin branch's history has it.
    With a git older than 2.40 this is told by counting the file's lines, which can miss a line the file also has somewhere else.
    A cheap agent writes the commit message from the change, following what `AGENTS.md` or `CONTRIBUTING.md` says about commit messages and the style of the recent commits: `type(scope):` prefixes only where the repository uses them, and a subject of at most 72 characters, or longer (up to 120) where the repository's own often are.
    It sees every changed file, each with a share of the diff, and describes the whole change rather than the last round of fixes.

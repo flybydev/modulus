@@ -27,6 +27,7 @@ from modulus.core.git.branches import (
     joined_message,
     left_out,
     merge_trees,
+    origins_left_out,
     without_empty_commits,
     work_start,
 )
@@ -295,51 +296,60 @@ def _apply_to_working_tree(origin_workspace: str, branch: str, base: str) -> str
     return None if applied.returncode == 0 else (applied.stderr.decode(errors="replace").strip() or "git apply failed")
 
 
-def _keep_left_out(origin_workspace: str, head: str, landed: str, branch: str, base: str | None, into: str = "",
-                   worktree: str | None = None, rename: bool = True) -> str:
+def _keep_left_out(origin_workspace: str, origin: tuple[str, str], landed: str, branch: str, base: str | None,
+                   onto: str = "", worktree: str | None = None, rename: bool = True) -> tuple[str, bool]:
     """
-    What to say when the repository's merge settings (see left_out) kept part of `branch`'s change out of `landed`, or "".
-    The branch is then kept: with `rename` under another name, as a flow's own is deleted when a request tidies up.
+    What to say when the repository's merge settings (see left_out) kept something out of `landed`, or "", and whether
+    `branch` is kept for it: when part of its own change is missing, with `rename` under another name, as a flow's own is
+    deleted when a request tidies up. What's missing of the changes of `origin` (the branch's name, and its commit before)
+    is in that branch's history. `onto` is what the change was applied to, when it wasn't merged into the branch.
     """
+    here, (into, head) = f"git -C {shlex.quote(origin_workspace)}", origin
+
+    def told(what: str, dropped: dict[str, list[str]], where: str, start: str, tip: str) -> str:
+        names = shlex.join(name for names in dropped.values() for name in names)
+        return (f"This repository's merge settings left part of {what} out: {', '.join(dropped)}. All of it is {where}: "
+                f"`{here} diff --binary {start[:12]} {tip} -- {names}` shows it. To put it back, add `| {here} apply` to "
+                f"that, or do it by hand where the file has other lines there now.")
     try:
-        start = work_start(origin_workspace, head, base, branch)
+        start = work_start(origin_workspace, onto or head, base, branch)
     except RuntimeError:        # the change is in: nothing may end its merge now
-        start = base or head
-    dropped = left_out(origin_workspace, head, landed, start, branch, into)
+        start = base or onto or head
+    dropped = left_out(origin_workspace, onto or head, landed, start, branch, "" if onto else into)
+    since, mains = origins_left_out(origin_workspace, head, landed, branch, "" if onto else into)
+    said = told(f"what {into} had changed", mains, f"still in the history of {into}", since, head[:12]) if mains else ""
     if not dropped:
-        return ""
+        return said, False
     kept = branch
     if rename:
         if worktree:
             git(worktree, "checkout", "--detach")
         kept = next((name for name in (f"{branch}-left-out{number}" for number in ("", *(f"-{n}" for n in range(2, 100))))
                      if git(origin_workspace, "branch", "-m", branch, name).returncode == 0), branch)
-    here = f"git -C {shlex.quote(origin_workspace)}"
-    diff = f"{here} diff --binary {start[:12]} {kept} -- {shlex.join(name for names in dropped.values() for name in names)}"
-    return (f"This repository's merge settings left part of the change out: {', '.join(dropped)}. All of it is kept on "
-            f"branch {kept}: `{diff}` shows it. To put it back, add `| {here} apply` to that, or do it by hand where the "
-            f"file has other lines there now.")
+    mine = told("the change", dropped, f"kept on branch {kept}", start, kept)
+    return f"{mine}\n\n{said}" if said else mine, True
 
 
 def apply_flow_branch(origin_workspace: str, origin_branch: str, branch: str,
-                      base: str | None = None) -> tuple[list[str], str | None, str]:
+                      base: str | None = None) -> tuple[list[str], str | None, str, bool]:
     """
     Apply the work on `branch` to the person's working tree, uncommitted, for a request that says not to commit: (the
-    files it changes, None, what merge settings left out), or ([], why it couldn't, "") with nothing changed. Only the
-    branch's own work: not the snapshot it started from (`base`), and not what it merged from the origin branch, which the
-    checkout already has.
+    files it changes, None, what merge settings left out, whether the branch is kept for that), or ([], why it couldn't,
+    "", True) with nothing changed. Only the branch's own work: not the snapshot it started from (`base`), and not what it
+    merged from the origin branch, which the checkout already has.
     """
     with git_merge_lock(origin_workspace):
         head = git(origin_workspace, "rev-parse", "HEAD").stdout.strip()
         start, target, problem = flatten_merges(origin_workspace, origin_branch, head, branch, base)
         if problem:
-            return [], problem.removesuffix(f". Kept branch {branch}."), ""
+            return [], problem.removesuffix(f". Kept branch {branch}."), "", True
         start = start or git(origin_workspace, "merge-base", head, target).stdout.strip() or head
         files = git(origin_workspace, "diff", "--name-only", "-z", start, target).stdout.split("\0")
         error = _apply_to_working_tree(origin_workspace, target, start)
         if error:
-            return [], error, ""
-        return [name for name in files if name], None, _keep_left_out(origin_workspace, start, target, branch, base)
+            return [], error, "", True
+        return [name for name in files if name], None, *_keep_left_out(
+            origin_workspace, (origin_branch, head), target, branch, base, start)
 
 
 def _snapshot_on(origin_workspace: str, origin_head: str, branch: str) -> str | None:
@@ -617,11 +627,13 @@ def merge_flow_branch(origin_workspace: str, origin_branch: str, branch: str, wo
                 if tip is None:
                     applied, said = _apply_with_persons_files(origin_workspace, origin_branch, pre_merge_head, branch,
                                                               base, target, why, verify, verify_rest, stopped)
-                    dropped = _keep_left_out(origin_workspace, base, target, branch, began, "", worktree,
-                                             delete_branch) if applied else ""
-                    if applied and delete_branch and not dropped:
+                    if not applied:
+                        return False, said
+                    dropped, kept = _keep_left_out(origin_workspace, (origin_branch, pre_merge_head), target, branch, began,
+                                                   base, worktree, delete_branch)
+                    if delete_branch and not kept:
                         _delete_branch(origin_workspace, branch, worktree)
-                    return applied, f"{said}\n\n{dropped}" if dropped else said
+                    return True, f"{said}\n\n{dropped}" if dropped else said
                 target = tip
             elif (verify is not None or verify_rest is not None) and pre_merge_head:
                 problem = _check_merged_result(origin_workspace, pre_merge_head, branch, verify, verify_rest)
@@ -649,12 +661,11 @@ def merge_flow_branch(origin_workspace: str, origin_branch: str, branch: str, wo
             # What the run's check was about: /pr shows it only for a branch that has this commit
             run.set(merged_commit=landed.stdout.strip())
 
-        dropped = _keep_left_out(origin_workspace, pre_merge_head, "HEAD", branch, began, origin_branch, worktree,
-                                 delete_branch) if pre_merge_head else ""
-        if dropped:
-            return (True, f"Merged {branch} into {origin_branch}.\n\n{dropped}")
-        if delete_branch:
+        dropped, kept = _keep_left_out(origin_workspace, (origin_branch, pre_merge_head), "HEAD", branch, began, "",
+                                       worktree, delete_branch) if pre_merge_head else ("", False)
+        dropped = dropped and f"\n\n{dropped}"
+        if delete_branch and not kept:
             # A replayed change has other commits than the branch's: git can't see the branch is merged
             _delete_branch(origin_workspace, branch, worktree, "-D" if target != branch else "-d")
-            return (True, f"Merged {branch} into {origin_branch} and deleted {branch}.")
-        return (True, f"Merged {branch} into {origin_branch}.")
+            return (True, f"Merged {branch} into {origin_branch} and deleted {branch}.{dropped}")
+        return (True, f"Merged {branch} into {origin_branch}.{dropped}")

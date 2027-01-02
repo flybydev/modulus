@@ -53,7 +53,7 @@ def _land(repo, tree, how, work, drops=False):
     commit_texts(tree, "the work", notes=work)
     commit_texts(repo, "main moved", notes=_with("MAIN", 2))
     if how == "uncommitted":
-        files, error, said = apply_flow_branch(str(repo), main, BRANCH, base)
+        files, error, said, _ = apply_flow_branch(str(repo), main, BRANCH, base)
         return not error, said
 
     def needs_the_persons(folder, changed):
@@ -107,6 +107,31 @@ def test_a_picture_and_the_text_beside_it_are_both_named_also_by_an_older_git(re
     said = merge_flow_branch(str(repo), git(repo, "branch", "--show-current"), BRANCH, worktree=str(tmp_path / "tree"))[1]
     assert "out: notes.txt (merge=ours, 1 line), picture.txt (merge=ours, its contents, which aren't text). All" in said
     assert flow_branches(repo) == [f"{BRANCH}-left-out"]
+
+
+@pytest.mark.parametrize("how", ["by hand", "on landing", "put back", "main took it back"])
+def test_what_main_itself_loses_to_a_driver_is_told_without_keeping_the_branch(repo, tmp_path, how):
+    _settings(repo)
+    main, tree = git(repo, "branch", "--show-current"), tmp_path / "tree"
+    git(repo, "config", "merge.ours.driver", "cp %B %A" if how == "on landing" else "true")
+    git(repo, "worktree", "add", "-q", "-b", BRANCH, str(tree))
+    commit_texts(tree, "the work", notes=_with("WORKER", 7))
+    commit_texts(repo, "main moved", notes=_with("MAIN", 2))
+    if how != "on landing":
+        git(tree, "merge", "-q", "--no-edit", main)
+    if how == "put back":
+        commit_texts(tree, "both", notes=_with("WORKER", 7).replace("line 3", "MAIN\nline 3"))
+    if how == "main took it back":
+        commit_texts(repo, "not that", notes=_with("MAIN", 2).replace("MAIN\n", ""))
+    landed, said = merge_flow_branch(str(repo), main, BRANCH, worktree=str(tree))
+    # With main's line gone on both sides, landing leaves the worker's out instead
+    assert landed and bool(flow_branches(repo)) is (how == "main took it back")
+    told_so = how in ("by hand", "on landing")
+    assert (f"left part of what {main} had changed out" in said) is told_so, said
+    if told_so:
+        assert f"out: notes.txt (merge=ours, 1 line). All of it is still in the history of {main}:" in said
+        subprocess.run(f"{said.split('`')[1]} {said.split('`')[3]}", shell=True, check=True)
+        assert {"MAIN", "WORKER"} < {*(repo / "notes.txt").read_text().splitlines()}
 
 
 @pytest.mark.parametrize("by, at", [("-X ours", 2), ("-s ours", 7), ("gone in the work", 7), ("gone in the checkout", 7)])

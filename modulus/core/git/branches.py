@@ -218,6 +218,27 @@ def left_out(folder: str | Path, head: str, landed: str, start: str, tip: str, i
     return found
 
 
+def origins_left_out(folder: str | Path, head: str, landed: str, branch: str, into: str) -> tuple[str, dict[str, list[str]]]:
+    """
+    As left_out, for the origin branch's own changes up to `head`, and the commit they start from: what `landed` lacks of
+    them because of merging `branch`, or of merging the origin branch into it before, and nobody put back since.
+    """
+    merges = git(folder, "rev-list", "--reverse", "--merges", "--parents", f"{head}..{branch}").stdout.splitlines()
+    sides = [(ours, merge, theirs) for merge, ours, *others in map(str.split, merges) for theirs in others
+             if is_ancestor(folder, theirs, head)]
+    first, found = "", {}
+    for ours, merge, theirs in [*sides, (branch, "", head)] if is_ancestor(folder, head, landed) else ():
+        start = git(folder, "merge-base", ours, theirs).stdout.strip()
+        gone = left_out(folder, ours, landed, start, head, "" if merge else into) if start else {}
+        if merge and gone:
+            # Only what that merge left out by itself: a conflict was settled by someone
+            there, settled = left_out(folder, ours, merge, start, theirs), merge_trees(folder, ours, theirs)
+            names = {name for files in there.values() for name in files} - {*(settled.conflicts if settled else [])}
+            gone = {what: files for what, files in gone.items() if names & {*files}}
+        first, found = first or (start if gone else ""), {**found, **gone}
+    return first, found
+
+
 def _same_change(folder: str | Path, one: tuple[str, str], other: tuple[str, str]) -> bool:
     """Whether the same lines are added and removed, between the same lines, from one commit to the other in both pairs."""
     def change(older: str, newer: str) -> list[str] | None:
